@@ -79,7 +79,8 @@ public static class Admission
     /// <item>the queue's own defaults.</item>
     /// </list>
     /// The high percentile, not the mean, because admission is a ceiling: a run that once took 5 GB
-    /// must be sized at 5 GB, and one good sample must not halve a suite's claim.
+    /// must be sized at 5 GB, and one good sample must not halve a suite's claim. Cores are each
+    /// record's average over its life (<see cref="AverageCores"/>), memory its peak.
     /// </summary>
     public static AdmissionCost ExpectedCost(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
     {
@@ -88,11 +89,24 @@ public static class Admission
             .OrderByDescending(r => r.StartedUtc)
             .Take(HistoryDepth)
             .ToList();
-        var cores = Percentile(history.Select(r => r.PeakCores).Where(v => v > 0).ToList());
+        var cores = Percentile(history.Select(AverageCores).Where(v => v > 0).ToList());
         var memMb = Percentile(history.Select(r => (double)r.PeakMemMb).Where(v => v > 0).ToList());
         return new AdmissionCost(
             cores > 0 ? cores : aliasCores ?? queue.DefaultCores,
             memMb > 0 ? (long)Math.Ceiling(memMb) : aliasMemMb ?? queue.DefaultMemMb);
+    }
+
+    /// <summary>
+    /// The average cores a finished run kept busy: its tree CPU seconds over the wall time it ran.
+    /// Admission sizes a run on this, not on <see cref="RunRecord.PeakCores"/> — the peak is a
+    /// one-tick spike that made almost every suite look bigger than the whole budget, so a suite
+    /// that kept two cores busy for a minute was sized as if it needed every core at once. Memory
+    /// stays on peaks: a run that once held 5 GB must still be sized at 5 GB.
+    /// </summary>
+    static double AverageCores(RunRecord r)
+    {
+        var seconds = (r.HeartbeatUtc - r.StartedUtc).TotalSeconds;
+        return seconds > 0 && r.CpuSeconds > 0 ? r.CpuSeconds / seconds : 0;
     }
 
     /// <summary>
@@ -121,6 +135,55 @@ public static class Admission
         // declared budget could never start; the budget is a bound on what runs *beside* it
         if (cores == 0 && memMb == 0) return true;
         return cores + cost.Cores <= queue.Cores && memMb + cost.MemMb <= queue.MemMb;
+    }
+
+    /// <summary>
+    /// True when <paramref name="cost"/> may start beside the admitted <paramref name="runs"/> and
+    /// <paramref name="holds"/>. Holds are declared reservations, not runs, so a run that fits
+    /// nowhere beside runs still starts alone when no run is admitted: a suite larger than the whole
+    /// budget must be able to start, and a hold beside it does not veto that. Beside a run, a hold's
+    /// reservation still counts — it is work the machine is already carrying.
+    /// </summary>
+    static bool FitsBeside(
+        AdmissionCost cost, IReadOnlyList<AdmissionCost> runs, IReadOnlyList<AdmissionCost> holds, NamedQueue queue)
+    {
+        if (runs.Count == 0) return true;
+        return Fits(cost, runs.Concat(holds), queue);
+    }
+
+    static AdmissionCost CostOf(RunRecord r) => new(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0);
+
+    /// <summary>
+    /// True for a `tman hold` record: a declared reservation for work tman did not start. A real
+    /// run's command is the executable path tman resolved, so the literal `hold` tells them apart.
+    /// </summary>
+    static bool IsHold(RunRecord r) => r.Command == "hold";
+
+    /// <summary>
+    /// True when <paramref name="hold"/>'s reservation already covers <paramref name="run"/>: the run
+    /// is work the hold's own process tree started, so the parent's booking is already counted and
+    /// charging the hold against the run would count it twice. Matched by agent session, by the run's
+    /// parent chain reaching the hold or the pid the hold watches, or by that pid being an ancestor
+    /// of the run's own runner process.
+    /// </summary>
+    static bool HoldCovers(RunRecord hold, RunRecord run, IEnumerable<RunRecord> all)
+    {
+        if (hold.AgentSession is { } hs && run.AgentSession is { } rs && hs == rs) return true;
+        var heldPid = HeldPid(hold);
+        var byId = all.ToDictionary(r => r.Id);
+        for (var parentId = run.ParentId; parentId is not null && byId.TryGetValue(parentId, out var parent); parentId = parent.ParentId)
+            if (parent.Id == hold.Id || (heldPid is { } p && parent.Pid == p)) return true;
+        return heldPid is { } held && ProcUtil.IsAncestor(held, run.RunnerPid);
+    }
+
+    /// <summary>The pid a hold watches, parsed from its recorded `--pid=P` arg; null without one.</summary>
+    static int? HeldPid(RunRecord hold)
+    {
+        foreach (var a in hold.Args)
+            if (a.StartsWith("--pid=", StringComparison.Ordinal)
+                && int.TryParse(a.AsSpan("--pid=".Length), out var p) && p > 0)
+                return p;
+        return null;
     }
 
     /// <summary>The live records holding an admission in <paramref name="queue"/>.</summary>
@@ -263,13 +326,21 @@ public static class Admission
 
         var all = Store.LoadAll();
         var admitted = AdmittedRuns(queue.Name, all);
-        var costs = admitted.Select(r => new AdmissionCost(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0)).ToList();
+        // a hold is a declared reservation for work tman did not start. A run the hold's own process
+        // tree started is that reservation's work — the parent's turn already booked it — so the
+        // hold must not be charged against it a second time, and it must not keep it from starting
+        // (the deadlock: an agent turn's own hold kept the queue non-empty, so a suite larger than
+        // the budget waited forever for an empty queue its own parent guaranteed never came). Every
+        // other admitted record competes, holds included.
+        var competing = admitted.Where(a => !(IsHold(a) && HoldCovers(a, record, all))).ToList();
+        var runs = competing.Where(a => !IsHold(a)).Select(CostOf).ToList();
+        var holds = competing.Where(IsHold).Select(CostOf).ToList();
 
         if (exclusive)
         {
             // an exclusive run starts alone: it waits for admitted work to finish, and no run
             // starts while it holds the queue
-            if (costs.Count > 0) return AdmitOutcome.NoRoom;
+            if (competing.Count > 0) return AdmitOutcome.NoRoom;
         }
         else
         {
@@ -288,13 +359,13 @@ public static class Admission
                     var starving = earlier.Any(o => o.QueuedUtc is { } at && DateTime.UtcNow - at >= StarvationBound);
                     if (starving) return AdmitOutcome.NoRoom;
                     var first = earlier.OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal).First();
-                    var firstCost = new AdmissionCost(first.AdmittedCores ?? 0, first.AdmittedMemMb ?? 0);
-                    if (Fits(firstCost, costs, queue) || !Fits(cost, costs, queue)) return AdmitOutcome.NoRoom;
+                    var firstCost = CostOf(first);
+                    if (FitsBeside(firstCost, runs, holds, queue) || !FitsBeside(cost, runs, holds, queue)) return AdmitOutcome.NoRoom;
                 }
             }
         }
 
-        if (!Fits(cost, costs, queue)) return AdmitOutcome.NoRoom;
+        if (!FitsBeside(cost, runs, holds, queue)) return AdmitOutcome.NoRoom;
 
         record.State = RunState.Queued;
         record.AdmittedUtc = DateTime.UtcNow;

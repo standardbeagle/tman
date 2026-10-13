@@ -8,6 +8,18 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A hold no longer deadlocks the work it watches.** An agent turn books its lifetime with
+  `tman hold`, and the turn's own builds and tests are tman runs; a suite whose expected cost
+  exceeded the budget waited for an empty queue that the turn's own hold guaranteed never came,
+  until the queue-timeout. A hold now never blocks a run in the process tree it watches — matched by
+  agent session, the run's parent chain, or the watched pid's ancestry — because the parent's
+  booking is already counted. A run larger than the whole budget also starts alone *among runs*: a
+  hold is a declared reservation, not a run, and no longer vetoes the escape hatch. Expected cores
+  are now the high percentile of each record's **average** cores (tree CPU seconds over its life),
+  not `PeakCores` — a one-tick spike that made almost every suite look bigger than the whole budget;
+  memory is still sized on `PeakMemMb`.
+
 ## [0.7.0] - 2026-10-13
 
 ### Changed

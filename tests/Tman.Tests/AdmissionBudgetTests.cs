@@ -158,7 +158,7 @@ public class AdmissionBudgetTests : IDisposable
         {
             Id = id, Command = "/bin/true", Args = [], Group = group, State = RunState.Exited,
             PeakCores = peakCores, PeakMemMb = memMb, CpuSeconds = avgCores * 100,
-            StartedUtc = started, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            StartedUtc = started, HeartbeatUtc = started + TimeSpan.FromSeconds(100), Cwd = "/tmp",
         };
     }
 
@@ -787,6 +787,31 @@ public class AdmissionBudgetTests : IDisposable
         Assert.True(await Admission.ClaimAdmission(run, q, new Admission.AdmissionCost(8, 30 * 1024), false, null, null, default),
             "an unrelated hold kept a run larger than the budget from starting alone");
         Assert.NotNull(run.AdmittedUtc);
+    }
+
+    [UnixFact("writes records this process's runner owns; walks /proc")]
+    public async Task AHold_DoesNotBlockTheTreeItWatches()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        // the hold watches this test process; the suite's runner is a child of it, so the suite is
+        // the hold's own work by process tree alone — no session and no parent chain to match on
+        using var runner = Process.Start(new ProcessStartInfo("sleep", "30"))!;
+        Hold("hold00000004", cores: 1, memMb: 1024, session: null, pid: Environment.ProcessId);
+        var suite = Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/tmp");
+        suite.RunnerPid = runner.Id;
+        (suite.RunnerStartUtc, suite.RunnerStartTicks) = ProcUtil.StartStamp(runner);
+
+        try
+        {
+            Assert.True(await Admission.ClaimAdmission(suite, q, new Admission.AdmissionCost(2, 2 * 1024), false, null, null, default),
+                "the suite waited for the hold whose process tree it is in");
+            Assert.NotNull(suite.AdmittedUtc);
+        }
+        finally
+        {
+            if (!runner.HasExited) runner.Kill();
+        }
     }
 
     [UnixFact("writes records this process's runner owns")]

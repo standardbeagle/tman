@@ -222,4 +222,19 @@ public class ProcUtilTests
 
         Assert.Equal(same, ProcUtil.MatchesWallClock(recorded.AddSeconds(offsetSeconds), recorded));
     }
+
+    [UnixFact("walks /proc's parent chain")]
+    public void IsAncestor_OfAChild_IsTrue_AndOfAParent_IsFalse()
+    {
+        using var child = Process.Start(new ProcessStartInfo("sleep", "30"))!;
+        try
+        {
+            Assert.True(ProcUtil.IsAncestor(Environment.ProcessId, child.Id), "the test process is the child's parent");
+            Assert.False(ProcUtil.IsAncestor(child.Id, Environment.ProcessId), "the child is not the test process's ancestor");
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill();
+        }
+    }
 }

@@ -294,10 +294,13 @@ queue "compile" {
 
 A run is admitted when the cost it is **expected** to bear fits beside what is already admitted, so
 a 5 GB / 3-core full suite and a 120 MB single test are not the same claim on the machine. Expected
-cost is a high percentile of the run's bucket's recent `PeakCores` and `PeakMemMb`; with no history
-yet, an alias's declared `cores`/`mem` (or the project's, in `defaults`), else the queue's
-`cores-default`/`mem-default`. A run larger than the whole budget still starts, alone. On exit its
-admission is released; a runner that died is reaped by the ordinary sweep.
+cost is a high percentile of the run's bucket's recent **average** cores — tree CPU seconds over the
+run's life — and its `PeakMemMb`; with no history yet, an alias's declared `cores`/`mem` (or the
+project's, in `defaults`), else the queue's `cores-default`/`mem-default`. Cores are sized on the
+average, not the peak, because `PeakCores` is a one-tick spike that made almost every suite look
+bigger than the whole budget; memory stays on the peak. A run larger than the whole budget still
+starts, alone among runs — a `tman hold` is a declared reservation, not a run, and does not veto it.
+On exit its admission is released; a runner that died is reaped by the ordinary sweep.
 
 The slot-counting form (`max-parallel`) is **replaced, not kept**: a machine queue that still writes
 it is refused, naming the file, the queue, and the `cores`/`mem` form to write, because no single
@@ -364,7 +367,10 @@ queue is the only limit they all share. A machine that declares no `default` que
   queue-timeout left to it.
 - **`tman hold`.** A program that starts heavy work of its own can book that cost without tman
   knowing what it is: `tman hold --cores 3 --mem 4g --pid $pid` reserves an admission in the queue
-  until that pid exits. See [Commands](#commands).
+  until that pid exits. See [Commands](#commands). A hold never blocks a run in the process tree it
+  watches (matched by agent session, the run's parent chain, or the watched pid's ancestry), because
+  the parent's booking already counts that work — so an agent turn that holds an admission can run a
+  suite whose peak exceeds the budget without waiting for its own hold to end.
 - A queue nobody declared is refused with exit 127, naming the machine config. Nested runs join no
   queue, like they claim no bucket slot. The queue is read only when a run joins one.
 

@@ -46,6 +46,28 @@ public static class ProcUtil
     }
 
     /// <summary>
+    /// True when <paramref name="ancestorPid"/> is <paramref name="pid"/> or an ancestor of it, read
+    /// from Linux /proc's parent chain. False off Linux, and when a link cannot be read: the chain
+    /// cannot be walked cheaply elsewhere, and an ancestry tman cannot see is treated as not covered
+    /// rather than exempted — a wrong "covered" would let a run escape a hold that is not its own.
+    /// </summary>
+    public static bool IsAncestor(int ancestorPid, int pid)
+    {
+        if (ancestorPid <= 0 || pid <= 0) return false;
+        if (!OperatingSystem.IsLinux()) return false;
+        for (var cur = pid; cur > 1;)
+        {
+            if (cur == ancestorPid) return true;
+            int ppid;
+            try { ppid = ReadStat(cur).Ppid; }
+            catch (Exception e) when (VerdictFor(e) is not null) { return false; }
+            if (ppid <= 0 || ppid == cur) return false;
+            cur = ppid;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// The identity question for a caller that recorded a pid of its own, not a tman run record: it
     /// has no wall-clock start to offer, so liveness is read straight from the process. With
     /// <paramref name="startTicks"/> (Linux only) a pid the OS reused reads as
