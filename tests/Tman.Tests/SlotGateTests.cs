@@ -51,7 +51,15 @@ public class SlotGateTests : IDisposable
         })));
     }
 
-    /// <summary>Highest number of run records whose lifetimes overlapped at any instant.</summary>
+    /// <summary>
+    /// Highest number of run records whose lifetimes overlapped at any instant. A record's lifetime
+    /// is its start through its heartbeat; the end edge is ordered before the start edge at equal
+    /// timestamps so a run that ends exactly when another begins is not counted as overlapping it —
+    /// which is what the name lock does: it hands the name on the instant its holder lets go.
+    /// A run whose child finished inside one clock tick has no width at all, so this reads it as an
+    /// overlap of 0 rather than 1; callers that only ask "did two overlap" want <see
+    /// cref="AdmittedOnlyOneRun"/>, which does not mistake a degenerate record for no run.
+    /// </summary>
     static int PeakOverlap(IEnumerable<RunRecord> runs)
     {
         var edges = runs
@@ -61,6 +69,30 @@ public class SlotGateTests : IDisposable
         int current = 0, peak = 0;
         foreach (var e in edges) peak = Math.Max(peak, current += e.Delta);
         return peak;
+    }
+
+    /// <summary>
+    /// True when exactly one run of the name ran in a round and no two overlapped. "Somebody got
+    /// through" and "not two at once" are separate questions: a single record can have no width at
+    /// all (its child finished inside one clock tick, so start equals heartbeat) and still be the one
+    /// run that got through, which <see cref="PeakOverlap"/> alone would read as zero.
+    /// </summary>
+    static bool AdmittedOnlyOneRun(IReadOnlyCollection<RunRecord> runs) =>
+        runs.Count == 1 && PeakOverlap(runs) <= 1;
+
+    static RunRecord Record(DateTime at, TimeSpan life)
+    {
+        var start = at;
+        return new RunRecord
+        {
+            Id = Guid.NewGuid().ToString("N")[..12],
+            Command = "sleep",
+            Args = [],
+            State = RunState.Exited,
+            Group = "g",
+            StartedUtc = start,
+            HeartbeatUtc = start + life,
+        };
     }
 
     [Fact]
@@ -391,12 +423,31 @@ public class SlotGateTests : IDisposable
             // finished are not, since the name is free again the moment the first one releases it
             // Exactly one, not at most one: the lock this round starts from is a dead runner's, so
             // some racer has to get through it, and a round where nobody did would otherwise be
-            // counted as a round that admitted only one
-            if (PeakOverlap(Store.LoadAll()) != 1) badRounds++;
+            // counted as a round that admitted only one. A single record that ran for less than a
+            // clock tick is still that one run, so the count and the overlap are asked separately.
+            if (!AdmittedOnlyOneRun(Store.LoadAll())) badRounds++;
             // records are per-round evidence; keeping them all would make every round scan the last
             foreach (var f in Directory.EnumerateFiles(runsDir, "*.json")) File.Delete(f);
         }
 
         Assert.Equal(0, badRounds);
+    }
+
+    /// <summary>
+    /// The deterministic half of the failure above. A run whose child finishes inside one clock tick
+    /// has StartUtc equal to HeartbeatUtc, and the edge sweep that reads overlap orders the end edge
+    /// before the start edge at equal timestamps — so such a lone run once read as an overlap of 0.
+    /// A round with one record that really is one run must not be scored as "nobody got through",
+    /// which is the vacuous pass the name race exists to rule out. Two records that genuinely
+    /// overlap are still a violation, however wide.
+    /// </summary>
+    [Fact]
+    public void OneRunThatOutlivedItsStartByNoMeasurableTime_StillCountsAsTheOneRun()
+    {
+        var at = new DateTime(2026, 10, 13, 0, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(AdmittedOnlyOneRun([Record(at, TimeSpan.Zero)]));
+        Assert.False(AdmittedOnlyOneRun([]));
+        Assert.False(AdmittedOnlyOneRun([Record(at, TimeSpan.FromSeconds(1)), Record(at, TimeSpan.FromSeconds(1))]));
     }
 }
