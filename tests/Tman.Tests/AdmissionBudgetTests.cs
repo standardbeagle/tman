@@ -189,13 +189,13 @@ public class AdmissionBudgetTests : IDisposable
             "a normal run started while an exclusive run held the queue");
     }
 
-    void Occupy(string id, double cores, long memMb)
+    void Occupy(string id, double cores, long memMb, string queue = "q")
     {
         var me = ProcUtil.OwnStart();
         Store.Save(new RunRecord
         {
             Id = id, Command = "/bin/sh", Args = [], Group = "hold@" + _home.Path, State = RunState.Running,
-            Queue = "q", AdmittedUtc = DateTime.UtcNow, AdmittedCores = cores, AdmittedMemMb = memMb,
+            Queue = queue, AdmittedUtc = DateTime.UtcNow, AdmittedCores = cores, AdmittedMemMb = memMb,
             QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
             Cwd = "/tmp", Pid = Environment.ProcessId, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks,
             RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
@@ -291,7 +291,8 @@ public class AdmissionBudgetTests : IDisposable
     public async Task ARunThatWaited_RecordsWhatItWasAdmittedWithAndHowLongItQueued()
     {
         _home.WriteFile("tman.kdl", "queue \"compile\" {\n    cores 4\n    mem 4g\n}\n");
-        Occupy("occupy000001", cores: 4, memMb: 4 * 1024);
+        // the whole budget is held, so the run must wait rather than be admitted at once
+        Occupy("occupy000001", cores: 4, memMb: 4 * 1024, queue: "compile");
         using var proj = new TempDir();
         Directory.SetCurrentDirectory(proj.Path);
 
@@ -305,7 +306,8 @@ public class AdmissionBudgetTests : IDisposable
         psi.Environment.Remove(Runner.ParentIdEnvVar);
         foreach (var a in new[] { "run", "--queue", "compile", "--", "sleep", "30" }) psi.ArgumentList.Add(a);
         using var run = AppHost.Start(psi);
-        await AwaitRecord(all => all.FirstOrDefault(r => r.RunnerPid == run.Id && r.State == RunState.Queued));
+        var waiting = await Await(r => r.RunnerPid == run.Id && r.Queue == "compile" && r.AdmittedUtc is null);
+        Assert.Null(waiting.AdmittedUtc);
         await Task.Delay(1_100);
 
         Clear("occupy000001");
