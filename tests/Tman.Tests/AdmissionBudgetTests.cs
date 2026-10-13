@@ -26,8 +26,13 @@ public class AdmissionBudgetTests : IDisposable
 
     public void Dispose()
     {
-        foreach (var r in Store.LoadAll().Where(r => !r.IsFinished)) Reaper.KillRun(r, "test cleanup");
-        Directory.SetCurrentDirectory(_prevCwd);
+        // restore the cwd first: a temp project may already be gone, and a ctor that reads a deleted
+        // cwd fails every later test in the collection
+        if (Directory.Exists(_prevCwd)) Directory.SetCurrentDirectory(_prevCwd);
+        // records this test wrote with its own pid stand in for runs tman did not start; killing
+        // one would kill the test's own process tree
+        foreach (var r in Store.LoadAll().Where(r => !r.IsFinished && r.Pid != Environment.ProcessId && r.RunnerPid != Environment.ProcessId))
+            Reaper.KillRun(r, "test cleanup");
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
         _home.Dispose();
@@ -233,5 +238,239 @@ public class AdmissionBudgetTests : IDisposable
         {
             if (!hold.HasExited) hold.Kill(entireProcessTree: true);
         }
+    }
+
+    [UnixFact("runs a real tman apphost")]
+    public async Task AHoldOnAPid_ReleasesItsAdmissionWhenThePidExits()
+    {
+        _home.WriteFile("tman.kdl", "queue \"default\" {\n    cores 4\n    mem 4g\n}\n");
+        using var proj = new TempDir();
+        Directory.SetCurrentDirectory(proj.Path);
+
+        using var child = Process.Start(new ProcessStartInfo("sleep", "60"))!;
+        var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "tman"))
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = proj.Path,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        foreach (var a in new[] { "hold", "--cores", "1", "--mem", "1g", "--pid", child.Id.ToString() })
+            psi.ArgumentList.Add(a);
+        using var hold = Process.Start(psi)!;
+        try
+        {
+            var rec = await Await(r => r.Queue == "default" && r.AdmittedUtc is not null);
+            Assert.True(hold.WaitForExit(15_000) == false, "the hold ended before its pid");
+            child.Kill(entireProcessTree: true);
+            // the hold lasts the pid's lifetime: once the pid is gone the admission is released
+            var released = await AwaitFinished(rec.Id);
+            Assert.True(released.IsFinished);
+            Assert.True(hold.WaitForExit(15_000), "the hold did not release when its pid exited");
+        }
+        finally
+        {
+            if (!hold.HasExited) hold.Kill(entireProcessTree: true);
+        }
+    }
+
+    static async Task<RunRecord> AwaitFinished(string id)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            if (Store.Load(id) is { IsFinished: true } r) return r;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"run {id} never finished within 15s");
+    }
+
+    // ---- (e) the record says what it was admitted with and how long it queued ----
+
+    [UnixFact("runs a real tman apphost")]
+    public async Task ARunThatWaited_RecordsWhatItWasAdmittedWithAndHowLongItQueued()
+    {
+        _home.WriteFile("tman.kdl", "queue \"compile\" {\n    cores 4\n    mem 4g\n}\n");
+        Occupy("occupy000001", cores: 4, memMb: 4 * 1024);
+        using var proj = new TempDir();
+        Directory.SetCurrentDirectory(proj.Path);
+
+        var psi = new ProcessStartInfo(AppHost.Path)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = proj.Path,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        foreach (var a in new[] { "run", "--queue", "compile", "--", "sleep", "30" }) psi.ArgumentList.Add(a);
+        using var run = AppHost.Start(psi);
+        await AwaitRecord(all => all.FirstOrDefault(r => r.RunnerPid == run.Id && r.State == RunState.Queued));
+        await Task.Delay(1_100);
+
+        Clear("occupy000001");
+        var admitted = await AwaitRecord(all => all.FirstOrDefault(r =>
+            r.RunnerPid == run.Id && r.AdmittedUtc is not null));
+        Assert.Equal("compile", admitted.Queue);
+        Assert.NotNull(admitted.AdmittedCores);
+        Assert.NotNull(admitted.AdmittedMemMb);
+        Assert.True(admitted.QueuedSeconds is > 0,
+            $"QueuedSeconds should be the wait, was {admitted.QueuedSeconds}");
+
+        Assert.Equal(0, await Program.Main(["kill", admitted.Id]));
+        run.WaitForExit(15_000);
+    }
+
+    static async Task<RunRecord> AwaitRecord(Func<List<RunRecord>, RunRecord> match)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            var all = Store.LoadAll();
+            if (match(all) is { } r) return r;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("the store never reached the expected state within 15s");
+    }
+
+    // ---- (a)+(c) an exclusive run that names no queue joins the machine default alone ----
+
+    [UnixFact("runs the sleep binary through Program.Main")]
+    public async Task AnExclusiveRunThatNamesNoQueue_HoldsTheMachineDefaultQueueAlone()
+    {
+        _home.WriteFile("tman.kdl", "queue \"default\" {\n    cores 4\n    mem 4g\n}\n");
+        using var proj = new TempDir();
+        proj.WriteFile(Config.FileName, """
+            alias "perf" {
+                command "sleep"
+                args "30"
+                exclusive true
+            }
+            """);
+        Directory.SetCurrentDirectory(proj.Path);
+
+        var run = Task.Run(() => Program.Main(["perf"]));
+        var record = await Await(r => r.Queue == "default" && r.Exclusive && r.AdmittedUtc is not null);
+        Assert.Equal("default", record.Queue);
+        Assert.True(record.Exclusive);
+
+        Assert.Equal(0, await Program.Main(["kill", record.Id]));
+        Assert.Equal(Runner.ExitKilled, await run.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public void AnExclusiveRunThatNamesNoQueue_IsRefusedWhenNoMachineDefaultIsDeclared()
+    {
+        Assert.Throws<FormatException>(() =>
+            Program.Join(null, null, exclusive: true));
+    }
+
+    // ---- (b) waiters do not wake each other ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task TwoWaitersBehindAFullBudget_DoNotWakeEachOther()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromSeconds(30) };
+        Occupy("occupy000001", cores: 2, memMb: 2 * 1024);
+        Admission.ResetAttemptsForTest();
+
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var a = Runner.NewRecord("go", ["test"], new Caps(), "a", null, "a@/a", "/tmp");
+        var b = Runner.NewRecord("go", ["test"], new Caps(), "b", null, "b@/b", "/tmp");
+        var cost = new Admission.AdmissionCost(1, 512);
+        var wa = Admission.ClaimAdmission(a, q, cost, false, null, null, cancel.Token);
+        var wb = Admission.ClaimAdmission(b, q, cost, false, null, null, cancel.Token);
+        await Task.WhenAll(wa, wb);
+
+        // a waiter that saves its own record each pass wakes the other, which saves and wakes it
+        // back — over four seconds that is a spin of hundreds; a waiter that parks costs an attempt
+        // only when the line actually changes
+        var attempts = Interlocked.Read(ref Admission.AttemptsForTest);
+        Assert.True(attempts < 40, $"two waiters made {attempts} admission attempts in 4s");
+    }
+
+    // ---- (b) order and release ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ASmallRun_StartsAheadOfALargerWaiter_WhenOnlyTheSmallOneFits()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromSeconds(30) };
+        // a 3-core, 3 GiB run already admitted leaves a 1-core, 1 GiB gap
+        Occupy("occupy000001", cores: 3, memMb: 3 * 1024);
+        // an earlier waiter that needs the whole budget cannot take that gap...
+        Wait("largewaiting1", cost: (4, 4 * 1024), joinedAgo: TimeSpan.FromSeconds(1));
+
+        // ...but a smaller newcomer fits, and the DONE-CONDITION's single test starts beside a suite
+        var small = Runner.NewRecord("go", ["test"], new Caps(), "small", null, "small@/s", "/tmp");
+        Assert.True(await Admission.ClaimAdmission(small, q, new Admission.AdmissionCost(1, 512), false, null, null, default));
+        Assert.NotNull(small.AdmittedUtc);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunWaitingPastTheStarvationBound_IsAdmittedBeforeSmallerArrivals()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
+        var prev = Admission.StarvationBound;
+        Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+        try
+        {
+            var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+            Occupy("occupy000001", cores: 1, memMb: 1024);
+            // an earlier waiter that fits nowhere beside the admitted run, past the bound: a smaller
+            // newcomer must not be admitted ahead of it
+            var large = Wait("largewaiting1", cost: (4, 4 * 1024), joinedAgo: TimeSpan.FromSeconds(1));
+
+            var small = Runner.NewRecord("go", ["test"], new Caps(), "small", null, "small@/s", "/tmp");
+            Assert.False(await Admission.ClaimAdmission(small, q, new Admission.AdmissionCost(1, 512), false, null, null, default),
+                "a smaller run was admitted ahead of a waiter past the starvation bound");
+
+            // once the earlier waiter can be admitted, it is
+            Clear("occupy000001");
+            Assert.True(await Admission.ClaimAdmission(large, q, new Admission.AdmissionCost(4, 4 * 1024), false, null, null, default));
+            Assert.NotNull(large.AdmittedUtc);
+        }
+        finally { Admission.StarvationBound = prev; }
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ADeadRunnersAdmission_IsReleasedByTheOrphanSweep()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromSeconds(10) };
+        // a run whose runner is gone holds the whole budget: without a sweep it wedges the queue
+        Dead("deadrunner01", cores: 4, memMb: 4 * 1024);
+
+        var run = Runner.NewRecord("go", ["test"], new Caps(), "x", null, "x@/x", "/tmp");
+        Assert.True(await Admission.ClaimAdmission(run, q, new Admission.AdmissionCost(1, 512), false, null, null, default));
+        Assert.NotNull(run.AdmittedUtc);
+    }
+
+    RunRecord Wait(string id, (double Cores, long MemMb) cost, TimeSpan joinedAgo)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Command = "/bin/sh", Args = [], Group = "wait@" + _home.Path, State = RunState.Queued,
+            Queue = "q", AdmittedCores = cost.Cores, AdmittedMemMb = cost.MemMb,
+            QueuedUtc = DateTime.UtcNow - joinedAgo, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Cwd = "/tmp", Pid = Environment.ProcessId,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Store.Save(r);
+        return r;
+    }
+
+    void Dead(string id, double cores, long memMb)
+    {
+        var me = ProcUtil.OwnStart();
+        Store.Save(new RunRecord
+        {
+            Id = id, Command = "/bin/sh", Args = [], Group = "dead@" + _home.Path, State = RunState.Running,
+            Queue = "q", AdmittedUtc = DateTime.UtcNow, AdmittedCores = cores, AdmittedMemMb = memMb,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Cwd = "/tmp", Pid = 2_000_000_000, RunnerPid = 2_000_000_000,
+            RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        });
     }
 }

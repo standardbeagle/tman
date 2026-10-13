@@ -164,7 +164,7 @@ public static partial class Program
     /// `--queue-timeout` overrides the queue's own: a project's `queue-timeout` sizes its bucket's
     /// wait, and is no judge of a line shared across projects.
     /// </param>
-    static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive)
+    internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive)
     {
         var resolved = name ?? (exclusive ? null : Config.MachineDefaultQueue());
         if (resolved is null) return null;

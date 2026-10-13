@@ -67,6 +67,17 @@ public class NamedQueueConfigTests : IDisposable
     }
 
     [Fact]
+    public void AQueueInTheSlotForm_IsRefusedNamingTheBudgetFormToWrite()
+    {
+        _home.WriteFile("tman.kdl", "queue \"compile\" {\n    max-parallel 1\n}\n");
+        var ex = Assert.Throws<FormatException>(() => Config.Queue("compile"));
+        Assert.Contains(Path.Combine(Store.Root, "tman.kdl"), ex.Message);
+        Assert.Contains("queue \"compile\"", ex.Message);
+        Assert.Contains("cores", ex.Message);
+        Assert.Contains("mem", ex.Message);
+    }
+
+    [Fact]
     public void AnAlias_NamesAQueueToJoin()
     {
         using var proj = new TempDir();

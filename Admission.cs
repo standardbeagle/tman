@@ -18,9 +18,15 @@ public static class Admission
 
     /// <summary>
     /// How long a run may wait before it is admitted next regardless of smaller arrivals: without
-    /// this, a stream of small runs that always fit would starve one large one forever.
+    /// this, a stream of small runs that always fit would starve one large one forever. Settable so
+    /// a test can prove the bound without waiting minutes; production never changes it.
     /// </summary>
-    static readonly TimeSpan StarvationBound = TimeSpan.FromMinutes(5);
+    internal static TimeSpan StarvationBound = TimeSpan.FromMinutes(5);
+
+    /// <summary>Admission attempts made by this process, so a test can prove waiters do not spin.</summary>
+    internal static long AttemptsForTest;
+
+    internal static void ResetAttemptsForTest() => Interlocked.Exchange(ref AttemptsForTest, 0);
 
     /// <summary>The cost a run is admitted with: cores and memory it is expected to bear.</summary>
     public readonly record struct AdmissionCost(double Cores, long MemMb);
@@ -192,6 +198,7 @@ public static class Admission
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
         double? aliasCores, long? aliasMemMb, string gate)
     {
+        Interlocked.Increment(ref AttemptsForTest);
         using var held = Store.TryClaimLock(Store.GatePathFor(gate));
         if (held is null) return false;
         Reaper.ReapOrphans(quiet: true);
