@@ -122,15 +122,17 @@ public class AdmissionBudgetTests : IDisposable
     {
         _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 8\n    mem 64g\n}\n");
         var q = Config.Queue("q");
-        // a bucket's recent finished records: mostly small, one suite that peaked at 5 cores / 6 GiB
+        // a bucket's recent finished records: mostly small, one suite that averaged 5 cores / 6 GiB.
+        // Every record's peak is 8 cores — a one-tick spike — so sizing on the peak would size every
+        // run at the whole budget, which is the bug this pins: cores come from the average.
         for (var i = 0; i < 8; i++)
-            Store.Save(Finished("hist" + i, "test@/a", cores: 1, memMb: 200));
-        Store.Save(Finished("bighist00001", "test@/a", cores: 5, memMb: 6 * 1024));
+            Store.Save(Finished("hist" + i, "test@/a", avgCores: 1, peakCores: 8, memMb: 200));
+        Store.Save(Finished("bighist00001", "test@/a", avgCores: 5, peakCores: 8, memMb: 6 * 1024));
 
         var cost = Admission.ExpectedCost(
             Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/a"), q, null, null);
 
-        // nearest-rank p90 of nine samples is the largest, so the suite that once cost 5 cores sizes it
+        // nearest-rank p90 of nine averages is 5, not the peak of 8; memory is still the peak
         Assert.Equal(5, cost.Cores);
         Assert.Equal(6 * 1024, cost.MemMb);
     }
@@ -148,12 +150,17 @@ public class AdmissionBudgetTests : IDisposable
             Admission.ExpectedCost(record, q, null, null));
     }
 
-    static RunRecord Finished(string id, string group, double cores, long memMb) => new()
+    static RunRecord Finished(string id, string group, double avgCores, double peakCores, long memMb)
     {
-        Id = id, Command = "/bin/true", Args = [], Group = group, State = RunState.Exited,
-        PeakCores = cores, PeakMemMb = memMb, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
-        Cwd = "/tmp",
-    };
+        // a hundred-second life at the average, so AverageCores reads back exactly avgCores
+        var started = DateTime.UtcNow - TimeSpan.FromSeconds(100);
+        return new()
+        {
+            Id = id, Command = "/bin/true", Args = [], Group = group, State = RunState.Exited,
+            PeakCores = peakCores, PeakMemMb = memMb, CpuSeconds = avgCores * 100,
+            StartedUtc = started, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+        };
+    }
 
     [Fact]
     public void MachineDefaultQueue_IsDeclaredOnlyWhenTheMachineNamesOne()
@@ -730,6 +737,95 @@ public class AdmissionBudgetTests : IDisposable
         var run = Runner.NewRecord("go", ["test"], new Caps(), "x", null, "x@/x", "/tmp");
         Assert.True(await Admission.ClaimAdmission(run, q, new Admission.AdmissionCost(1, 512), false, null, null, default));
         Assert.NotNull(run.AdmittedUtc);
+    }
+
+    // ---- a hold never blocks its own descendants, and does not veto starting alone (fix 1, fix 2) ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AHold_DoesNotBlockASuiteOfItsOwnSession()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        // the turn's hold books 1 core of the 2-core budget
+        Hold("hold00000001", cores: 1, memMb: 1024, session: "turn-1");
+        // the turn's own suite needs 2 cores: beside the hold it fits nowhere, and the hold kept the
+        // queue non-empty so it could not start alone — so it waited for the hold to end, forever
+        var suite = Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/tmp");
+        suite.AgentSession = "turn-1";
+
+        Assert.True(await Admission.ClaimAdmission(suite, q, new Admission.AdmissionCost(2, 2 * 1024), false, null, null, default),
+            "the suite waited for its own parent's hold");
+        Assert.NotNull(suite.AdmittedUtc);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AHold_DoesNotBlockARunInItsParentChain()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        var hold = Hold("hold00000002", cores: 1, memMb: 1024, session: null);
+        // the suite is a tman run the hold's turn started: its parent chain names the hold
+        var suite = Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/tmp");
+        suite.ParentId = hold.Id;
+
+        Assert.True(await Admission.ClaimAdmission(suite, q, new Admission.AdmissionCost(2, 2 * 1024), false, null, null, default),
+            "the suite waited for the hold its parent chain named");
+        Assert.NotNull(suite.AdmittedUtc);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunLargerThanTheBudget_StartsAloneDespiteAnUnrelatedHold()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        // a hold from another turn: a hold is a reservation, not a run, so it does not veto a run
+        // that alone exceeds the whole budget from starting
+        Hold("hold00000003", cores: 1, memMb: 1024, session: "other-turn");
+        var run = Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/tmp");
+        run.AgentSession = "my-turn";
+
+        Assert.True(await Admission.ClaimAdmission(run, q, new Admission.AdmissionCost(8, 30 * 1024), false, null, null, default),
+            "an unrelated hold kept a run larger than the budget from starting alone");
+        Assert.NotNull(run.AdmittedUtc);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task TwoSuites_WhoseAverageCoresFit_RunSideBySide()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 6\n    mem 8g\n}\n");
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        // both suites ran at three cores before (peaking at six): sized on the average, each costs 3
+        // and two share the 6-core budget; sized on the peak, the second would wait for the first
+        for (var i = 0; i < 4; i++)
+            Store.Save(Finished("hist" + i, "test@/a", avgCores: 3, peakCores: 6, memMb: 1024));
+
+        var a = Runner.NewRecord("go", ["test"], new Caps(), "a", null, "test@/a", "/tmp");
+        var b = Runner.NewRecord("go", ["test"], new Caps(), "b", null, "test@/a", "/tmp");
+        var cost = Admission.ExpectedCost(a, q, null, null);
+        Assert.Equal(3, cost.Cores);
+
+        Assert.True(await Admission.ClaimAdmission(a, q, cost, false, null, null, default));
+        Assert.True(await Admission.ClaimAdmission(b, q, cost, false, null, null, default),
+            "the second suite did not fit beside the first");
+        Assert.NotNull(b.AdmittedUtc);
+    }
+
+    RunRecord Hold(string id, double cores, long memMb, string? session, int? pid = null)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Name = "hold", Command = "hold",
+            Args = pid is { } p ? [$"--pid={p}"] : [],
+            Group = "hold@" + _home.Path, State = RunState.Running,
+            Queue = "q", AdmittedUtc = DateTime.UtcNow, AdmittedCores = cores, AdmittedMemMb = memMb,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Cwd = "/tmp", Pid = Environment.ProcessId, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+            AgentSession = session,
+        };
+        Store.Save(r);
+        return r;
     }
 
     RunRecord Wait(string id, (double Cores, long MemMb) cost, TimeSpan joinedAgo)
