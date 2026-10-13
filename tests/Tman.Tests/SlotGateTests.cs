@@ -464,6 +464,26 @@ public class SlotGateTests : IDisposable
     }
 
     /// <summary>
+    /// The same no-width record, read by the edge sweep the parallel race scores its peak with: it
+    /// must count at its instant, or the sweep scores a lone run at 0. And a record whose heartbeat
+    /// is before its start — a backward wall-clock step, which <c>Runner.cs</c> names as a WSL resync
+    /// or an NTP step — must be measured by its start, or it cancels its own start edge and two runs
+    /// that overlapped read as one, which is how a legal round once failed as a violation.
+    /// </summary>
+    [Fact]
+    public void PeakOverlap_MeasuresARecordByTheLaterOfItsHeartbeatAndItsStart()
+    {
+        var at = new DateTime(2026, 10, 13, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(1, PeakOverlap([Record(at, TimeSpan.Zero)]));
+        Assert.Equal(1, PeakOverlap([Record(at, TimeSpan.FromSeconds(-1))]));
+        Assert.Equal(2, PeakOverlap(
+        [
+            Record(at, TimeSpan.FromSeconds(1)),
+            Record(at + TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(-200)),
+        ]));
+    }
+
+    /// <summary>
     /// A round that left no run record at all admitted nobody; it must stay a failure, or a round
     /// where the lock admitted no one would pass as one that admitted exactly one.
     /// </summary>
