@@ -744,12 +744,13 @@ public class AdmissionBudgetTests : IDisposable
     [UnixFact("writes records this process's runner owns")]
     public async Task AHold_DoesNotBlockASuiteOfItsOwnSession()
     {
-        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
         var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
-        // the turn's hold books 1 core of the 2-core budget
+        // another project is already admitted at 2 cores, and the turn's hold books 1 more
+        Occupy("occupy000001", cores: 2, memMb: 2 * 1024);
         Hold("hold00000001", cores: 1, memMb: 1024, session: "turn-1");
-        // the turn's own suite needs 2 cores: beside the hold it fits nowhere, and the hold kept the
-        // queue non-empty so it could not start alone — so it waited for the hold to end, forever
+        // the turn's own suite needs 2 cores: beside the other run and its own hold it fits nowhere,
+        // and the hold keeps the queue from being empty, so it waited for the hold to end — forever
         var suite = Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/tmp");
         suite.AgentSession = "turn-1";
 
@@ -761,8 +762,9 @@ public class AdmissionBudgetTests : IDisposable
     [UnixFact("writes records this process's runner owns")]
     public async Task AHold_DoesNotBlockARunInItsParentChain()
     {
-        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
         var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        Occupy("occupy000001", cores: 2, memMb: 2 * 1024);
         var hold = Hold("hold00000002", cores: 1, memMb: 1024, session: null);
         // the suite is a tman run the hold's turn started: its parent chain names the hold
         var suite = Runner.NewRecord("go", ["test"], new Caps(), "test", null, "test@/a", "/tmp");
@@ -792,8 +794,9 @@ public class AdmissionBudgetTests : IDisposable
     [UnixFact("writes records this process's runner owns; walks /proc")]
     public async Task AHold_DoesNotBlockTheTreeItWatches()
     {
-        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
         var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
+        Occupy("occupy000001", cores: 2, memMb: 2 * 1024);
         // the hold watches this test process; the suite's runner is a child of it, so the suite is
         // the hold's own work by process tree alone — no session and no parent chain to match on
         using var runner = Process.Start(new ProcessStartInfo("sleep", "30"))!;
