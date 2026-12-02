@@ -104,6 +104,70 @@ public class CapacityTests : IDisposable
         Assert.Equal(Math.Min(Host.MemMb, Host.MemMb + 4000 - 1000 - 1500), surface.MemMb);
     }
 
+    void PeerRun(string id, bool admitted, bool finished)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Command = "x", Args = [], Queue = "default",
+            State = finished ? RunState.Exited : admitted ? RunState.Running : RunState.Queued,
+            QueuedUtc = DateTime.UtcNow, AdmittedUtc = admitted ? DateTime.UtcNow : null,
+            AdmittedCores = 2, AdmittedMemMb = 2000,
+            StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            RunnerPid = 999999, RunnerStartUtc = me.Utc,
+        };
+        _peer.WriteFile(Path.Combine("runs", id + ".json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+    }
+
+    PhysicalHost Box => new("box", Host.Cores + 8, Host.MemMb + 8000, 0.5, _peer.Path);
+
+    [Fact]
+    public void AFinishedPeerRecord_IsNeverOpenedAgain()
+    {
+        PeerRun("done", admitted: true, finished: true);
+        PeerRun("live", admitted: true, finished: false);
+        Assert.Equal(2, Capacity.Compute(null, Box).Peer!.Cores, precision: 6);
+
+        // only a record the first read never opened can book now: a finished one turning live again
+        // cannot happen, so if this one counted, it was opened a second time
+        PeerRun("done", admitted: true, finished: false);
+        var again = Capacity.Compute(null, Box).Peer!;
+        Assert.True(again.Reachable, again.Error);
+        Assert.Equal(2, again.Cores, precision: 6);
+    }
+
+    [Fact]
+    public void TheCache_BelongsToOnePeerStore()
+    {
+        PeerRun("done", admitted: true, finished: true);
+        Capacity.Compute(null, Box);
+
+        using var other = new TempDir();
+        var r = new RunRecord
+        {
+            Id = "done", Command = "x", Args = [], Queue = "default", State = RunState.Running,
+            QueuedUtc = DateTime.UtcNow, AdmittedUtc = DateTime.UtcNow, AdmittedCores = 3, AdmittedMemMb = 3000,
+            StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, RunnerPid = 999999, RunnerStartUtc = ProcUtil.OwnStart().Utc,
+        };
+        other.WriteFile(Path.Combine("runs", "done.json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+        var peer = Capacity.Compute(null, new PhysicalHost("box", Host.Cores + 8, Host.MemMb + 8000, 0.5, other.Path)).Peer!;
+        Assert.Equal(3, peer.Cores, precision: 6);
+    }
+
+    [Fact]
+    public void ThePeersPrunedRecords_LeaveTheCache()
+    {
+        PeerRun("old", admitted: true, finished: true);
+        PeerRun("kept", admitted: true, finished: true);
+        Capacity.Compute(null, Box);
+        File.Delete(Path.Combine(_peer.Path, "runs", "old.json"));
+        Capacity.Compute(null, Box);
+
+        var cache = File.ReadAllLines(Path.Combine(_home.Path, "peer-finished.txt"));
+        Assert.Equal(_peer.Path, cache[0]);
+        Assert.Equal(["kept"], cache.Skip(1));
+    }
+
     [Fact]
     public void APeerOnAnotherSchema_IsUnreachable_SoTheShareApplies()
     {

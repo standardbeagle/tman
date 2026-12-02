@@ -144,8 +144,18 @@ public static class Capacity
         double cores = 0;
         long mem = 0;
         var now = DateTime.UtcNow;
+        // A finished record never books again, and the peer keeps them for days: beagle-ab's Windows
+        // store held 446, which took 4.5s to open one by one through WSL's /mnt/c — every read
+        // overran PeerTimeout and the surface fell back to its share. Listing is cheap (37ms there);
+        // opening is not. So a record seen finished once is never opened again.
+        var known = FinishedPeerRuns.Load(store);
+        var present = new List<string>();
+        var learned = new List<string>();
         foreach (var f in Directory.EnumerateFiles(runs, "*.json"))
         {
+            var id = Path.GetFileNameWithoutExtension(f);
+            present.Add(id);
+            if (known.Contains(id)) continue;
             RunRecord? r;
             try
             {
@@ -158,11 +168,19 @@ public static class Capacity
             if (r is null) continue;
             if (r.Schema != RunRecord.CurrentSchema)
                 return new PeerReading(store, false, 0, 0, null, $"the peer's records are schema {r.Schema}, this tman reads {RunRecord.CurrentSchema}");
-            if (r.IsFinished || r.AdmittedUtc is null) continue;
+            if (r.IsFinished)
+            {
+                learned.Add(id);
+                // saved as it goes: a read that overruns PeerTimeout still leaves the next one less to open
+                if (learned.Count % FinishedPeerRuns.SaveEvery == 0) FinishedPeerRuns.Save(store, known, learned, present: null);
+                continue;
+            }
+            if (r.AdmittedUtc is null) continue;
             if (!r.Hold && now - r.HeartbeatUtc > PeerStale) continue;
             cores += r.AdmittedCores ?? 0;
             mem += r.AdmittedMemMb ?? 0;
         }
+        if (learned.Count > 0 || known.Count > present.Count) FinishedPeerRuns.Save(store, known, learned, present);
         return new PeerReading(store, true, cores, mem, OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null, null);
     }
 
@@ -190,5 +208,49 @@ public static class Capacity
             }
         }
         return any ? bytes / (1024 * 1024) : null;
+    }
+}
+
+/// <summary>
+/// The peer's run ids this surface has already read as finished, kept in its own store
+/// (<c>peer-finished.txt</c>: the peer store's path, then one id per line). Only ever a cache: a
+/// missing, foreign or unwritable file means every record is opened, as before.
+/// </summary>
+static class FinishedPeerRuns
+{
+    internal const int SaveEvery = 64;
+
+    static string PathFor => Path.Combine(Store.Root, "peer-finished.txt");
+
+    internal static HashSet<string> Load(string store)
+    {
+        try
+        {
+            var lines = File.ReadAllLines(PathFor);
+            if (lines.Length == 0 || lines[0] != store) return [];
+            return [.. lines.Skip(1).Where(l => l.Length > 0)];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>
+    /// Known plus learned; when <paramref name="present"/> is given (a whole listing), ids the peer
+    /// has since pruned are dropped so the file stays the size of the peer's store.
+    /// </summary>
+    internal static void Save(string store, HashSet<string> known, List<string> learned, List<string>? present)
+    {
+        IEnumerable<string> ids = known.Concat(learned);
+        if (present is not null) { var here = present.ToHashSet(); ids = ids.Where(here.Contains); }
+        var tmp = $"{PathFor}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+        try
+        {
+            Directory.CreateDirectory(Store.Root);
+            File.WriteAllLines(tmp, ids.Distinct().Prepend(store));
+            StoreRename.Replace(tmp, PathFor);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(tmp); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+        }
     }
 }
