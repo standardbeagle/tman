@@ -8,6 +8,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-02
+
+### Fixed
+- **A peer's finished run records are opened once, not on every read.** A WSL surface reading its
+  Windows peer through `/mnt/c` opened every record the peer kept, finished ones included; at a few
+  hundred records that overran the 2 s budget on every read, and the surface always fell back to its
+  `share`. The reader now keeps the ids it has seen finished (`peer-finished.txt` in its own store,
+  saved as it goes and pruned to what the peer still has) and opens only the rest.
+
 ## [0.8.0] - 2026-12-02
 
 ### Added
@@ -830,7 +839,8 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/standardbeagle/tman/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/standardbeagle/tman/compare/v0.7.17...v0.8.0
 [0.7.17]: https://github.com/standardbeagle/tman/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/standardbeagle/tman/compare/v0.7.15...v0.7.16
