@@ -8,6 +8,40 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+- **Count budgets: `slots N` in a machine queue** caps how many slot-taking bookings it admits,
+  whatever they cost in cores and memory (`queue "agents" { slots 4 }`). A booking takes one slot of
+  such a queue by default and none of any other; `tman run --slots N` / `tman hold --slots N` say
+  otherwise. A queue that declares only `slots` leaves cores and memory to the host and books none of
+  them by default. Neither an exclusive nor a starving run passes the slot count, and in a slot queue
+  a hold keeps arrival order behind a slot-taking waiter. Queues without `slots` admit exactly as
+  before. `tman queue --slots N` asks the verdict for that many.
+- **`tman hold --wait [--queue-timeout T] [--json]`** returns once the hold is admitted, printing its
+  id (NDJSON `added` / `waiting` with its position / `admitted` / `ended` with `--json`), and the hold
+  lives on with no tman process: it is bound to its owner — `--pid`, else the process that ran tman —
+  by pid and start time, and ends when the owner exits. `--cores`/`--mem` are now optional (the
+  queue's default cost). The owner exiting while a hold waits ends the wait.
+- **`tman release <hold-id>`** gives a hold back; it ends `released` (endReason `released`), not
+  killed. `tman kill <hold-id>` ends a `--wait` hold's record without touching its owner.
+- **`tman watch --json [--queue Q] [--label K=V]`**: an NDJSON change stream — waiting, admitted,
+  exited, killed, hold-added/-waiting/-admitted/-released, removed, budget — each line with a
+  monotonic `rev` and the record as `tman list --json` writes it; ends with exit 0 on Ctrl+C or a
+  closed reader. It scans the store every 0.5 s (woken early by a filesystem watcher) and reaps dead
+  runners every 5 s.
+- **`user-reserve { cores 2; mem "6g" }`** in `~/.tman/tman.kdl` keeps part of the machine from
+  every queue; the user's own load eats it before it is booked beside admissions.
+- **`physical-host "name" { cores; mem; share "50%"; peer "<other surface's tman home>" }`** makes a
+  WSL distro and the Windows beside it book against one machine: each reads the other's run store at
+  admission and books the machine less the reserve less the peer's admissions (on Windows the WSL
+  VM's resident memory stands for WSL's when larger), and takes its static `share` when the peer
+  cannot be read within 2 s — never the whole machine.
+- JSON, all additive under `"schema": 1`: `tman list --json` runs gain `admittedSlots`, `owner`,
+  `detached`, `released`, and the endReason value `released`; `tman queue --json` gains
+  `host.userReserve`, `host.physical`, each queue's `declaredBudget`, `slots` in every cost (`null`
+  where a queue counts none), and `slots`/`queuedAt`/`admittedAt`/`position`/`detached`/`owner`/
+  `agentSession` on admitted and waiting entries. `budget` is now the effective budget admission
+  uses, equal to the declared one on a machine with no reserve or physical host.
+
 ## [0.7.17] - 2026-11-25
 
 ### Added

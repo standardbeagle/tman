@@ -84,8 +84,10 @@ tman init --shims --gitignore
 | `tman clean` | run the housekeeping sweep now and report what it did |
 | `tman status [id\|name\|id-prefix] [--json]` | summary counts and the host's unattributed load, or one run's detail |
 | `tman init [--shims] [--gitignore]` | scaffold `.tman.kdl` + shims (aliases it cannot detect are left commented out, so `./test` fails loudly instead of faking a pass); shims are named after the aliases in the config on disk, so re-running it in a project that already has one shims that file's aliases; `--gitignore` ignores `.tman/` and the shims, and skips an alias whose name is already a directory, so `/test` never hides a `test/` tree |
-| `tman hold --cores N --mem M [--pid <pid>] [--queue <name>] [--label K=V]...` | book the cost of work another program started into a machine queue, for as long as it lives, so a client such as an agent runner reserves admission without tman knowing what the work is. Without `--pid`, the hold lasts until it is killed (Ctrl+C). The queue defaults to the machine's `default`. Labels work as on `tman run` |
-| `tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M]` | each machine queue as admission sees it: budget, admitted runs and what they book, unattributed host load, what is free, the line in order, and whether a run costing `--cores`/`--mem` (default: the queue's `cores-default`/`mem-default`) arriving now would be admitted at once — the queue's own rule, not a copy. `--label` narrows the entries, never the totals. `--json`: see [Reports for another program](#reports-for-another-program). An alias named `queue` is reached with `tman run --alias queue` |
+| `tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label K=V]... [--wait [--queue-timeout T] [--json]]` | book the cost of work another program started into a machine queue, for as long as it lives, so a client such as an agent runner reserves admission without tman knowing what the work is. Without `--pid`, the hold lasts until it is killed (Ctrl+C). With `--wait` it returns once admitted, printing the hold's id, and the hold lives on with no tman process until its owner (`--pid`, else the calling process) exits or it is released — see [Holds](#holds). The queue defaults to the machine's `default`. Labels work as on `tman run` |
+| `tman release <hold-id>... [--reason <text>]` | give a hold's booking back: it ends `released` (exit status 0), not killed. Refuses a run (`tman kill` ends those) |
+| `tman watch --json [--queue <name>] [--label K=V]...` | the run store as an NDJSON stream of changes — admissions, waits, exits, holds, budget — until Ctrl+C; see [Reports for another program](#reports-for-another-program) |
+| `tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N]` | each machine queue as admission sees it: budget, admitted runs and what they book, unattributed host load, what is free, the line in order, and whether a run costing `--cores`/`--mem` (default: the queue's `cores-default`/`mem-default`) arriving now would be admitted at once — the queue's own rule, not a copy. `--label` narrows the entries, never the totals. `--json`: see [Reports for another program](#reports-for-another-program). An alias named `queue` is reached with `tman run --alias queue` |
 | `tman probe --pid <pid> [--start-ticks <ticks>]` | is a pid you recorded earlier still that process? Exit 0 mine, 1 gone, 3 not mine (the OS reused the pid); the verdict is also printed. `--start-ticks` is Linux only, read from field 22 of `/proc/<pid>/stat` when you record the pid; without it a live pid counts as yours. Read-only: it never signals or kills, and does not run the housekeeping sweep |
 | `tman help [<command>\|<alias>]`, `tman <command> --help` | the overview, one command's usage, flags and exit codes, or what an alias runs and where (`-h` works too). Help changes nothing — it creates no files and runs no sweep — and every command refuses an argument it does not take with exit 127, rather than skipping it and doing its job. `tman <alias> --help` is not tman's: an alias passes every arg to its command, so that asks the alias's own tool |
 | `tman hook pretooluse` | [Claude Code hook](#claude-code-hook): routes bare test/build commands through tman, and never blocks |
@@ -403,9 +405,116 @@ queue is the only limit they all share. A machine that declares no `default` que
   queue-timeout left to it.
 - **`tman hold`.** A program that starts heavy work of its own can book that cost without tman
   knowing what it is: `tman hold --cores 3 --mem 4g --pid $pid` reserves an admission in the queue
-  until that pid exits. See [Commands](#commands).
+  until that pid exits. See [Holds](#holds).
 - A queue nobody declared is refused with exit 127, naming the machine config. Nested runs join no
   queue, like they claim no bucket slot. The queue is read only when a run joins one.
+
+### Count budgets (slots)
+
+A queue may also cap **how many** bookings it admits, whatever they cost: an agent uses a fraction of
+a core, but four of them on an 8-core hub each start builds of their own. `slots N` in the queue's
+block is that count:
+
+```kdl
+queue "agents" {
+    slots 4          // at most four slot-taking admissions at once
+}
+queue "default" {
+    cores "80%"
+    mem "80%"
+    slots 6          // may be combined with cores and memory: all three must fit
+}
+```
+
+A booking takes one slot of a queue that counts them unless it says otherwise (`tman run --slots N`,
+`tman hold --slots N`; `--slots 0` takes none), and none of a queue that does not. A queue that
+declares only `slots` leaves cores and memory to the host and books nothing of them by default
+(`cores-default`/`mem-default` set a default cost). A queue without `slots` admits exactly as before.
+The slot count binds everyone: a lone booking larger than the budget is admitted beside nothing, as a
+lone run is for cores, but neither an exclusive run nor a starving one passes it — they skip waiting
+for holds and outside load, and a slot cap that starvation could pass would be no cap. In a slot
+queue a hold keeps arrival order behind a slot-taking waiter, starving or exclusive included, since
+admitting the hold would take that waiter's slot.
+
+### User reserve
+
+`user-reserve` in `~/.tman/tman.kdl` keeps part of the machine for the person at it, that no queue
+may book:
+
+```kdl
+user-reserve {
+    cores 2        // absolute, or "25%" of the host
+    mem "6g"
+}
+```
+
+Every queue's budget is then the smaller of what it declares and the host less the reserve. The
+host's unattributed load — the user's own processes, among others — eats into the reserve first;
+only what is beyond it is booked beside the queue's admissions. A machine with no `user-reserve` (and
+no `physical-host`) keeps every declared budget exactly, even one larger than the host. `tman queue
+--json` reports the reserve as `host.userReserve` and each queue's `budget` (what admission uses)
+beside its `declaredBudget`.
+
+### One machine, two surfaces (WSL and Windows)
+
+A WSL distro and the Windows install beside it are two tman stores on one set of hardware, and each
+would otherwise budget all of it. `physical-host` names the machine they share and how to read the
+other surface's store:
+
+```kdl
+// in WSL's ~/.tman/tman.kdl
+physical-host "beagle-ab" {
+    cores 16                          // the machine (default: what this surface sees)
+    mem "64g"
+    share "50%"                       // this surface's part when the peer cannot be read
+    peer "/mnt/c/Users/me/.tman"      // the Windows tman home, as WSL reads it
+}
+// in Windows' ~/.tman/tman.kdl
+physical-host "beagle-ab" {
+    cores 16
+    mem "64g"
+    share "50%"
+    peer "\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\\.tman"
+}
+```
+
+At every admission a surface reads the peer's run store and books against the machine less the user
+reserve less what the peer has admitted (a peer run that is not a hold and has not saved for ten
+minutes is an orphan and books nothing). On Windows the WSL VM's resident memory (`vmmem`,
+`VmmemWSL`) stands for the WSL surface's memory when it is larger than what WSL booked: it is the WSL
+surface's load, never the user's. A surface never gets more than it sees itself, so WSL's
+`.wslconfig memory=` bounds it. When the peer cannot be read within 2 s — the path is missing, a
+stopped distro behind `\\wsl.localhost`, records of another schema — the surface takes its `share` of
+the machine less the reserve, never the whole of it. `tman queue --json` reports it under
+`host.physical` (`peer.reachable`, `peer.booked`, `peer.vmMemMb`, `peer.error`, and `surface`, what
+this surface may book).
+
+Coordination is by reading, not by a shared lock (no file lock is honoured by both a Linux and a
+Windows kernel across drvfs/9p): two surfaces admitting in the same instant can each miss the other's
+newest admission, so the machine can be oversubscribed by one admission per surface until the next
+attempt. Windows does not measure unattributed host load yet, so nothing there is misread as user
+load.
+
+### Holds
+
+A hold books a queue's cost for work tman did not start. `tman hold` without `--wait` keeps the hold
+for as long as it runs — until `--pid` exits, Ctrl+C, `tman kill` or `tman release`. With `--wait` it
+returns as soon as the hold is admitted and prints its id (with `--json`, NDJSON: an `added` line at
+once, a `waiting` line each time its place in line moves, then `admitted`, or `ended` if the wait
+ends unadmitted — at its `--queue-timeout`, on a kill or release, or when its owner exits):
+
+```sh
+id=$(tman hold --queue agents --pid $agent_pid --label kind=agent --wait)   # blocks until admitted
+...
+tman release "$id"                                                          # or: the agent exits
+```
+
+A `--wait` hold needs no tman process: its record names its **owner** — the `--pid` process, else
+the process that ran tman — by pid and start time (start ticks on Linux, the start time elsewhere,
+as `tman probe` compares), and every tman command's sweep gives the booking back once that process
+is gone, so a reused pid never keeps it. `tman kill <id>` and `tman release <id>` end it at once and
+touch nothing else; the owner is never signalled. Holds are named by id, since every hold is named
+`hold`.
 
 ## .tman.kdl
 
@@ -718,6 +827,11 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   did not exit by itself.
 - `queuedAt` is when the run joined its named queue, or, while it waits for a bucket slot, when
   that wait began; `startedAt` is `null` for a run that never had a child.
+- `admittedSlots` is the slots it takes of a queue that counts them (`null` for none). For a hold,
+  `owner` is `{"pid", "startTicks", "startedAt"}` (`startTicks` on Linux only, `null` elsewhere) —
+  the process it lasts for — and `null` for a run or a hold that lasts until released; `detached` is
+  a hold `--wait` left, which no tman process keeps; `released` is a hold ended by `tman release`,
+  whose `endReason` is `released`.
 
 `tman queue --json` is the same kind of document for the machine's queues — what a scheduler asks
 before it starts the next thing:
@@ -751,6 +865,34 @@ before it starts the next thing:
   ]
 }
 ```
+
+Added under the same schema: `host.userReserve` (`{cores, memMb}` or `null`) and `host.physical`
+(`null`, or `{name, cores, memMb, share, peerStore, peer: {reachable, booked, vmMemMb, error} | null,
+surface}` — see [One machine, two surfaces](#one-machine-two-surfaces-wsl-and-windows)); each queue's
+`declaredBudget`; `slots` in `budget`, `declaredBudget`, `defaultCost`, `booked`, `free` and `probe`
+(`null` in `budget`, `declaredBudget` and `free` for a queue that counts none); and on every admitted
+and waiting entry `slots`, `queuedAt`, `admittedAt` (`null` while waiting), `position` (`null` once
+admitted), `detached`, `owner` and `agentSession`. `budget` is what admission judges by — the
+declared budget cut by the user reserve and the peer surface — and equals `declaredBudget` on a
+machine that declares neither. `--slots N` asks the verdict for that many slots.
+
+`tman watch --json` streams the same records as they change, one line each, until Ctrl+C or the
+reader goes away (exit 0):
+
+```json
+{"schema":1,"rev":7,"at":"2026-12-01T10:02:11.5Z","event":"hold-admitted","id":"855991438c99e2b7","queue":"agents","position":null,"run":{ ...as in tman list --json... }}
+{"schema":1,"rev":8,"at":"2026-12-01T10:02:11.6Z","event":"budget","queue":"agents","budget":{"cores":16,"memMb":64000,"slots":4},"booked":{"cores":0,"memMb":0,"slots":3},"free":{"cores":16,"memMb":64000,"slots":1},"admittedCount":3}
+```
+
+`rev` rises by one per line for the life of the watch. Events: `waiting` (joined a line, or its place
+moved), `admitted`, `exited`, `killed` (a kill, cancel or queue timeout; `run.endReason` says which),
+`hold-added`, `hold-waiting`, `hold-admitted`, `hold-released` (a hold ending for any reason),
+`removed` (a live record's file went without an ending seen), `budget` (a queue's effective budget or
+booked total moved), and `ready`, which follows the lines describing what was live when the watch
+began. It scans the store every 0.5 s, woken sooner by a filesystem watcher (a wake-up, not the source
+of truth: a missed event costs one interval), parses only files that changed, keeps one fingerprint
+per record file, and reaps dead runners every 5 s as every tman command does. `--queue` and `--label`
+narrow the records; `--queue` also narrows the budget lines.
 
 `probe.admitsNow` is the queue's own verdict on an ordinary run of `probe`'s cost joining the line
 now, behind every waiter: it can slip into a gap the first waiter does not fit, never into one an
