@@ -40,6 +40,8 @@ public static partial class Program
                 case "probe": return CmdProbe(rest);
                 case "hold": return await CmdHold(rest);
                 case "queue": return CmdQueue(rest);
+                case "release": return await CmdRelease(rest);
+                case "watch": return await CmdWatch(rest);
                 case "--version" or "-v": Console.WriteLine($"tman {Version}"); return 0;
                 default:
                     {
@@ -97,6 +99,7 @@ public static partial class Program
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cliCores = null;
         long? cliMemMb = null;
+        int? cliSlots = null;
         var cmdArgs = new List<string>();
         var i = 0;
         var sawDashDash = false;
@@ -129,6 +132,7 @@ public static partial class Program
                         cliMemMb = Caps.ParseMemMb(Next()) is { } fm and > 0
                             ? fm : throw new FormatException("--mem takes a size above 0 (4096, 2g)");
                         break;
+                    case "--slots": cliSlots = ParseSlotsFlag(Next()); break;
                     case "--max-time" or "--stall" or "--max-mem" or "--max-cpu" or "--max-parallel" or "--limit-cpus"
                         or "--limit-mem" or "--queue-timeout":
                         cliCaps = Caps.With(cliCaps, a[2..], Next(), a);
@@ -147,6 +151,8 @@ public static partial class Program
             throw new FormatException("--service books its cost in a queue; --no-queue and --service cannot both be given");
         if (service && exclusive)
             throw new FormatException("a run that never ends cannot hold the queue alone; --service and --exclusive cannot both be given");
+        if (noQueue && cliSlots is not null)
+            throw new FormatException("--slots is a queue's count; --no-queue and --slots cannot both be given");
         // read before anything waits or is replaced: a scope tman cannot read refuses the run whole
         var labels = Labels.ForNewRun(cliLabels);
 
@@ -175,7 +181,7 @@ public static partial class Program
                 alias.Command, args, caps, name ?? alias.Name, alias.Name, replace,
                 RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
                 queue: noQueue || aliasNoQueue ? null : Join(queueName ?? alias.Queue ?? config.DefaultQueue,
-                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service),
+                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
                 labels: labels);
@@ -188,7 +194,7 @@ public static partial class Program
             return await GatedRun(
                 cmdArgs[0], cmdArgs[1..].ToArray(), caps, name, null, replace,
                 RunKey.ScopeDir(config), config?.Dir,
-                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service),
+                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
                 labels: labels);
         }
@@ -205,7 +211,7 @@ public static partial class Program
     /// `--queue-timeout` overrides the queue's own: a project's `queue-timeout` sizes its bucket's
     /// wait, and is no judge of a line shared across projects.
     /// </param>
-    internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive, bool service = false)
+    internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive, bool service = false, int? slots = null)
     {
         // an exclusive run names its own queue, or joins the machine's "default": exclusivity is a
         // claim on the shared limit, and a run that holds a queue only if it happens to name one
@@ -220,8 +226,13 @@ public static partial class Program
         }
         var queue = Config.Queue(resolved);
         if (cliQueueTimeout is { } timeout) queue = queue with { Timeout = timeout };
-        return new QueueJoin(queue, exclusive, service);
+        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots);
     }
+
+    /// <summary>`--slots N`: a whole count, 0 for a booking that takes none.</summary>
+    static int ParseSlotsFlag(string raw) =>
+        int.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            ? n : throw new FormatException($"bad --slots \"{raw}\": expected a whole count, as in --slots 1");
 
     /// <param name="logDir">
     /// The .tman.kdl directory, or null when no config governs the run. Null means no run log: an
@@ -237,7 +248,7 @@ public static partial class Program
     const string ReplacedReason = "replaced by newer run";
 
     /// <summary>A queue a run joins, with the exclusivity it brings, or as a service that never ends.</summary>
-    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false);
+    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0);
 
     /// <param name="queue">The queue this run joins after its bucket admits it, or null.</param>
     internal static async Task<int> GatedRun(
@@ -331,7 +342,7 @@ public static partial class Program
             if (!nested && queue is not null)
             {
                 record.Service = queue.Service;
-                var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb);
+                var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token))
                     return Runner.ExitCodeFor(record);
             }
@@ -399,15 +410,25 @@ public static partial class Program
     /// daemon — runs `tman hold --cores N --mem M --pid P` and tman books that cost in the
     /// queue until P exits, so the work is admitted beside everything else on the machine without
     /// tman needing to know what it is. Without `--pid`, the hold lasts until it is killed.
+    /// <para>
+    /// With `--wait` the command returns once the hold is admitted, printing its id, and the hold
+    /// lives on with no tman process: its record names its owner (`--pid`, else the process that ran
+    /// tman) as its runner, so the sweep gives it back when the owner exits, and `tman release` or
+    /// `tman kill` ends it at once (see <see cref="RunRecord.Detached"/>).
+    /// </para>
     /// </summary>
     static async Task<int> CmdHold(string[] argv)
     {
-        const string usage = "usage: tman hold --cores N --mem M [--pid <pid>] [--queue <name>] [--label k=v]...";
+        const string usage =
+            "usage: tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label k=v]... " +
+            "[--wait] [--queue-timeout T] [--json]";
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cores = null;
         long? memMb = null;
-        int? pid = null;
+        int? pid = null, slots = null;
         string? queueName = null;
+        TimeSpan? queueTimeout = null;
+        bool wait = false, json = false;
         for (var i = 0; i < argv.Length; i++)
         {
             string Next() => ++i < argv.Length ? argv[i] : throw new FormatException(usage);
@@ -422,20 +443,43 @@ public static partial class Program
                     memMb = Caps.ParseMemMb(Next());
                     if (memMb is not (> 0)) throw new FormatException(usage);
                     break;
+                case "--slots": slots = ParseSlotsFlag(Next()); break;
                 case "--pid":
                     pid = int.TryParse(Next(), out var p) && p > 0 ? p : throw new FormatException(usage);
                     break;
                 case "--queue": queueName = Next(); break;
                 case "--label": Labels.AddFlag(cliLabels, Next()); break;
+                case "--wait": wait = true; break;
+                case "--json": json = true; break;
+                case "--queue-timeout":
+                    queueTimeout = Caps.With(new Caps(), "queue-timeout", Next(), "--queue-timeout").QueueTimeout;
+                    break;
                 default:
                     throw new FormatException(usage);
             }
         }
-        if (cores is null || memMb is null) throw new FormatException(usage);
+        if (json && !wait) throw new FormatException("--json reports the admission `--wait` returns on; give --wait with it");
         var labels = Labels.ForNewRun(cliLabels);
 
-        var join = Join(queueName, null, exclusive: false)
+        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots)
             ?? throw new FormatException("no machine queue to hold: declare one in the machine config, or pass --queue");
+        // a cost not given is the queue's default — nothing, in a queue that only counts slots
+        var cost = new Admission.AdmissionCost(cores ?? join.Queue.DefaultCores, memMb ?? join.Queue.DefaultMemMb, join.Slots);
+
+        // the owner, identified by pid AND start, so a pid handed out again is never taken for it
+        (int Pid, DateTime Utc, long? Ticks)? owner = null;
+        if (pid is { } named)
+        {
+            // a pid that is already gone is booked and given back at once, as it always was: the
+            // MinValue start matches no live process, so the owner reads as gone at the first check
+            var start = ProcUtil.Start(named);
+            owner = (named, start?.Utc ?? DateTime.MinValue, start?.Ticks);
+        }
+        else if (wait)
+        {
+            owner = ProcUtil.Parent()
+                ?? throw new FormatException("--wait could not identify the process that ran tman to own the hold; name it with --pid");
+        }
 
         Reaper.Sweep(Retention());
         var own = ProcUtil.OwnStart();
@@ -444,13 +488,16 @@ public static partial class Program
             Id = RunRecord.NewId(),
             Name = "hold",
             Command = "hold",
-            Args = pid is { } target ? [$"--pid={target}"] : [],
+            Args = owner is { } o ? [$"--pid={o.Pid}"] : [],
             RunnerPid = Environment.ProcessId,
             RunnerStartUtc = own.Utc,
             RunnerStartTicks = own.Ticks,
             Pid = Environment.ProcessId,
             ChildStartUtc = own.Utc,
             ChildStartTicks = own.Ticks,
+            OwnerPid = owner?.Pid,
+            OwnerStartUtc = owner is { } os && os.Utc != DateTime.MinValue ? os.Utc : null,
+            OwnerStartTicks = owner?.Ticks,
             Cwd = Canon.Dir(Directory.GetCurrentDirectory()),
             ProjectRoot = Scope.CurrentProjectRoot(),
             AgentSession = Scope.CurrentSession(),
@@ -461,26 +508,113 @@ public static partial class Program
             Hold = true,
         };
 
+        bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
+
         using var interrupt = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; interrupt.Cancel(); };
         Interrupt.Listen(onCancel);
+        // an owner that exits while the hold still waits takes the wait with it
+        var ownerLeft = false;
+        using var watching = CancellationTokenSource.CreateLinkedTokenSource(interrupt.Token);
+        var watcher = owner is null ? Task.CompletedTask : Task.Run(async () =>
+        {
+            while (!watching.IsCancellationRequested)
+            {
+                try { await Task.Delay(1000, watching.Token); }
+                catch (OperationCanceledException) { return; }
+                if (OwnerGone()) { ownerLeft = true; watching.Cancel(); return; }
+            }
+        });
+        int? lastPosition = null;
         try
         {
-            var cost = new Admission.AdmissionCost(cores.Value, memMb.Value);
-            if (!await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cores, memMb, interrupt.Token))
+            Action<int?>? waiting = !json ? null : position =>
+            {
+                if (position == lastPosition) return;
+                lastPosition = position;
+                Console.WriteLine(JsonReport.Event("waiting", record, Store.LoadAll(), rev: null));
+            };
+            record.Queue = join.Queue.Name;
+            if (json)
+            {
+                // said before the first attempt, so the caller learns the id it can release even
+                // when the hold is admitted at once
+                Console.WriteLine(JsonReport.Event("added", record, [record], rev: null));
+            }
+            var admitted = await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cost.Cores, cost.MemMb, watching.Token, waiting);
+            watching.Cancel();
+            await watcher;
+            if (!admitted)
+            {
+                if (ownerLeft && !record.KillRequested && !record.QueueTimedOut)
+                {
+                    record.KillReason = $"owner pid {owner!.Value.Pid} exited while queued";
+                    Store.Save(record);
+                }
+                if (record.KillReason?.StartsWith(ReleasedReason, StringComparison.Ordinal) == true)
+                {
+                    record.Released = true;
+                    Store.Save(record);
+                }
+                if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadAll(), rev: null));
                 return Runner.ExitCodeFor(record);
+            }
+            if (OwnerGone())
+            {
+                record.State = RunState.Exited;
+                record.ExitCode = 0;
+                record.KillReason = $"owner pid {owner!.Value.Pid} exited";
+                record.HeartbeatUtc = DateTime.UtcNow;
+                Store.Save(record);
+                if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadAll(), rev: null));
+                return wait ? Runner.ExitKilled : 0;
+            }
+
+            var held = $"{cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)}" + (cost.Slots > 0 ? $", {cost.Slots} slot(s)" : "");
+            if (wait)
+            {
+                // the hold outlives this process: its owner stands as its runner, and it has no child
+                var w = owner!.Value;
+                record.Detached = true;
+                record.RunnerPid = w.Pid;
+                record.RunnerStartUtc = w.Utc;
+                record.RunnerStartTicks = w.Ticks;
+                record.Pid = 0;
+                record.ChildStartUtc = null;
+                record.ChildStartTicks = null;
+                record.State = RunState.Running;
+                record.HeartbeatUtc = DateTime.UtcNow;
+                Store.Save(record);
+                Console.Error.WriteLine(
+                    $"tman: holding {held} in queue '{join.Queue.Name}' for pid {w.Pid}; `tman release {record.Id}` gives it back");
+                Console.WriteLine(json ? JsonReport.Event("admitted", record, Store.LoadAll(), rev: null) : record.Id);
+                return 0;
+            }
+
             record.State = RunState.Running;
             Store.Save(record);
             Console.Error.WriteLine(
-                $"tman: holding {cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)} in queue '{join.Queue.Name}'" +
-                (pid is { } heldPid ? $" for pid {heldPid}" : "") + "; Ctrl+C releases");
+                $"tman: holding {held} in queue '{join.Queue.Name}'" +
+                (owner is { } heldFor ? $" for pid {heldFor.Pid}" : "") + "; Ctrl+C releases");
 
             while (!interrupt.IsCancellationRequested)
             {
-                if (pid is { } held && ProcUtil.Probe(held, null) != ProcessIdentity.Mine)
+                if (OwnerGone())
                 {
                     record.State = RunState.Exited;
                     record.ExitCode = 0;
+                    break;
+                }
+                if (Store.ReadKillRequest(record.Id) is { } requested)
+                {
+                    if (requested.StartsWith(ReleasedReason, StringComparison.Ordinal))
+                    {
+                        record.State = RunState.Exited;
+                        record.ExitCode = 0;
+                        record.KillReason = requested;
+                        record.Released = true;
+                    }
+                    else record.EndOnKillRequest(requested);
                     break;
                 }
                 try { await Task.Delay(500, interrupt.Token); }
@@ -495,13 +629,79 @@ public static partial class Program
             }
             record.HeartbeatUtc = DateTime.UtcNow;
             Store.Save(record);
-            return record.State == RunState.Exited ? 0 : Runner.ExitKilled;
+            return record.State == RunState.Exited ? 0 : Runner.ExitCodeFor(record);
         }
         finally
         {
+            watching.Cancel();
             Interrupt.Unlisten(onCancel);
         }
     }
+
+    /// <summary>The reason a hold ended by `tman release` records, before the requester's own `--reason`.</summary>
+    internal const string ReleasedReason = "released via tman release";
+
+    /// <summary>
+    /// `tman release <hold-id>...`: gives a hold's booking back. A detached hold (`hold --wait`) is
+    /// ended here; a hold a tman process keeps is asked to end, which it does within half a second,
+    /// and is killed like any run if it has not after <see cref="ReleaseGrace"/>. Refuses anything
+    /// that is not a hold: ending a run is `tman kill`.
+    /// </summary>
+    static async Task<int> CmdRelease(string[] argv)
+    {
+        Reaper.Sweep(Retention(), quiet: true);
+        string? why = null;
+        var targets = new List<string>();
+        for (var i = 0; i < argv.Length; i++)
+        {
+            if (argv[i] == "--reason")
+            {
+                if (i + 1 >= argv.Length || string.IsNullOrWhiteSpace(argv[i + 1]))
+                    throw new FormatException("--reason needs the text to record with the release");
+                why = argv[++i];
+                continue;
+            }
+            if (argv[i].StartsWith('-')) throw new FormatException($"unknown flag {argv[i]} for 'release' (see tman release --help)");
+            targets.Add(argv[i]);
+        }
+        if (targets.Count == 0) throw new FormatException("release requires <hold-id>...");
+        var reason = why is null ? ReleasedReason : $"{ReleasedReason}: {why}";
+        var failed = 0;
+        foreach (var target in targets)
+        {
+            var matches = Reaper.LiveRuns().Where(r => r.Matches(target) && r.Hold).ToList();
+            // a name is not enough: every hold is named "hold", so only an id (or its prefix) names one
+            if (string.Equals(target, "hold", StringComparison.OrdinalIgnoreCase)) matches.Clear();
+            if (matches.Count == 0)
+            {
+                var other = Reaper.LiveRuns().FirstOrDefault(r => r.Matches(target) && !r.Hold);
+                Console.Error.WriteLine(other is not null
+                    ? $"tman: {target} is a run, not a hold; end it with `tman kill {other.Id}`"
+                    : $"tman: no live hold '{target}'");
+                failed++;
+                continue;
+            }
+            foreach (var r in matches)
+            {
+                Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
+                if (r.Detached)
+                {
+                    Reaper.EndDetachedHold(r, RunState.Exited, reason, released: true);
+                    continue;
+                }
+                Store.RequestKill(r.Id, reason);
+                if (r.Queue is { } q) Store.TouchQueue(Admission.QueueKey(q));
+                var since = Stopwatch.GetTimestamp();
+                while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
+                    await Task.Delay(100);
+                if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason)) failed++;
+            }
+        }
+        return failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>How long a kept hold is given to end itself on a release before it is killed.</summary>
+    static readonly TimeSpan ReleaseGrace = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// `tman queue`: the machine queues as admission sees them, for a scheduler choosing what to
@@ -509,7 +709,8 @@ public static partial class Program
     /// </summary>
     static int CmdQueue(string[] argv)
     {
-        var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem"]);
+        var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots"]);
+        int? slots = args.Values.TryGetValue("--slots", out var sl) ? ParseSlotsFlag(sl) : null;
         double? cores = null;
         long? memMb = null;
         if (args.Values.TryGetValue("--cores", out var c))
@@ -526,14 +727,35 @@ public static partial class Program
         Reaper.Sweep(Retention(), quiet: true);
         var all = Store.LoadAll();
         var now = DateTime.UtcNow;
-        var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now)).ToList();
+        var surface = Capacity.Current();
+        var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now, slots, surface)).ToList();
         if (args.Switches.Contains("--json"))
-            Console.WriteLine(QueueReport.Json(snapshots, args.Filter, now));
+            Console.WriteLine(QueueReport.Json(snapshots, args.Filter, now, surface));
         else if (snapshots.Count == 0)
             Console.WriteLine($"no queues declared in {Config.MachineConfigPath}");
         else
             Console.WriteLine(QueueReport.Text(snapshots, args.Filter, now));
         return 0;
+    }
+
+    /// <summary>
+    /// `tman watch --json [--queue Q] [--label K=V]...`: the store as an NDJSON stream of changes
+    /// (see <see cref="Watch"/>), until Ctrl+C or the reader goes away; both end it with exit 0.
+    /// </summary>
+    static async Task<int> CmdWatch(string[] argv)
+    {
+        var args = ReadReportArgs("watch", argv, ["--json"], positionals: 0, valued: ["--queue"]);
+        if (!args.Switches.Contains("--json"))
+            throw new FormatException("watch prints NDJSON for a program to read; give --json");
+        args.Values.TryGetValue("--queue", out var queue);
+        // a queue named is checked, as a run naming it is: a typo would otherwise watch nothing forever
+        if (queue is not null) _ = Config.Queue(queue);
+        Reaper.Sweep(Retention(), quiet: true);
+        using var interrupt = new CancellationTokenSource();
+        ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; interrupt.Cancel(); };
+        Interrupt.Listen(onCancel);
+        try { return await Watch.Run(queue, args.Filter, Console.Out, interrupt.Token); }
+        finally { Interrupt.Unlisten(onCancel); }
     }
 
     /// <summary>

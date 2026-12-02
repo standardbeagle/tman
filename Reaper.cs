@@ -42,6 +42,14 @@ public static class Reaper
             // tick, so an outcome written here would be lost to its next save
             if (RunnerAlive(r)) continue;
 
+            if (r.Detached)
+            {
+                // a detached hold's "runner" is its owner: the owner is gone, so the booking is
+                // given back. Nothing was started for it, so there is nothing to kill
+                EndDetachedHold(r, RunState.Exited, $"owner pid {r.RunnerPid} exited", released: false);
+                continue;
+            }
+
             if (r.State == RunState.Queued)
             {
                 // a waiter has no child: nothing to kill, only an outcome nobody else will write
@@ -98,6 +106,13 @@ public static class Reaper
     /// </summary>
     public static bool KillRun(RunRecord r, string reason)
     {
+        // a detached hold has no process of its own — Pid is 0, and its runner fields name the
+        // owner, which a kill of the hold must never touch — so its record is ended here
+        if (r.Detached)
+        {
+            EndDetachedHold(r, RunState.Killed, reason, released: false);
+            return true;
+        }
         Store.RequestKill(r.Id, reason);
         // a queued waiter parks on its queue's event file, so the request alone reaches a running
         // child's runner but never a waiter: touch the queue so the waiter wakes now rather than at
@@ -112,6 +127,22 @@ public static class Reaper
         return true;
     }
 
+    /// <summary>
+    /// Ends a detached hold's record. No runner writes it — the hold has none — so whoever ends it
+    /// writes the outcome: the sweep when the owner is gone, `tman kill`, `tman release`. Saving a
+    /// finished queue member touches the queue, which wakes its waiters.
+    /// </summary>
+    internal static void EndDetachedHold(RunRecord r, RunState state, string reason, bool released)
+    {
+        r.State = state;
+        r.KillReason = reason;
+        r.KillRequested = state == RunState.Killed;
+        r.Released = released;
+        if (state == RunState.Exited) r.ExitCode = 0;
+        r.HeartbeatUtc = DateTime.UtcNow;
+        Store.Save(r);
+    }
+
     /// <summary>Runs that are under way: a running child that is still the one recorded, or a waiter still waiting.</summary>
     public static List<RunRecord> LiveRuns()
     {
@@ -120,6 +151,7 @@ public static class Reaper
         {
             var alive = r.State switch
             {
+                RunState.Running when r.Detached => RunnerAlive(r),
                 RunState.Running => ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine,
                 RunState.Queued => RunnerAlive(r),
                 _ => false,

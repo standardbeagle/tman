@@ -72,6 +72,15 @@ public static partial class TreeStats
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { return false; }
     }
 
+    /// <summary>The pid <paramref name="pid"/> was created under, or null when it is not in the table.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static int? WindowsParentPid(int pid)
+    {
+        foreach (var (p, ppid) in WindowsProcessTable())
+            if (p == pid) return ppid;
+        return null;
+    }
+
     /// <summary>Every process's pid and the parent pid it was created under, from one snapshot.</summary>
     [SupportedOSPlatform("windows")]
     static List<(int Pid, int Ppid)> WindowsProcessTable()

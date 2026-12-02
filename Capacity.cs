@@ -1,0 +1,194 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace Tman;
+
+/// <summary>What no queue on the machine may book: the user's own interactive headroom.</summary>
+public sealed record UserReserve(double Cores, long MemMb);
+
+/// <summary>
+/// The physical machine this tman's surface shares with one other surface — a WSL distro and the
+/// Windows install beside it. <see cref="Peer"/> is the other surface's tman home as this surface
+/// can read it (`/mnt/c/Users/me/.tman` from WSL, `\\wsl.localhost\Ubuntu\home\me\.tman` from
+/// Windows). <see cref="Share"/> is this surface's part of the machine when the peer cannot be read.
+/// </summary>
+public sealed record PhysicalHost(string Name, double Cores, long MemMb, double Share, string? Peer)
+{
+    public const double DefaultShare = 0.5;
+}
+
+/// <summary>
+/// What a machine queue may book right now, once the user's reserve and the peer surface's
+/// bookings are taken off the machine. THE RULE: a queue's effective budget is the smaller of what it
+/// declares and what this surface may use, where this surface may use
+/// <list type="bullet">
+/// <item>with no physical-host: the host less the user reserve;</item>
+/// <item>with a physical-host whose peer store reads: the machine less the reserve, less what the
+/// peer has admitted (on Windows the WSL VM's resident memory, if larger, stands for the WSL surface's
+/// memory — it is the WSL surface's load, not the user's);</item>
+/// <item>with a physical-host whose peer cannot be read in time: <see cref="PhysicalHost.Share"/> of
+/// the machine less the reserve — never all of it;</item>
+/// </list>
+/// and never more than this surface itself sees (a WSL distro's memory is capped by `.wslconfig`).
+/// A machine that declares neither a reserve nor a physical host keeps every queue's declared budget
+/// exactly, as before either existed.
+/// <para>
+/// Coordination across surfaces is by reading, not locking: each surface reads the other's run store
+/// at admission. Two surfaces admitting in the same instant can both see the other's old bookings, so
+/// the machine can be oversubscribed by at most one admission per surface until the next attempt —
+/// a lock both a Linux and a Windows kernel honour on one file does not exist across drvfs/9p.
+/// </para>
+/// </summary>
+public static class Capacity
+{
+    /// <summary>How long a peer store read may take before the static share is used instead.</summary>
+    internal static TimeSpan PeerTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// A peer run that is not a hold and has not saved for this long is an orphan its own tman has
+    /// not swept yet; it books nothing here. Runners save at least every tick and a queued waiter at
+    /// least every minute.
+    /// </summary>
+    internal static readonly TimeSpan PeerStale = TimeSpan.FromMinutes(10);
+
+    /// <summary>Settable so a test can fake the WSL VM's memory; production reads the vmmem processes.</summary>
+    internal static Func<long?> MeasureWslVmMemMb = WslVmMemMb;
+
+    /// <summary>What the peer surface was found to book, or why it could not be read.</summary>
+    public sealed record PeerReading(string Store, bool Reachable, double Cores, long MemMb, long? VmMemMb, string? Error);
+
+    /// <summary>The surface's share of the machine at one instant.</summary>
+    /// <param name="Cores">Cores this surface's queues may book between them; null when nothing limits the declared budgets.</param>
+    public sealed record Surface(UserReserve? Reserve, PhysicalHost? Physical, PeerReading? Peer, double? Cores, long? MemMb)
+    {
+        /// <summary>True when budgets are cut to the surface; false when declared budgets stand as written.</summary>
+        public bool Limits => Cores is not null;
+    }
+
+    /// <summary>The surface as the machine config declares it, reading the peer store if there is one.</summary>
+    public static Surface Current() => Compute(Config.MachineUserReserve(), Config.MachinePhysicalHost());
+
+    internal static Surface Compute(UserReserve? reserve, PhysicalHost? physical)
+    {
+        if (reserve is null && physical is null) return new Surface(null, null, null, null, null);
+        var r = reserve ?? new UserReserve(0, 0);
+        if (physical is null)
+            return new Surface(reserve, null, null, Math.Max(0, Host.Cores - r.Cores), Math.Max(0, Host.MemMb - r.MemMb));
+
+        var usableCores = Math.Max(0, physical.Cores - r.Cores);
+        var usableMem = Math.Max(0, physical.MemMb - r.MemMb);
+        PeerReading? peer = physical.Peer is { } store ? ReadPeer(store) : null;
+        double cores;
+        long mem;
+        if (peer is { Reachable: true })
+        {
+            var peerMem = Math.Max(peer.MemMb, peer.VmMemMb ?? 0);
+            cores = usableCores - peer.Cores;
+            mem = usableMem - peerMem;
+        }
+        else
+        {
+            // unreachable, or no peer named: the static split, never the whole machine
+            cores = usableCores * physical.Share;
+            mem = (long)(usableMem * physical.Share);
+        }
+        cores = Math.Clamp(cores, 0, Host.Cores);
+        mem = Math.Clamp(mem, 0, Host.MemMb);
+        return new Surface(reserve, physical, peer, cores, mem);
+    }
+
+    /// <summary>
+    /// <paramref name="queue"/> with its budget cut to what <paramref name="surface"/> may book; the
+    /// queue itself when the surface limits nothing.
+    /// </summary>
+    public static NamedQueue Effective(NamedQueue queue, Surface surface) =>
+        surface.Limits
+            ? queue with { Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value) }
+            : queue;
+
+    /// <summary>
+    /// Unattributed load as admission books it: the user's own processes eat the reserve first, and
+    /// only what is beyond it is charged beside the queue's admissions.
+    /// </summary>
+    public static Admission.AdmissionCost? BeyondReserve(Admission.AdmissionCost? unattributed, Surface surface)
+    {
+        if (unattributed is not { } u || surface.Reserve is not { } r) return unattributed;
+        return new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores), Math.Max(0, u.MemMb - r.MemMb));
+    }
+
+    /// <summary>
+    /// The peer surface's admitted bookings, read from its run store within <see cref="PeerTimeout"/>.
+    /// A store path that is absent, a read that does not finish in time (a stopped distro behind
+    /// `\\wsl.localhost`), or a record this tman cannot read is unreachable: an undercount would hand
+    /// this surface the peer's share.
+    /// </summary>
+    internal static PeerReading ReadPeer(string store)
+    {
+        var read = Task.Run(() => ReadPeerStore(store));
+        try
+        {
+            if (!read.Wait(PeerTimeout))
+                return new PeerReading(store, false, 0, 0, null, $"no answer within {Canon.Duration(PeerTimeout)}");
+            return read.Result;
+        }
+        catch (AggregateException e)
+        {
+            return new PeerReading(store, false, 0, 0, null, e.InnerException?.Message ?? e.Message);
+        }
+    }
+
+    static PeerReading ReadPeerStore(string store)
+    {
+        var runs = Path.Combine(store, "runs");
+        if (!Directory.Exists(runs)) return new PeerReading(store, false, 0, 0, null, $"{runs} does not exist");
+        double cores = 0;
+        long mem = 0;
+        var now = DateTime.UtcNow;
+        foreach (var f in Directory.EnumerateFiles(runs, "*.json"))
+        {
+            RunRecord? r;
+            try
+            {
+                using var reader = new StreamReader(Store.OpenForRead(f));
+                r = JsonSerializer.Deserialize(reader.ReadToEnd(), RunRecordJsonContext.Default.RunRecord);
+            }
+            catch (FileNotFoundException) { continue; }
+            catch (JsonException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            if (r is null) continue;
+            if (r.Schema != RunRecord.CurrentSchema)
+                return new PeerReading(store, false, 0, 0, null, $"the peer's records are schema {r.Schema}, this tman reads {RunRecord.CurrentSchema}");
+            if (r.IsFinished || r.AdmittedUtc is null) continue;
+            if (!r.Hold && now - r.HeartbeatUtc > PeerStale) continue;
+            cores += r.AdmittedCores ?? 0;
+            mem += r.AdmittedMemMb ?? 0;
+        }
+        return new PeerReading(store, true, cores, mem, OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null, null);
+    }
+
+    /// <summary>
+    /// Windows: the resident memory of the WSL VM (`vmmem`, `VmmemWSL`), which is the WSL surface's
+    /// load. Null elsewhere, or when no VM is running.
+    /// </summary>
+    static long? WslVmMemMb()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        long bytes = 0;
+        var any = false;
+        foreach (var name in new[] { "vmmem", "VmmemWSL" })
+        {
+            Process[] found;
+            try { found = Process.GetProcessesByName(name); }
+            catch (InvalidOperationException) { continue; }
+            foreach (var p in found)
+            {
+                using (p)
+                {
+                    try { bytes += p.WorkingSet64; any = true; }
+                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                }
+            }
+        }
+        return any ? bytes / (1024 * 1024) : null;
+    }
+}

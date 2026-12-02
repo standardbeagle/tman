@@ -142,6 +142,32 @@ public sealed class RunRecord
     /// <summary>The memory in MiB this run was admitted with.</summary>
     public long? AdmittedMemMb { get; set; }
 
+    /// <summary>
+    /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,
+    /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
+    /// </summary>
+    public int? AdmittedSlots { get; set; }
+
+    /// <summary>
+    /// A hold's owner: the process whose life the hold lasts (`--pid`, or for `hold --wait` the
+    /// caller). Null for a run, and for a hold that lasts until it is released.
+    /// </summary>
+    public int? OwnerPid { get; set; }
+    /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
+    public DateTime? OwnerStartUtc { get; set; }
+    /// <summary>Linux: the owner's start in clock ticks after boot. See <see cref="ChildStartTicks"/>.</summary>
+    public long? OwnerStartTicks { get; set; }
+
+    /// <summary>
+    /// A hold no tman process keeps: `tman hold --wait` returned once it was admitted, and the hold's
+    /// runner fields name its owner instead, so it lives exactly as long as the owner does. It has no
+    /// child (Pid 0) — killing or releasing it ends the record and touches nothing else.
+    /// </summary>
+    public bool Detached { get; set; }
+
+    /// <summary>The hold was ended by `tman release`, not killed: its owner gave its booking back.</summary>
+    public bool Released { get; set; }
+
     /// <summary>True when this run may never run beside another admitted run (a perf audit).</summary>
     public bool Exclusive { get; set; }
 
@@ -395,6 +421,9 @@ public static class Store
         File.Exists(tmp) && Directory.Exists(RunsDir);
 
     public static RunRecord? Load(string id) => ReadFile(PathFor(id));
+
+    /// <summary>The record in the store file at <paramref name="path"/>, or null when it cannot be read.</summary>
+    internal static RunRecord? LoadPath(string path) => ReadFile(path);
 
     static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
 

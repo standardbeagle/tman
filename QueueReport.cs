@@ -31,11 +31,17 @@ public static class QueueReport
         Admission.AdmissionCost Free,
         bool ExclusiveHeld,
         Admission.AdmissionCost Probe,
-        bool AdmitsProbe);
+        bool AdmitsProbe,
+        NamedQueue Declared);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
-    public static Snapshot Take(NamedQueue queue, List<RunRecord> all, double? probeCores, long? probeMemMb, DateTime now)
+    /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
+    public static Snapshot Take(NamedQueue declared, List<RunRecord> all, double? probeCores, long? probeMemMb, DateTime now,
+        int? probeSlots = null, Capacity.Surface? surface = null)
     {
+        surface ??= Capacity.Current();
+        // the budget admission judges by: declared, cut to what the surface may book (see Capacity)
+        var queue = Capacity.Effective(declared, surface);
         var admitted = Admission.AdmittedRuns(queue.Name, all).OrderBy(r => r.AdmittedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
         // the line's own order (Admission.Position): join time, then id; a waiter whose tman died holds no place
         var waiting = all
@@ -44,13 +50,16 @@ public static class QueueReport
             .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var booked = new Admission.AdmissionCost(
-            admitted.Sum(r => r.AdmittedCores ?? 0), admitted.Sum(r => r.AdmittedMemMb ?? 0));
+            admitted.Sum(r => r.AdmittedCores ?? 0), admitted.Sum(r => r.AdmittedMemMb ?? 0), admitted.Sum(r => r.AdmittedSlots ?? 0));
         var unattributed = Admission.UnattributedLoad(admitted);
-        var outside = admitted.Count > 0 ? unattributed : null;
+        // what admission books beside the admitted runs: the user's load beyond their reserve
+        var outside = admitted.Count > 0 ? Capacity.BeyondReserve(unattributed, surface) : null;
         var free = new Admission.AdmissionCost(
-            queue.Cores - booked.Cores - (outside?.Cores ?? 0), queue.MemMb - booked.MemMb - (outside?.MemMb ?? 0));
+            queue.Cores - booked.Cores - (outside?.Cores ?? 0), queue.MemMb - booked.MemMb - (outside?.MemMb ?? 0),
+            (queue.Slots ?? 0) - booked.Slots);
 
-        var probe = new Admission.AdmissionCost(probeCores ?? queue.DefaultCores, probeMemMb ?? queue.DefaultMemMb);
+        var probe = new Admission.AdmissionCost(probeCores ?? queue.DefaultCores, probeMemMb ?? queue.DefaultMemMb,
+            probeSlots ?? queue.DefaultSlots);
         // a run that has not arrived: it joins the line now, behind every waiter, as an ordinary
         // finite run — the "~" id sorts after every real id, so an equal join time puts it last too
         var arrival = new RunRecord
@@ -59,36 +68,42 @@ public static class QueueReport
         };
         var admits = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside);
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
-            Admission.ExclusiveHeld(queue.Name, all), probe, admits);
+            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared);
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
-    public static string Json(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now) =>
+    public static string Json(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now,
+        Capacity.Surface? surface = null) =>
         JsonReport.Document(w =>
         {
             w.WriteStartObject("host");
             w.WriteNumber("cores", Host.Cores);
             w.WriteNumber("memMb", Host.MemMb);
+            if (surface?.Reserve is { } reserve) Cost(w, "userReserve", reserve.Cores, reserve.MemMb);
+            else w.WriteNull("userReserve");
+            Physical(w, surface);
             w.WriteEndObject();
             w.WriteStartArray("queues");
             foreach (var q in queues)
             {
                 w.WriteStartObject();
                 w.WriteString("name", q.Queue.Name);
-                Cost(w, "budget", q.Queue.Cores, q.Queue.MemMb);
-                Cost(w, "defaultCost", q.Queue.DefaultCores, q.Queue.DefaultMemMb);
+                SlotCost(w, "budget", q.Queue.Cores, q.Queue.MemMb, q.Queue.Slots);
+                SlotCost(w, "declaredBudget", q.Declared.Cores, q.Declared.MemMb, q.Declared.Slots);
+                SlotCost(w, "defaultCost", q.Queue.DefaultCores, q.Queue.DefaultMemMb, q.Queue.DefaultSlots);
                 w.WriteNumber("timeoutSeconds", q.Queue.Timeout.TotalSeconds);
                 w.WriteNumber("starvationBoundSeconds", Admission.StarvationBound.TotalSeconds);
-                Cost(w, "booked", q.Booked);
+                SlotCost(w, "booked", q.Booked.Cores, q.Booked.MemMb, q.Booked.Slots);
                 if (q.Unattributed is { } u) Cost(w, "unattributed", u);
                 else w.WriteNull("unattributed");
-                Cost(w, "free", q.Free);
+                SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
                 w.WriteNumber("admittedCount", q.Admitted.Count);
                 w.WriteNumber("waitingCount", q.Waiting.Count);
                 w.WriteStartObject("probe");
                 w.WriteNumber("cores", q.Probe.Cores);
                 w.WriteNumber("memMb", q.Probe.MemMb);
+                w.WriteNumber("slots", q.Probe.Slots);
                 w.WriteBoolean("admitsNow", q.AdmitsProbe);
                 w.WriteEndObject();
 
@@ -99,9 +114,12 @@ public static class QueueReport
                     Identity(w, r);
                     w.WriteNumber("cores", r.AdmittedCores ?? 0);
                     w.WriteNumber("memMb", r.AdmittedMemMb ?? 0);
+                    w.WriteNumber("slots", r.AdmittedSlots ?? 0);
                     JsonReport.Number(w, "currentCores", r.CurrentCores);
                     w.WriteNumber("peakMemMb", r.PeakMemMb);
+                    JsonReport.Time(w, "queuedAt", r.QueuedUtc);
                     JsonReport.Time(w, "admittedAt", r.AdmittedUtc);
+                    w.WriteNull("position");
                     JsonReport.Number(w, "queuedSeconds", r.QueuedSeconds);
                     Kind(w, r);
                     JsonReport.WriteLabels(w, r.Labels);
@@ -116,9 +134,11 @@ public static class QueueReport
                     Identity(w, r);
                     w.WriteNumber("position", position);
                     JsonReport.Time(w, "queuedAt", r.QueuedUtc);
+                    w.WriteNull("admittedAt");
                     w.WriteNumber("waitedSeconds", Math.Max(0, (now - r.QueuedUtc!.Value).TotalSeconds));
                     w.WriteNumber("cores", r.AdmittedCores ?? 0);
                     w.WriteNumber("memMb", r.AdmittedMemMb ?? 0);
+                    w.WriteNumber("slots", r.AdmittedSlots ?? 0);
                     Kind(w, r);
                     w.WriteBoolean("starving", now - r.QueuedUtc!.Value >= Admission.StarvationBound);
                     JsonReport.WriteLabels(w, r.Labels);
@@ -140,7 +160,9 @@ public static class QueueReport
             sb.AppendLine(
                 $"queue \"{q.Queue.Name}\": budget {Describe(q.Queue.Cores, q.Queue.MemMb)}; booked {Describe(q.Booked)}; " +
                 (q.Unattributed is { } u ? $"unattributed {Describe(u)}; " : "unattributed not measured; ") +
-                $"free {Describe(q.Free)}" + (q.ExclusiveHeld ? "; held by an exclusive run" : ""));
+                $"free {Describe(q.Free)}" +
+                (q.Queue.Slots is { } slots ? $"; slots {q.Booked.Slots}/{slots} booked" : "") +
+                (q.ExclusiveHeld ? "; held by an exclusive run" : ""));
             sb.AppendLine($"  a {Describe(q.Probe)} run arriving now: {(q.AdmitsProbe ? "admitted" : "waits")}");
             var admitted = q.Admitted.Where(r => Labels.Match(r.Labels, filter)).ToList();
             var waiting = Line(q, filter).ToList();
@@ -183,6 +205,34 @@ public static class QueueReport
         w.WriteBoolean("exclusive", r.Exclusive);
         w.WriteBoolean("hold", r.Hold);
         w.WriteBoolean("service", r.Service);
+        w.WriteBoolean("detached", r.Detached);
+        JsonReport.Owner(w, r);
+        JsonReport.String(w, "agentSession", r.AgentSession);
+    }
+
+    /// <summary>The physical host this surface shares, and what the peer surface was found to book; null when none is declared.</summary>
+    static void Physical(Utf8JsonWriter w, Capacity.Surface? surface)
+    {
+        if (surface?.Physical is not { } p) { w.WriteNull("physical"); return; }
+        w.WriteStartObject("physical");
+        w.WriteString("name", p.Name);
+        w.WriteNumber("cores", p.Cores);
+        w.WriteNumber("memMb", p.MemMb);
+        w.WriteNumber("share", p.Share);
+        JsonReport.String(w, "peerStore", p.Peer);
+        if (surface.Peer is { } peer)
+        {
+            w.WriteStartObject("peer");
+            w.WriteBoolean("reachable", peer.Reachable);
+            Cost(w, "booked", peer.Cores, peer.MemMb);
+            JsonReport.Number(w, "vmMemMb", peer.VmMemMb);
+            JsonReport.String(w, "error", peer.Error);
+            w.WriteEndObject();
+        }
+        else w.WriteNull("peer");
+        // what this surface's queues may book between them, before each queue's own declared cap
+        Cost(w, "surface", surface.Cores ?? 0, surface.MemMb ?? 0);
+        w.WriteEndObject();
     }
 
     static void Cost(Utf8JsonWriter w, string name, Admission.AdmissionCost c) => Cost(w, name, c.Cores, c.MemMb);
@@ -192,6 +242,16 @@ public static class QueueReport
         w.WriteStartObject(name);
         w.WriteNumber("cores", cores);
         w.WriteNumber("memMb", memMb);
+        w.WriteEndObject();
+    }
+
+    /// <summary>A cost with its slots: null in a budget or free figure of a queue that counts none.</summary>
+    static void SlotCost(Utf8JsonWriter w, string name, double cores, long memMb, int? slots)
+    {
+        w.WriteStartObject(name);
+        w.WriteNumber("cores", cores);
+        w.WriteNumber("memMb", memMb);
+        JsonReport.Number(w, "slots", slots);
         w.WriteEndObject();
     }
 }

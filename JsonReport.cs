@@ -32,10 +32,40 @@ public static class JsonReport
             w.WriteEndArray();
         });
 
-    internal static string Document(Action<Utf8JsonWriter> body)
+    /// <summary>One line of a stream (`tman watch --json`, `tman hold --wait --json`): unindented, schema first.</summary>
+    internal static string Line(Action<Utf8JsonWriter> body) => Document(body, LineOptions);
+
+    static readonly JsonWriterOptions LineOptions = new()
+    {
+        Indented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>
+    /// One event about one record, as `tman watch --json` and `tman hold --wait --json` print it:
+    /// the event, the record's id, queue and place in line at the top for a reader that wants only
+    /// those, and the whole record as `tman list --json` writes it under "run".
+    /// </summary>
+    /// <param name="rev">The watch stream's revision; null outside a watch.</param>
+    internal static string Event(string evt, RunRecord r, IReadOnlyCollection<RunRecord> all, long? rev) =>
+        Line(w =>
+        {
+            if (rev is { } n) w.WriteNumber("rev", n);
+            Time(w, "at", DateTime.UtcNow);
+            w.WriteString("event", evt);
+            w.WriteString("id", r.Id);
+            String(w, "queue", r.Queue);
+            Number(w, "position", Admission.Position(r, all));
+            w.WritePropertyName("run");
+            WriteRun(w, r, all);
+        });
+
+    internal static string Document(Action<Utf8JsonWriter> body) => Document(body, Options);
+
+    static string Document(Action<Utf8JsonWriter> body, JsonWriterOptions options)
     {
         using var buffer = new MemoryStream();
-        using (var w = new Utf8JsonWriter(buffer, Options))
+        using (var w = new Utf8JsonWriter(buffer, options))
         {
             w.WriteStartObject();
             w.WriteNumber("schema", Schema);
@@ -79,8 +109,12 @@ public static class JsonReport
         Number(w, "queuedSeconds", r.QueuedSeconds);
         Number(w, "admittedCores", r.AdmittedCores);
         Number(w, "admittedMemMb", r.AdmittedMemMb);
+        Number(w, "admittedSlots", r.AdmittedSlots);
         w.WriteBoolean("exclusive", r.Exclusive);
         w.WriteBoolean("hold", r.Hold);
+        w.WriteBoolean("detached", r.Detached);
+        w.WriteBoolean("released", r.Released);
+        Owner(w, r);
         w.WriteBoolean("service", r.Service);
         w.WriteNumber("peakMemMb", r.PeakMemMb);
         w.WriteNumber("peakCores", r.PeakCores);
@@ -88,6 +122,20 @@ public static class JsonReport
         w.WriteNumber("cpuSeconds", r.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// A hold's owner — the process it lasts for — as pid and start (`startTicks` on Linux only, as
+    /// `tman probe --start-ticks` takes it); null for a run and for a hold that lasts until released.
+    /// </summary>
+    internal static void Owner(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.OwnerPid is not { } pid) { w.WriteNull("owner"); return; }
+        w.WriteStartObject("owner");
+        w.WriteNumber("pid", pid);
+        Number(w, "startTicks", r.OwnerStartTicks);
+        Time(w, "startedAt", r.OwnerStartUtc);
         w.WriteEndObject();
     }
 
@@ -108,6 +156,7 @@ public static class JsonReport
     internal static string? EndReason(RunRecord r) => r.State switch
     {
         RunState.Running or RunState.Queued => null,
+        _ when r.Released => "released",
         RunState.Exited => "exit",
         RunState.TimedOut => "max-time",
         RunState.Stalled => "stall",
@@ -136,8 +185,9 @@ public static class JsonReport
     /// queued, or unable to start. A hold starts nothing of its own; it is under way once admitted.
     /// </summary>
     static DateTime? StartedAt(RunRecord r) =>
-        r.State == RunState.Queued || r.Pid == 0 ? null
+        r.State == RunState.Queued ? null
         : r.Hold ? r.AdmittedUtc
+        : r.Pid == 0 ? null
         : r.StartedUtc;
 
     internal static void WriteLabels(Utf8JsonWriter w, IReadOnlyDictionary<string, string>? labels)
