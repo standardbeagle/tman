@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-02
+
 ### Added
 - **Count budgets: `slots N` in a machine queue** caps how many slot-taking bookings it admits,
   whatever they cost in cores and memory (`queue "agents" { slots 4 }`). A booking takes one slot of
@@ -828,7 +830,8 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.7.17...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/standardbeagle/tman/compare/v0.7.17...v0.8.0
 [0.7.17]: https://github.com/standardbeagle/tman/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/standardbeagle/tman/compare/v0.7.15...v0.7.16
 [0.7.15]: https://github.com/standardbeagle/tman/compare/v0.7.14...v0.7.15
