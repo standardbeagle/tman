@@ -15,11 +15,21 @@ public class CapacityTests : IDisposable
     readonly TempDir _home = new();
     readonly TempDir _peer = new();
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly TimeSpan _prevPeerTimeout = Capacity.PeerTimeout;
 
-    public CapacityTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+    public CapacityTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        // The production budget for reading the peer's store is 2s. These tests prove what a peer
+        // that DOES answer contributes, and on a cold Windows CI runner the very first read of a temp
+        // directory overran 2s (release v0.8.0's win-x64 build: "no answer within 2s"). The budget is
+        // the mechanism for an unreachable peer, not what these tests measure.
+        Capacity.PeerTimeout = TimeSpan.FromSeconds(30);
+    }
 
     public void Dispose()
     {
+        Capacity.PeerTimeout = _prevPeerTimeout;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _home.Dispose();
         _peer.Dispose();
