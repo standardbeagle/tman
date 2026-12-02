@@ -28,8 +28,20 @@ public sealed record NamedQueue(
     long MemMb,
     TimeSpan Timeout,
     double DefaultCores,
-    long DefaultMemMb)
+    long DefaultMemMb,
+    /// <summary>
+    /// A count budget (`slots N`): at most this many slot-costing admissions at once, whatever they
+    /// cost in cores and memory — an agent is a slot however little CPU it uses. Null when the queue
+    /// declares none, and then nothing about the queue counts slots.
+    /// </summary>
+    int? Slots = null)
 {
+    /// <summary>
+    /// The slots a booking costs when it does not say: one in a queue that counts slots, none in a
+    /// queue that does not, so a queue without a slot budget admits exactly as before.
+    /// </summary>
+    public int DefaultSlots => Slots is null ? 0 : 1;
+
     /// <summary>
     /// Long, because a named queue exists to serialize heavy work across projects and its line can
     /// legitimately be hours deep; bounded, because an unbounded wait hides a queue that is wedged.
@@ -205,6 +217,8 @@ public static class Config
         var path = MachineConfigPath;
         var queues = new Dictionary<string, NamedQueue>(StringComparer.Ordinal);
         string? cgroup = null;
+        UserReserve? reserve = null;
+        PhysicalHost? physical = null;
         if (!File.Exists(path)) return new MachineConfig(queues, null);
         foreach (var n in ParseFile(path))
         {
@@ -220,18 +234,23 @@ public static class Config
                         throw new FormatException(
                             $"{where}: max-parallel {slots.Arg(0)} counts slots and is no longer read; " +
                             "a queue budgets the host instead, as in queue \"" + declared + "\" { cores \"80%\"; mem \"80%\" }");
-                    var caps = ReadCaps(n, where, child => child.Name is "cores" or "mem" or "cores-default" or "mem-default",
+                    var caps = ReadCaps(n, where, child => child.Name is "cores" or "mem" or "cores-default" or "mem-default" or "slots",
                         ["queue-timeout"]);
-                    if (n.Child("cores") is not { } coresNode)
-                        throw new FormatException($"{where}: cores is required (an absolute count or a fraction of the host, as in cores \"80%\")");
-                    if (n.Child("mem") is not { } memNode)
-                        throw new FormatException($"{where}: mem is required (an absolute size or a fraction of the host, as in mem \"80%\")");
-                    var cores = ParseCores(coresNode, where);
-                    var memMb = ParseMem(memNode, where);
-                    var defaultCores = n.Child("cores-default") is { } dc ? ParseCores(dc, where) : NamedQueue.FallbackCores;
-                    var defaultMemMb = n.Child("mem-default") is { } dm ? ParseMem(dm, where) : NamedQueue.FallbackMemMb;
+                    int? slotBudget = n.Child("slots") is { } slotsNode ? ParseSlots(slotsNode, where) : null;
+                    // a queue that counts slots may leave cores and memory to the host: an agents
+                    // queue caps how many run, not what they use. Its default cost is then nothing,
+                    // so a slot-only booking never competes for cores it does not use
+                    if (n.Child("cores") is not { } coresNode && slotBudget is null)
+                        throw new FormatException($"{where}: cores is required (an absolute count or a fraction of the host, as in cores \"80%\"), unless the queue counts slots");
+                    if (n.Child("mem") is not { } memNode && slotBudget is null)
+                        throw new FormatException($"{where}: mem is required (an absolute size or a fraction of the host, as in mem \"80%\"), unless the queue counts slots");
+                    var cores = n.Child("cores") is { } cn ? ParseCores(cn, where) : Host.Cores;
+                    var memMb = n.Child("mem") is { } mn ? ParseMem(mn, where) : Host.MemMb;
+                    var slotOnly = slotBudget is not null && n.Child("cores") is null && n.Child("mem") is null;
+                    var defaultCores = n.Child("cores-default") is { } dc ? ParseCores(dc, where) : slotOnly ? 0 : NamedQueue.FallbackCores;
+                    var defaultMemMb = n.Child("mem-default") is { } dm ? ParseMem(dm, where) : slotOnly ? 0 : NamedQueue.FallbackMemMb;
                     if (!queues.TryAdd(declared, new NamedQueue(
-                            declared, cores, memMb, caps.QueueTimeout ?? NamedQueue.DefaultTimeout, defaultCores, defaultMemMb)))
+                            declared, cores, memMb, caps.QueueTimeout ?? NamedQueue.DefaultTimeout, defaultCores, defaultMemMb, slotBudget)))
                         throw new FormatException($"{path}: queue \"{declared}\" is declared twice");
                     break;
                 case "cgroup":
@@ -241,14 +260,102 @@ public static class Config
                             $"{path}: cgroup takes exactly one absolute directory, as in cgroup \"/sys/fs/cgroup/tman\"");
                     cgroup = Path.TrimEndingDirectorySeparator(dir);
                     break;
+                case "user-reserve":
+                    if (reserve is not null) throw new FormatException($"{path}: user-reserve is declared twice");
+                    reserve = ReadReserve(n, $"{path}, user-reserve");
+                    break;
+                case "physical-host":
+                    if (physical is not null) throw new FormatException($"{path}: physical-host is declared twice");
+                    physical = ReadPhysicalHost(n, $"{path}, physical-host");
+                    break;
                 default:
-                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue or cgroup)");
+                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue, user-reserve, physical-host or cgroup)");
             }
         }
-        return new MachineConfig(queues, cgroup);
+        return new MachineConfig(queues, cgroup, reserve, physical);
     }
 
-    sealed record MachineConfig(IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup);
+    sealed record MachineConfig(
+        IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
+        UserReserve? Reserve = null, PhysicalHost? Physical = null);
+
+    /// <summary>The machine's user reserve, or null when the machine config declares none.</summary>
+    public static UserReserve? MachineUserReserve() => LoadMachine().Reserve;
+
+    /// <summary>The physical host this surface shares, or null when it declares none.</summary>
+    public static PhysicalHost? MachinePhysicalHost() => LoadMachine().Physical;
+
+    /// <summary>`slots N`: a whole count of at least one.</summary>
+    static int ParseSlots(KdlNode node, string where)
+    {
+        if (node.Children.Count > 0 || node.Args.Count != 1) throw new FormatException($"{where}: slots takes exactly one value");
+        var raw = node.Arg(0) ?? "";
+        return int.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) && n >= 1
+            ? n
+            : throw new FormatException($"{where}: bad slots \"{raw}\": expected a whole count of at least 1, as in slots 4");
+    }
+
+    /// <summary>
+    /// `user-reserve { cores 2; mem "6g" }`: what no queue may book, absolute or a fraction of the
+    /// host. Either may be left out, and reserves nothing of its kind.
+    /// </summary>
+    static UserReserve ReadReserve(KdlNode n, string where)
+    {
+        if (n.Args.Count > 0) throw new FormatException($"{where}: takes a block, as in user-reserve {{ cores 2; mem \"6g\" }}");
+        double cores = 0;
+        long memMb = 0;
+        var seen = new HashSet<string>();
+        foreach (var child in n.Children)
+        {
+            if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
+            switch (child.Name)
+            {
+                case "cores": cores = ParseCores(child, where); break;
+                case "mem": memMb = ParseMem(child, where); break;
+                default: throw new FormatException($"{where}: unknown setting \"{child.Name}\" (expected cores or mem)");
+            }
+        }
+        return new UserReserve(cores, memMb);
+    }
+
+    /// <summary>
+    /// `physical-host "beagle-ab" { cores 16; mem "64g"; share "50%"; peer "/mnt/c/Users/me/.tman" }`:
+    /// this surface shares one machine with the peer surface whose tman home is `peer`.
+    /// </summary>
+    static PhysicalHost ReadPhysicalHost(KdlNode n, string where)
+    {
+        if (n.Args.Count != 1 || n.Arg(0) is not { Length: > 0 } name)
+            throw new FormatException($"{where}: takes exactly one name, as in physical-host \"beagle-ab\" {{ peer \"/mnt/c/Users/me/.tman\" }}");
+        double? cores = null;
+        long? memMb = null;
+        double share = PhysicalHost.DefaultShare;
+        string? peer = null;
+        var seen = new HashSet<string>();
+        foreach (var child in n.Children)
+        {
+            if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
+            switch (child.Name)
+            {
+                case "cores": cores = ParseCores(child, where); break;
+                case "mem": memMb = ParseMem(child, where); break;
+                case "share":
+                    {
+                        var raw = child.Args.Count == 1 ? child.Arg(0) ?? "" : "";
+                        var value = raw.EndsWith('%') ? ParseFractionOrNumber(raw, 1) : null;
+                        share = value is > 0 and <= 1 ? value.Value
+                            : throw new FormatException($"{where}: bad share \"{raw}\": expected a percentage above 0 and at most 100, as in share \"50%\"");
+                        break;
+                    }
+                case "peer":
+                    if (child.Children.Count > 0 || child.Args.Count != 1 || child.Arg(0) is not { Length: > 0 } dir)
+                        throw new FormatException($"{where}: peer takes the peer surface's tman home, as in peer \"/mnt/c/Users/me/.tman\"");
+                    peer = dir;
+                    break;
+                default: throw new FormatException($"{where}: unknown setting \"{child.Name}\" (expected cores, mem, share or peer)");
+            }
+        }
+        return new PhysicalHost(name, cores ?? Host.Cores, memMb ?? Host.MemMb, share, peer);
+    }
 
     /// <summary>
     /// A queue's cores, absolute (`cores 6`) or a fraction of the host (`cores "80%"`). A fraction

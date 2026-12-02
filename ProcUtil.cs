@@ -198,6 +198,43 @@ public static class ProcUtil
         return (p.StartTime.ToUniversalTime(), ticks);
     }
 
+    /// <summary>
+    /// The process that started this tman, with its start stamp: the owner a `tman hold --wait` lasts
+    /// for when no `--pid` names one. Null when it cannot be read, or when the pid now names a process
+    /// that started after this one — the parent exited and Windows handed its pid out again.
+    /// </summary>
+    public static (int Pid, DateTime Utc, long? Ticks)? Parent()
+    {
+        try
+        {
+            int? ppid = OperatingSystem.IsLinux() ? ReadStat(Environment.ProcessId).Ppid
+                : OperatingSystem.IsWindows() ? TreeStats.WindowsParentPid(Environment.ProcessId)
+                : getppid();
+            if (ppid is not { } pid || pid <= 1) return null;
+            var stamp = Start(pid);
+            if (stamp is not { } s || s.Utc > OwnStart().Utc + WallClockTolerance) return null;
+            return (pid, s.Utc, s.Ticks);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or Win32Exception or InvalidOperationException
+                                     or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    /// <summary>The start stamp of <paramref name="pid"/>, or null when no such process can be read.</summary>
+    public static (DateTime Utc, long? Ticks)? Start(int pid)
+    {
+        if (pid <= 0) return null;
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return StartStamp(p);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or Win32Exception or InvalidOperationException
+                                     or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc")]
+    static extern int getppid();
+
     /// <summary>This tman's own start stamp. Its own process is always readable, so this never falls back.</summary>
     public static (DateTime Utc, long? Ticks) OwnStart()
     {

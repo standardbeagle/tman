@@ -39,8 +39,14 @@ public static class Admission
 
     internal static void ResetAttemptsForTest() => Interlocked.Exchange(ref AttemptsForTest, 0);
 
-    /// <summary>The cost a run is admitted with: cores and memory it is expected to bear.</summary>
-    public readonly record struct AdmissionCost(double Cores, long MemMb);
+    /// <summary>
+    /// The cost a run is admitted with: cores and memory it is expected to bear, and the slots it
+    /// takes of a queue that counts them (0 in a queue that does not).
+    /// </summary>
+    public readonly record struct AdmissionCost(double Cores, long MemMb, int Slots = 0);
+
+    /// <summary>The cost a record was admitted (or is waiting) with.</summary>
+    internal static AdmissionCost CostOf(RunRecord r) => new(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0, r.AdmittedSlots ?? 0);
 
     /// <summary>
     /// One of the bucket's <paramref name="maxParallel"/> slots, or null when the run ended while
@@ -145,16 +151,29 @@ public static class Admission
     {
         double cores = 0;
         long memMb = 0;
+        var slots = 0;
         foreach (var a in admitted)
         {
             cores += a.Cores;
             memMb += a.MemMb;
+            slots += a.Slots;
         }
+        // the slot budget is a count, checked first and on its own: a booking that costs no cores
+        // still takes its slot, so the lone-run rule below must not wave it through
+        if (!SlotsFit(cost, slots, queue)) return false;
         // a lone run is admitted even when it alone exceeds the budget, or a suite larger than the
         // declared budget could never start; the budget is a bound on what runs *beside* it
         if (cores == 0 && memMb == 0) return true;
         return cores + cost.Cores <= queue.Cores && memMb + cost.MemMb <= queue.MemMb;
     }
+
+    /// <summary>
+    /// True when <paramref name="cost"/>'s slots fit beside <paramref name="booked"/> slots: always in
+    /// a queue that counts none, or for a booking that takes none. A lone booking is admitted even
+    /// when it alone takes more slots than the budget, as a lone run is for cores.
+    /// </summary>
+    internal static bool SlotsFit(AdmissionCost cost, int booked, NamedQueue queue) =>
+        queue.Slots is not { } budget || cost.Slots == 0 || booked == 0 || booked + cost.Slots <= budget;
 
     /// <summary>
     /// The host's load that no run in <paramref name="admitted"/> accounts for: what the host is
@@ -200,12 +219,13 @@ public static class Admission
     /// </summary>
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        double? aliasCores, long? aliasMemMb, CancellationToken ct)
+        double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?>? waiting = null)
     {
         record.Queue = queue.Name;
         record.QueuedUtc = DateTime.UtcNow;
         record.AdmittedCores = cost.Cores;
         record.AdmittedMemMb = cost.MemMb;
+        record.AdmittedSlots = cost.Slots > 0 ? cost.Slots : null;
         record.Exclusive = exclusive;
 
         var gate = QueueKey(queue.Name);
@@ -240,12 +260,17 @@ public static class Admission
             var elapsed = Stopwatch.GetElapsedTime(since);
             if (elapsed >= queue.Timeout)
             { EndQueued(record, $"queue timeout waiting for queue '{queue.Name}'", timedOutAfter: elapsed); return false; }
+            // a caller that reports the line (`tman hold --wait --json`) is told where the run stands
+            // after every attempt that did not admit it; it decides what is worth saying
+            if (waiting is not null && attempt == AdmitOutcome.NoRoom) waiting(Position(record, Store.LoadAll()));
 
             if (!said)
             {
+                var slotNeed = cost.Slots > 0 ? $", {cost.Slots} slot(s)" : "";
+                var slotBudget = queue.Slots is { } sb ? $", {sb} slots" : "";
                 Console.Error.WriteLine(
-                    $"tman: queued for '{queue.Name}' (needs {cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)}; " +
-                    $"budget {queue.Cores:0.#} cores, {Canon.Mem(queue.MemMb)}, queue-timeout {Canon.Duration(queue.Timeout)})");
+                    $"tman: queued for '{queue.Name}' (needs {cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)}{slotNeed}; " +
+                    $"budget {queue.Cores:0.#} cores, {Canon.Mem(queue.MemMb)}{slotBudget}, queue-timeout {Canon.Duration(queue.Timeout)})");
                 said = true;
                 lastReport = Stopwatch.GetTimestamp();
             }
@@ -330,11 +355,15 @@ public static class Admission
 
         var all = Store.LoadAll();
         var admitted = AdmittedRuns(queue.Name, all);
+        // the budget admission judges by is the queue's cut to what this surface may book now: the
+        // user's reserve and the peer surface's bookings come off the machine (see Capacity)
+        var surface = Capacity.Current();
+        var effective = Capacity.Effective(queue, surface);
         // load outside the admitted runs is booked beside them, but only beside them: with nothing
         // admitted the head starts whatever the host is doing, or outside load could hold the
-        // queue forever
-        var outside = admitted.Count > 0 ? UnattributedLoad(admitted) : null;
-        if (!Admits(record, queue, cost, exclusive, all, admitted, outside)) return AdmitOutcome.NoRoom;
+        // queue forever. The user's own load eats their reserve before it is charged here
+        var outside = admitted.Count > 0 ? Capacity.BeyondReserve(UnattributedLoad(admitted), surface) : null;
+        if (!Admits(record, effective, cost, exclusive, all, admitted, outside)) return AdmitOutcome.NoRoom;
 
         record.State = RunState.Queued;
         record.AdmittedUtc = DateTime.UtcNow;
@@ -366,7 +395,7 @@ public static class Admission
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
     {
-        var costs = admitted.Select(r => new AdmissionCost(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0)).ToList();
+        var costs = admitted.Select(CostOf).ToList();
         if (outside is { } load) costs.Add(load);
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
@@ -404,8 +433,13 @@ public static class Admission
                 // A hold delays no waiter that starts beside holds whatever they book (an exclusive
                 // or a starving one); a finite run passes an exclusive waiter until it starves, and
                 // from then on waits, so the host drains for it
+                // in a queue that counts slots, a waiter that needs a slot is delayed by any booking
+                // that takes one, a hold included, so it keeps its place ahead of slot-costing holds
+                // even while it would otherwise start beside them
                 var earlier = EarlierWaiters(candidate, all)
-                    .Where(o => candidate.Hold ? !StartsBesideHolds(o) : !o.Exclusive || Starving(o))
+                    .Where(o => candidate.Hold
+                        ? !StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)
+                        : !o.Exclusive || Starving(o))
                     .ToList();
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
                 // keeps no place ahead of one
@@ -416,16 +450,19 @@ public static class Admission
                     // drain, whatever holds and outside load remain (see below)
                     if (earlier.Any(Starving)) return false;
                     var first = earlier.OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal).First();
-                    var firstCost = new AdmissionCost(first.AdmittedCores ?? 0, first.AdmittedMemMb ?? 0);
+                    var firstCost = CostOf(first);
                     if (Fits(firstCost, costs, queue) || !Fits(cost, costs, queue)) return false;
                 }
             }
         }
 
-        // an exclusive run that got here starts whatever the budget, and a starving one once no
-        // finite run is admitted (see above); the lone-run rule in Fits is the same guarantee for
-        // an empty queue
-        return exclusive || (starving && onlyUndrainable) || Fits(cost, costs, queue);
+        // an exclusive run that got here starts whatever the cores and memory budget, and a starving
+        // one once no finite run is admitted (see above); the lone-run rule in Fits is the same
+        // guarantee for an empty queue. The slot budget binds both: it counts holds and services,
+        // which neither waits for, and a slot cap that starvation could pass is no cap
+        if (exclusive || (starving && onlyUndrainable))
+            return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
+        return Fits(cost, costs, queue);
     }
 
     /// <summary>
@@ -452,6 +489,13 @@ public static class Admission
     /// may be queued behind it, or a service, which never ends.
     /// </summary>
     static bool Undrainable(RunRecord run) => run.Hold || run.Service;
+
+    /// <summary>
+    /// True when <paramref name="waiter"/> and a booking costing <paramref name="cost"/> both take
+    /// slots of a queue that counts them, so admitting the booking can take the waiter's slot.
+    /// </summary>
+    static bool CompetesForSlots(RunRecord waiter, AdmissionCost cost, NamedQueue queue) =>
+        queue.Slots is not null && cost.Slots > 0 && (waiter.AdmittedSlots ?? 0) > 0;
 
     /// <summary>True when <paramref name="run"/> has waited in line past <see cref="StarvationBound"/>.</summary>
     static bool Starving(RunRecord run) =>

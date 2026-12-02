@@ -1,0 +1,302 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// Holds as first-class bookings, driven through the built tman as a supervisor would: `hold
+/// --wait` returns once admitted and the hold lives on with no tman process, bound to its owner by
+/// pid and start; `release` gives it back; the owner exiting ends it; `queue --json` and `list
+/// --json` show it with its owner, cost and place in line; `watch --json` streams all of it. Each
+/// owner is a real process this test starts and kills, on every platform.
+/// </summary>
+public class HoldWaitTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly TempDir _cwd = new();
+    readonly List<Process> _owners = [];
+
+    public HoldWaitTests()
+    {
+        _home.WriteFile("tman.kdl", """
+            queue "agents" {
+                slots 1
+                queue-timeout "2m"
+            }
+            queue "default" {
+                cores 4
+                mem 8g
+            }
+            """);
+    }
+
+    public void Dispose()
+    {
+        foreach (var p in _owners)
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            p.Dispose();
+        }
+        _home.Dispose();
+        _cwd.Dispose();
+    }
+
+    /// <summary>A process that lives until killed: the hold's owner.</summary>
+    Process Owner()
+    {
+        var psi = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping", "-n 600 127.0.0.1")
+            : new ProcessStartInfo("sleep", "600");
+        psi.RedirectStandardOutput = true;
+        psi.UseShellExecute = false;
+        var p = Process.Start(psi)!;
+        _owners.Add(p);
+        return p;
+    }
+
+    Task<TmanProcess.Result> Tman(params string[] args) => TmanProcess.Run(_home.Path, _cwd.Path, null, args);
+
+    /// <summary>A tman left running, its stdout read line by line.</summary>
+    sealed class Live : IDisposable
+    {
+        public required Process Proc;
+        public readonly System.Collections.Concurrent.BlockingCollection<string> Lines = new();
+
+        public JsonElement Next(Func<JsonElement, bool> match, TimeSpan within)
+        {
+            var deadline = DateTime.UtcNow + within;
+            while (true)
+            {
+                var left = deadline - DateTime.UtcNow;
+                if (left <= TimeSpan.Zero || !Lines.TryTake(out var line, left))
+                    throw new TimeoutException("no matching line in time");
+                var e = JsonDocument.Parse(line).RootElement.Clone();
+                if (match(e)) return e;
+            }
+        }
+
+        public void Dispose()
+        {
+            try { if (!Proc.HasExited) Proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            Proc.Dispose();
+        }
+    }
+
+    Live Start(params string[] args)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+            WorkingDirectory = _cwd.Path,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add(typeof(Tman.Program).Assembly.Location);
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        foreach (var name in new[] { "TMAN_RUN_ID", "TMAN_LABELS", "CLAUDE_CODE_SESSION_ID" }) psi.Environment.Remove(name);
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        var live = new Live { Proc = Process.Start(psi)! };
+        live.Proc.OutputDataReceived += (_, e) => { if (e.Data is { Length: > 0 } d) live.Lines.Add(d); };
+        live.Proc.ErrorDataReceived += (_, _) => { };
+        live.Proc.BeginOutputReadLine();
+        live.Proc.BeginErrorReadLine();
+        return live;
+    }
+
+    static JsonElement Parse(string line) => JsonDocument.Parse(line).RootElement.Clone();
+
+    async Task<JsonElement> Run(string id)
+    {
+        var list = await Tman("list", "--all", "--json");
+        Assert.True(list.Exit == 0, list.Err);
+        return Parse(list.Out).GetProperty("runs").EnumerateArray().Single(r => r.GetProperty("id").GetString() == id);
+    }
+
+    async Task<string> HoldFor(Process owner, params string[] extra)
+    {
+        var held = await Tman(["hold", "--queue", "agents", "--pid", owner.Id.ToString(), "--wait", "--label", "kind=agent", .. extra]);
+        Assert.True(held.Exit == 0, held.Err);
+        var id = held.Out.Trim();
+        Assert.Equal(RunRecord.IdLength, id.Length);
+        return id;
+    }
+
+    [Fact]
+    public async Task HoldWait_ReturnsOnceAdmitted_AndTheHoldOutlivesTman_UntilReleased()
+    {
+        var owner = Owner();
+        var id = await HoldFor(owner);
+
+        var run = await Run(id);
+        Assert.Equal("running", run.GetProperty("state").GetString());
+        Assert.True(run.GetProperty("hold").GetBoolean());
+        Assert.True(run.GetProperty("detached").GetBoolean());
+        Assert.Equal(1, run.GetProperty("admittedSlots").GetInt32());
+        Assert.Equal(owner.Id, run.GetProperty("owner").GetProperty("pid").GetInt32());
+        Assert.Equal(JsonValueKind.String, run.GetProperty("owner").GetProperty("startedAt").ValueKind);
+        Assert.Equal(OperatingSystem.IsLinux() ? JsonValueKind.Number : JsonValueKind.Null,
+            run.GetProperty("owner").GetProperty("startTicks").ValueKind);
+        Assert.Equal("agent", run.GetProperty("labels").GetProperty("kind").GetString());
+
+        var queue = Parse((await Tman("queue", "agents", "--json")).Out);
+        var q = queue.GetProperty("queues")[0];
+        Assert.Equal(1, q.GetProperty("budget").GetProperty("slots").GetInt32());
+        Assert.Equal(1, q.GetProperty("booked").GetProperty("slots").GetInt32());
+        Assert.Equal(0, q.GetProperty("free").GetProperty("slots").GetInt32());
+        Assert.False(q.GetProperty("probe").GetProperty("admitsNow").GetBoolean());
+        var admitted = Assert.Single(q.GetProperty("admitted").EnumerateArray());
+        Assert.Equal(id, admitted.GetProperty("id").GetString());
+        Assert.Equal(owner.Id, admitted.GetProperty("owner").GetProperty("pid").GetInt32());
+        Assert.Equal(JsonValueKind.String, admitted.GetProperty("queuedAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, admitted.GetProperty("position").ValueKind);
+
+        var released = await Tman("release", id);
+        Assert.True(released.Exit == 0, released.Err);
+        run = await Run(id);
+        Assert.Equal("exited", run.GetProperty("state").GetString());
+        Assert.Equal("released", run.GetProperty("endReason").GetString());
+        Assert.False(owner.HasExited, "releasing a hold must never touch its owner");
+    }
+
+    [Fact]
+    public async Task AHold_EndsWhenItsOwnerExits()
+    {
+        var owner = Owner();
+        var id = await HoldFor(owner);
+        owner.Kill(entireProcessTree: true);
+        await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        // every tman command sweeps on its way in, and the sweep gives a gone owner's booking back
+        var run = await Run(id);
+        Assert.Equal("exited", run.GetProperty("state").GetString());
+        Assert.Equal("exit", run.GetProperty("endReason").GetString());
+        Assert.Contains($"owner pid {owner.Id} exited", run.GetProperty("killReason").GetString());
+    }
+
+    [Fact]
+    public async Task KillingAHold_EndsItsRecord_AndNotItsOwner()
+    {
+        var owner = Owner();
+        var id = await HoldFor(owner);
+        Assert.Equal(0, (await Tman("kill", id)).Exit);
+        var run = await Run(id);
+        Assert.Equal("killed", run.GetProperty("endReason").GetString());
+        Assert.False(owner.HasExited);
+    }
+
+    [Fact]
+    public async Task ReleaseRefusesARun_AndAnUnknownId()
+    {
+        var r = await Tman("release", "nosuchhold00");
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("no live hold", r.Err);
+    }
+
+    [Fact]
+    public async Task AWaitingHold_SaysItsPlace_AndIsAdmittedWhenTheSlotFrees()
+    {
+        var first = Owner();
+        var firstId = await HoldFor(first);
+
+        var second = Owner();
+        using var waiter = Start("hold", "--queue", "agents", "--pid", second.Id.ToString(), "--wait", "--json");
+        var added = waiter.Next(e => e.GetProperty("event").GetString() == "added", TimeSpan.FromSeconds(30));
+        Assert.Equal(1, added.GetProperty("schema").GetInt32());
+        var secondId = added.GetProperty("id").GetString()!;
+        var waiting = waiter.Next(e => e.GetProperty("event").GetString() == "waiting", TimeSpan.FromSeconds(30));
+        Assert.Equal(1, waiting.GetProperty("position").GetInt32());
+        Assert.Equal("agents", waiting.GetProperty("queue").GetString());
+
+        // the line, as `queue --json` reports it, shows the waiting hold with its owner and place
+        var q = Parse((await Tman("queue", "agents", "--json")).Out).GetProperty("queues")[0];
+        var line = Assert.Single(q.GetProperty("waiting").EnumerateArray());
+        Assert.Equal(secondId, line.GetProperty("id").GetString());
+        Assert.Equal(1, line.GetProperty("position").GetInt32());
+        Assert.Equal(second.Id, line.GetProperty("owner").GetProperty("pid").GetInt32());
+        Assert.Equal(JsonValueKind.Null, line.GetProperty("admittedAt").ValueKind);
+
+        Assert.Equal(0, (await Tman("release", firstId)).Exit);
+        var admitted = waiter.Next(e => e.GetProperty("event").GetString() == "admitted", TimeSpan.FromSeconds(30));
+        Assert.Equal(secondId, admitted.GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, admitted.GetProperty("position").ValueKind);
+        Assert.True(waiter.Proc.WaitForExit(30_000));
+        Assert.Equal(0, waiter.Proc.ExitCode);
+        Assert.Equal("running", (await Run(secondId)).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task AWaitingHold_GivesUpAtItsQueueTimeout()
+    {
+        var first = Owner();
+        await HoldFor(first);
+        var second = Owner();
+        var r = await Tman("hold", "--queue", "agents", "--pid", second.Id.ToString(), "--wait", "--queue-timeout", "1s", "--json");
+        Assert.Equal(Runner.ExitStoppedByTman, r.Exit);
+        var last = Parse(r.Out.Trim().Split('\n')[^1]);
+        Assert.Equal("ended", last.GetProperty("event").GetString());
+        Assert.Equal("queue-timeout", last.GetProperty("run").GetProperty("endReason").GetString());
+    }
+
+    [Fact]
+    public async Task Watch_StreamsHoldsAndBudget_InRevOrder()
+    {
+        using var watch = Start("watch", "--json", "--queue", "agents");
+        var revs = new List<long>();
+        JsonElement Next(string evt)
+        {
+            var e = watch.Next(x => { revs.Add(x.GetProperty("rev").GetInt64()); return x.GetProperty("event").GetString() == evt; },
+                TimeSpan.FromSeconds(30));
+            return e;
+        }
+        var budget = Next("budget");
+        Assert.Equal(1, budget.GetProperty("budget").GetProperty("slots").GetInt32());
+        Assert.Equal(0, budget.GetProperty("booked").GetProperty("slots").GetInt32());
+        Next("ready");
+
+        var owner = Owner();
+        var id = await HoldFor(owner);
+        var admitted = Next("hold-admitted");
+        Assert.Equal(id, admitted.GetProperty("id").GetString());
+        Assert.Equal("agents", admitted.GetProperty("run").GetProperty("queue").GetString());
+        var booked = Next("budget");
+        Assert.Equal(1, booked.GetProperty("booked").GetProperty("slots").GetInt32());
+
+        Assert.Equal(0, (await Tman("release", id)).Exit);
+        var released = Next("hold-released");
+        Assert.Equal("released", released.GetProperty("run").GetProperty("endReason").GetString());
+
+        // rev rises by one per line, whatever the line
+        Assert.Equal(revs.OrderBy(r => r), revs);
+        Assert.Equal(revs.Count, revs.Distinct().Count());
+        Assert.Equal(Enumerable.Range((int)revs[0], revs.Count).Select(i => (long)i), revs);
+    }
+
+    [UnixFact("sends SIGINT, which Windows has no equivalent of for a console-less child")]
+    public async Task Watch_EndsCleanlyOnSigint()
+    {
+        using var watch = Start("watch", "--json");
+        watch.Next(x => x.GetProperty("event").GetString() == "ready", TimeSpan.FromSeconds(30));
+        using (var kill = Process.Start("kill", ["-INT", watch.Proc.Id.ToString()])) await kill.WaitForExitAsync();
+        Assert.True(watch.Proc.WaitForExit(15_000), "watch did not end on SIGINT");
+        Assert.Equal(0, watch.Proc.ExitCode);
+    }
+
+    [Fact]
+    public async Task ARunInASlotQueue_TakesOneSlotByDefault_AndAPlainQueueNone()
+    {
+        var q = Parse((await Tman("queue", "--json")).Out).GetProperty("queues").EnumerateArray().ToList();
+        var agents = q.Single(x => x.GetProperty("name").GetString() == "agents");
+        var plain = q.Single(x => x.GetProperty("name").GetString() == "default");
+        Assert.Equal(1, agents.GetProperty("defaultCost").GetProperty("slots").GetInt32());
+        Assert.Equal(1, agents.GetProperty("probe").GetProperty("slots").GetInt32());
+        Assert.Equal(0, plain.GetProperty("probe").GetProperty("slots").GetInt32());
+        // a queue that counts no slots says so with null, never a number a reader could compare
+        Assert.Equal(JsonValueKind.Null, plain.GetProperty("budget").GetProperty("slots").ValueKind);
+        Assert.Equal(JsonValueKind.Null, plain.GetProperty("free").GetProperty("slots").ValueKind);
+        Assert.Equal(4, plain.GetProperty("declaredBudget").GetProperty("cores").GetDouble());
+        Assert.Equal(JsonValueKind.Null, Parse((await Tman("queue", "--json")).Out).GetProperty("host").GetProperty("userReserve").ValueKind);
+    }
+}

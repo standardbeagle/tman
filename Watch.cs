@@ -1,0 +1,264 @@
+using System.Diagnostics;
+
+namespace Tman;
+
+/// <summary>
+/// `tman watch --json`: the run store as a stream of changes, one NDJSON line each, so a supervisor
+/// (the BeagleTerm daemon) follows admissions without polling `tman queue`. Every line carries a
+/// `rev` that rises by one per line for the life of the watch, the event, and the record as
+/// `tman list --json` writes it.
+/// <para>
+/// HOW IT SEES CHANGES: it scans the store's directory every <see cref="ScanInterval"/>, woken early
+/// by a filesystem watcher on it, and parses only the records whose file changed since the last scan
+/// (by write time and length). The watcher is a wake-up, never the source of truth — a missed or
+/// coalesced event costs at most one interval — because FileSystemWatcher drops events under load
+/// and is not delivered at all on some network and WSL mounts. Memory is bounded by the store: it
+/// keeps one small fingerprint per record file, and forgets a file once it is gone.
+/// </para>
+/// <para>
+/// THE EVENTS, derived from what changed:
+/// <list type="bullet">
+/// <item>`waiting` — a run joined a queue's line, or its place in it moved;</item>
+/// <item>`admitted` — a run was admitted (or started, outside any queue);</item>
+/// <item>`exited` / `killed` — a run ended; `killed` for a kill, a cancel or a queue timeout, `exited`
+/// otherwise (the record's `endReason` says which);</item>
+/// <item>`hold-added`, `hold-admitted`, `hold-released` — the same three for a hold; a hold that ends
+/// for any reason is `hold-released`, with `endReason` saying how;</item>
+/// <item>`budget` — a queue's effective budget or its booked total changed (not its unattributed
+/// load, which moves with every reading);</item>
+/// <item>`removed` — a live record's file went without an ending being seen.</item>
+/// </list>
+/// `hold-waiting` is a waiting hold whose place moved. The first lines describe what is live when the
+/// watch starts — ordinary `waiting`/`admitted`/`hold-*` events — followed by one `budget` per queue
+/// and a `ready` line; after `ready` every line is a change.
+/// </para>
+/// <para>
+/// A watch is long-lived, so it also does the one piece of housekeeping its events depend on: every
+/// few seconds it reaps runs whose runner died (and detached holds whose owner did), as every tman
+/// command does on its way in, so an owner that exits is seen as `hold-released` without some other
+/// tman having to run first.
+/// </para>
+/// </summary>
+public static class Watch
+{
+    /// <summary>The longest a change waits to be seen when no filesystem event announces it.</summary>
+    internal static TimeSpan ScanInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>How often the queues' budgets are re-read: they include the peer surface's store.</summary>
+    static readonly TimeSpan BudgetInterval = TimeSpan.FromSeconds(5);
+
+    sealed class Seen
+    {
+        public DateTime WriteUtc;
+        public long Length;
+        public RunRecord? Record;
+        public string Phase = "";
+        public int? Position;
+    }
+
+    public static async Task<int> Run(string? queueFilter, IReadOnlyDictionary<string, string> labels, TextWriter output, CancellationToken ct)
+    {
+        Store.EnsureDirs();
+        var runsDir = Path.GetDirectoryName(Store.RecordPathFor("x"))!;
+        long rev = 0;
+        var seen = new Dictionary<string, Seen>(StringComparer.Ordinal);
+        var budgets = new Dictionary<string, string>(StringComparer.Ordinal);
+        long lastBudget = 0;
+
+        using var wake = new SemaphoreSlim(0);
+        FileSystemWatcher? watcher = null;
+        try
+        {
+            watcher = new FileSystemWatcher(runsDir, "*.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                EnableRaisingEvents = true,
+            };
+            void Signal() { try { if (wake.CurrentCount == 0) wake.Release(); } catch (ObjectDisposedException) { } }
+            watcher.Changed += (_, _) => Signal();
+            watcher.Created += (_, _) => Signal();
+            watcher.Deleted += (_, _) => Signal();
+            watcher.Renamed += (_, _) => Signal();
+        }
+        catch (Exception e) when (e is IOException or ArgumentException or PlatformNotSupportedException or UnauthorizedAccessException)
+        {
+            // no watcher: the scan interval alone, which is what it backstops anyway
+            watcher?.Dispose();
+            watcher = null;
+        }
+
+        void Emit(string line)
+        {
+            output.WriteLine(line);
+            output.Flush();
+        }
+
+        bool Wanted(RunRecord r) =>
+            (queueFilter is null || r.Queue == queueFilter) && Labels.Match(r.Labels, labels);
+
+        try
+        {
+            var first = true;
+            while (!ct.IsCancellationRequested)
+            {
+                // one pass: fingerprint every file, re-read the changed ones
+                var present = new HashSet<string>(StringComparer.Ordinal);
+                var changed = new List<string>();
+                foreach (var f in SafeEnumerate(runsDir))
+                {
+                    present.Add(f.FullName);
+                    if (seen.TryGetValue(f.FullName, out var s) && s.WriteUtc == f.LastWriteTimeUtc && s.Length == f.Length) continue;
+                    if (s is null) seen[f.FullName] = s = new Seen();
+                    s.WriteUtc = f.LastWriteTimeUtc;
+                    s.Length = f.Length;
+                    changed.Add(f.FullName);
+                }
+
+                var events = new List<(string Event, RunRecord Record)>();
+                foreach (var path in changed)
+                {
+                    var s = seen[path];
+                    var r = Store.LoadPath(path);
+                    if (r is null) continue;
+                    var phase = PhaseOf(r);
+                    var before = s.Phase;
+                    s.Record = r;
+                    s.Phase = phase;
+                    // at the start a finished record is history, not a change
+                    if (first && phase == "ended") continue;
+                    if (phase == before) continue;
+                    if (Wanted(r)) events.Add((EventFor(r, phase), r));
+                }
+                foreach (var gone in seen.Keys.Where(k => !present.Contains(k)).ToList())
+                {
+                    var s = seen[gone];
+                    seen.Remove(gone);
+                    if (s.Record is { } r && s.Phase is not ("ended" or "") && Wanted(r)) events.Add(("removed", r));
+                }
+
+                // the line moves without its waiters' files changing, so every waiter's place is re-read
+                var all = seen.Values.Select(v => v.Record).OfType<RunRecord>().ToList();
+                foreach (var s in seen.Values)
+                {
+                    if (s.Record is not { } r) continue;
+                    var position = s.Phase == "waiting" ? Admission.Position(r, all) : null;
+                    var moved = position != s.Position;
+                    s.Position = position;
+                    if (moved && position is not null && Wanted(r) && !events.Any(e => e.Record.Id == r.Id))
+                        events.Add((r.Hold ? "hold-waiting" : "waiting", r));
+                }
+
+                foreach (var (evt, r) in events
+                             .OrderBy(e => e.Record.HeartbeatUtc)
+                             .ThenBy(e => e.Record.Id, StringComparer.Ordinal))
+                    Emit(JsonReport.Event(evt, r, all, ++rev));
+
+                if (first || Stopwatch.GetElapsedTime(lastBudget) >= BudgetInterval || events.Count > 0)
+                {
+                    if (!first && Stopwatch.GetElapsedTime(lastBudget) >= BudgetInterval)
+                    {
+                        // a reap saves the records it ends, which the next pass reports as changes
+                        try { Reaper.ReapOrphans(quiet: true); }
+                        catch (KnownError) { }
+                    }
+                    lastBudget = Stopwatch.GetTimestamp();
+                    foreach (var line in BudgetLines(queueFilter, all, budgets, () => ++rev)) Emit(line);
+                }
+
+                if (first)
+                {
+                    first = false;
+                    Emit(JsonReport.Line(w =>
+                    {
+                        w.WriteNumber("rev", ++rev);
+                        JsonReport.Time(w, "at", DateTime.UtcNow);
+                        w.WriteString("event", "ready");
+                    }));
+                }
+
+                try { await wake.WaitAsync(ScanInterval, ct); }
+                catch (OperationCanceledException) { break; }
+                // coalesce a burst of writes into one pass
+                try { await Task.Delay(50, ct); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+        catch (IOException)
+        {
+            // the reader went away (a closed pipe): the watch is over, and that is not a failure
+        }
+        finally
+        {
+            watcher?.Dispose();
+        }
+        return 0;
+    }
+
+    /// <summary>A record's phase as the stream tells it: waiting in line, under way, or over.</summary>
+    static string PhaseOf(RunRecord r) =>
+        r.IsFinished ? "ended"
+        : r.State == RunState.Queued && r.AdmittedUtc is null ? "waiting"
+        : "admitted";
+
+    static string EventFor(RunRecord r, string phase)
+    {
+        if (r.Hold)
+            return phase switch { "waiting" => "hold-added", "admitted" => "hold-admitted", _ => "hold-released" };
+        return phase switch
+        {
+            "waiting" => "waiting",
+            "admitted" => "admitted",
+            _ => JsonReport.EndReason(r) is "killed" or "queue-timeout" ? "killed" : "exited",
+        };
+    }
+
+    /// <summary>A `budget` line for each queue whose effective budget or booked total moved since it was last said.</summary>
+    static IEnumerable<string> BudgetLines(string? queueFilter, List<RunRecord> all, Dictionary<string, string> said, Func<long> nextRev)
+    {
+        IReadOnlyList<NamedQueue> queues;
+        try { queues = Config.MachineQueues(); }
+        catch (FormatException) { yield break; }
+        var surface = Capacity.Current();
+        foreach (var declared in queues)
+        {
+            if (queueFilter is not null && declared.Name != queueFilter) continue;
+            var q = Capacity.Effective(declared, surface);
+            var admitted = Admission.AdmittedRuns(q.Name, all).Where(r => r.Detached ? Reaper.RunnerAlive(r) : true).ToList();
+            var bookedCores = admitted.Sum(r => r.AdmittedCores ?? 0);
+            var bookedMem = admitted.Sum(r => r.AdmittedMemMb ?? 0);
+            var bookedSlots = admitted.Sum(r => r.AdmittedSlots ?? 0);
+            var key = FormattableString.Invariant($"{q.Cores}|{q.MemMb}|{q.Slots}|{bookedCores}|{bookedMem}|{bookedSlots}");
+            if (said.TryGetValue(q.Name, out var before) && before == key) continue;
+            said[q.Name] = key;
+            yield return JsonReport.Line(w =>
+            {
+                w.WriteNumber("rev", nextRev());
+                JsonReport.Time(w, "at", DateTime.UtcNow);
+                w.WriteString("event", "budget");
+                w.WriteString("queue", q.Name);
+                w.WriteStartObject("budget");
+                w.WriteNumber("cores", q.Cores);
+                w.WriteNumber("memMb", q.MemMb);
+                JsonReport.Number(w, "slots", q.Slots);
+                w.WriteEndObject();
+                w.WriteStartObject("booked");
+                w.WriteNumber("cores", bookedCores);
+                w.WriteNumber("memMb", bookedMem);
+                w.WriteNumber("slots", bookedSlots);
+                w.WriteEndObject();
+                w.WriteStartObject("free");
+                w.WriteNumber("cores", q.Cores - bookedCores);
+                w.WriteNumber("memMb", q.MemMb - bookedMem);
+                JsonReport.Number(w, "slots", q.Slots - bookedSlots);
+                w.WriteEndObject();
+                w.WriteNumber("admittedCount", admitted.Count);
+            });
+        }
+    }
+
+    static IEnumerable<FileInfo> SafeEnumerate(string dir)
+    {
+        try { return new DirectoryInfo(dir).EnumerateFiles("*.json").ToList(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+}

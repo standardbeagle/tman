@@ -47,6 +47,8 @@ public static class Help
           --cores N           the run's expected cores: a floor under what the queue has measured
                       for this command (an alias's `cores`), so a first run books its cost
           --mem M             the run's expected memory, a floor the same way (4096, 2g)
+          --slots N           slots the run takes of a queue that counts them (`slots N` in its
+                              block); default 1 in such a queue, 0 elsewhere
           --label K=V         file the run under scope K=V (repeatable); TMAN_LABELS="k=v,k=v" in
                               the environment does the same for every tman a shell starts, a flag
                               winning a key both name. The run hands the merged set to its
@@ -171,7 +173,8 @@ public static class Help
               --gitignore         ignore .tman/ and the shims in .gitignore
             """),
         new("hold",
-            ["tman hold --cores N --mem M [--pid <pid>] [--queue <name>] [--label K=V]..."],
+            ["tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label K=V]...",
+             "tman hold --wait [--queue-timeout T] [--json] ...the same flags"],
             "reserve a queue admission for work tman did not start",
             """
             Books the cost of a process tree another program started into a machine queue, for as
@@ -180,17 +183,59 @@ public static class Help
             beside everything else without tman needing to know what it is. Without --pid, the hold
             lasts until it is killed (Ctrl+C). The queue defaults to the machine's "default".
 
-              --cores N           cores the held work is expected to use
-              --mem M             memory the held work is expected to use (4096, 4g)
+            With --wait, tman returns as soon as the hold is admitted and prints its id; the hold
+            then needs no tman process. It lasts until its owner exits — the --pid process, else the
+            process that ran tman (identified by pid and start time, so a reused pid is not it) — or
+            until `tman release <id>` / `tman kill <id>`. While it waits, Ctrl+C or the owner
+            exiting ends the wait.
+
+              --cores N           cores the held work is expected to use (default: the queue's
+                                  cores-default; 0 in a queue that only counts slots)
+              --mem M             memory the held work is expected to use (4096, 4g; default likewise)
+              --slots N           slots it takes of a queue that counts them (default 1 there, else 0)
               --pid P             release when pid P exits; without it, hold until killed
               --queue Q           the machine queue to hold in (default: "default")
               --label K=V         file the hold under scope K=V, as `tman run --label` does
+              --wait              return once admitted, printing the hold's id; the hold stays
+              --queue-timeout T   give up waiting after T (default: the queue's queue-timeout)
+              --json              with --wait: NDJSON on stdout — an "added" line at once, a
+                                  "waiting" line whenever the hold's place in line moves, then
+                                  "admitted" (or "ended" when the wait ends unadmitted), each
+                                  {"schema":1,"event":...,"id":...,"queue":...,"position":...,"run":{...}}
 
-            exit: 0 when the held pid exited, 75 when stopped by tman (`tman kill`, queue timeout),
-            130 when cancelled or refused.
+            exit: 0 when admitted (--wait) or when the held pid exited, 75 when stopped by tman
+            (`tman kill`, queue timeout), 130 when cancelled or refused.
+            """),
+        new("release",
+            ["tman release <hold-id>... [--reason <text>]"],
+            "give a hold's booking back",
+            """
+            Ends a hold, recording it released (endReason "released", exit status 0) rather than
+            killed. A hold --wait left is ended at once; one a tman process keeps is asked to end
+            and does within a second (killed after 5s if not). Refuses anything that is not a hold:
+            a run is ended with `tman kill`. Holds are named by id or id prefix, never by name.
+
+            exit: 0, or 1 when a target is not a live hold.
+            """),
+        new("watch",
+            ["tman watch --json [--queue <name>] [--label K=V]..."],
+            "NDJSON stream of admissions, exits, holds and budget changes",
+            """
+            Prints one JSON line per change in the run store until Ctrl+C or the reader goes away
+            (both exit 0). Each line carries a monotonically increasing "rev", "at", "event", and for
+            a record event its "id", "queue", "position" and the whole record under "run" (as
+            `tman list --json` writes it). Events: waiting, admitted, exited, killed, hold-added,
+            hold-waiting, hold-admitted, hold-released, removed, budget (a queue's effective budget
+            or booked total moved), and ready, after the lines describing what was live at start.
+
+            It scans the store every 0.5s, woken sooner by a filesystem watcher, reading only the
+            files that changed, and reaps dead runners every 5s as every tman command does.
+
+              --queue Q           only that queue's records and budget
+              --label K=V         only records carrying label K=V (repeatable)
             """),
         new("queue",
-            ["tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M]"],
+            ["tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N]"],
             "machine queues: budget, admitted, waiting, room",
             """
             Each machine queue as admission sees it: its budget, the admitted runs and what they
@@ -207,6 +252,11 @@ public static class Help
                                   always count every admission
               --cores N           the cost to ask the verdict for (default: the queue's cores-default)
               --mem M             likewise, memory (default: the queue's mem-default)
+              --slots N           likewise, slots (default: 1 in a queue that counts slots, else 0)
+
+            The budget is the one admission uses: the declared budget cut to what this machine may
+            book once ~/.tman/tman.kdl's user-reserve and physical-host are taken off (host.userReserve,
+            host.physical, and each queue's declaredBudget say how).
 
             exit: 0, or 127 for an undeclared queue or a bad flag.
             """),
