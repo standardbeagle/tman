@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-03
+
 ### Fixed
 - **A run waiting for a machine queue sees `tman.kdl` edits.** A waiter read its queue once, when it
   joined, and judged every attempt of the wait against that copy: raising the `agents` queue from
