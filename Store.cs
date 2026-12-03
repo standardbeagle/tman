@@ -102,6 +102,12 @@ public sealed class RunRecord
     public double? ThrottledSeconds { get; set; }
     /// <summary>The kernel throttled the tree during the latest sample interval: slow because held, not stuck.</summary>
     public bool ThrottledNow { get; set; }
+    /// <summary>
+    /// While the run waits in a named queue with nothing admitted: the outside load — host load tman
+    /// did not start, beyond the user's reserve — that is the whole reason it has not started. Null
+    /// when it is not waiting, or is waiting for anything else. See <see cref="Admission.OutsideLoad"/>.
+    /// </summary>
+    public Admission.AdmissionCost? WaitingForOutside { get; set; }
     public string? KillReason { get; set; }
     /// <summary>
     /// The cap a <see cref="RunState.Culled"/> run crossed — max-mem, max-cpu or limit-mem — so a

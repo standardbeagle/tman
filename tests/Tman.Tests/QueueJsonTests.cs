@@ -114,7 +114,7 @@ public class QueueJsonTests : IDisposable
         var bigger = Named(await Queues("--cores", "2", "--mem", "1g"), "q");
         Assert.Equal(2, bigger.GetProperty("probe").GetProperty("cores").GetDouble());
 
-        // an empty queue admits a lone run whatever the host is doing
+        // an empty queue admits a lone run on a host whose load is not measured (TMAN_HOST_LOAD=off)
         var idle = Named(root, "idle");
         Assert.Empty(idle.GetProperty("admitted").EnumerateArray());
         Assert.True(idle.GetProperty("probe").GetProperty("admitsNow").GetBoolean());

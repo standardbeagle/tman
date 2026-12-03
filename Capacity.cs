@@ -24,7 +24,8 @@ public sealed record PhysicalHost(string Name, double Cores, long MemMb, double 
 /// <list type="bullet">
 /// <item>with no physical-host: the host less the user reserve;</item>
 /// <item>with a physical-host whose peer store reads: the machine less the reserve, less what the
-/// peer has admitted (on Windows the WSL VM's resident memory, if larger, stands for the WSL surface's
+/// peer has admitted, less the peer's load that none of its runs booked beyond its share of the
+/// reserve, when the peer has published a fresh reading of its host (<see cref="HostLoad"/>) (on Windows the WSL VM's resident memory, if larger, stands for the WSL surface's
 /// memory — it is the WSL surface's load, not the user's);</item>
 /// <item>with a physical-host whose peer cannot be read in time: <see cref="PhysicalHost.Share"/> of
 /// the machine less the reserve — never all of it;</item>
@@ -55,7 +56,20 @@ public static class Capacity
     internal static Func<long?> MeasureWslVmMemMb = WslVmMemMb;
 
     /// <summary>What the peer surface was found to book, or why it could not be read.</summary>
-    public sealed record PeerReading(string Store, bool Reachable, double Cores, long MemMb, long? VmMemMb, string? Error);
+    /// <param name="Load">The peer's own published host reading (<see cref="HostLoad"/>), stale or not; null when it has none.</param>
+    /// <param name="Outside">
+    /// The peer's load that none of its runs booked, beyond its share of the user's reserve, as this
+    /// surface charges it; null when its reading is absent or stale — unknown, and charged nothing.
+    /// </param>
+    public sealed record PeerReading(string Store, bool Reachable, double Cores, long MemMb, long? VmMemMb, string? Error,
+        HostLoad.Reading? Load = null, Admission.AdmissionCost? Outside = null);
+
+    /// <summary>
+    /// This surface's own use as the peer's host figures contain it — in WSL, the VM: busy cores, and
+    /// memory not free (page cache included, which the VM holds of Windows). Settable for tests.
+    /// </summary>
+    internal static Func<Host.Usage?> MeasureSelfAsGuest = () =>
+        Admission.MeasureHost() is { } u ? u with { MemMb = Host.MemNotFreeMb() ?? u.MemMb } : null;
 
     /// <summary>The surface's share of the machine at one instant.</summary>
     /// <param name="Cores">Cores this surface's queues may book between them; null when nothing limits the declared budgets.</param>
@@ -82,8 +96,19 @@ public static class Capacity
         long mem;
         if (peer is { Reachable: true })
         {
-            var peerMem = Math.Max(peer.MemMb, peer.VmMemMb ?? 0);
-            cores = usableCores - peer.Cores;
+            // the peer's unbooked load beyond its part of the reserve: the user's own load on that
+            // side eats the reserve there first, as this side's does here (BeyondReserve)
+            var unattributed = HostLoad.Unattributed(peer.Load, DateTime.UtcNow,
+                peer.Load is { Os: "windows" } && !OperatingSystem.IsWindows() ? MeasureSelfAsGuest() : null);
+            var peerShare = 1 - physical.Share;
+            Admission.AdmissionCost? outside = unattributed is { } u
+                ? new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores * peerShare), Math.Max(0, u.MemMb - (long)(r.MemMb * peerShare)))
+                : null;
+            peer = peer with { Outside = outside };
+            // on Windows the WSL VM's resident memory, if larger, stands for everything the WSL side
+            // holds, booked or not, so its unbooked memory is inside it already
+            var peerMem = Math.Max(peer.MemMb + (outside?.MemMb ?? 0), peer.VmMemMb ?? 0);
+            cores = usableCores - peer.Cores - (outside?.Cores ?? 0);
             mem = usableMem - peerMem;
         }
         else
@@ -110,10 +135,17 @@ public static class Capacity
     /// Unattributed load as admission books it: the user's own processes eat the reserve first, and
     /// only what is beyond it is charged beside the queue's admissions.
     /// </summary>
+    /// <remarks>
+    /// On a physical host shared with a peer the reserve covers the user's load on both surfaces, so
+    /// each side's unattributed load eats only its <see cref="PhysicalHost.Share"/> of it here, and
+    /// the peer's eats the rest where this surface charges it (<see cref="Compute"/>): the reserve is
+    /// spent once, not once per side.
+    /// </remarks>
     public static Admission.AdmissionCost? BeyondReserve(Admission.AdmissionCost? unattributed, Surface surface)
     {
         if (unattributed is not { } u || surface.Reserve is not { } r) return unattributed;
-        return new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores), Math.Max(0, u.MemMb - r.MemMb));
+        var share = surface.Physical is { } p ? p.Share : 1;
+        return new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores * share), Math.Max(0, u.MemMb - (long)(r.MemMb * share)));
     }
 
     /// <summary>
@@ -181,7 +213,8 @@ public static class Capacity
             mem += r.AdmittedMemMb ?? 0;
         }
         if (learned.Count > 0 || known.Count > present.Count) FinishedPeerRuns.Save(store, known, learned, present);
-        return new PeerReading(store, true, cores, mem, OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null, null);
+        return new PeerReading(store, true, cores, mem, OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null, null,
+            Load: HostLoad.Read(store));
     }
 
     /// <summary>
