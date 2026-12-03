@@ -8,6 +8,21 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+- **A run waiting for a machine queue sees `tman.kdl` edits.** A waiter read its queue once, when it
+  joined, and judged every attempt of the wait against that copy: raising the `agents` queue from
+  `slots 4` to `slots 5` showed a free slot in `tman queue` while a `hold --wait` that had joined
+  twenty minutes earlier waited on indefinitely, and a lowered budget left waiters fitting
+  themselves against the larger one. Every attempt now judges against the file as it is (re-read
+  each attempt, parsed only when its bytes change), and the waiter watches the file, so an edit — in
+  place or renamed over it — wakes it at once instead of at the next release or the 10 s re-check.
+  The budget, default costs, user reserve and physical host follow the file; the run's
+  `queue-timeout` and booked cost stay as they were when it joined. A file that does not parse or
+  cannot be read, or no longer declares the queue, leaves the waiter on the last good definition: it
+  says so once on stderr and keeps waiting, where a bad edit used to throw out of the waiting run.
+  A budget change is said on stderr, and `tman hold --wait --json` emits a `waiting` line carrying
+  the new `budget`.
+
 ## [0.8.1] - 2026-12-02
 
 ### Fixed

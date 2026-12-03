@@ -47,7 +47,11 @@ public static class JsonReport
     /// those, and the whole record as `tman list --json` writes it under "run".
     /// </summary>
     /// <param name="rev">The watch stream's revision; null outside a watch.</param>
-    internal static string Event(string evt, RunRecord r, IReadOnlyCollection<RunRecord> all, long? rev) =>
+    /// <param name="budget">
+    /// The budget the waiter's last attempt judged by — the queue's, cut to what the surface may book,
+    /// as `tman queue --json` says "budget" — written only when given (`hold --wait --json`).
+    /// </param>
+    internal static string Event(string evt, RunRecord r, IReadOnlyCollection<RunRecord> all, long? rev, NamedQueue? budget = null) =>
         Line(w =>
         {
             if (rev is { } n) w.WriteNumber("rev", n);
@@ -56,6 +60,14 @@ public static class JsonReport
             w.WriteString("id", r.Id);
             String(w, "queue", r.Queue);
             Number(w, "position", Admission.Position(r, all));
+            if (budget is not null)
+            {
+                w.WriteStartObject("budget");
+                w.WriteNumber("cores", budget.Cores);
+                w.WriteNumber("memMb", budget.MemMb);
+                Number(w, "slots", budget.Slots);
+                w.WriteEndObject();
+            }
             w.WritePropertyName("run");
             WriteRun(w, r, all);
         });

@@ -215,12 +215,27 @@ public static class Config
     static MachineConfig LoadMachine()
     {
         var path = MachineConfigPath;
+        return File.Exists(path) ? ParseMachine(File.ReadAllText(path), path) : Empty;
+    }
+
+    /// <summary>The machine config of a machine that has no `tman.kdl`: no queues, nothing reserved.</summary>
+    internal static readonly MachineConfig Empty = new(new Dictionary<string, NamedQueue>(StringComparer.Ordinal), null);
+
+    /// <summary>
+    /// The machine config <paramref name="text"/>, read whole or refused (a FormatException naming
+    /// <paramref name="path"/>). Split from the read so a run waiting for admission can re-read the
+    /// file it already holds the bytes of (see <see cref="LiveQueue"/>).
+    /// </summary>
+    internal static MachineConfig ParseMachine(string text, string path)
+    {
         var queues = new Dictionary<string, NamedQueue>(StringComparer.Ordinal);
         string? cgroup = null;
         UserReserve? reserve = null;
         PhysicalHost? physical = null;
-        if (!File.Exists(path)) return new MachineConfig(queues, null);
-        foreach (var n in ParseFile(path))
+        List<KdlNode> nodes;
+        try { nodes = Kdl.Parse(text); }
+        catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
+        foreach (var n in nodes)
         {
             switch (n.Name)
             {
@@ -275,7 +290,7 @@ public static class Config
         return new MachineConfig(queues, cgroup, reserve, physical);
     }
 
-    sealed record MachineConfig(
+    internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
         UserReserve? Reserve = null, PhysicalHost? Physical = null);
 

@@ -216,11 +216,22 @@ public static class Admission
     /// but a small run may start ahead of a larger waiting one when it fits, and a run waiting past
     /// the starvation bound is admitted next whatever its size: it starts once no finite run is
     /// admitted, even beside holds and outside load.
+    /// Every attempt judges against the machine config as it is, not as it was when the run joined:
+    /// <paramref name="queue"/> is followed through <see cref="LiveQueue"/> (which says what follows
+    /// the file and what does not — the queue-timeout does not), and an edit of the file wakes the
+    /// waiter as a release does.
     /// </summary>
+    /// <param name="waiting">
+    /// Told, after every attempt that found no room, where the run stands and the budget that attempt
+    /// judged by (the queue's, cut to what the surface may book).
+    /// </param>
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?>? waiting = null)
+        double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?, NamedQueue>? waiting = null)
     {
+        // read before the record is saved: a config that changed between the caller's read and here
+        // is one the caller judged by, and the follower picks up only what changes after it
+        var live = new LiveQueue(queue);
         record.Queue = queue.Name;
         record.QueuedUtc = DateTime.UtcNow;
         record.AdmittedCores = cost.Cores;
@@ -238,8 +249,10 @@ public static class Admission
 
         // the watcher is armed once, before the first attempt, and kept for the whole wait. A
         // release that lands between an attempt and parking is therefore not lost: the event file
-        // already carries it, and the wait returns at once rather than sleeping the backstop.
-        using var wake = Store.WatchQueue(gate);
+        // already carries it, and the wait returns at once rather than sleeping the backstop. It
+        // watches the machine config too: a raised budget is room as surely as a release is, and
+        // nothing else would tell a waiter so before the backstop
+        using var wake = Store.WatchQueue(gate, Config.MachineConfigPath);
         var since = Stopwatch.GetTimestamp();
         while (true)
         {
@@ -247,7 +260,11 @@ public static class Admission
             { EndQueued(record, requested, killRequested: true); return false; }
             if (ct.IsCancellationRequested)
             { EndQueued(record, CancelledReason); return false; }
-            var attempt = TryAdmit(record, queue, cost, exclusive, aliasCores, aliasMemMb, gate);
+            // the budget is re-read before every attempt, so an edit made while the run waited is
+            // judged by the attempt that follows it; a bad edit is said once and waited through
+            if (live.Refresh() is { } note) Console.Error.WriteLine(note);
+            queue = live.Queue;
+            var attempt = TryAdmit(record, queue, live.Surface, cost, exclusive, aliasCores, aliasMemMb, gate, out var judged);
             if (attempt == AdmitOutcome.Admitted)
             {
                 // a fixed form a supervisor can parse to learn the run left the line, said only by a
@@ -262,15 +279,14 @@ public static class Admission
             { EndQueued(record, $"queue timeout waiting for queue '{queue.Name}'", timedOutAfter: elapsed); return false; }
             // a caller that reports the line (`tman hold --wait --json`) is told where the run stands
             // after every attempt that did not admit it; it decides what is worth saying
-            if (waiting is not null && attempt == AdmitOutcome.NoRoom) waiting(Position(record, Store.LoadAll()));
+            if (waiting is not null && attempt == AdmitOutcome.NoRoom) waiting(Position(record, Store.LoadAll()), judged!);
 
             if (!said)
             {
                 var slotNeed = cost.Slots > 0 ? $", {cost.Slots} slot(s)" : "";
-                var slotBudget = queue.Slots is { } sb ? $", {sb} slots" : "";
                 Console.Error.WriteLine(
                     $"tman: queued for '{queue.Name}' (needs {cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)}{slotNeed}; " +
-                    $"budget {queue.Cores:0.#} cores, {Canon.Mem(queue.MemMb)}{slotBudget}, queue-timeout {Canon.Duration(queue.Timeout)})");
+                    $"budget {DescribeBudget(queue)}, queue-timeout {Canon.Duration(queue.Timeout)})");
                 said = true;
                 lastReport = Stopwatch.GetTimestamp();
             }
@@ -309,6 +325,10 @@ public static class Admission
         }
     }
 
+    /// <summary>A queue's budget as the waiting lines say it: cores, memory and, when it counts them, slots.</summary>
+    internal static string DescribeBudget(NamedQueue queue) =>
+        $"{queue.Cores:0.#} cores, {Canon.Mem(queue.MemMb)}" + (queue.Slots is { } slots ? $", {slots} slots" : "");
+
     /// <summary>The verdict of one admission attempt under the queue's gate.</summary>
     enum AdmitOutcome
     {
@@ -345,10 +365,11 @@ public static class Admission
     /// <see cref="AdmitOutcome.GateBusy"/> says exactly that: retry, do not park.
     /// </summary>
     static AdmitOutcome TryAdmit(
-        RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        double? aliasCores, long? aliasMemMb, string gate)
+        RunRecord record, NamedQueue queue, Func<Capacity.Surface> readSurface, AdmissionCost cost, bool exclusive,
+        double? aliasCores, long? aliasMemMb, string gate, out NamedQueue? judged)
     {
         Interlocked.Increment(ref AttemptsForTest);
+        judged = null;
         using var held = ClaimGate(gate);
         if (held is null) return AdmitOutcome.GateBusy;
         Reaper.ReapOrphans(quiet: true);
@@ -356,9 +377,11 @@ public static class Admission
         var all = Store.LoadAll();
         var admitted = AdmittedRuns(queue.Name, all);
         // the budget admission judges by is the queue's cut to what this surface may book now: the
-        // user's reserve and the peer surface's bookings come off the machine (see Capacity)
-        var surface = Capacity.Current();
-        var effective = Capacity.Effective(queue, surface);
+        // user's reserve and the peer surface's bookings come off the machine (see Capacity). The
+        // reserve and physical host are the ones read with the queue (LiveQueue), so a bad edit of
+        // the file is waited through here too rather than thrown out of the attempt
+        var surface = readSurface();
+        var effective = judged = Capacity.Effective(queue, surface);
         // load outside the admitted runs is booked beside them, but only beside them: with nothing
         // admitted the head starts whatever the host is doing, or outside load could hold the
         // queue forever. The user's own load eats their reserve before it is charged here

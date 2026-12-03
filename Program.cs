@@ -526,13 +526,18 @@ public static partial class Program
             }
         });
         int? lastPosition = null;
+        NamedQueue? lastBudget = null;
         try
         {
-            Action<int?>? waiting = !json ? null : position =>
+            // said when the hold's place in line moves or the budget it waits on does: a machine
+            // config edit mid-wait changes what it is waiting for as surely as a release ahead of it
+            Action<int?, NamedQueue>? waiting = !json ? null : (position, budget) =>
             {
-                if (position == lastPosition) return;
+                if (position == lastPosition && lastBudget is { } b
+                    && b.Cores == budget.Cores && b.MemMb == budget.MemMb && b.Slots == budget.Slots) return;
                 lastPosition = position;
-                Console.WriteLine(JsonReport.Event("waiting", record, Store.LoadAll(), rev: null));
+                lastBudget = budget;
+                Console.WriteLine(JsonReport.Event("waiting", record, Store.LoadAll(), rev: null, budget));
             };
             record.Queue = join.Queue.Name;
             if (json)

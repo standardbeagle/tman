@@ -659,24 +659,45 @@ public static class Store
     /// not wake a waiter that is already waiting for that admission: only an admission granted, an
     /// admission released, or a waiter leaving the line does. The backstop is only a guard against a
     /// missed filesystem event, and is long enough that it is not a poll.
+    /// <paramref name="alsoFile"/>, when given, wakes the waiter as well: the machine config, whose
+    /// edit can raise a budget. It is watched by its directory and name, so a deploy that renames a
+    /// new file over it (a rename, not a write) wakes the waiter as an in-place edit does.
     /// </summary>
-    public static QueueWake WatchQueue(string gate)
+    public static QueueWake WatchQueue(string gate, string? alsoFile = null)
     {
+        FileSystemWatcher? events = null;
         try
         {
             EnsureDirs();
-            var watcher = new FileSystemWatcher(RunsDir, EventFileName(gate))
+            events = new FileSystemWatcher(RunsDir, EventFileName(gate))
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
                 EnableRaisingEvents = true,
             };
-            return new QueueWake(watcher);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
         {
             // no watcher available: still waits the backstop, which is not a poll
-            return new QueueWake(null);
         }
+        FileSystemWatcher? file = null;
+        if (alsoFile is not null && Path.GetDirectoryName(Path.GetFullPath(alsoFile)) is { } dir && Directory.Exists(dir))
+        {
+            try
+            {
+                // the directory unfiltered, matched by name below: a rename's new name must match,
+                // and a platform's filter is not relied on to look at it
+                file = new FileSystemWatcher(dir)
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size,
+                    EnableRaisingEvents = true,
+                };
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException or ArgumentException)
+            {
+                // an edit is still read by the next attempt, at the latest the backstop's
+            }
+        }
+        return new QueueWake(events, file, alsoFile is null ? null : Path.GetFileName(alsoFile));
     }
 
     /// <summary>
@@ -705,20 +726,31 @@ public static class Store
     /// </summary>
     public sealed class QueueWake : IDisposable
     {
-        readonly FileSystemWatcher? _watcher;
+        readonly FileSystemWatcher?[] _watchers;
         readonly SemaphoreSlim _changed = new(0);
         volatile bool _disposed;
 
-        internal QueueWake(FileSystemWatcher? watcher)
+        internal QueueWake(FileSystemWatcher? events, FileSystemWatcher? file = null, string? fileName = null)
         {
-            _watcher = watcher;
-            if (watcher is null) return;
-            FileSystemEventHandler onChanged = (_, _) => Signal();
-            RenamedEventHandler onRenamed = (_, _) => Signal();
-            watcher.Changed += onChanged;
-            watcher.Created += onChanged;
-            watcher.Deleted += onChanged;
-            watcher.Renamed += onRenamed;
+            _watchers = [events, file];
+            if (events is not null)
+            {
+                FileSystemEventHandler onChanged = (_, _) => Signal();
+                events.Changed += onChanged;
+                events.Created += onChanged;
+                events.Deleted += onChanged;
+                events.Renamed += (_, _) => Signal();
+            }
+            if (file is not null)
+            {
+                // the file's directory is watched whole; only the file itself wakes the waiter
+                bool Named(string? name) => string.Equals(name, fileName, StringComparison.Ordinal);
+                FileSystemEventHandler onChanged = (_, e) => { if (Named(e.Name)) Signal(); };
+                file.Changed += onChanged;
+                file.Created += onChanged;
+                file.Deleted += onChanged;
+                file.Renamed += (_, e) => { if (Named(e.Name) || Named(e.OldName)) Signal(); };
+            }
         }
 
         /// <summary>
@@ -748,7 +780,7 @@ public static class Store
         public void Dispose()
         {
             _disposed = true;
-            _watcher?.Dispose();
+            foreach (var watcher in _watchers) watcher?.Dispose();
             _changed.Dispose();
         }
     }

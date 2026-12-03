@@ -399,6 +399,16 @@ queue is the only limit they all share. A machine that declares no `default` que
   `tman: admitted to 'compile' after 3m05s` (the wait as `42s`, `3m05s`, `1h02m` or `2d03h`); a run
   admitted at once writes neither line. It gives up after the queue's `queue-timeout`;
   `--queue-timeout` on the command line overrides it.
+- **Editing `tman.kdl` reaches runs already waiting.** A waiter re-reads the machine config before
+  every attempt (parsing it only when its bytes changed) and watches it, so raising a queue's
+  `cores`, `mem` or `slots` admits a waiter that now fits within moments — not at the next release or
+  the 10 s re-check — and lowering one is judged by the next attempt. The user reserve and physical
+  host follow the file the same way. The run's `queue-timeout` and its booked cost do not: both were
+  fixed when it joined, and a shorter timeout saved mid-wait would end runs that had waited in good
+  faith. A file that does not parse or cannot be read, or that no longer declares the queue, leaves
+  the waiter on the last definition it read that did; it says so on stderr once and keeps waiting
+  (a fresh run naming a removed queue is still refused). Each budget change is said on stderr, and
+  `tman hold --wait --json` prints a `waiting` line with the new `budget`.
 - **Cancellable.** Ctrl+C (exit 130) or `tman kill` (exit 75) ends a waiter as `killed`, its child never
   started, and the next in line moves up. A kill or a `queue-timeout` runs out within about a second,
   both because a kill touches the queue's event file and because the waiter never parks past the
@@ -500,7 +510,8 @@ load.
 A hold books a queue's cost for work tman did not start. `tman hold` without `--wait` keeps the hold
 for as long as it runs — until `--pid` exits, Ctrl+C, `tman kill` or `tman release`. With `--wait` it
 returns as soon as the hold is admitted and prints its id (with `--json`, NDJSON: an `added` line at
-once, a `waiting` line each time its place in line moves, then `admitted`, or `ended` if the wait
+once, a `waiting` line each time its place in line or the budget it waits on moves — with
+`"budget": {"cores", "memMb", "slots"}`, the queue's budget as that attempt judged it — then `admitted`, or `ended` if the wait
 ends unadmitted — at its `--queue-timeout`, on a kill or release, or when its owner exits):
 
 ```sh

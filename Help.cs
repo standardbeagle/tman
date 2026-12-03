@@ -199,7 +199,8 @@ public static class Help
               --wait              return once admitted, printing the hold's id; the hold stays
               --queue-timeout T   give up waiting after T (default: the queue's queue-timeout)
               --json              with --wait: NDJSON on stdout — an "added" line at once, a
-                                  "waiting" line whenever the hold's place in line moves, then
+                                  "waiting" line whenever the hold's place in line or the budget
+                                  it waits on moves (with "budget":{cores,memMb,slots}), then
                                   "admitted" (or "ended" when the wait ends unadmitted), each
                                   {"schema":1,"event":...,"id":...,"queue":...,"position":...,"run":{...}}
 
