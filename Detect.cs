@@ -55,7 +55,7 @@ public static partial class Program
         sb.AppendLine("    retain \"24h\"");
         sb.AppendLine("    // opt-in ceilings; builds legitimately saturate cores and eat RAM");
         sb.AppendLine("    // max-mem 8192");
-        sb.AppendLine("    // max-cpu 95");
+        sb.AppendLine("    // max-cpu 95  // held by a kernel quota (throttled, not killed)");
         sb.AppendLine("    // max-time \"30m\"");
         sb.AppendLine("}");
         sb.AppendLine();

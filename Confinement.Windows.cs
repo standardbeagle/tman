@@ -34,6 +34,24 @@ public sealed partial class Confinement
         if (!SetInformationJobObject(_job, JobObjectExtendedLimitInformationClass, ref limits, Marshal.SizeOf<JobObjectExtendedLimitInformation>()))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "SetInformationJobObject(limits)");
 
+        if (_cpuQuotaCores is { } cores)
+        {
+            // a hard cap, in hundredths of a percent of every processor in the machine: the job's
+            // threads are not scheduled again in an interval once they have used their share of it
+            var rate = new JobObjectCpuRateControlInformation
+            {
+                ControlFlags = JobObjectCpuRateControlEnable | JobObjectCpuRateControlHardCap,
+                CpuRate = CpuRateOf(cores, Host.MachineCpus),
+            };
+            if (SetInformationJobObject(_job, JobObjectCpuRateControlInformationClass, ref rate, Marshal.SizeOf<JobObjectCpuRateControlInformation>()))
+                _cpuHold = CpuHold.Job;
+            else
+                // the run is not refused for a limit it asked to be held to: it is culled on, as before
+                Console.Error.WriteLine(
+                    $"tman: max-cpu cannot be held by the job ({new Win32Exception(Marshal.GetLastWin32Error()).Message}); " +
+                    "culling a tree that stays above it instead");
+        }
+
         _port = CreateIoCompletionPort(InvalidHandle, IntPtr.Zero, UIntPtr.Zero, 1);
         if (_port == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateIoCompletionPort");
         var association = new JobObjectAssociateCompletionPort { CompletionKey = _job, CompletionPort = _port };
@@ -52,7 +70,7 @@ public sealed partial class Confinement
     Process StartInJob(ProcessStartInfo psi)
     {
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("failed to start process");
-        if (_job != IntPtr.Zero && !AssignProcessToJobObject(_job, proc.Handle))
+        if (_job != IntPtr.Zero && !AssignProcessToJobObject(_job, proc.Handle) && !RetryWithoutCpuRate(proc))
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error(), "AssignProcessToJobObject");
             // a child tman could not confine does not run unconfined behind the error that says so
@@ -62,6 +80,27 @@ public sealed partial class Confinement
             throw error;
         }
         return proc;
+    }
+
+    /// <summary>
+    /// The child could not join a job carrying a CPU rate cap — a job nested in one whose limits
+    /// conflict with it can be refused. max-cpu is not worth the run: the cap is taken off, the
+    /// child joins with the other limits, and max-cpu is culled on instead. False when there was no
+    /// cap to take off, or the child still cannot join.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    bool RetryWithoutCpuRate(Process proc)
+    {
+        if (_cpuHold != CpuHold.Job) return false;
+        var error = Marshal.GetLastWin32Error();
+        var off = new JobObjectCpuRateControlInformation();
+        if (!SetInformationJobObject(_job, JobObjectCpuRateControlInformationClass, ref off, Marshal.SizeOf<JobObjectCpuRateControlInformation>())
+            || !AssignProcessToJobObject(_job, proc.Handle))
+            return false;
+        _cpuHold = CpuHold.Sampled;
+        Console.Error.WriteLine(
+            $"tman: max-cpu cannot be held by the job ({new Win32Exception(error).Message}); culling a tree that stays above it instead");
+        return true;
     }
 
     [SupportedOSPlatform("windows")]
@@ -93,7 +132,17 @@ public sealed partial class Confinement
         _port = _job = IntPtr.Zero;
     }
 
+    /// <summary>
+    /// A job's CPU rate: <paramref name="cores"/> of <paramref name="machineCpus"/> in hundredths of a
+    /// percent, 1 to 10000 — the floor the API accepts, rounded up so a share is never cut below what was asked.
+    /// </summary>
+    internal static uint CpuRateOf(double cores, int machineCpus) =>
+        (uint)Math.Clamp(Math.Ceiling(Math.Round(cores / machineCpus * 10000, 6)), 1, 10000);
+
     const int JobObjectAssociateCompletionPortInformation = 7;
+    const int JobObjectCpuRateControlInformationClass = 15;
+    const uint JobObjectCpuRateControlEnable = 0x1;
+    const uint JobObjectCpuRateControlHardCap = 0x4;
     const int JobObjectExtendedLimitInformationClass = 9;
     const uint JobObjectLimitAffinity = 0x10;
     const uint JobObjectLimitJobMemory = 0x200;
@@ -132,6 +181,14 @@ public sealed partial class Confinement
         public nuint PeakJobMemoryUsed;
     }
 
+    /// <summary>JOBOBJECT_CPU_RATE_CONTROL_INFORMATION with its union read as CpuRate.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    struct JobObjectCpuRateControlInformation
+    {
+        public uint ControlFlags;
+        public uint CpuRate;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     struct JobObjectAssociateCompletionPort
     {
@@ -147,6 +204,9 @@ public sealed partial class Confinement
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JobObjectAssociateCompletionPort info, int length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JobObjectCpuRateControlInformation info, int length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);

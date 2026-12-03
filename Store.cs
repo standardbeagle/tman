@@ -80,6 +80,28 @@ public sealed class RunRecord
     public double? CurrentCores { get; set; }
     /// <summary>The CPUs limit-cpus confined the run to; null when it set none. See <see cref="Confinement"/>.</summary>
     public int[]? Cpus { get; set; }
+    /// <summary>
+    /// Cores the kernel holds the tree to under max-cpu; null when nothing holds it — no max-cpu,
+    /// <c>max-cpu-action kill</c>, or a machine where tman can only cull (see <see cref="Confinement"/>).
+    /// </summary>
+    public double? CpuLimitCores { get; set; }
+    /// <summary>
+    /// What holds <see cref="CpuLimitCores"/>: <c>scope</c> (a systemd user scope tman made),
+    /// <c>cgroup</c> (a leaf in the machine config's delegated cgroup), <c>enclosing</c> (a cgroup the
+    /// run was already inside, whose quota is at or below max-cpu) or <c>job</c> (a Windows Job
+    /// Object's CPU rate cap). Null when <see cref="CpuLimitCores"/> is.
+    /// </summary>
+    public string? CpuLimitedBy { get; set; }
+    /// <summary>
+    /// Quota periods in which the limiting cgroup was throttled since the run started, from its
+    /// cpu.stat <c>nr_throttled</c>; null where the kernel does not count them (a Windows job). For an
+    /// <c>enclosing</c> cgroup the count is that cgroup's, which other processes may share.
+    /// </summary>
+    public long? ThrottledPeriods { get; set; }
+    /// <summary>Time the limiting cgroup spent throttled since the run started (cpu.stat <c>throttled_usec</c>), in seconds.</summary>
+    public double? ThrottledSeconds { get; set; }
+    /// <summary>The kernel throttled the tree during the latest sample interval: slow because held, not stuck.</summary>
+    public bool ThrottledNow { get; set; }
     public string? KillReason { get; set; }
     /// <summary>
     /// The cap a <see cref="RunState.Culled"/> run crossed — max-mem, max-cpu or limit-mem — so a

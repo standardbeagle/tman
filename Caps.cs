@@ -7,7 +7,17 @@ public sealed record Caps
     public TimeSpan? MaxTime { get; init; }
     public TimeSpan? Stall { get; init; }
     public long? MaxMemMb { get; init; }
+    /// <summary>
+    /// A share of the machine's CPUs the tree may use. By default a LIMIT the kernel holds — the tree
+    /// is throttled to it and finishes — and a kill only when <see cref="MaxCpuAction"/> says
+    /// <c>kill</c>. See <see cref="Confinement"/>.
+    /// </summary>
     public double? MaxCpuPct { get; init; }
+    /// <summary>
+    /// What <see cref="MaxCpuPct"/> does: <c>limit</c> (null means the same) holds the tree to it,
+    /// <c>kill</c> culls a tree that stays above it for three samples. Read through <see cref="KillsOnCpu"/>.
+    /// </summary>
+    public string? MaxCpuAction { get; init; }
     public int? MaxParallel { get; init; }
     /// <summary>
     /// How many CPUs the tree may run on, enforced by the kernel as an affinity mask rather than
@@ -52,12 +62,16 @@ public sealed record Caps
         Stall = Stall ?? lower.Stall,
         MaxMemMb = MaxMemMb ?? lower.MaxMemMb,
         MaxCpuPct = MaxCpuPct ?? lower.MaxCpuPct,
+        MaxCpuAction = MaxCpuAction ?? lower.MaxCpuAction,
         MaxParallel = MaxParallel ?? lower.MaxParallel,
         LimitCpus = LimitCpus ?? lower.LimitCpus,
         LimitMemMb = LimitMemMb ?? lower.LimitMemMb,
         QueueTimeout = QueueTimeout ?? lower.QueueTimeout,
         Retain = Retain ?? lower.Retain,
     };
+
+    /// <summary>Whether max-cpu culls rather than limits: only when someone wrote <c>max-cpu-action kill</c>.</summary>
+    public bool KillsOnCpu() => MaxCpuAction == "kill";
 
     public static TimeSpan? ParseDuration(string? s)
     {
@@ -110,7 +124,7 @@ public sealed record Caps
 
     /// <summary>The settings a caps-bearing `.tman.kdl` block may hold, in the order the docs list them.</summary>
     public static readonly IReadOnlyList<string> Keys =
-        ["max-time", "stall", "max-mem", "max-cpu", "max-parallel", "limit-cpus", "limit-mem", "queue-timeout", "retain"];
+        ["max-time", "stall", "max-mem", "max-cpu", "max-cpu-action", "max-parallel", "limit-cpus", "limit-mem", "queue-timeout", "retain"];
 
     /// <summary>
     /// <paramref name="caps"/> with <paramref name="key"/> set from <paramref name="value"/>: the one
@@ -145,6 +159,10 @@ public sealed record Caps
                             && double.IsFinite(pct) && pct >= 0
                     ? pct
                     : throw Bad("a non-negative percentage"),
+            },
+            "max-cpu-action" => caps with
+            {
+                MaxCpuAction = value is "limit" or "kill" ? value : throw Bad("limit or kill"),
             },
             "max-parallel" => caps with
             {

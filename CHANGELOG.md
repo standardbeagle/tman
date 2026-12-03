@@ -8,6 +8,31 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+- **Behaviour change: `max-cpu` is a limit, not a kill.** It used to cull a tree above P% of the
+  machine for three seconds (exit 126), so a build that legitimately used its cores under a repo's
+  `max-cpu 98` runaway guard was killed and its work lost. It now holds the tree to P% with a kernel
+  quota set when the run starts, and the tree is throttled and finishes. **Every existing `max-cpu` in a
+  `.tman.kdl` changes meaning accordingly**; `max-cpu-action "kill"` (`--max-cpu-action kill`) keeps the
+  old cull.
+  - Linux: the quota goes on the cgroup `limit-mem` already uses — `CPUQuota` on the run's systemd user
+    scope, or `cpu.max` on its leaf in the machine config's `cgroup` — so one cgroup holds both limits.
+    A run already inside a quota at or below max-cpu (fleet-run's `CPUQuota` scope, a container) makes no
+    cgroup and is reported held by `enclosing`. One whose max-cpu is tighter gets its own scope, which
+    carries the tightest CPU quota and `memory.max` of the cgroup it leaves, so a nested run is never
+    less bounded than its outer one — `limit-mem`'s scope now carries them too.
+  - Windows: a Job Object CPU rate hard cap.
+  - Where no quota can be set — macOS, or Linux with no user manager or no delegated `cpu` controller —
+    tman culls as before and says so once on stderr.
+- `max-cpu 100` or more makes no cgroup and culls nothing: the machine already holds the tree to it.
+
+### Added
+- **A throttled run says so.** `tman list` shows a running run the kernel is throttling as
+  `throttled`; `tman status` has a `cpu limit` line; `tman list --json` (and the watch/hold event
+  documents) carry `cpuLimit` — `{cores, by, throttledPeriods, throttledSeconds, throttledNow}`, read from
+  the limiting cgroup's `cpu.stat` — so a slow build reads as held rather than stuck. A throttle in the
+  run's own cgroup also counts as activity for `stall`.
+
 ## [0.8.3] - 2026-12-03
 
 ### Fixed

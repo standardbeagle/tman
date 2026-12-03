@@ -198,6 +198,8 @@ public static class Runner
             return RecordStartFailure(record, $"cannot start '{command}': {e.Message}", log);
         }
         var startedAt = clock.GetTimestamp();
+        // a Windows job that could not take the child with its CPU rate cap gave the cap up at start
+        if (!confinement.HoldsCpu) (record.CpuLimitCores, record.CpuLimitedBy) = (null, null);
         // read now, while both ends are certainly open: after the root exits these are how the
         // processes still holding its output are told apart from every other process
         var outputPipes = OperatingSystem.IsLinux()
@@ -309,6 +311,17 @@ public static class Runner
                 {
                     sampleFailures++;
                 }
+                // A tree the kernel throttled this tick wanted more CPU than its quota let it have: it is
+                // working, held, not hung. Its own counters advance too — a quota is never zero — but
+                // the throttle is the direct evidence, and it is what tells a slow run from a stuck one.
+                // Only the run's own cgroup counts: an enclosing one's throttling may be someone else's.
+                if (confinement.SampleThrottle(record.Pid) is { } throttle)
+                {
+                    record.ThrottledPeriods = throttle.Periods;
+                    record.ThrottledSeconds = Math.Round(throttle.Seconds ?? 0, 3);
+                    record.ThrottledNow = throttle.Now;
+                    if (throttle.Now && throttle.OwnCgroup) progressed = true;
+                }
                 if (progressed) lastProgress = now;
 
                 // the sample fails mostly because the child is exiting, so this read must survive that
@@ -347,7 +360,8 @@ public static class Runner
                 { killReason = $"no output or activity for {st} (tree: {treeDiag})"; killState = RunState.Stalled; }
                 else if (caps.MaxMemMb is { } mm && memMb > mm)
                 { killReason = $"tree memory {memMb}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
-                else if (caps.MaxCpuPct is { } mc)
+                // a limit the kernel holds is the point of max-cpu: the tree is throttled, never culled
+                else if (caps.MaxCpuPct is { } mc && !confinement.HoldsCpu)
                 {
                     cpuBreaches = cpuPct > mc ? cpuBreaches + 1 : 0;
                     if (cpuBreaches >= CpuBreachLimit)
@@ -417,6 +431,7 @@ public static class Runner
 
             record.HeartbeatUtc = Utc();
             record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
+            record.ThrottledNow = false;
             if (killReason is not null && killRequested)
             {
                 record.EndOnKillRequest(killReason);

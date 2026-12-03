@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace Tman;
@@ -21,8 +22,16 @@ namespace Tman;
 /// Object's job memory limit, which fails the allocation that would cross it; tman then ends the
 /// tree.</item>
 /// </list>
-/// macOS has neither, for an unprivileged process, and a run that asks for either is refused there.
-/// A limit someone wrote down is enforced or refused, never quietly left out.
+/// <item><c>max-cpu</c> (unless <c>max-cpu-action kill</c>): a CPU quota on the tree's cgroup —
+/// <c>CPUQuota</c> on the same systemd user scope limit-mem uses, or <c>cpu.max</c> on the same leaf
+/// in the configured cgroup — so the kernel throttles the tree to its share and the run finishes.
+/// A run already inside a cgroup whose quota is at or below it is held by that cgroup and makes
+/// none. On Windows a Job Object CPU rate hard cap. Where no quota can be set (macOS; Linux with no
+/// user manager or delegated cpu controller) it falls back to sampling and culling, and says so.</item>
+/// </list>
+/// macOS has neither limit-cpus nor limit-mem, for an unprivileged process, and a run that asks for
+/// either is refused there. A limit someone wrote down is enforced or refused, never quietly left
+/// out — max-cpu included: where it cannot be held, it is culled on.
 /// </summary>
 public sealed partial class Confinement : IDisposable
 {
@@ -38,27 +47,37 @@ public sealed partial class Confinement : IDisposable
 
     readonly Caps _caps;
     readonly int[]? _cpus;
-    /// <summary>The run's systemd scope unit (Linux limit-mem, by default), or null when it has none.</summary>
-    readonly string? _memScope;
-    /// <summary>The run's own cgroup directory (Linux limit-mem in a configured cgroup), or null.</summary>
-    readonly string? _memLeaf;
+    /// <summary>The run's systemd scope unit (Linux limit-mem or max-cpu, by default), or null when it has none.</summary>
+    string? _scope;
+    /// <summary>The run's own cgroup directory (Linux limit-mem or max-cpu in a configured cgroup), or null.</summary>
+    string? _leaf;
+    /// <summary>The memory.max the run's scope or leaf carries, own (limit-mem) or carried from the cgroup it left; bytes.</summary>
+    long? _memMaxBytes;
+    /// <summary>The CPU quota the run's own scope, leaf or job holds the tree to, in cores; null when it sets none.</summary>
+    double? _cpuQuotaCores;
+    /// <summary>How max-cpu is held for this run.</summary>
+    CpuHold _cpuHold;
+    /// <summary>The cgroup whose cpu.stat says how much the tree was throttled; for a scope, found once the child is in it.</summary>
+    string? _cpuStatDir;
+    CpuStat? _cpuStatBase, _cpuStatLast;
 
-    Confinement(Caps caps, int[]? cpus, string? memScope = null, string? memLeaf = null)
+    Confinement(Caps caps, int[]? cpus)
     {
         _caps = caps;
         _cpus = cpus;
-        _memScope = memScope;
-        _memLeaf = memLeaf;
     }
 
     /// <summary>
     /// The confinement <paramref name="record"/>'s caps ask for, with the CPUs it will run on chosen
-    /// and stored on the record. Throws FormatException naming what this machine cannot enforce.
+    /// and stored on the record, and how max-cpu is held stored on it too. Throws FormatException
+    /// naming what this machine cannot enforce.
     /// </summary>
     public static Confinement For(RunRecord record)
     {
         var caps = record.Caps;
-        if (caps.LimitCpus is null && caps.LimitMemMb is null) return new Confinement(caps, null, null);
+        var limitsCpu = caps.MaxCpuPct is not null && !caps.KillsOnCpu();
+        if (caps.LimitCpus is null && caps.LimitMemMb is null && !limitsCpu)
+            return new Confinement(caps, null) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
         if (Refusal(caps) is { } refusal) throw new FormatException(refusal);
 
         int[]? cpus = null;
@@ -71,23 +90,118 @@ public sealed partial class Confinement : IDisposable
             record.Cpus = cpus;
         }
 
-        string? memScope = null, memLeaf = null;
-        if (caps.LimitMemMb is { } mb && OperatingSystem.IsLinux())
-        {
-            if (Environment.GetEnvironmentVariable(MemScopeEnvVar) is { Length: > 0 } parentScope)
-                Console.Error.WriteLine(
-                    $"tman: nested run stays in its parent's memory scope {parentScope}; " +
-                    $"its own limit-mem {Canon.Mem(mb)} is not applied separately");
-            else if (Config.MemCgroup() is { } root)
-                memLeaf = MakeMemLeaf(root, $"tman-{record.Id}", mb);
-            else
-                memScope = $"tman-{record.Id}.scope";
-        }
+        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
+        var cores = limitsCpu ? caps.MaxCpuPct!.Value / 100.0 * Host.MachineCpus : (double?)null;
+        // a share at or above the whole machine is held by the machine itself
+        if (cores >= Host.MachineCpus) { confinement._cpuHold = CpuHold.Machine; cores = null; }
 
-        var confinement = new Confinement(caps, cpus, memScope, memLeaf);
-        if (OperatingSystem.IsWindows()) confinement.CreateJob();
+        if (OperatingSystem.IsLinux()) confinement.PlaceLinux(record, cores);
+        else if (OperatingSystem.IsWindows())
+        {
+            confinement._cpuQuotaCores = cores;
+            confinement.CreateJob();
+        }
+        else if (cores is not null)
+            Console.Error.WriteLine(
+                $"tman: max-cpu {caps.MaxCpuPct:0.##}% cannot be held on macOS, which offers an unprivileged " +
+                "process no CPU quota for a process tree; culling a tree that stays above it instead");
+
+        if (confinement._cpuHold is CpuHold.Scope or CpuHold.Cgroup or CpuHold.Enclosing or CpuHold.Job)
+        {
+            record.CpuLimitCores = Math.Round(confinement._cpuHold == CpuHold.Enclosing
+                ? confinement._enclosingCpus!.Value : confinement._cpuQuotaCores!.Value, 2);
+            record.CpuLimitedBy = confinement._cpuHold.ToString().ToLowerInvariant();
+        }
         return confinement;
     }
+
+    double? _enclosingCpus;
+
+    /// <summary>
+    /// Linux: where the run's tree goes. limit-mem and max-cpu share one scope or one leaf. A run
+    /// already held to max-cpu or less by a cgroup it is inside stays there for CPU. A run that does
+    /// make a scope or leaf leaves the cgroup it is in, so the new one carries every CPU quota and
+    /// memory ceiling it would leave behind — a nested run is never less bounded than its outer one.
+    /// </summary>
+    void PlaceLinux(RunRecord record, double? cores)
+    {
+        var memMb = _caps.LimitMemMb;
+        var inParentMemScope = Environment.GetEnvironmentVariable(MemScopeEnvVar) is { Length: > 0 } parentScope ? parentScope : null;
+        if (memMb is { } mb && inParentMemScope is not null)
+        {
+            Console.Error.WriteLine(
+                $"tman: nested run stays in its parent's memory scope {inParentMemScope}; " +
+                $"its own limit-mem {Canon.Mem(mb)} is not applied separately");
+            memMb = null;
+        }
+        if (memMb is null && cores is null) return;
+
+        var enclosing = ReadEnclosing();
+        if (cores is { } c && enclosing.Cpus is { } outer && outer <= c)
+        {
+            _cpuHold = CpuHold.Enclosing;
+            _enclosingCpus = outer;
+            _cpuStatDir = enclosing.CpuDir;
+            _cpuStatBase = ReadCpuStat(enclosing.CpuDir!);
+            cores = null;
+        }
+        else if (cores is not null && inParentMemScope is not null)
+        {
+            // leaving the parent's scope would take the tree out from under its memory limit
+            Console.Error.WriteLine(
+                $"tman: max-cpu {_caps.MaxCpuPct:0.##}% is tighter than the scope this nested run is in " +
+                $"({inParentMemScope}), which it may not leave; culling a tree that stays above it instead");
+            cores = null;
+        }
+        if (memMb is null && cores is null) return;
+
+        var name = $"tman-{record.Id}";
+        // the CPU this scope carries is its own quota, else the one it leaves, which it must not escape
+        var quota = cores ?? enclosing.Cpus;
+        var memBytes = Min(memMb * 1024 * 1024, enclosing.MemBytes);
+        if (Config.MemCgroup() is { } root)
+        {
+            var own = OwnCgroupDir();
+            var cpuRefusal = MemCgroupRefusal(root, own, "cpu");
+            if (cores is not null && cpuRefusal is not null)
+            {
+                Console.Error.WriteLine($"tman: max-cpu cannot be held here ({cpuRefusal}); culling a tree that stays above it instead");
+                cores = null;
+                if (memMb is null) return;
+            }
+            // a leaf can carry only what its root's controllers offer; limit-mem's own ceiling was
+            // checked before the run queued, a carried one is dropped where it cannot be set
+            if (cpuRefusal is not null) quota = null;
+            if (memMb is null && MemCgroupRefusal(root, own) is not null) memBytes = null;
+            _leaf = MakeLeaf(root, name, memBytes, quota);
+            _memMaxBytes = memBytes;
+            if (cores is not null) (_cpuHold, _cpuQuotaCores, _cpuStatDir) = (CpuHold.Cgroup, cores, _leaf);
+        }
+        else
+        {
+            if (cores is not null && SystemdScopeRefusal("cpu") is { } why)
+            {
+                Console.Error.WriteLine($"tman: max-cpu cannot be held here ({why}); culling a tree that stays above it instead");
+                cores = null;
+                quota = enclosing.Cpus;
+                if (memMb is null) return;
+            }
+            _scope = name + ".scope";
+            _memMaxBytes = memBytes;
+            _scopeQuotaCores = quota;
+            if (cores is not null) (_cpuHold, _cpuQuotaCores) = (CpuHold.Scope, cores);
+        }
+        _ownsMemLimit = memMb is not null;
+        // the run's own cgroup is new: everything it counts is this run's
+        if (_cpuHold is CpuHold.Scope or CpuHold.Cgroup) _cpuStatBase = new CpuStat(0, 0);
+    }
+
+    /// <summary>The CPU quota the run's scope carries, own or from the cgroup it leaves; cores.</summary>
+    double? _scopeQuotaCores;
+    /// <summary>The scope or leaf's memory ceiling is the run's own limit-mem, not only one carried from outside.</summary>
+    bool _ownsMemLimit;
+
+    static long? Min(long? a, long? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
 
     /// <summary>
     /// Why this machine cannot enforce <paramref name="caps"/>' limits, or null when it can (or
@@ -110,8 +224,8 @@ public sealed partial class Confinement : IDisposable
     }
 
     /// <summary>What stops a systemd user scope being made for limit-mem on this machine, or null.</summary>
-    internal static string? SystemdScopeRefusal() =>
-        LinuxMemScopeRefusal(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"), getuid(), FindOnPath("systemd-run"));
+    internal static string? SystemdScopeRefusal(string controller = "memory") =>
+        LinuxScopeRefusal(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"), getuid(), FindOnPath("systemd-run"), controller);
 
     /// <summary>
     /// What stops tman making a run's cgroup inside the configured <paramref name="root"/>, given
@@ -121,9 +235,10 @@ public sealed partial class Confinement : IDisposable
     /// delegated to this user is still no use to a tman running outside it, as from a login session
     /// or WSL's /non-systemd, where that nearest cgroup is the machine's own.
     /// </summary>
-    internal static string? MemCgroupRefusal(string root, string ownCgroup)
+    internal static string? MemCgroupRefusal(string root, string ownCgroup, string controller = "memory")
     {
-        var needs = $"limit-mem makes its cgroups in {root}, from the machine config {Config.MachineConfigPath}";
+        var cap = controller == "cpu" ? "max-cpu" : "limit-mem";
+        var needs = $"{cap} makes its cgroups in {root}, from the machine config {Config.MachineConfigPath}";
         if (!Directory.Exists(root)) return $"{needs}, and it does not exist";
         string controllers;
         try { controllers = File.ReadAllText(Path.Combine(root, "cgroup.controllers")); }
@@ -131,8 +246,8 @@ public sealed partial class Confinement : IDisposable
         {
             return $"{needs}, and it is not a cgroup v2 directory ({e.Message})";
         }
-        if (!controllers.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Contains("memory"))
-            return $"{needs}, and the memory controller is not enabled for it — enable it in its parent's cgroup.subtree_control";
+        if (!controllers.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Contains(controller))
+            return $"{needs}, and the {controller} controller is not enabled for it — enable it in its parent's cgroup.subtree_control";
         foreach (var file in new[] { root, Path.Combine(root, "cgroup.subtree_control") })
             if (!Writable(file)) return $"{needs}, and {file} is not writable by this user";
         var ancestor = NearestCommonDir(root, ownCgroup);
@@ -159,31 +274,39 @@ public sealed partial class Confinement : IDisposable
     static bool Writable(string path) => access(path, WriteOk) == 0;
 
     /// <summary>
-    /// The run's cgroup in <paramref name="root"/>: memory.max at the limit, no swap to spill into,
-    /// and memory.oom.group so the kernel's OOM kill takes the whole tree. The root's
-    /// subtree_control is given the memory controller if it lacks it — the root being delegated to
-    /// this user is what the machine config says, and a leaf without the controller has no
-    /// memory.max to set. A cgroup half made is removed before the error that says why.
+    /// The run's cgroup in <paramref name="root"/>: memory.max at <paramref name="memBytes"/> with no
+    /// swap to spill into and memory.oom.group so the kernel's OOM kill takes the whole tree, and
+    /// cpu.max at <paramref name="cpuCores"/>; either may be absent. The root's subtree_control is
+    /// given each controller it lacks — the root being delegated to this user is what the machine
+    /// config says, and a leaf without the controller has no file to set. A cgroup half made is
+    /// removed before the error that says why.
     /// </summary>
-    static string MakeMemLeaf(string root, string name, long limitMemMb)
+    static string MakeLeaf(string root, string name, long? memBytes, double? cpuCores)
     {
         var leaf = Path.Combine(root, name);
         try
         {
             var subtree = Path.Combine(root, "cgroup.subtree_control");
-            if (!File.ReadAllText(subtree).Split(' ', StringSplitOptions.TrimEntries).Contains("memory"))
-                File.WriteAllText(subtree, "+memory");
+            var enabled = File.ReadAllText(subtree).Split(' ', StringSplitOptions.TrimEntries);
+            if (memBytes is not null && !enabled.Contains("memory")) File.WriteAllText(subtree, "+memory");
+            if (cpuCores is not null && !enabled.Contains("cpu")) File.WriteAllText(subtree, "+cpu");
             Directory.CreateDirectory(leaf);
-            File.WriteAllText(Path.Combine(leaf, "memory.max"), (limitMemMb * 1024 * 1024).ToString());
-            // a ceiling the tree can swap past is not a ceiling on what it takes from the machine
-            File.WriteAllText(Path.Combine(leaf, "memory.swap.max"), "0");
-            File.WriteAllText(Path.Combine(leaf, "memory.oom.group"), "1");
+            if (memBytes is { } bytes)
+            {
+                File.WriteAllText(Path.Combine(leaf, "memory.max"), bytes.ToString(CultureInfo.InvariantCulture));
+                // a ceiling the tree can swap past is not a ceiling on what it takes from the machine
+                File.WriteAllText(Path.Combine(leaf, "memory.swap.max"), "0");
+                File.WriteAllText(Path.Combine(leaf, "memory.oom.group"), "1");
+            }
+            if (cpuCores is { } cores)
+                File.WriteAllText(Path.Combine(leaf, "cpu.max"),
+                    string.Create(CultureInfo.InvariantCulture, $"{QuotaMicros(cores)} {CpuPeriodMicros}"));
             return leaf;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             RemoveMemLeaf(leaf);
-            throw new FormatException($"cannot make the run's cgroup {leaf} for limit-mem: {e.Message}");
+            throw new FormatException($"cannot make the run's cgroup {leaf}: {e.Message}");
         }
     }
 
@@ -219,9 +342,16 @@ public sealed partial class Confinement : IDisposable
     /// difference between a run that is limited and one whose `systemd-run` fails with exit 1 —
     /// which would read as the run's own failure.
     /// </summary>
-    internal static string? LinuxMemScopeRefusal(string? runtimeDir, uint uid, string? systemdRun)
+    internal static string? LinuxMemScopeRefusal(string? runtimeDir, uint uid, string? systemdRun) =>
+        LinuxScopeRefusal(runtimeDir, uid, systemdRun, "memory");
+
+    /// <summary>
+    /// <see cref="LinuxMemScopeRefusal"/> for either controller a scope is made for: <c>memory</c>
+    /// (limit-mem) or <c>cpu</c> (max-cpu).
+    /// </summary>
+    internal static string? LinuxScopeRefusal(string? runtimeDir, uint uid, string? systemdRun, string controller)
     {
-        const string needs = "limit-mem on Linux runs the command in a systemd user scope";
+        var needs = $"{(controller == "cpu" ? "max-cpu" : "limit-mem")} on Linux runs the command in a systemd user scope";
         if (systemdRun is null) return $"{needs}, and systemd-run is not on PATH";
         if (runtimeDir is not { Length: > 0 } || !File.Exists(Path.Combine(runtimeDir, "systemd", "private")))
             return $"{needs}, and no systemd user manager is running for this user " +
@@ -233,9 +363,9 @@ public sealed partial class Confinement : IDisposable
         {
             return $"{needs}, and {controllers} cannot be read ({e.Message}); is this cgroup v2?";
         }
-        return delegated.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Contains("memory")
+        return delegated.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Contains(controller)
             ? null
-            : $"{needs}, and the memory controller is not delegated to it ({controllers} has \"{delegated.Trim()}\")";
+            : $"{needs}, and the {controller} controller is not delegated to it ({controllers} has \"{delegated.Trim()}\")";
     }
 
     /// <summary>
@@ -274,8 +404,8 @@ public sealed partial class Confinement : IDisposable
     /// </summary>
     public Process Start(ProcessStartInfo psi)
     {
-        if (_memScope is not null) WrapInMemScope(psi, _memScope, _caps.LimitMemMb!.Value);
-        if (_memLeaf is not null) WrapInMemLeaf(psi, _memLeaf);
+        if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit);
+        if (_leaf is not null) WrapInMemLeaf(psi, _leaf, _ownsMemLimit);
         if (OperatingSystem.IsWindows()) return StartInJob(psi);
         if (_cpus is null) return Process.Start(psi) ?? throw new InvalidOperationException("failed to start process");
 
@@ -288,31 +418,40 @@ public sealed partial class Confinement : IDisposable
     /// <summary>
     /// Rewrites <paramref name="psi"/> to run its command through `systemd-run --scope`, which asks
     /// the user manager for the scope and then execs the command in place: the pid tman watches is
-    /// the command's own. The scope is not collected on failure, so that after the run tman can still
-    /// ask it whether it ended in an OOM kill — <see cref="Verdict"/> clears it once asked.
+    /// the command's own. A scope with a memory ceiling is not collected on failure, so that after
+    /// the run tman can still ask it whether it ended in an OOM kill — <see cref="Verdict"/> clears it
+    /// once asked; a scope with only a CPU quota has nothing to ask and is collected.
     /// </summary>
-    internal static void WrapInMemScope(ProcessStartInfo psi, string unit, long limitMemMb)
+    /// <param name="ownsMem">The ceiling is the run's own limit-mem, so a nested run stays inside it.</param>
+    internal static void WrapInScope(ProcessStartInfo psi, string unit, long? memBytes, double? cpuCores, bool ownsMem)
     {
         var command = psi.FileName;
         var args = psi.ArgumentList.ToArray();
         psi.FileName = FindOnPath("systemd-run") ?? throw new FormatException("systemd-run is not on PATH");
         psi.ArgumentList.Clear();
-        foreach (var a in (string[])[
-                     "--user", "--scope", "--quiet", $"--unit={unit}",
-                     // systemd 259 expands a scope's command line as it does a unit's ExecStart, so a
-                     // command's `$$` arrived as "$" and its `${HOME}` as the user manager's value.
-                     // Since systemd 254; an older one refuses the flag before the command starts.
-                     "--expand-environment=no",
-                     "-p", $"MemoryMax={limitMemMb * 1024 * 1024}",
-                     // a ceiling the tree can swap past is not a ceiling on what it takes from the machine
-                     "-p", "MemorySwapMax=0",
-                     // the default policy, DefaultOOMPolicy=stop, ends the tree too — but a host can
-                     // set it to continue, which would leave the rest of the tree running
-                     "-p", "OOMPolicy=kill",
-                     "--", command])
-            psi.ArgumentList.Add(a);
+        var argv = new List<string>
+        {
+            "--user", "--scope", "--quiet", $"--unit={unit}",
+            // systemd 259 expands a scope's command line as it does a unit's ExecStart, so a
+            // command's `$$` arrived as "$" and its `${HOME}` as the user manager's value.
+            // Since systemd 254; an older one refuses the flag before the command starts.
+            "--expand-environment=no",
+        };
+        if (memBytes is { } bytes)
+            argv.AddRange([
+                "-p", $"MemoryMax={bytes}",
+                // a ceiling the tree can swap past is not a ceiling on what it takes from the machine
+                "-p", "MemorySwapMax=0",
+                // the default policy, DefaultOOMPolicy=stop, ends the tree too — but a host can
+                // set it to continue, which would leave the rest of the tree running
+                "-p", "OOMPolicy=kill"]);
+        else argv.Add("--collect");
+        if (cpuCores is { } cores)
+            argv.AddRange(["-p", string.Create(CultureInfo.InvariantCulture, $"CPUQuota={ScopeQuotaPercent(cores)}%")]);
+        argv.AddRange(["--", command]);
+        foreach (var a in argv) psi.ArgumentList.Add(a);
         foreach (var a in args) psi.ArgumentList.Add(a);
-        psi.Environment[MemScopeEnvVar] = unit;
+        if (ownsMem) psi.Environment[MemScopeEnvVar] = unit;
     }
 
     /// <summary>
@@ -323,7 +462,7 @@ public sealed partial class Confinement : IDisposable
     /// put tman under the limit, where the OOM kill that ends the tree would end its record too. A
     /// write that fails fails the shell, loudly, before the command runs.
     /// </summary>
-    internal static void WrapInMemLeaf(ProcessStartInfo psi, string leaf)
+    internal static void WrapInMemLeaf(ProcessStartInfo psi, string leaf, bool ownsMem = true)
     {
         var command = psi.FileName;
         var args = psi.ArgumentList.ToArray();
@@ -332,7 +471,7 @@ public sealed partial class Confinement : IDisposable
         foreach (var a in (string[])["-c", "echo $$ > \"$0\" && exec \"$@\"", Path.Combine(leaf, "cgroup.procs"), command])
             psi.ArgumentList.Add(a);
         foreach (var a in args) psi.ArgumentList.Add(a);
-        psi.Environment[MemScopeEnvVar] = leaf;
+        if (ownsMem) psi.Environment[MemScopeEnvVar] = leaf;
     }
 
     /// <summary>
@@ -350,20 +489,23 @@ public sealed partial class Confinement : IDisposable
     public string? Verdict()
     {
         if (OperatingSystem.IsWindows()) return JobMemoryBreach();
-        if (_memLeaf is not null) return LeafOomKilled(_memLeaf) ? OomVerdict() : null;
-        if (_memScope is null) return null;
-        var result = Systemctl("show", _memScope, "-p", "Result", "--value");
+        if (_memMaxBytes is null) return null;
+        if (_leaf is not null) return LeafOomKilled(_leaf) ? OomVerdict() : null;
+        if (_scope is null) return null;
+        var result = Systemctl("show", _scope, "-p", "Result", "--value");
         // a scope that ended cleanly is unloaded at once; one that failed stays until it is reset
-        if (result is { Length: > 0 } && result != "success") Systemctl("reset-failed", _memScope);
+        if (result is { Length: > 0 } && result != "success") Systemctl("reset-failed", _scope);
         // unknown leaves the child's own status standing — after an OOM kill that is 137, a failure,
         // so not knowing who killed it can cost the label but never turn into a pass
         if (result is null)
             Console.Error.WriteLine(
-                $"tman: cannot tell whether limit-mem ended the run: `systemctl --user show {_memScope}` failed");
+                $"tman: cannot tell whether limit-mem ended the run: `systemctl --user show {_scope}` failed");
         return result == "oom-kill" ? OomVerdict() : null;
     }
 
-    string OomVerdict() => $"tree memory reached limit-mem {Canon.Mem(_caps.LimitMemMb!.Value)}; the kernel ended the tree";
+    string OomVerdict() => _ownsMemLimit
+        ? $"tree memory reached limit-mem {Canon.Mem(_caps.LimitMemMb!.Value)}; the kernel ended the tree"
+        : $"tree memory reached {Canon.Mem(_memMaxBytes!.Value / (1024 * 1024))}, the memory.max of the cgroup the run left; the kernel ended the tree";
 
     /// <summary>Whether the kernel OOM-killed anything in the leaf, from its memory.events.</summary>
     static bool LeafOomKilled(string leaf)
@@ -412,7 +554,7 @@ public sealed partial class Confinement : IDisposable
     public void Dispose()
     {
         if (OperatingSystem.IsWindows()) CloseJob();
-        if (_memLeaf is not null) RemoveMemLeaf(_memLeaf);
+        if (_leaf is not null) RemoveMemLeaf(_leaf);
     }
 
     // 1024 CPUs, the kernel's CONFIG_NR_CPUS default; a mask smaller than the kernel's is EINVAL

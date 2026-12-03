@@ -131,6 +131,19 @@ public sealed class MemScopeFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// A fact that needs a systemd user manager with the cpu controller delegated — what max-cpu's
+/// limit is made of on Linux. Skipped, naming what is missing, where there is none.
+/// </summary>
+public sealed class CpuScopeFactAttribute : FactAttribute
+{
+    public CpuScopeFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux()) Skip = "max-cpu's systemd scope only exists on Linux";
+        else if (Confinement.SystemdScopeRefusal("cpu") is { } refusal) Skip = refusal;
+    }
+}
+
+/// <summary>
 /// The limits through <see cref="Program.Main"/>, so the flag, the caps chain, and the start all run
 /// as a user's `tman run --limit-* -- cmd` does. Each asserts what the child itself sees — its own
 /// affinity, its own cgroup's memory.max — since that is the only proof the kernel holds the limit.
@@ -431,6 +444,129 @@ public class ConfinementRunTests : IDisposable
         Assert.Contains("limit-mem 64MB", record.KillReason);
         var sibling = int.Parse(File.ReadAllText(Path.Combine(_work.Path, "sibling")));
         Assert.False(Directory.Exists($"/proc/{sibling}"), "the OOM kill left the sleep sibling running");
+    }
+
+    /// <summary>The machine share, in percent, that is <paramref name="cores"/> cores — max-cpu's unit.</summary>
+    static string PctOf(double cores) =>
+        (cores / Host.MachineCpus * 100).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>A command that writes its own cgroup's path and cpu.max, then burns one core for <paramref name="seconds"/>.</summary>
+    static string[] BusyFor(int seconds) =>
+        ["sh", "-c",
+         "d=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); echo $d > cgroup; cat $d/cpu.max > cpumax; " +
+         $"exec timeout {seconds} sh -c 'while :; do :; done'"];
+
+    [CpuScopeFact]
+    public async Task MaxCpu_HoldsABusyTreeNearTheLimit_AndItFinishes()
+    {
+        // a fifth of a core, below any quota the suite may itself run under (fleet-run's is whole cores)
+        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--stall", "2s", "--", .. BusyFor(5)]);
+
+        // timeout's own 124: the loop ran out its time; neither a cull (126) nor a stall (125) ended it
+        Assert.True(exit == 124, $"exit {exit}: {stderr}");
+        var record = Assert.Single(Store.LoadAll());
+        Assert.Equal(RunState.Exited, record.State);
+        Assert.Equal(124, record.ExitCode);
+        Assert.Null(record.CulledBy);
+        Assert.EndsWith($"/tman-{record.Id}.scope", File.ReadAllText(Path.Combine(_work.Path, "cgroup")).Trim());
+        Assert.Equal("20000 100000", File.ReadAllText(Path.Combine(_work.Path, "cpumax")).Trim());
+        Assert.Equal("scope", record.CpuLimitedBy);
+        Assert.Equal(0.2, record.CpuLimitCores!.Value, 2);
+        Assert.True(record.ThrottledPeriods > 0, $"throttled {record.ThrottledPeriods} periods");
+        Assert.True(record.ThrottledSeconds > 0, $"throttled {record.ThrottledSeconds}s");
+        // ~0.2 core over ~4 s of samples: held near the quota, far from the core a free loop burns
+        Assert.InRange(record.CpuSeconds, 0.3, 1.6);
+        Assert.False(record.ThrottledNow);
+    }
+
+    [CpuScopeFact]
+    public async Task MaxCpuActionKill_CullsAsBefore_AndMakesNoScope()
+    {
+        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--max-cpu-action", "kill", "--", .. BusyFor(30)]);
+
+        Assert.True(exit == Runner.ExitCulled, $"exit {exit}: {stderr}");
+        var record = Assert.Single(Store.LoadAll());
+        Assert.Equal("max-cpu", record.CulledBy);
+        Assert.Null(record.CpuLimitCores);
+        Assert.DoesNotContain("/tman-", File.ReadAllText(Path.Combine(_work.Path, "cgroup")));
+    }
+
+    [LinuxFact("needs a Linux host to reach the no-user-manager fallback")]
+    public async Task MaxCpu_WithNoUserManager_CullsInstead_AndSaysSo()
+    {
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _home.Path);
+
+        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--", .. BusyFor(30)]);
+
+        // unless the suite itself runs under a quota of a fifth of a core, nothing holds the loop
+        Assert.True(exit == Runner.ExitCulled, $"exit {exit}: {stderr}");
+        Assert.Contains("culling a tree that stays above it instead", stderr);
+        Assert.Null(Assert.Single(Store.LoadAll()).CpuLimitCores);
+    }
+
+    /// <summary>
+    /// Runs the real tman apphost inside a systemd user scope holding <paramref name="cpuQuotaPct"/>
+    /// of one CPU — the shape fleet-run wraps its runs in — so a run is nested in a quota it did not make.
+    /// </summary>
+    async Task<(int Exit, string Stderr)> TmanInCpuQuota(int cpuQuotaPct, params string[] argv)
+    {
+        var psi = new ProcessStartInfo("systemd-run")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = _work.Path,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        psi.Environment.Remove(Confinement.MemScopeEnvVar);
+        foreach (var a in new[] { "--user", "--scope", "--quiet", "--collect", "--expand-environment=no",
+                     "-p", $"CPUQuota={cpuQuotaPct}%", "--", Path.Combine(AppContext.BaseDirectory, "tman") }.Concat(argv))
+            psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var stderr = p.StandardError.ReadToEndAsync();
+        await p.StandardOutput.ReadToEndAsync();
+        await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        return (p.ExitCode, await stderr);
+    }
+
+    [CpuScopeFact]
+    public async Task ANestedRun_HeldByItsEnclosingQuota_StaysInIt()
+    {
+        // max-cpu of half a core, inside a scope of three tenths: the outer quota already holds it
+        var (exit, stderr) = await TmanInCpuQuota(30, ["run", "--no-queue", "--max-cpu", PctOf(0.5), "--", .. BusyFor(3)]);
+
+        Assert.True(exit == 124, $"exit {exit}: {stderr}");
+        var record = Assert.Single(Store.LoadAll());
+        Assert.Equal("enclosing", record.CpuLimitedBy);
+        Assert.Equal(0.3, record.CpuLimitCores!.Value, 2);
+        Assert.DoesNotContain("/tman-", File.ReadAllText(Path.Combine(_work.Path, "cgroup")));
+        Assert.Equal("30000 100000", File.ReadAllText(Path.Combine(_work.Path, "cpumax")).Trim());
+    }
+
+    [CpuScopeFact]
+    public async Task ANestedRun_TighterThanItsEnclosingQuota_GetsItsOwnScope()
+    {
+        var (exit, stderr) = await TmanInCpuQuota(50, ["run", "--no-queue", "--max-cpu", PctOf(0.2), "--", .. BusyFor(3)]);
+
+        Assert.True(exit == 124, $"exit {exit}: {stderr}");
+        var record = Assert.Single(Store.LoadAll());
+        Assert.Equal("scope", record.CpuLimitedBy);
+        Assert.EndsWith($"/tman-{record.Id}.scope", File.ReadAllText(Path.Combine(_work.Path, "cgroup")).Trim());
+        Assert.Equal("20000 100000", File.ReadAllText(Path.Combine(_work.Path, "cpumax")).Trim());
+    }
+
+    [MemScopeFact]
+    public async Task ALimitMemScope_CarriesTheCpuQuotaOfTheCgroupItLeaves()
+    {
+        // before, limit-mem's scope moved the tree out of the outer quota and out from under it
+        var (exit, stderr) = await TmanInCpuQuota(40, ["run", "--no-queue", "--limit-mem", "96m", "--", .. BusyFor(1)]);
+
+        Assert.True(exit == 124, $"exit {exit}: {stderr}");
+        var record = Assert.Single(Store.LoadAll());
+        Assert.EndsWith($"/tman-{record.Id}.scope", File.ReadAllText(Path.Combine(_work.Path, "cgroup")).Trim());
+        Assert.Equal("40000 100000", File.ReadAllText(Path.Combine(_work.Path, "cpumax")).Trim());
+        // the outer quota is carried, not the run's own: nothing reports it as max-cpu's
+        Assert.Null(record.CpuLimitCores);
     }
 
     static string? Confinement_FindOnPath(string program) =>

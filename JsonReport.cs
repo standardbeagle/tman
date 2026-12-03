@@ -133,7 +133,27 @@ public static class JsonReport
         Number(w, "currentCores", r.CurrentCores);
         w.WriteNumber("cpuSeconds", r.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
+        CpuLimit(w, r);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// What holds the run to max-cpu, so a slow run reads as throttled rather than stuck: the cores
+    /// it is held to, by what (<c>scope</c>, <c>cgroup</c>, <c>enclosing</c>, <c>job</c>), how many
+    /// quota periods and seconds the kernel has throttled it since it started (null where the kernel
+    /// does not count — a Windows job), and whether it was throttled in the latest second. Null when
+    /// nothing holds it: no max-cpu, <c>max-cpu-action kill</c>, or a machine where tman culls instead.
+    /// </summary>
+    internal static void CpuLimit(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.CpuLimitCores is not { } cores) { w.WriteNull("cpuLimit"); return; }
+        w.WriteStartObject("cpuLimit");
+        w.WriteNumber("cores", cores);
+        String(w, "by", r.CpuLimitedBy);
+        Number(w, "throttledPeriods", r.ThrottledPeriods);
+        Number(w, "throttledSeconds", r.ThrottledSeconds);
+        w.WriteBoolean("throttledNow", r.ThrottledNow);
         w.WriteEndObject();
     }
 
