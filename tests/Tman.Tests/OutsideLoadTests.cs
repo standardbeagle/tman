@@ -1,0 +1,262 @@
+using System.Text.Json;
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// Load tman did not start counts in full. With nothing admitted a queue's head used to start
+/// whatever the host was doing, so on a saturated host the first waiter was always admitted; and a
+/// WSL surface saw only its Windows peer's bookings, never the Windows host's own work. Both starved
+/// unbooked jobs (CI runners, site builds) of the cores agent runs then took.
+/// </summary>
+[Collection("cwd")]
+public class OutsideLoadTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly TempDir _peer = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+    readonly Func<Host.Usage?> _prevHost = Admission.MeasureHost;
+    readonly Func<Host.Usage?> _prevPublish = HostLoad.Measure;
+    readonly Func<Host.Usage?> _prevGuest = Capacity.MeasureSelfAsGuest;
+    readonly TimeSpan _prevBound = Admission.StarvationBound;
+    readonly TimeSpan _prevPeerTimeout = Capacity.PeerTimeout;
+
+    public OutsideLoadTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        // a cold first read of a temp directory can overrun the 2s production budget (see CapacityTests)
+        Capacity.PeerTimeout = TimeSpan.FromSeconds(30);
+        Directory.CreateDirectory(Path.Combine(_peer.Path, "runs"));
+    }
+
+    public void Dispose()
+    {
+        Admission.MeasureHost = _prevHost;
+        HostLoad.Measure = _prevPublish;
+        Capacity.MeasureSelfAsGuest = _prevGuest;
+        Admission.StarvationBound = _prevBound;
+        Capacity.PeerTimeout = _prevPeerTimeout;
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
+        _home.Dispose();
+        _peer.Dispose();
+    }
+
+    static readonly NamedQueue Eight = new("q", Cores: 8, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
+
+    static RunRecord Waiter(DateTime queuedAt) => new()
+    {
+        Id = "waiter000001", Command = "/bin/sh", Args = [], State = RunState.Queued, Queue = "q", QueuedUtc = queuedAt,
+    };
+
+    static bool AdmitsAlone(RunRecord candidate, Admission.AdmissionCost cost, Admission.AdmissionCost? outside) =>
+        Admission.Admits(candidate, Eight, cost, exclusive: false, [candidate], [], outside);
+
+    // ---- (a) with nothing admitted, the head fits beside outside load or waits out the bound ----
+
+    [Fact]
+    public void WithNothingAdmitted_TheHeadWaitsWhileOutsideLoadLeavesNoRoom()
+    {
+        var head = Waiter(DateTime.UtcNow);
+        var cost = new Admission.AdmissionCost(4, 4096);
+        Assert.False(AdmitsAlone(head, cost, new Admission.AdmissionCost(6, 2048)), "admitted onto a host six of eight cores busy with outside work");
+        Assert.True(AdmitsAlone(head, cost, new Admission.AdmissionCost(3, 2048)));
+        Assert.False(AdmitsAlone(head, cost, new Admission.AdmissionCost(0, 14 * 1024)), "memory is room too");
+        // unmeasured is no load, as before
+        Assert.True(AdmitsAlone(head, cost, null));
+    }
+
+    [Fact]
+    public void ARunLargerThanTheBudget_StillStartsAlone_OnAHostQuietButForItsBackground()
+    {
+        var head = Waiter(DateTime.UtcNow);
+        var huge = new Admission.AdmissionCost(20, 64 * 1024);
+        // an idle host is never at zero; below the noise floor outside load is none
+        Assert.True(AdmitsAlone(head, huge, new Admission.AdmissionCost(0.6, 900)));
+        Assert.False(AdmitsAlone(head, huge, new Admission.AdmissionCost(2, 900)));
+    }
+
+    [Fact]
+    public void AHeadPastTheStarvationBound_StartsWhateverTheHostIsDoing()
+    {
+        var starving = Waiter(DateTime.UtcNow - Admission.StarvationBound - TimeSpan.FromSeconds(1));
+        Assert.True(AdmitsAlone(starving, new Admission.AdmissionCost(4, 4096), new Admission.AdmissionCost(8, 16 * 1024)));
+    }
+
+    [Fact]
+    public void ASmallRun_PassesAHeadThatOutsideLoadHoldsBack()
+    {
+        var head = Waiter(DateTime.UtcNow - TimeSpan.FromSeconds(30));
+        head.AdmittedCores = 6;
+        head.AdmittedMemMb = 2048;
+        // a waiter whose tman is alive holds its place: this process stands in for its runner
+        var me = ProcUtil.OwnStart();
+        (head.RunnerPid, head.RunnerStartUtc, head.RunnerStartTicks) = (Environment.ProcessId, me.Utc, me.Ticks);
+        var small = new RunRecord
+        {
+            Id = "small0000001", Command = "/bin/sh", Args = [], State = RunState.Queued, Queue = "q", QueuedUtc = DateTime.UtcNow,
+        };
+        var outside = new Admission.AdmissionCost(4, 1024);
+        // the head's six cores do not fit beside four outside; a one-core run does, and takes the gap
+        Assert.True(Admission.Admits(small, Eight, new Admission.AdmissionCost(1, 512), false, [head, small], [], outside));
+    }
+
+    [UnixFact("records owned by this process's runner")]
+    public async Task AWaiterHeldByOutsideLoad_SaysSo_ThenStartsAtTheStarvationBound()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 8\n    mem 16g\n}\n");
+        Admission.MeasureHost = () => new Host.Usage(8, 4 * 1024);
+        var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(900) };
+        var record = Runner.NewRecord("ci", [], new Caps(), "ci", null, "ci@/a", "/tmp");
+
+        var err = new StringWriter();
+        var prevErr = Console.Error;
+        Console.SetError(err);
+        try
+        {
+            Assert.False(await Admission.ClaimAdmission(record, q, new Admission.AdmissionCost(2, 1024), false, null, null, default),
+                "a head started on a host saturated by outside load");
+            Assert.Contains("waiting for outside load: 8 cores, 4.0GB not tman's", err.ToString());
+            Assert.Contains("nothing is admitted to 'q'", err.ToString());
+
+            // the record carries it while it waits, which is what `tman list --json` and `tman queue --json` say
+            var waiting = Runner.NewRecord("ci", [], new Caps(), "ci", null, "ci@/a", "/tmp");
+            var claim = Admission.ClaimAdmission(waiting, q with { Timeout = TimeSpan.FromSeconds(30) },
+                new Admission.AdmissionCost(2, 1024), false, null, null, default);
+            await Task.WhenAny(claim, Task.Delay(500));
+            Assert.False(claim.IsCompleted);
+            var saved = Store.Load(waiting.Id)!;
+            Assert.Equal(new Admission.AdmissionCost(8, 4096), saved.WaitingForOutside);
+            using (var doc = JsonDocument.Parse(JsonReport.Runs([saved], [saved])))
+            {
+                var outside = doc.RootElement.GetProperty("runs")[0].GetProperty("waitingForOutside");
+                Assert.Equal(8, outside.GetProperty("cores").GetDouble());
+                Assert.Equal(4096, outside.GetProperty("memMb").GetInt64());
+            }
+
+            // the bound is the escape: outside load that never ends cannot hold the queue forever
+            Admission.StarvationBound = TimeSpan.FromMilliseconds(200);
+            Store.TouchQueue(Admission.QueueKey("q"));
+            Assert.True(await claim.WaitAsync(TimeSpan.FromSeconds(20)));
+            Assert.Null(waiting.WaitingForOutside);
+        }
+        finally { Console.SetError(prevErr); }
+    }
+
+    // ---- (b) a surface publishes its host's load; the peer charges what none of its runs booked ----
+
+    static PhysicalHost Box(string peer, double cores = 6, double share = 0.5) => new("box", cores, Host.MemMb, share, peer);
+
+    void PeerLoad(string os, double hostCores, long hostMemMb, double bookedCores, long bookedMemMb, DateTime at) =>
+        HostLoad.Write(_peer.Path, new HostLoad.Reading(at, os, hostCores, hostMemMb, bookedCores, bookedMemMb));
+
+    [Fact]
+    public void APeersUnbookedLoad_BeyondItsShareOfTheReserve_IsCharged()
+    {
+        // the peer's host: 4 busy cores, 1 of them booked by its own runs; 3 nobody booked
+        PeerLoad("linux", 4, 4096, 1, 1024, DateTime.UtcNow);
+
+        var surface = Capacity.Compute(new UserReserve(2, 0), Box(_peer.Path));
+
+        // the reserve is the user's on both sides: the peer's unbooked load eats its half (1 core) first
+        Assert.Equal(new Admission.AdmissionCost(2, 3072), surface.Peer!.Outside);
+        // six cores, less two reserved, less the two charged
+        Assert.Equal(Math.Min(2, Host.Cores), surface.Cores!.Value, precision: 6);
+    }
+
+    [Fact]
+    public void AStaleOrAbsentReading_IsUnknown_AndChargesNothing()
+    {
+        var reserve = new UserReserve(2, 0);
+        var absent = Capacity.Compute(reserve, Box(_peer.Path));
+        Assert.Null(absent.Peer!.Outside);
+        Assert.Equal(Math.Min(4, Host.Cores), absent.Cores!.Value, precision: 6);
+
+        PeerLoad("linux", 6, 4096, 0, 0, DateTime.UtcNow - HostLoad.Fresh - TimeSpan.FromMinutes(1));
+        var stale = Capacity.Compute(reserve, Box(_peer.Path));
+        Assert.NotNull(stale.Peer!.Load);
+        Assert.Null(stale.Peer.Outside);
+        Assert.Equal(absent.Cores, stale.Cores);
+    }
+
+    [UnixFact("the WSL side takes its own VM off the Windows host's figures")]
+    public void AWindowsPeersFigures_LoseTheWslVm_SoItIsNotChargedBackToItself()
+    {
+        // the Windows host is 5 cores busy and has booked nothing; 3 of those cores are this WSL VM
+        PeerLoad("windows", 5, 10 * 1024, 0, 0, DateTime.UtcNow);
+        Capacity.MeasureSelfAsGuest = () => new Host.Usage(3, 6 * 1024);
+
+        var surface = Capacity.Compute(null, Box(_peer.Path));
+
+        Assert.Equal(new Admission.AdmissionCost(2, 4 * 1024), surface.Peer!.Outside);
+    }
+
+    [Fact]
+    public void AReadingFromTheFutureBeyondFreshness_IsUnknownToo()
+    {
+        // WSL steps its clock; a reading far ahead of this clock says nothing about now
+        var reading = new HostLoad.Reading(DateTime.UtcNow + TimeSpan.FromMinutes(10), "linux", 8, 0, 0, 0);
+        Assert.Null(HostLoad.Unattributed(reading, DateTime.UtcNow, null));
+        Assert.NotNull(HostLoad.Unattributed(reading with { At = DateTime.UtcNow }, DateTime.UtcNow, null));
+    }
+
+    [Fact]
+    public void OnASharedMachine_ThisSidesOutsideLoad_EatsOnlyItsShareOfTheReserve()
+    {
+        var shared = new Capacity.Surface(new UserReserve(4, 4096), Box(_peer.Path, share: 0.25), null, 4, 4096);
+        Assert.Equal(new Admission.AdmissionCost(2, 3072), Capacity.BeyondReserve(new Admission.AdmissionCost(3, 4096), shared));
+        var alone = shared with { Physical = null };
+        Assert.Equal(new Admission.AdmissionCost(0, 0), Capacity.BeyondReserve(new Admission.AdmissionCost(3, 4096), alone));
+    }
+
+    [Fact]
+    public void Publish_WritesTheHostAndWhatItsLiveAdmittedRunsAccountFor()
+    {
+        HostLoad.Measure = () => new Host.Usage(7, 9000);
+        var now = DateTime.UtcNow;
+        RunRecord Run(string id, double? current, double? booked, long mem, bool admitted = true, bool finished = false) => new()
+        {
+            Id = id, Command = "x", Args = [], Queue = "q", State = finished ? RunState.Exited : RunState.Running,
+            AdmittedUtc = admitted ? now : null, CurrentCores = current, AdmittedCores = booked, AdmittedMemMb = mem,
+        };
+
+        HostLoad.Publish([
+            Run("measured0001", current: 1.5, booked: 3, mem: 1000),
+            Run("unsampled001", current: null, booked: 2, mem: 500),
+            Run("notbooked001", current: 4, booked: null, mem: 800, admitted: false),
+            Run("finished0001", current: 4, booked: 4, mem: 800, finished: true),
+        ], now);
+
+        var read = HostLoad.Read(_home.Path)!;
+        Assert.Equal(7, read.HostCores);
+        Assert.Equal(9000, read.HostMemMb);
+        Assert.Equal(3.5, read.BookedCores, precision: 6);
+        Assert.Equal(1500, read.BookedMemMb);
+        Assert.Equal(OperatingSystem.IsWindows() ? "windows" : "linux", read.Os);
+    }
+
+    [UnixFact("records owned by this process's runner")]
+    public async Task AnAdmissionAttempt_OnASharedMachine_PublishesTheHostLoad()
+    {
+        _home.WriteFile("tman.kdl", $$"""
+            physical-host "box" {
+                cores 64
+                mem "64g"
+                peer "{{_peer.Path}}"
+            }
+            queue "q" {
+                cores 8
+                mem 16g
+            }
+            """);
+        HostLoad.Measure = () => new Host.Usage(1, 2048);
+        var record = Runner.NewRecord("a", [], new Caps(), "a", null, "a@/a", "/tmp");
+        Assert.True(await Admission.ClaimAdmission(record, Config.Queue("q"), new Admission.AdmissionCost(1, 512), false, null, null, default));
+        var published = HostLoad.Read(_home.Path)!;
+        Assert.Equal(1, published.HostCores);
+        Assert.True(DateTime.UtcNow - published.At < TimeSpan.FromMinutes(1));
+    }
+}

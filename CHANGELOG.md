@@ -32,6 +32,24 @@ below 1.0, behavior changes land in minor releases.
   documents) carry `cpuLimit` — `{cores, by, throttledPeriods, throttledSeconds, throttledNow}`, read from
   the limiting cgroup's `cpu.stat` — so a slow build reads as held rather than stuck. A throttle in the
   run's own cgroup also counts as activity for `stall`.
+- **With nothing admitted, a queue's head waits for outside load.** It used to start whatever the host
+  was doing, so on a host saturated by work tman did not start — beagle-ab's coach-portal CI and site
+  jobs — the first waiter was always admitted and took the cores that work needed. The head now starts
+  only when its cost fits beside the host's outside load (beyond the user reserve; under 1 core and
+  1 GB is background and counts as none; a run larger than the budget is judged as the whole budget),
+  or once it has waited the starvation bound (5 min), so outside load still cannot hold a queue
+  forever. It says `waiting for outside load: N cores, M not tman's` on stderr and carries
+  `waitingForOutside` in `tman list --json`, `tman queue --json` and `tman hold --wait --json`.
+  Exclusive runs are unchanged. `TMAN_HOST_LOAD=off` turns host measurement off (outside load counts
+  as none); the test suite sets it for the tmans it starts.
+- **A WSL surface charges its Windows peer's unbooked load** (and the other way round). Each surface on
+  a `physical-host` machine publishes its measured host use and its bookings in `host-load.json` at
+  every admission attempt (Windows now measures with `GetSystemTimes`/`GlobalMemoryStatusEx`), and the
+  peer charges what none of its runs booked, beyond its part (`1 − share`) of the user reserve; reading
+  a Windows peer from WSL takes the VM's own use off first. A reading older than 2 minutes, or absent,
+  is unknown and charged nothing. This surface's own outside load now eats only its `share` of the
+  reserve on such a machine, so the reserve is spent once across both sides. `tman queue --json`
+  reports `physical.peer.outside` and `physical.peer.loadAt`.
 
 ## [0.8.3] - 2026-12-03
 

@@ -134,6 +134,7 @@ public static class JsonReport
         w.WriteNumber("cpuSeconds", r.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
         CpuLimit(w, r);
+        WaitingForOutside(w, r);
         WriteLabels(w, r.Labels);
         w.WriteEndObject();
     }
@@ -154,6 +155,23 @@ public static class JsonReport
         Number(w, "throttledPeriods", r.ThrottledPeriods);
         Number(w, "throttledSeconds", r.ThrottledSeconds);
         w.WriteBoolean("throttledNow", r.ThrottledNow);
+        w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// <c>waitingForOutside</c>: <c>{cores, memMb}</c> of load tman did not start that alone holds a
+    /// waiting run back (nothing is admitted in its queue), or null.
+    /// </summary>
+    internal static void WaitingForOutside(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.State != RunState.Queued || r.AdmittedUtc is not null || r.WaitingForOutside is not { } o)
+        {
+            w.WriteNull("waitingForOutside");
+            return;
+        }
+        w.WriteStartObject("waitingForOutside");
+        w.WriteNumber("cores", Math.Round(o.Cores, 2));
+        w.WriteNumber("memMb", o.MemMb);
         w.WriteEndObject();
     }
 

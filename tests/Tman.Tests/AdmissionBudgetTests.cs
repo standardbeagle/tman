@@ -1256,20 +1256,36 @@ public class AdmissionBudgetTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
-    public async Task LoadOutsideTheQueue_NeverHoldsTheHead_WhenNothingIsAdmitted()
+    public async Task LoadOutsideTheQueue_HoldsTheHead_WhenNothingIsAdmitted_UntilTheStarvationBound()
     {
         _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 8\n    mem 8g\n}\n");
         var q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(700) };
         var prev = Admission.MeasureHost;
+        var prevBound = Admission.StarvationBound;
         try
         {
-            // outside load can stay high for hours; a queue it could hold with nothing admitted
-            // would make no progress at all, so the lone-run rule still admits the head
+            // beagle-ab: unbooked CI jobs saturated the host, and the first agent run in line was
+            // admitted onto it anyway because nothing else was admitted
             Admission.MeasureHost = () => new Host.Usage(8, 8 * 1024);
             var head = Runner.NewRecord("go", ["test"], new Caps(), "head", null, "head@/h", "/tmp");
-            Assert.True(await Admission.ClaimAdmission(head, q, new Admission.AdmissionCost(2, 512), false, null, null, default));
+            Assert.False(await Admission.ClaimAdmission(head, q, new Admission.AdmissionCost(2, 512), false, null, null, default),
+                "a head was admitted onto a host saturated by outside load");
+
+            // outside load can stay high for hours; the starvation bound still admits the head
+            Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+            var starving = Runner.NewRecord("go", ["test"], new Caps(), "head2", null, "head2@/h", "/tmp");
+            var claim = Admission.ClaimAdmission(starving, q with { Timeout = TimeSpan.FromSeconds(20) },
+                new Admission.AdmissionCost(2, 512), false, null, null, default);
+            // past the bound, any queue event has it judge again rather than wait the 10s backstop
+            await Task.WhenAny(claim, Task.Delay(300));
+            Store.TouchQueue(Admission.QueueKey("q"));
+            Assert.True(await claim.WaitAsync(TimeSpan.FromSeconds(20)));
         }
-        finally { Admission.MeasureHost = prev; }
+        finally
+        {
+            Admission.MeasureHost = prev;
+            Admission.StarvationBound = prevBound;
+        }
     }
 
     [LinuxFact("reads /proc/stat and /proc/meminfo")]

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace Tman;
 
@@ -21,11 +22,48 @@ public static class Host
     public static Usage? MeasureUsage()
     {
         if (!OperatingSystem.IsLinux()) return null;
-        if (LinuxBusyCores() is not { } cores
+        if (BusyCores() is not { } cores
             || LinuxMeminfoMb("MemTotal:") is not { } total
             || LinuxMeminfoMb("MemAvailable:") is not { } available) return null;
         return new Usage(cores, Math.Max(0, total - available));
     }
+
+    /// <summary>
+    /// <c>TMAN_HOST_LOAD=off</c>: tman measures no host load, so outside load counts as none and no
+    /// reading is published — as on a platform it cannot measure. For a machine whose own background
+    /// should never hold a queue, and for a test suite whose child tmans must not judge by whatever
+    /// else the machine running it is doing.
+    /// </summary>
+    public const string LoadEnvVar = "TMAN_HOST_LOAD";
+
+    public static bool LoadMeasured =>
+        !string.Equals(Environment.GetEnvironmentVariable(LoadEnvVar), "off", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Windows: what the host is using, measured the cheap way — busy cores from GetSystemTimes over
+    /// the same shared sample window Linux uses, memory in use from GlobalMemoryStatusEx. It is read
+    /// to publish this surface's load for a WSL peer (<see cref="HostLoad"/>), not for Windows'
+    /// own admission: the Windows figures include the WSL VM, whose work the WSL surface books.
+    /// Null elsewhere or when either call fails.
+    /// </summary>
+    public static Usage? MeasureWindowsUsage()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        if (!GlobalMemoryStatusEx(ref status)) return null;
+        if (BusyCores() is not { } cores) return null;
+        return new Usage(cores, (long)((status.TotalPhys - status.AvailPhys) / (1024 * 1024)));
+    }
+
+    /// <summary>
+    /// Linux: memory that is not free — in use plus page cache. In a WSL distro this is what the VM
+    /// holds of the Windows host, cache included, which the WSL surface takes off the Windows host's
+    /// published use so the VM is not charged back to itself as Windows load.
+    /// </summary>
+    public static long? MemNotFreeMb() =>
+        OperatingSystem.IsLinux() && LinuxMeminfoMb("MemTotal:") is { } total && LinuxMeminfoMb("MemFree:") is { } free
+            ? Math.Max(0, total - free)
+            : null;
 
     /// <summary>
     /// CPUs the host offers. <see cref="Environment.ProcessorCount"/> is the affinity-narrowed count,
@@ -88,6 +126,38 @@ public static class Host
         return null;
     }
 
+    /// <summary>
+    /// GetSystemTimes as <see cref="CpuJiffies"/>: its kernel time includes idle time, so busy is
+    /// kernel + user − idle out of kernel + user. Units are 100 ns, not jiffies; the window divides
+    /// one by the other, so only the ratio matters.
+    /// </summary>
+    static CpuJiffies? ReadWindowsCpuTimes()
+    {
+        if (!GetSystemTimes(out var idle, out var kernel, out var user)) return null;
+        var total = kernel + user;
+        return new CpuJiffies(total - idle, total, Environment.ProcessorCount);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MemoryStatusEx
+    {
+        public uint Length;
+        public uint MemoryLoad;
+        public ulong TotalPhys;
+        public ulong AvailPhys;
+        public ulong TotalPageFile;
+        public ulong AvailPageFile;
+        public ulong TotalVirtual;
+        public ulong AvailVirtual;
+        public ulong AvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+
     /// <summary>A reading shorter than this is noise; the last reading stands for it.</summary>
     static readonly TimeSpan MinWindow = TimeSpan.FromSeconds(1);
 
@@ -106,7 +176,7 @@ public static class Host
     /// before it while that one is recent, so one burst does not swing admission. With no sample in
     /// the last 30 s, a 250 ms window is measured on the spot.
     /// </summary>
-    static double? LinuxBusyCores()
+    static double? BusyCores()
     {
         if (ReadCpuJiffies() is not { } now) return null;
         var path = Path.Combine(Store.Root, "host-cpu");
@@ -165,6 +235,7 @@ public static class Host
     /// </summary>
     static CpuJiffies? ReadCpuJiffies()
     {
+        if (OperatingSystem.IsWindows()) return ReadWindowsCpuTimes();
         try
         {
             long busy = 0, total = 0;

@@ -53,7 +53,7 @@ public static class QueueReport
             admitted.Sum(r => r.AdmittedCores ?? 0), admitted.Sum(r => r.AdmittedMemMb ?? 0), admitted.Sum(r => r.AdmittedSlots ?? 0));
         var unattributed = Admission.UnattributedLoad(admitted);
         // what admission books beside the admitted runs: the user's load beyond their reserve
-        var outside = admitted.Count > 0 ? Capacity.BeyondReserve(unattributed, surface) : null;
+        var outside = Capacity.BeyondReserve(unattributed, surface);
         var free = new Admission.AdmissionCost(
             queue.Cores - booked.Cores - (outside?.Cores ?? 0), queue.MemMb - booked.MemMb - (outside?.MemMb ?? 0),
             (queue.Slots ?? 0) - booked.Slots);
@@ -141,6 +141,7 @@ public static class QueueReport
                     w.WriteNumber("slots", r.AdmittedSlots ?? 0);
                     Kind(w, r);
                     w.WriteBoolean("starving", now - r.QueuedUtc!.Value >= Admission.StarvationBound);
+                    JsonReport.WaitingForOutside(w, r);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
                 }
@@ -226,6 +227,10 @@ public static class QueueReport
             w.WriteBoolean("reachable", peer.Reachable);
             Cost(w, "booked", peer.Cores, peer.MemMb);
             JsonReport.Number(w, "vmMemMb", peer.VmMemMb);
+            // the peer's unbooked load as charged here; null when its published reading is absent or stale
+            if (peer.Outside is { } outside) Cost(w, "outside", outside);
+            else w.WriteNull("outside");
+            JsonReport.Time(w, "loadAt", peer.Load?.At);
             JsonReport.String(w, "error", peer.Error);
             w.WriteEndObject();
         }

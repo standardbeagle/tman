@@ -32,7 +32,7 @@ public static class Admission
     /// Reads what the whole host is using. Settable so a test can fake the host's load; production
     /// never changes it.
     /// </summary>
-    internal static Func<Host.Usage?> MeasureHost = Host.MeasureUsage;
+    internal static Func<Host.Usage?> MeasureHost = () => Host.LoadMeasured ? Host.MeasureUsage() : null;
 
     /// <summary>Admission attempts made by this process, so a test can prove waiters do not spin.</summary>
     internal static long AttemptsForTest;
@@ -195,6 +195,33 @@ public static class Admission
         return new AdmissionCost(Math.Max(0, cores), Math.Max(0, memMb));
     }
 
+    /// <summary>
+    /// The outside load admission books in a queue: host load no run in <paramref name="admitted"/>
+    /// accounts for, beyond the user's reserve. Null where the host cannot be measured.
+    /// </summary>
+    internal static AdmissionCost? OutsideLoad(List<RunRecord> admitted, Capacity.Surface surface) =>
+        Capacity.BeyondReserve(UnattributedLoad(admitted), surface);
+
+    /// <summary>
+    /// Outside load a lone run is not held back for: an idle host's background, which never reaches
+    /// zero, would otherwise keep a run that costs the whole budget waiting out the starvation bound.
+    /// </summary>
+    internal static readonly AdmissionCost OutsideNoiseFloor = new(1, 1024);
+
+    /// <summary>
+    /// Whether a run costing <paramref name="cost"/> fits beside <paramref name="outside"/> load when no
+    /// run is admitted. As for a lone run in <see cref="Fits"/>, a cost above the budget is judged as the
+    /// whole budget, or it could never start; outside load under <see cref="OutsideNoiseFloor"/> is none.
+    /// </summary>
+    internal static bool FitsBesideOutside(AdmissionCost cost, AdmissionCost outside, NamedQueue queue)
+    {
+        if (!SlotsFit(cost, 0, queue)) return false;
+        var cores = outside.Cores < OutsideNoiseFloor.Cores ? 0 : outside.Cores;
+        var memMb = outside.MemMb < OutsideNoiseFloor.MemMb ? 0 : outside.MemMb;
+        return cores + Math.Min(cost.Cores, queue.Cores) <= queue.Cores
+            && memMb + Math.Min(cost.MemMb, queue.MemMb) <= queue.MemMb;
+    }
+
     /// <summary>The live records holding an admission in <paramref name="queue"/>.</summary>
     public static List<RunRecord> AdmittedRuns(string queue, IEnumerable<RunRecord> all) =>
         all.Where(r => r.Queue == queue && r.AdmittedUtc is not null && !r.IsFinished).ToList();
@@ -241,6 +268,7 @@ public static class Admission
 
         var gate = QueueKey(queue.Name);
         var said = false;
+        var saidOutside = false;
         long lastReport = Stopwatch.GetTimestamp();
 
         record.State = RunState.Queued;
@@ -290,10 +318,20 @@ public static class Admission
                 said = true;
                 lastReport = Stopwatch.GetTimestamp();
             }
+            // said once when it starts: nothing tman admitted is in the way, the host is busy with
+            // work tman did not start, and the run would otherwise look stuck behind an empty queue
+            if (record.WaitingForOutside is { } outside && !saidOutside)
+            {
+                Console.Error.WriteLine(
+                    $"tman: {DescribeOutside(outside)}; nothing is admitted to '{queue.Name}', and the run starts " +
+                    $"beside it anyway once it has waited {Canon.Duration(StarvationBound)} in line");
+                saidOutside = true;
+            }
             else if (Stopwatch.GetElapsedTime(lastReport) >= QueueReportInterval)
             {
                 Console.Error.WriteLine(
-                    $"tman: still queued for '{queue.Name}': position {Position(record, Store.LoadAll())}, waited {Canon.Duration(elapsed)}");
+                    $"tman: still queued for '{queue.Name}': position {Position(record, Store.LoadAll())}, waited {Canon.Duration(elapsed)}" +
+                    (record.WaitingForOutside is { } still ? $"; {DescribeOutside(still)}" : ""));
                 lastReport = Stopwatch.GetTimestamp();
                 // the heartbeat rides the report, and a queued heartbeat is not an admission event,
                 // so it wakes nobody: waiting costs nothing while the line does not move
@@ -324,6 +362,10 @@ public static class Admission
                 await wake.Wait(remaining < IdleBackstop ? remaining : IdleBackstop, ct);
         }
     }
+
+    /// <summary>The waiting line's words for outside load holding a run back.</summary>
+    internal static string DescribeOutside(AdmissionCost outside) =>
+        $"waiting for outside load: {outside.Cores:0.#} cores, {Canon.Mem(outside.MemMb)} not tman's";
 
     /// <summary>A queue's budget as the waiting lines say it: cores, memory and, when it counts them, slots.</summary>
     internal static string DescribeBudget(NamedQueue queue) =>
@@ -381,12 +423,29 @@ public static class Admission
         // reserve and physical host are the ones read with the queue (LiveQueue), so a bad edit of
         // the file is waited through here too rather than thrown out of the attempt
         var surface = readSurface();
+        // a surface that shares its machine says what its host is doing, for the peer that cannot see it
+        if (surface.Physical is not null) HostLoad.Publish(all, DateTime.UtcNow);
         var effective = judged = Capacity.Effective(queue, surface);
-        // load outside the admitted runs is booked beside them, but only beside them: with nothing
-        // admitted the head starts whatever the host is doing, or outside load could hold the
-        // queue forever. The user's own load eats their reserve before it is charged here
-        var outside = admitted.Count > 0 ? Capacity.BeyondReserve(UnattributedLoad(admitted), surface) : null;
-        if (!Admits(record, effective, cost, exclusive, all, admitted, outside)) return AdmitOutcome.NoRoom;
+        // load outside the admitted runs is booked beside them, and with nothing admitted it is what
+        // the head must fit beside: a head that started whatever the host was doing starved the
+        // host's own work (CI jobs, a build in a terminal) of the cores tman then filled. The
+        // starvation bound still admits it in the end, or outside load could hold the queue forever.
+        // The user's own load eats their reserve before it is charged here
+        var outside = OutsideLoad(admitted, surface);
+        if (!Admits(record, effective, cost, exclusive, all, admitted, outside))
+        {
+            // said only when outside load is the whole reason: the same run would start on a quiet host
+            var blocked = admitted.Count == 0 && outside is not null && Admits(record, effective, cost, exclusive, all, admitted, null)
+                ? outside : null;
+            if (blocked != record.WaitingForOutside)
+            {
+                record.WaitingForOutside = blocked;
+                record.HeartbeatUtc = DateTime.UtcNow;
+                Store.Save(record);
+            }
+            return AdmitOutcome.NoRoom;
+        }
+        record.WaitingForOutside = null;
 
         record.State = RunState.Queued;
         record.AdmittedUtc = DateTime.UtcNow;
@@ -420,6 +479,10 @@ public static class Admission
     {
         var costs = admitted.Select(CostOf).ToList();
         if (outside is { } load) costs.Add(load);
+        // with nothing admitted the budget is shared with outside load alone: a run fits beside it
+        // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
+        bool FitsNow(AdmissionCost c) =>
+            admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, costs, queue);
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
         // waits, services never end, and outside load ends on its own clock: waiting for any of
@@ -474,7 +537,7 @@ public static class Admission
                     if (earlier.Any(Starving)) return false;
                     var first = earlier.OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal).First();
                     var firstCost = CostOf(first);
-                    if (Fits(firstCost, costs, queue) || !Fits(cost, costs, queue)) return false;
+                    if (FitsNow(firstCost) || !FitsNow(cost)) return false;
                 }
             }
         }
@@ -485,7 +548,7 @@ public static class Admission
         // which neither waits for, and a slot cap that starvation could pass is no cap
         if (exclusive || (starving && onlyUndrainable))
             return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
-        return Fits(cost, costs, queue);
+        return FitsNow(cost);
     }
 
     /// <summary>

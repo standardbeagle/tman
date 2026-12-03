@@ -414,8 +414,23 @@ queue is the only limit they all share. A machine that declares no `default` que
   sample), and `MemTotal − MemAvailable` less the admitted runs' booked memory. The host is read
   only when an admission is attempted — the window is the span since the last reading any tman on
   the machine took, averaged with that reading, and a 250 ms window is measured on the spot when
-  none is under 30 s old. With nothing admitted the head still starts, whatever the host is doing.
-  `tman status` prints it as `unattributed: 4.2 cores, 3.1GB`. Only Linux is measured today; on
+  none is under 30 s old.
+- **With nothing admitted, the head waits for outside load too.** It starts only when its cost fits
+  beside the host's outside load (beyond the user's reserve) — or once it has waited the queue's
+  starvation bound (5 min, the same bound that admits a starving run beside holds), so load that never
+  ends cannot hold the queue forever. A head used to start whatever the host was doing, so on a host
+  saturated by work tman did not start (a CI runner, a site build) the first waiter was always
+  admitted and took the cores that work needed. A run that costs more than the budget is judged as
+  the whole budget, as the lone-run rule always did, and outside load under 1 core and 1 GB is an
+  idle host's background, counted as none — otherwise such a run would always wait out the bound. A
+  waiter held back by outside load alone says so once, `tman: waiting for outside load: 6.2 cores,
+  3.1GB not tman's; nothing is admitted to 'default', and the run starts beside it anyway once it
+  has waited 5m00s in line`, adds it to each minute's `still queued` line, and carries it as
+  `waitingForOutside` in `tman list --json`, `tman queue --json` and `tman hold --wait --json`. An
+  exclusive run is unchanged: it waits for finite runs, not for outside load. `TMAN_HOST_LOAD=off`
+  in the environment turns host measurement off — outside load then counts as none, as on a
+  platform tman cannot measure, and nothing is published for a peer.
+  `tman status` prints the host's unattributed load as `unattributed: 4.2 cores, 3.1GB`. Only Linux is measured today; on
   macOS and Windows it reads `not measured on this platform` and counts as none.
 - **Bucket first, then queue.** A run held up in its own project's bucket does not sit on a queue
   admission other projects are waiting for.
@@ -529,11 +544,34 @@ the machine less the reserve, never the whole of it. `tman queue --json` reports
 `host.physical` (`peer.reachable`, `peer.booked`, `peer.vmMemMb`, `peer.error`, and `surface`, what
 this surface may book).
 
+**The peer's unbooked load counts too.** Bookings are only what the peer's tman admitted: a WSL
+distro's `/proc/stat` sees its own VM and nothing else, so the Windows side's own work — a GitHub
+Actions runner, a browser, `vmmemWSL`'s neighbours — was invisible to it. Each surface on a
+`physical-host` machine therefore publishes what it measured, at every admission attempt, in
+`host-load.json` in its own store: the time, its OS, the host's busy cores and memory in use, and
+what its live admitted runs account for (measured cores, else booked; booked memory). Windows
+measures the cheap way — `GetSystemTimes` over the same shared sample window Linux uses, and
+`GlobalMemoryStatusEx`. The reader charges the peer's **unattributed** load — host use less its
+bookings, and, reading a Windows peer from WSL, less this distro's own use (busy cores, and memory
+not free, page cache included), which is the VM and already in the Windows figures — beyond the
+peer's part of the user reserve (`1 − share` of it; this surface's own outside load eats `share` of
+it, so the reserve is spent once, not once per side). On Windows the larger of that and the VM's
+resident memory stands for the WSL side's memory, as before.
+
+A reading older than 2 minutes, from a clock more than 2 minutes ahead, or absent, is **unknown and
+charged nothing**: it says what the peer was doing, not what it is doing, and charging it would
+hold this surface back for load that may have ended an hour ago with nothing to correct it until
+the peer measures again. The peer's bookings and the reserve still apply. A surface publishes only
+when it admits — no thread measures in the background — so a side where no tman is admitting has
+no fresh reading and its own load goes uncharged until it does. Windows still books only its
+admitted runs and the WSL VM for its own admission; it publishes its host load for WSL, and does not
+yet charge its own unattributed load. `tman queue --json` adds `peer.outside` (what is charged, or
+null) and `peer.loadAt`.
+
 Coordination is by reading, not by a shared lock (no file lock is honoured by both a Linux and a
 Windows kernel across drvfs/9p): two surfaces admitting in the same instant can each miss the other's
 newest admission, so the machine can be oversubscribed by one admission per surface until the next
-attempt. Windows does not measure unattributed host load yet, so nothing there is misread as user
-load.
+attempt.
 
 ### Holds
 
