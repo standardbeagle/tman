@@ -292,8 +292,8 @@ public static class Runner
                         var sinceSample = clock.GetElapsedTime(prevSampleTick, now).TotalSeconds;
                         if (sinceSample > 0)
                             cpuPct = (sample.CpuJiffies - prevSample.CpuJiffies)
-                                / (sinceSample * JiffiesPerSecond * Environment.ProcessorCount) * 100.0;
-                        var cores = Math.Round(cpuPct * Environment.ProcessorCount / 100.0, 1);
+                                / (sinceSample * JiffiesPerSecond * Host.MachineCpus) * 100.0;
+                        var cores = Math.Round(cpuPct * Host.MachineCpus / 100.0, 1);
                         record.CurrentCores = cores;
                         if (cores > record.PeakCores) record.PeakCores = cores;
                     }
@@ -330,7 +330,7 @@ public static class Runner
                     var curCpu = proc.TotalProcessorTime;
                     var elapsed = clock.GetElapsedTime(prevTick, now).TotalSeconds;
                     if (!sampleOk && elapsed > 0)
-                        cpuPct = (curCpu - prevCpu).TotalSeconds / (elapsed * Environment.ProcessorCount) * 100.0;
+                        cpuPct = (curCpu - prevCpu).TotalSeconds / (elapsed * Host.MachineCpus) * 100.0;
                     prevCpu = curCpu;
                 }
                 catch (Exception e) when (ExitedMeanwhile(e, proc)) { }

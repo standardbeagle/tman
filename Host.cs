@@ -34,6 +34,30 @@ public static class Host
     public static double Cores => Environment.ProcessorCount;
 
     /// <summary>
+    /// The machine's online CPUs, whatever this process is held to. <see cref="Environment.ProcessorCount"/>
+    /// is narrowed by a cgroup CPU quota and by <c>DOTNET_PROCESSOR_COUNT</c>, so inside a run capped to
+    /// four cores (fleet-run's systemd scope) it reads 4, and a `max-cpu 98` judged against it culled every
+    /// build that used the cores it had booked. max-cpu is a share of the MACHINE: a tree held to a quota
+    /// cannot reach a share it is not allowed, which is the cap doing its job, not a runaway.
+    /// </summary>
+    public static int MachineCpus => machineCpus.Value;
+    static readonly Lazy<int> machineCpus = new(() =>
+    {
+        try { if (OperatingSystem.IsLinux()) return CountProcStatCpus(File.ReadAllText("/proc/stat")) ?? Environment.ProcessorCount; }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return Environment.ProcessorCount;
+    });
+
+    /// <summary>The per-CPU lines (<c>cpu0</c>, <c>cpu1</c>, …) of /proc/stat: one per online CPU.</summary>
+    internal static int? CountProcStatCpus(string procStat)
+    {
+        var n = 0;
+        foreach (var line in procStat.Split('\n'))
+            if (line.Length > 3 && line.StartsWith("cpu", StringComparison.Ordinal) && char.IsAsciiDigit(line[3])) n++;
+        return n > 0 ? n : null;
+    }
+
+    /// <summary>
     /// Physical memory in MiB, read from the OS. A budget is sized against the whole machine, so
     /// this is total memory, not available: a queue that budgeted what is free would grow and shrink
     /// with every other process. Falls back to the runtime's view when the OS cannot be read.

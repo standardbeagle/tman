@@ -8,6 +8,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-03
+
+### Fixed
+- **`max-cpu` is a share of the machine, never of what the run is held to.** It was judged against
+  `Environment.ProcessorCount`, which a cgroup CPU quota and `DOTNET_PROCESSOR_COUNT` narrow: inside a run
+  capped to four cores (fleet-run's systemd scope) tman read 4, and a repo's `max-cpu 98` culled every build
+  that used the cores it had booked (`cpu 99% > max-cpu 98% sustained`). It is now judged against the
+  machine's online CPUs (`/proc/stat` on Linux). `current`/`peak` cores were unaffected and still read right.
+
 ## [0.8.2] - 2026-12-03
 
 ### Fixed
@@ -856,7 +865,9 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/standardbeagle/tman/compare/v0.8.2...v0.8.3
+[0.8.2]: https://github.com/standardbeagle/tman/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/standardbeagle/tman/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/standardbeagle/tman/compare/v0.7.17...v0.8.0
 [0.7.17]: https://github.com/standardbeagle/tman/compare/v0.7.16...v0.7.17

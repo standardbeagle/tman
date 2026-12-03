@@ -23,7 +23,7 @@ public static class Help
           --max-time T        wall-clock limit (30s, 10m, 2h)
           --stall T           kill if no output or cpu/io/io-wait activity for T
           --max-mem M         kill above process-tree memory (4096, 2g)
-          --max-cpu P         kill above P% sustained CPU
+          --max-cpu P         kill above P% of the machine's CPUs, sustained
           --limit-cpus N      run the tree on N CPUs, enforced by the kernel (affinity; nproc sees N)
           --limit-mem M       hard memory ceiling for the tree, enforced by the kernel; crossing it
                               ends the tree (Linux: a systemd user scope, or the delegated cgroup
