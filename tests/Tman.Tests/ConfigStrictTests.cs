@@ -87,6 +87,7 @@ public class ConfigStrictTests
                 stall "10m"
                 max-mem "2g"
                 max-cpu 95
+                max-cpu-action "kill"
                 max-parallel 0
                 queue-timeout "1h"
                 retain "2h"
@@ -102,7 +103,7 @@ public class ConfigStrictTests
         Assert.Equal(new Caps
         {
             MaxTime = TimeSpan.FromMinutes(30), Stall = TimeSpan.FromMinutes(10), MaxMemMb = 2048,
-            MaxCpuPct = 95, MaxParallel = 0, QueueTimeout = TimeSpan.FromHours(1), Retain = TimeSpan.FromHours(2),
+            MaxCpuPct = 95, MaxCpuAction = "kill", MaxParallel = 0, QueueTimeout = TimeSpan.FromHours(1), Retain = TimeSpan.FromHours(2),
         }, config.Defaults);
         Assert.Equal(512, config.Aliases["t"].Caps.MaxMemMb);
         Assert.Equal(new[] { "a", "b" }, config.Aliases["t"].Args);

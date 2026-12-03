@@ -133,7 +133,7 @@ public static partial class Program
                             ? fm : throw new FormatException("--mem takes a size above 0 (4096, 2g)");
                         break;
                     case "--slots": cliSlots = ParseSlotsFlag(Next()); break;
-                    case "--max-time" or "--stall" or "--max-mem" or "--max-cpu" or "--max-parallel" or "--limit-cpus"
+                    case "--max-time" or "--stall" or "--max-mem" or "--max-cpu" or "--max-cpu-action" or "--max-parallel" or "--limit-cpus"
                         or "--limit-mem" or "--queue-timeout":
                         cliCaps = Caps.With(cliCaps, a[2..], Next(), a);
                         break;
@@ -917,7 +917,10 @@ public static partial class Program
 
     /// <summary>The state, with a named-queue waiter's place in line: `queued #2`.</summary>
     static string StateLabel(RunRecord r, IEnumerable<RunRecord> all) =>
-        Admission.Position(r, all) is { } position ? $"{StateLabel(r.State)} #{position}" : StateLabel(r.State);
+        Admission.Position(r, all) is { } position ? $"{StateLabel(r.State)} #{position}"
+        // held by its max-cpu quota this second: slow because limited, not stuck
+        : r.State == RunState.Running && r.ThrottledNow ? "throttled"
+        : StateLabel(r.State);
 
     /// <summary>A run that never had a child — queued, or unable to start — has no pid to show.</summary>
     static string PidLabel(RunRecord r) => r.Pid == 0 ? "-" : r.Pid.ToString();
@@ -949,6 +952,7 @@ public static partial class Program
         Row("peak mem", Canon.Mem(r.PeakMemMb));
         Row("caps", DescribeCaps(r.Caps));
         Row("cpus", r.Cpus is null ? null : string.Join(",", r.Cpus));
+        Row("cpu limit", CpuLimitLabel(r));
         Row("killed", r.KillReason);
         // what went, then what is still owed: a reap the docker backoff deferred
         Row("containers", string.Join("; ", new[]
@@ -958,13 +962,31 @@ public static partial class Program
         }.OfType<string>()));
     }
 
+    /// <summary>`tman status`'s line on what holds the run to max-cpu and how hard; null when nothing does.</summary>
+    internal static string? CpuLimitLabel(RunRecord r)
+    {
+        if (r.CpuLimitCores is not { } cores) return null;
+        var by = r.CpuLimitedBy switch
+        {
+            "scope" => "systemd scope",
+            "cgroup" => "cgroup",
+            "enclosing" => "the cgroup it runs in",
+            "job" => "job object",
+            var other => other,
+        };
+        var label = $"{cores:0.##} cores ({by})";
+        if (r.ThrottledPeriods is { } n)
+            label += $", throttled {n} periods, {Canon.Duration(TimeSpan.FromSeconds(r.ThrottledSeconds ?? 0))}";
+        return r.ThrottledNow ? label + " — throttled now" : label;
+    }
+
     internal static string DescribeCaps(Caps c)
     {
         var parts = new List<string>();
         if (c.MaxTime is { } mt) parts.Add($"max-time {Canon.Duration(mt)}");
         if (c.Stall is { } st) parts.Add($"stall {Canon.Duration(st)}");
         if (c.MaxMemMb is { } mm) parts.Add($"max-mem {Canon.Mem(mm)}");
-        if (c.MaxCpuPct is { } mc) parts.Add($"max-cpu {mc:0.#}%");
+        if (c.MaxCpuPct is { } mc) parts.Add($"max-cpu {mc:0.#}%" + (c.KillsOnCpu() ? " (kill)" : ""));
         if (c.MaxParallel is { } mp) parts.Add($"max-parallel {mp}");
         if (c.LimitCpus is { } lc) parts.Add($"limit-cpus {lc}");
         if (c.LimitMemMb is { } lm) parts.Add($"limit-mem {Canon.Mem(lm)}");

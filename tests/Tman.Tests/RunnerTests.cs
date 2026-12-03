@@ -128,13 +128,33 @@ public class RunnerTests : IDisposable
         Func<int, TreeSample?> climbing = _ =>
             new TreeSample(CpuJiffies: jiffies += 10_000, IoBytes: 0, RssMb: 1, Procs: 4, States: "SR");
 
-        var exit = await Runner.RunAsync("sleep", new[] { "15" }, new Caps { MaxCpuPct = 10 }, null, null,
+        var exit = await Runner.RunAsync("sleep", new[] { "15" }, new Caps { MaxCpuPct = 10, MaxCpuAction = "kill" }, null, null,
             null, default, climbing);
 
         Assert.Equal(Runner.ExitCulled, exit);
         var r = Assert.Single(Store.LoadAll());
         Assert.Equal(RunState.Culled, r.State);
         Assert.Contains("max-cpu", r.KillReason);
+    }
+
+    [CpuScopeFact]
+    public async Task MaxCpu_ByDefault_HoldsTheTree_AndNeverCullsIt()
+    {
+        // the same climbing tree that is culled under `kill`: the kernel holds it to its share, so
+        // being over max-cpu on samples is no reason to end it
+        long jiffies = 0;
+        Func<int, TreeSample?> climbing = _ =>
+            new TreeSample(CpuJiffies: jiffies += 10_000, IoBytes: 0, RssMb: 1, Procs: 4, States: "SR");
+
+        var exit = await Runner.RunAsync("sleep", new[] { "4" }, new Caps { MaxCpuPct = 10 }, null, null,
+            null, default, climbing);
+
+        Assert.Equal(0, exit);
+        var r = Assert.Single(Store.LoadAll());
+        Assert.Equal(RunState.Exited, r.State);
+        Assert.Null(r.CulledBy);
+        Assert.NotNull(r.CpuLimitCores);
+        Assert.Contains(r.CpuLimitedBy, new[] { "scope", "enclosing" });
     }
 
     [UnixFact("sleep is the supervised root; the busy tree is a scripted sampler")]

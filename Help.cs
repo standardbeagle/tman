@@ -23,7 +23,11 @@ public static class Help
           --max-time T        wall-clock limit (30s, 10m, 2h)
           --stall T           kill if no output or cpu/io/io-wait activity for T
           --max-mem M         kill above process-tree memory (4096, 2g)
-          --max-cpu P         kill above P% of the machine's CPUs, sustained
+          --max-cpu P         hold the tree to P% of the machine's CPUs with a kernel quota (Linux: a
+                              cgroup, as limit-mem's; Windows: a Job Object CPU rate cap): it is
+                              throttled and finishes, never killed. Where no quota can be set (macOS,
+                              no user systemd) tman culls above P% instead, and says so
+          --max-cpu-action A  limit (the default) or kill: cull a tree above max-cpu for 3s, exit 126
           --limit-cpus N      run the tree on N CPUs, enforced by the kernel (affinity; nproc sees N)
           --limit-mem M       hard memory ceiling for the tree, enforced by the kernel; crossing it
                               ends the tree (Linux: a systemd user scope, or the delegated cgroup
@@ -89,7 +93,7 @@ public static class Help
             caps: flags > alias block > .tman.kdl defaults > built-ins (stall 30m, max-parallel 2,
             queue-timeout 5m). A cap value tman cannot read refuses the run.
 
-            exit: the child's own code, or 124 max-time, 125 stall, 126 max-mem/max-cpu/limit-mem, 127 cannot
+            exit: the child's own code, or 124 max-time, 125 stall, 126 max-mem/max-cpu kill/limit-mem, 127 cannot
             start / bad flag or config, 75 stopped by tman (`tman kill`, `--replace`, queue timeout),
             130 interrupted or name already running, 74 the run store cannot be written.
             """),

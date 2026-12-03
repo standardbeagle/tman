@@ -112,7 +112,9 @@ public class ListJsonTests : IDisposable
     [InlineData("--max-mem", "1", "x=$(head -c 4000000 /dev/zero | tr '\\0' a); sleep 30", "mem", 126)]
     public async Task ARunTmanEnded_NamesTheCapThatEndedIt(string flag, string value, string script, string reason, int exit)
     {
-        var ran = await Tman("run", "--no-queue", flag, value, "--", "sh", "-c", script);
+        // max-cpu holds a tree rather than ending it unless it is asked to kill
+        string[] kill = flag == "--max-cpu" ? ["--max-cpu-action", "kill"] : [];
+        var ran = await Tman(["run", "--no-queue", flag, value, .. kill, "--", "sh", "-c", script]);
         Assert.Equal(exit, ran.Exit);
 
         var run = Assert.Single(await Runs("--all"));
