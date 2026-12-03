@@ -9,7 +9,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>tman</AssemblyName>
     <RootNamespace>Tman</RootNamespace>
-    <Version>0.8.3</Version>
+    <Version>0.9.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
