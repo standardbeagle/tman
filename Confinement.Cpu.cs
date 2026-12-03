@@ -95,9 +95,12 @@ public sealed partial class Confinement
         double? cpus = null;
         string? cpuDir = null;
         long? mem = null;
-        root = root.TrimEnd('/');
-        for (var dir = ownCgroup.TrimEnd('/'); dir.Length > root.Length && dir.StartsWith(root + "/", StringComparison.Ordinal);
-             dir = dir[..dir.LastIndexOf('/')])
+        // '/' on a cgroup path; the platform's separator too, so a test's fake tree walks the same on Windows
+        char[] seps = Path.DirectorySeparatorChar == '/' ? ['/'] : ['/', Path.DirectorySeparatorChar];
+        root = root.TrimEnd(seps);
+        for (var dir = ownCgroup.TrimEnd(seps);
+             dir.Length > root.Length && dir.StartsWith(root, StringComparison.Ordinal) && Array.IndexOf(seps, dir[root.Length]) >= 0;
+             dir = dir[..dir.LastIndexOfAny(seps)])
         {
             if (Read(Path.Combine(dir, "cpu.max")) is { } cpuMax && ParseCpuMax(cpuMax) is { } c && (cpus is null || c < cpus))
                 (cpus, cpuDir) = (c, dir);
