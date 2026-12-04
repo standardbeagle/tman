@@ -206,6 +206,16 @@ public sealed class RunRecord
     public bool Hold { get; set; }
 
     /// <summary>
+    /// True for a hold of work that is already running (`tman hold --running`): a CI job, a build a
+    /// terminal started. Waiting cannot delay that work, only hide it: while the hold waited, its
+    /// load counted as outside load and held back the run ahead of it, which held back the hold, until
+    /// the starvation bound broke the tie (build3, 2026-12-04). Such a hold is admitted at once,
+    /// whatever the cores and memory budget, so its load is booked under its own name and later runs
+    /// wait for it. The slot budget still binds.
+    /// </summary>
+    public bool HeldRunning { get; set; }
+
+    /// <summary>
     /// True when the run was declared a service (`service true`, `--service`): it never ends — a dev
     /// server, a watch — so, like a hold, it is not the queue's to wait for.
     /// </summary>

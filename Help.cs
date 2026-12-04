@@ -177,7 +177,7 @@ public static class Help
               --gitignore         ignore .tman/ and the shims in .gitignore
             """),
         new("hold",
-            ["tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label K=V]...",
+            ["tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--running] [--queue <name>] [--label K=V]...",
              "tman hold --wait [--queue-timeout T] [--json] ...the same flags"],
             "reserve a queue admission for work tman did not start",
             """
@@ -198,6 +198,11 @@ public static class Help
               --mem M             memory the held work is expected to use (4096, 4g; default likewise)
               --slots N           slots it takes of a queue that counts them (default 1 there, else 0)
               --pid P             release when pid P exits; without it, hold until killed
+              --running           the held work is already running (a CI job, a build a terminal
+                                  started): admit the hold at once, past the cores and memory
+                                  budget, so the load is booked under its name instead of counting
+                                  as outside load that holds back the runs ahead of the hold; the
+                                  slot budget still binds
               --queue Q           the machine queue to hold in (default: "default")
               --label K=V         file the hold under scope K=V, as `tman run --label` does
               --wait              return once admitted, printing the hold's id; the hold stays

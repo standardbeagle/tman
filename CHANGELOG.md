@@ -8,6 +8,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+- `tman hold --running`: the held work is already running (a CI job, a build a terminal started), so
+  the hold is admitted at once, past the cores and memory budget, and only the slot budget binds. A
+  queued hold could not delay such work, only hide it: its load counted as outside load and held
+  back the run ahead of the hold, which held back the hold, until the starvation bound broke the tie
+  (build3, 2026-12-04: a CI job's hold and an agent run waited on each other for five minutes).
+
 ## [0.9.0] - 2026-12-03
 
 ### Changed

@@ -104,6 +104,30 @@ public class OutsideLoadTests : IDisposable
         Assert.True(Admission.Admits(small, Eight, new Admission.AdmissionCost(1, 512), false, [head, small], [], outside));
     }
 
+    [Fact]
+    public void AHoldOfRunningWork_BehindAHeadThatOutsideLoadHoldsBack_IsAdmitted()
+    {
+        // build3, 2026-12-04: a CI job's hold queued behind an agent run; the job's processes were
+        // the outside load holding that run back, so each waited on the other until the bound
+        var head = Waiter(DateTime.UtcNow - TimeSpan.FromSeconds(30));
+        head.AdmittedCores = 6;
+        head.AdmittedMemMb = 4096;
+        var me = ProcUtil.OwnStart();
+        (head.RunnerPid, head.RunnerStartUtc, head.RunnerStartTicks) = (Environment.ProcessId, me.Utc, me.Ticks);
+        var hold = new RunRecord
+        {
+            Id = "cihold000001", Command = "hold", Args = [], State = RunState.Queued, Queue = "q", QueuedUtc = DateTime.UtcNow,
+            Hold = true,
+        };
+        var cost = new Admission.AdmissionCost(6, 8 * 1024);
+        var outside = new Admission.AdmissionCost(6, 8 * 1024);
+        Assert.False(Admission.Admits(hold, Eight, cost, false, [head, hold], [], outside),
+            "a plain hold keeps its place behind the head");
+        hold.HeldRunning = true;
+        Assert.True(Admission.Admits(hold, Eight, cost, false, [head, hold], [], outside),
+            "a hold of running work waited behind a head its own load held back");
+    }
+
     [UnixFact("records owned by this process's runner")]
     public async Task AWaiterHeldByOutsideLoad_SaysSo_ThenStartsAtTheStarvationBound()
     {

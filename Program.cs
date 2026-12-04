@@ -428,7 +428,7 @@ public static partial class Program
         int? pid = null, slots = null;
         string? queueName = null;
         TimeSpan? queueTimeout = null;
-        bool wait = false, json = false;
+        bool wait = false, json = false, running = false;
         for (var i = 0; i < argv.Length; i++)
         {
             string Next() => ++i < argv.Length ? argv[i] : throw new FormatException(usage);
@@ -451,6 +451,7 @@ public static partial class Program
                 case "--label": Labels.AddFlag(cliLabels, Next()); break;
                 case "--wait": wait = true; break;
                 case "--json": json = true; break;
+                case "--running": running = true; break;
                 case "--queue-timeout":
                     queueTimeout = Caps.With(new Caps(), "queue-timeout", Next(), "--queue-timeout").QueueTimeout;
                     break;
@@ -506,6 +507,7 @@ public static partial class Program
             Caps = new Caps(),
             State = RunState.Queued,
             Hold = true,
+            HeldRunning = running,
         };
 
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;

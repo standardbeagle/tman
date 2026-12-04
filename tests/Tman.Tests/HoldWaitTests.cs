@@ -228,6 +228,37 @@ public class HoldWaitTests : IDisposable
     }
 
     [Fact]
+    public async Task AHoldOfRunningWork_IsAdmittedAtOnce_PastAFullBudget()
+    {
+        // the default queue's four cores are booked
+        var first = Owner();
+        var full = await Tman("hold", "--queue", "default", "--cores", "4", "--pid", first.Id.ToString(), "--wait");
+        Assert.True(full.Exit == 0, full.Err);
+
+        // a plain hold waits for room, and gives up at its timeout
+        var plain = Owner();
+        var waited = await Tman("hold", "--queue", "default", "--cores", "4", "--pid", plain.Id.ToString(), "--wait", "--queue-timeout", "1s");
+        Assert.Equal(Runner.ExitStoppedByTman, waited.Exit);
+
+        // a hold of work already running is booked now: waiting would only hide its load
+        var running = Owner();
+        var r = await Tman("hold", "--queue", "default", "--cores", "4", "--pid", running.Id.ToString(), "--running", "--wait", "--queue-timeout", "1s");
+        Assert.True(r.Exit == 0, r.Err);
+        var q = Parse((await Tman("queue", "default", "--json")).Out).GetProperty("queues")[0];
+        Assert.Equal(8, q.GetProperty("booked").GetProperty("cores").GetDouble());
+    }
+
+    [Fact]
+    public async Task AHoldOfRunningWork_StillWaitsForASlot()
+    {
+        var first = Owner();
+        await HoldFor(first);
+        var second = Owner();
+        var r = await Tman("hold", "--queue", "agents", "--pid", second.Id.ToString(), "--running", "--wait", "--queue-timeout", "1s");
+        Assert.Equal(Runner.ExitStoppedByTman, r.Exit);
+    }
+
+    [Fact]
     public async Task AWaitingHold_GivesUpAtItsQueueTimeout()
     {
         var first = Owner();

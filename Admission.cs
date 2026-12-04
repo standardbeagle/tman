@@ -478,6 +478,10 @@ public static class Admission
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
     {
         var costs = admitted.Select(CostOf).ToList();
+        // a hold of work already running books load that is there whether it is admitted or not
+        // (see RunRecord.HeldRunning): it takes no place in line and no room, only a slot
+        if (candidate.Hold && candidate.HeldRunning)
+            return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
         if (outside is { } load) costs.Add(load);
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
