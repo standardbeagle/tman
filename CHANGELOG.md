@@ -8,6 +8,16 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A queue's budget is the machine's, whatever `DOTNET_PROCESSOR_COUNT` says.** The host's cores were
+  `Environment.ProcessorCount`, which .NET takes from `DOTNET_PROCESSOR_COUNT` and narrows to a cgroup
+  CPU quota. fleet-run exported that variable (the run's booked cores, for its tools) and launched tman
+  in the same environment, so on build3 tman judged its 31-core queue to be 4 cores: beside two 4-core
+  holds no run fit, and every run waited out the 5-minute starvation bound. The host's cores are now the
+  CPUs the process's affinity mask allows (Linux, Windows), so `taskset` and a cpuset still narrow the
+  budget and an environment variable or a quota does not.
+
 ## [0.10.0] - 2026-12-04
 
 ### Added

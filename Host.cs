@@ -66,10 +66,35 @@ public static class Host
             : null;
 
     /// <summary>
-    /// CPUs the host offers. <see cref="Environment.ProcessorCount"/> is the affinity-narrowed count,
-    /// which is the right denominator: a tman confined to four CPUs budgets four.
+    /// CPUs the host offers this tman: the CPUs its affinity mask allows, so a tman confined to four
+    /// CPUs (taskset, a cpuset) budgets four. Never <see cref="Environment.ProcessorCount"/>, which a
+    /// cgroup CPU quota and <c>DOTNET_PROCESSOR_COUNT</c> also narrow: fleet-run exported that variable
+    /// for its runs' tools and launched tman in the same environment, so tman judged build3's 31-core
+    /// queue to be 4 cores, and every run beside two 4-core holds waited out the starvation bound
+    /// (2026-12-05). The variable sizes a run's worker pools; it says nothing about the machine.
     /// </summary>
-    public static double Cores => Environment.ProcessorCount;
+    public static double Cores => cores.Value;
+    static readonly Lazy<int> cores = new(() => AffinityCpus() ?? MachineCpus);
+
+    /// <summary>
+    /// The CPUs this process's affinity mask allows, where the OS reports one (Linux, Windows); null
+    /// elsewhere (macOS has no affinity masks) or when it cannot be read.
+    /// </summary>
+    internal static int? AffinityCpus()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var n = System.Numerics.BitOperations.PopCount((ulong)System.Diagnostics.Process.GetCurrentProcess().ProcessorAffinity);
+            // the mask is one machine word: past 64 CPUs it cannot name them all, so trust the online count
+            if (n <= 0 || (n == 64 && MachineCpus > 64)) return null;
+            return n;
+        }
+        catch (Exception e) when (e is InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// The machine's online CPUs, whatever this process is held to. <see cref="Environment.ProcessorCount"/>
