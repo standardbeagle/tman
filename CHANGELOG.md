@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-04
+
 ### Added
 - `tman hold --running`: the held work is already running (a CI job, a build a terminal started), so
   the hold is admitted at once, past the cores and memory budget, and only the slot budget binds. A
@@ -917,7 +919,8 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/standardbeagle/tman/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/standardbeagle/tman/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/standardbeagle/tman/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/standardbeagle/tman/compare/v0.8.1...v0.8.2
