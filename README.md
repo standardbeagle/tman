@@ -857,6 +857,20 @@ waiting for the hour. Records are canonical on disk: absolute resolved command p
 one nested `Caps` object, and a schema version, so a record written by a different tman version is
 discarded rather than half-read.
 
+## A run's own temp directory
+
+The child of `tman run` (and of an alias) gets `TMPDIR`, `TMP` and `TEMP` pointing at
+`<inherited temp root>/tman-XXXXXX/t`, so whatever the run's tree leaves in temp goes with the run:
+a test's `mkdtemp` dirs nobody removed, a killed Chromium's profiles. tman removes the directory
+once the child has exited and its output has drained, whether the run passed, failed or was killed.
+An `owner` file beside `t` names the supervising tman by pid and start time, and every tman command's
+sweep removes a `tman-*` directory whose owner is gone, which covers a tman killed outright.
+
+The root is the inherited `TMPDIR`, so a run inside another tool's private temp (fleet-run's
+`/tmp/fr.XXXXXX/t`, a worktrack run's, an outer tman run's) nests inside it. `TMAN_PRIVATE_TMPDIR=0`
+hands the child the caller's temp unchanged. Windows keeps the caller's `TEMP`: a file another
+process still holds open cannot be deleted there.
+
 ## Test fixtures in containers
 
 A test that starts a database or a broker in docker leaves it to dockerd, outside the process tree
