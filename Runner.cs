@@ -186,6 +186,10 @@ public static class Runner
             return RecordStartFailure(record, e.Message, log);
         }
 
+        // the child's own temp, removed once it has exited and its output has drained (PrivateTmp)
+        var privateTmp = PrivateTmp.Create(record.Id);
+        if (privateTmp is { } pt) PrivateTmp.Apply(psi.Environment, pt.Tmp);
+
         Process proc;
         try
         {
@@ -195,6 +199,7 @@ public static class Runner
         {
             Interrupt.Unlisten(onCancel);
             confinement.Dispose();
+            if (privateTmp is { } failed) PrivateTmp.Remove(failed.Dir);
             return RecordStartFailure(record, $"cannot start '{command}': {e.Message}", log);
         }
         var startedAt = clock.GetTimestamp();
@@ -231,6 +236,7 @@ public static class Runner
             proc.WaitForExit();
             proc.Dispose();
             confinement.Dispose();
+            if (privateTmp is { } unsaved) PrivateTmp.Remove(unsaved.Dir);
             log?.Dispose();
             throw;
         }
@@ -406,6 +412,9 @@ public static class Runner
 
             await proc.WaitForExitAsync();
             await DrainOutput(Task.WhenAll(outPump, errPump), outputPipes);
+            // after the drain: a process the run left behind holding its output was killed there,
+            // and one still writing into the temp dir would race its removal
+            if (privateTmp is { } done) PrivateTmp.Remove(done.Dir);
             // and once more now the child is reaped and drained: the same Ctrl+C reaches the child
             // and tman together, and a child that handles it at once can exit before tman's own
             // handler has run — an interrupted run, whichever of the two noticed first. The SIGINT
