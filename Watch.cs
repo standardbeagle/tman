@@ -224,18 +224,21 @@ public static class Watch
         return 0;
     }
 
-    /// <summary>Whether stdin is a pipe (or a socket, which is how some supervisors hand one over).</summary>
+    /// <summary>
+    /// Whether stdin is a pipe or a socket: redirected, and not seekable. POSIX <c>lseek</c> on a pipe, FIFO or
+    /// socket fails with ESPIPE, and succeeds on a file and on /dev/null, so this holds on Linux and macOS alike
+    /// (a /proc read did not: macOS has none, and the watch never ended there).
+    /// </summary>
     static bool StdinIsPipe()
     {
         if (!Console.IsInputRedirected) return false;
         if (OperatingSystem.IsWindows()) return GetFileType(GetStdHandle(-10)) == 3;   // STD_INPUT_HANDLE, FILE_TYPE_PIPE
-        try
-        {
-            var target = new FileInfo("/proc/self/fd/0").LinkTarget ?? "";
-            return target.StartsWith("pipe:", StringComparison.Ordinal) || target.StartsWith("socket:", StringComparison.Ordinal);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return false;
+        return lseek(0, 0, 1) == -1 && System.Runtime.InteropServices.Marshal.GetLastPInvokeError() == 29;   // SEEK_CUR; ESPIPE is 29 on both
     }
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    static extern long lseek(int fd, long offset, int whence);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     static extern IntPtr GetStdHandle(int nStdHandle);

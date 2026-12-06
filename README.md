@@ -970,10 +970,13 @@ moved), `admitted`, `exited`, `killed` (a kill, cancel or queue timeout; `run.en
 `hold-added`, `hold-waiting`, `hold-admitted`, `hold-released` (a hold ending for any reason),
 `removed` (a live record's file went without an ending seen), `budget` (a queue's effective budget or
 booked total moved), and `ready`, which follows the lines describing what was live when the watch
-began. It scans the store every 0.5 s, woken sooner by a filesystem watcher (a wake-up, not the source
+began. It scans the store every 2 s, woken sooner by a filesystem watcher (a wake-up, not the source
 of truth: a missed event costs one interval), parses only files that changed, keeps one fingerprint
 per record file, and reaps dead runners every 5 s as every tman command does. `--queue` and `--label`
-narrow the records; `--queue` also narrows the budget lines.
+narrow the records; `--queue` also narrows the budget lines. A watch ends when its stdin pipe reaches
+EOF or its parent exits, so one a supervisor starts with a stdin pipe it never writes ends when that
+supervisor dies, however it dies; give a watch `</dev/null` (not a pipe) to keep it on an inherited
+pipe that may close.
 
 `probe.admitsNow` is the queue's own verdict on an ordinary run of `probe`'s cost joining the line
 now, behind every waiter: it can slip into a gap the first waiter does not fit, never into one an

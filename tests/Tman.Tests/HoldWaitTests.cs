@@ -90,6 +90,9 @@ public class HoldWaitTests : IDisposable
         {
             FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
             WorkingDirectory = _cwd.Path,
+            // held open for the process's life, as a supervisor holds it: a watch whose stdin pipe reaches EOF
+            // ends, and the test host's own stdin may be a pipe already at EOF (it was in CI)
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

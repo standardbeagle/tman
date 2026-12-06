@@ -231,14 +231,16 @@ public static class Help
             ["tman watch --json [--queue <name>] [--label K=V]..."],
             "NDJSON stream of admissions, exits, holds and budget changes",
             """
-            Prints one JSON line per change in the run store until Ctrl+C or the reader goes away
-            (both exit 0). Each line carries a monotonically increasing "rev", "at", "event", and for
+            Prints one JSON line per change in the run store until Ctrl+C, the reader goes away, its
+            stdin pipe closes, or its parent exits (all exit 0). A supervisor that starts it with a
+            stdin pipe it never writes has the watch end the moment the supervisor dies; to keep a
+            watch on an inherited pipe that may close, give it </dev/null, which is not a pipe. Each line carries a monotonically increasing "rev", "at", "event", and for
             a record event its "id", "queue", "position" and the whole record under "run" (as
             `tman list --json` writes it). Events: waiting, admitted, exited, killed, hold-added,
             hold-waiting, hold-admitted, hold-released, removed, budget (a queue's effective budget
             or booked total moved), and ready, after the lines describing what was live at start.
 
-            It scans the store every 0.5s, woken sooner by a filesystem watcher, reading only the
+            It scans the store every 2s, woken sooner by a filesystem watcher, reading only the
             files that changed, and reaps dead runners every 5s as every tman command does.
 
               --queue Q           only that queue's records and budget

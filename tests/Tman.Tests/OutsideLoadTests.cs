@@ -360,7 +360,7 @@ public class OutsideLoadTests : IDisposable
         Assert.Equal(4, copy!.HostCores);
     }
 
-    [UnixFact("measures this host through /proc")]
+    [LinuxFact("measures this host through /proc")]
     public async Task A_queue_report_on_a_shared_machine_publishes_the_host_load_with_no_admission()
     {
         // A Windows surface admits nothing when its CI jobs are booked from the WSL side, so a reading
