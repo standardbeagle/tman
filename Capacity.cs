@@ -53,6 +53,27 @@ public static class Capacity
     /// </summary>
     internal static readonly TimeSpan PeerStale = TimeSpan.FromMinutes(10);
 
+    /// <summary>The label a run carries when its work runs on the peer surface: <c>on=peer</c>.</summary>
+    public const string OnLabel = "on", OnPeer = "peer";
+
+    /// <summary>
+    /// What this surface's live admitted runs labelled <c>on=peer</c> booked; settable for tests. Production
+    /// reads this surface's store, only when the peer has outside load to take it from.
+    /// </summary>
+    internal static Func<Admission.AdmissionCost?> OwnPeerWork = () =>
+    {
+        double cores = 0;
+        long mem = 0;
+        foreach (var r in Store.LoadAll())
+        {
+            if (r.AdmittedUtc is null || r.IsFinished) continue;
+            if (r.Labels is null || !r.Labels.TryGetValue(OnLabel, out var on) || on != OnPeer) continue;
+            cores += r.AdmittedCores ?? 0;
+            mem += r.AdmittedMemMb ?? 0;
+        }
+        return new Admission.AdmissionCost(cores, mem);
+    };
+
     /// <summary>Settable so a test can fake the WSL VM's memory; production reads the vmmem processes.</summary>
     internal static Func<long?> MeasureWslVmMemMb = WslVmMemMb;
 
@@ -105,6 +126,13 @@ public static class Capacity
             Admission.AdmissionCost? outside = unattributed is { } u
                 ? new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores * peerShare), Math.Max(0, u.MemMb - (long)(r.MemMb * peerShare)))
                 : null;
+            // Work this surface booked for the peer side (a hold labelled on=peer: the WSL broker's hold
+            // for a Windows CI job) is in the peer's host figures as unbooked load AND in this surface's
+            // own bookings. Charged once: it comes off the peer's outside load. On 2026-12-06 a 6-core
+            // Windows CI job showed as a 6-core hold and as ~6 cores of Windows outside load, and the WSL
+            // surface fell from 10 cores to 2-5.
+            if (outside is { } o && (o.Cores > 0 || o.MemMb > 0) && OwnPeerWork() is { } w && (w.Cores > 0 || w.MemMb > 0))
+                outside = new Admission.AdmissionCost(Math.Max(0, o.Cores - w.Cores), Math.Max(0, o.MemMb - w.MemMb));
             peer = peer with { Outside = outside };
             // on Windows the WSL VM's resident memory, if larger, stands for everything the WSL side
             // holds, booked or not, so its unbooked memory is inside it already

@@ -10,6 +10,19 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **Work booked for the peer side is charged once.** A run labelled `on=peer` books, on this surface, work
+  that runs on the peer (the WSL broker's hold for a Windows CI job). The peer's host figures show the
+  same work as unbooked load, so it was charged twice: a 6-core Windows CI job cut the WSL surface from 10
+  cores to 2-5 (soak, 2026-12-06). Its booking now comes off the peer's outside load. A reading whose `Os`
+  is neither `linux` nor `windows` (`windows-without-wsl`) is charged as written, with no VM subtraction.
+
+- **`tman watch` ends when its stdin pipe closes or its parent dies, and scans a quarter as often.** A watch learned that its reader
+  was gone only by writing, and an idle store gives it nothing to write, so BeagleTerm's session server
+  restarting left 6-8 orphaned watchers per host, each re-scanning the store every 500 ms (about 1 core on
+  beagle-ab, 2026-12-06). A watch whose stdin is a pipe now ends on its EOF (a killed supervisor closes it, on
+  Windows too); a watch ends once it is reparented as a backstop, and its backstop scan runs every 2 s; the
+  filesystem watcher still wakes it at once on a change.
+
 - **A surface that cannot read its peer's store still sees the peer's bookings and load.** Each side
   now also writes its reading into the peer's store (`peer-load.json`), and a peer whose runs cannot be
   listed in time is read from that copy while it is fresh. Windows reaches a WSL store only through

@@ -42,7 +42,12 @@ namespace Tman;
 public static class Watch
 {
     /// <summary>The longest a change waits to be seen when no filesystem event announces it.</summary>
-    internal static TimeSpan ScanInterval = TimeSpan.FromMilliseconds(500);
+    /// <summary>
+    /// The backstop scan. The filesystem watcher wakes a pass early on any change, so this only bounds a
+    /// missed event; each pass stats every record file (12,743 on build1, 2026-12-06), which at 500 ms cost
+    /// about 8.5% of a core per watch.
+    /// </summary>
+    internal static TimeSpan ScanInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>How often the queues' budgets are re-read: they include the peer surface's store.</summary>
     static readonly TimeSpan BudgetInterval = TimeSpan.FromSeconds(5);
@@ -58,6 +63,25 @@ public static class Watch
 
     public static async Task<int> Run(string? queueFilter, IReadOnlyDictionary<string, string> labels, TextWriter output, CancellationToken ct)
     {
+        // A supervisor that starts a watch with stdin a pipe it never writes (BeagleTerm's daemon) closes that
+        // pipe when it dies, however it dies, so EOF on it ends the watch at once, on Windows too. Only a pipe:
+        // a terminal stays open, and /dev/null or a file reads EOF at once, which says nothing about a reader.
+        using var stdinGone = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (StdinIsPipe())
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var stdin = Console.OpenStandardInput();
+                    var buf = new byte[256];
+                    while (await stdin.ReadAsync(buf, stdinGone.Token) > 0) { }
+                }
+                catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+                stdinGone.Cancel();
+            });
+        }
+        ct = stdinGone.Token;
         Store.EnsureDirs();
         var runsDir = Path.GetDirectoryName(Store.RecordPathFor("x"))!;
         long rev = 0;
@@ -99,8 +123,14 @@ public static class Watch
         try
         {
             var first = true;
+            var parent = ParentPid();
             while (!ct.IsCancellationRequested)
             {
+                // A watch whose parent died is reparented and would run on with no reader: it learns of
+                // a closed pipe only by writing, and an idle store gives it nothing to write. BeagleTerm's
+                // session server restarting left 6-8 such watchers per host (2026-12-06), each re-scanning
+                // the store, about 1 core on beagle-ab.
+                if (parent is { } pp && ParentPid() != pp) break;
                 // one pass: fingerprint every file, re-read the changed ones
                 var present = new HashSet<string>(StringComparer.Ordinal);
                 var changed = new List<string>();
@@ -193,6 +223,31 @@ public static class Watch
         }
         return 0;
     }
+
+    /// <summary>Whether stdin is a pipe (or a socket, which is how some supervisors hand one over).</summary>
+    static bool StdinIsPipe()
+    {
+        if (!Console.IsInputRedirected) return false;
+        if (OperatingSystem.IsWindows()) return GetFileType(GetStdHandle(-10)) == 3;   // STD_INPUT_HANDLE, FILE_TYPE_PIPE
+        try
+        {
+            var target = new FileInfo("/proc/self/fd/0").LinkTarget ?? "";
+            return target.StartsWith("pipe:", StringComparison.Ordinal) || target.StartsWith("socket:", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern uint GetFileType(IntPtr hFile);
+
+    /// <summary>This process's parent pid on Linux and macOS; null on Windows, where a watch has no reparenting to notice.</summary>
+    static int? ParentPid() => OperatingSystem.IsWindows() ? null : getppid();
+
+    [System.Runtime.InteropServices.DllImport("libc")]
+    static extern int getppid();
 
     /// <summary>A record's phase as the stream tells it: waiting in line, under way, or over.</summary>
     static string PhaseOf(RunRecord r) =>

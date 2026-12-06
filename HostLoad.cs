@@ -21,7 +21,9 @@ public static class HostLoad
     public const string FileName = "host-load.json";
 
     /// <summary>One published measurement.</summary>
-    /// <param name="Os"><c>linux</c> or <c>windows</c>: a Windows host's figures include the WSL VM, which the WSL reader takes off.</param>
+    /// <param name="Os"><c>linux</c> or <c>windows</c>: a Windows host's figures include the WSL VM, which the WSL reader takes off.
+    /// Any other value (dev-setup's Host-Load task writes <c>windows-without-wsl</c>, averaged over a minute with the
+    /// VM already out) is charged as written.</param>
     /// <param name="HostCores">Busy cores on the whole host this surface sees.</param>
     /// <param name="HostMemMb">Memory in use on that host.</param>
     /// <param name="BookedCores">What this surface's live admitted runs account for: measured cores, else booked.</param>

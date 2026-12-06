@@ -303,6 +303,43 @@ public class OutsideLoadTests : IDisposable
     }
 
     [Fact]
+    public void Work_booked_here_for_the_peer_is_charged_once_not_again_as_the_peers_outside_load()
+    {
+        // a 6-core Windows CI job, held on the WSL side with on=peer, is also 6 cores of Windows load
+        PeerLoad("linux", 7, 8192, 0, 0, DateTime.UtcNow);
+        var prev = Capacity.OwnPeerWork;
+        Capacity.OwnPeerWork = () => new Admission.AdmissionCost(6, 4096);
+        try
+        {
+            var surface = Capacity.Compute(null, Box(_peer.Path, cores: 16));
+            Assert.Equal(new Admission.AdmissionCost(1, 4096), surface.Peer!.Outside);
+        }
+        finally { Capacity.OwnPeerWork = prev; }
+    }
+
+    [Fact]
+    public void Only_live_admitted_runs_labelled_on_peer_count_as_work_for_the_peer()
+    {
+        var now = DateTime.UtcNow;
+        void Rec(string id, string? on, bool admitted = true, RunState state = RunState.Running)
+        {
+            var r = new RunRecord
+            {
+                Id = id, Command = "x", Args = [], Queue = "q", State = state, Hold = true,
+                AdmittedUtc = admitted ? now : null, AdmittedCores = 2, AdmittedMemMb = 1000, StartedUtc = now, HeartbeatUtc = now,
+                Labels = on is null ? null : new SortedDictionary<string, string> { [Capacity.OnLabel] = on },
+            };
+            _home.WriteFile(Path.Combine("runs", id + ".json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+        }
+        Rec("peerwork0001", "peer");
+        Rec("peerwork0002", "peer");
+        Rec("local0000001", null);
+        Rec("waiting00001", "peer", admitted: false, state: RunState.Queued);
+        Rec("ended0000001", "peer", state: RunState.Exited);
+        Assert.Equal(new Admission.AdmissionCost(4, 2000), Capacity.OwnPeerWork());
+    }
+
+    [Fact]
     public void A_stale_reading_the_peer_wrote_here_leaves_the_peer_unreadable()
     {
         var unreadable = Path.Combine(_peer.Path, "not-there");

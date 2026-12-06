@@ -316,6 +316,56 @@ public class HoldWaitTests : IDisposable
     }
 
     [Fact]
+    public void Watch_WhoseStdinPipeCloses_Ends()
+    {
+        // BeagleTerm's daemon holds the write end of the watch's stdin; a daemon that is killed closes it
+        var psi = new ProcessStartInfo
+        {
+            FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+            WorkingDirectory = _cwd.Path, RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false,
+        };
+        psi.ArgumentList.Add(typeof(Tman.Program).Assembly.Location);
+        psi.ArgumentList.Add("watch");
+        psi.ArgumentList.Add("--json");
+        foreach (var name in new[] { "TMAN_RUN_ID", "TMAN_LABELS", "CLAUDE_CODE_SESSION_ID" }) psi.Environment.Remove(name);
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        using var p = Process.Start(psi)!;
+        try
+        {
+            string? line;
+            while ((line = p.StandardOutput.ReadLine()) is not null && !line.Contains("\"ready\"")) { }
+            Assert.NotNull(line);
+            p.StandardInput.Close();
+            Assert.True(p.WaitForExit(15_000), "watch kept running after its stdin closed");
+            Assert.Equal(0, p.ExitCode);
+        }
+        finally { if (!p.HasExited) p.Kill(); }
+    }
+
+    [UnixFact("a parent shell that exits reparents its child")]
+    public async Task Watch_WhoseParentDied_Ends_EvenWithNothingToWrite()
+    {
+        // BeagleTerm's session server restarting left 6-8 orphaned watchers per host (2026-12-06): with an
+        // idle store a watch writes nothing, so it never learned that its reader was gone.
+        var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        var dll = typeof(Tman.Program).Assembly.Location;
+        var psi = new ProcessStartInfo("sh", ["-c", $"TMAN_HOME='{_home.Path}' '{dotnet}' '{dll}' watch --json >/dev/null 2>&1 & echo $!; sleep 4"])
+        {
+            RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = _cwd.Path,
+        };
+        psi.Environment.Remove("TMAN_RUN_ID");
+        using var sh = Process.Start(psi)!;
+        var pid = int.Parse((await sh.StandardOutput.ReadToEndAsync()).Trim());
+        await sh.WaitForExitAsync();   // the watch started under the shell; the shell is gone and the watch reparented
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (DateTime.UtcNow < deadline && Directory.Exists($"/proc/{pid}") && !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z "))
+            await Task.Delay(200);
+        var alive = Directory.Exists($"/proc/{pid}") && !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z ");
+        if (alive) try { Process.GetProcessById(pid).Kill(); } catch (ArgumentException) { }
+        Assert.False(alive, "an orphaned watch kept running");
+    }
+
+    [Fact]
     public async Task ARunInASlotQueue_TakesOneSlotByDefault_AndAPlainQueueNone()
     {
         var q = Parse((await Tman("queue", "--json")).Out).GetProperty("queues").EnumerateArray().ToList();
