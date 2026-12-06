@@ -133,22 +133,20 @@ curl -fsSL https://raw.githubusercontent.com/standardbeagle/tman/main/install.sh
     </li>
   </ul>
   <p>
-    <strong>Lock files are not part of the sweep.</strong> A lock is claimed by holding its file open
-    exclusively, so a runner killed mid-run frees its bucket the moment the kernel drops its handle,
-    and the next run of that bucket takes the lock over in place. Nothing in tman ever removes a lock
-    file: <code>~/.tman/runs</code> keeps one <code>.lock</code> per bucket it has seen for the name
-    dedup, plus one per parallel slot that bucket has ever handed out.
+    <strong>Lock files are swept too, on Linux and macOS.</strong> A lock is claimed by holding its
+    file open exclusively, so a runner killed mid-run frees its bucket the moment the kernel drops its
+    handle, and the next run of that bucket takes the lock over in place. Removing a lock file races a
+    run that opened the name a moment earlier, so every claim holds a store-wide guard,
+    <code>~/.tman/runs/lockfiles.gc</code>, shared across its open and its lock; the sweep removes a
+    lock file only while it holds that guard exclusively, only if it can lock the file itself, only if
+    it was last claimed before the retention window, and only if no live run uses it. A sweep that finds
+    a claim in progress skips its round.
   </p>
   <p>
-    <strong>The bound, stated plainly.</strong> Each lock file is ~50 bytes but occupies one
-    filesystem block, so budget about 4 KB per bucket. A development machine reuses a handful of
-    buckets and settles at a few dozen kilobytes. The one case that grows without limit is a host
-    whose working directory changes every build — a CI runner whose workspace path carries a build
-    number — which seeds a new bucket each time: on the order of 20 MB a year at twenty builds a day.
-    If that is you, <code>rm ~/.tman/runs/*.lock</code> while no runs are live, from the same cleanup
-    step that clears the workspace. tman deliberately does not do this for you: making it safe against
-    a concurrent claim costs every <code>tman run</code> a store-wide lock, which is a poor trade for
-    reclaiming a few megabytes a year.
+    <strong>Windows keeps its lock files.</strong> There a file another process has open cannot be
+    deleted, and an open during a delete is refused, so nothing removes them: <code>~/.tman/runs</code>
+    keeps one <code>.lock</code> per bucket it has seen, about 4 KB each. A CI host whose workspace path
+    changes every build can <code>rm ~/.tman/runs/*.lock</code> while no runs are live.
   </p>
   <p>
     <code>tman clean</code> runs the same sweep on demand and prints the counts. Records are canonical on

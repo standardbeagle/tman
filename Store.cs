@@ -561,7 +561,8 @@ public static class Store
     /// <summary>
     /// Deletes finished records past their retention, plus any file the current tman cannot read —
     /// unparsable JSON and off-schema records would otherwise accumulate forever, since nothing
-    /// else ever revisits them.
+    /// else ever revisits them — and lock files nobody has claimed within the retention
+    /// (<see cref="LockSweep"/>). Returns how many files went.
     /// </summary>
     /// <param name="keep">Finished records kept whatever their age (see <see cref="Containers.HeldForAnOuterRun"/>).</param>
     public static int Prune(TimeSpan retain, Func<RunRecord, bool>? keep = null)
@@ -569,9 +570,11 @@ public static class Store
         EnsureDirs();
         var cutoff = DateTime.UtcNow - retain;
         var removed = 0;
+        var live = new List<RunRecord>();
         foreach (var f in Directory.EnumerateFiles(RunsDir, "*.json"))
         {
             var r = ReadFile(f);
+            if (r is not null && !r.IsFinished) live.Add(r);
             if (r is null)
             {
                 // unreadable: only reap once it is old enough to not be a record being written now
@@ -583,8 +586,49 @@ public static class Store
         // a kill request outlives its record by at most the retention window, like a temp file
         foreach (var f in Directory.EnumerateFiles(RunsDir, "*.tmp").Concat(Directory.EnumerateFiles(RunsDir, "*.kill")))
             if (File.GetLastWriteTimeUtc(f) < cutoff && Delete(f)) removed++;
-        return removed;
+        return removed + SweepLocks(cutoff, LiveBucketStems(live));
     }
+
+    /// <summary>
+    /// Removes lock files last claimed before <paramref name="retain"/> ago that nobody holds.
+    /// <see cref="Prune"/> runs this on every sweep; it is its own entry point so a test can drive
+    /// it in a tight loop without pruning the records it is scoring.
+    /// </summary>
+    /// <param name="spareLiveRuns">
+    /// Whether a live run's bucket is spared. The safety does not rest on it (a held lock is never
+    /// removed), so a test of that safety turns it off to sweep the very name runs are racing for.
+    /// </param>
+    internal static int PruneLocks(TimeSpan retain, bool spareLiveRuns = true)
+    {
+        EnsureDirs();
+        var live = spareLiveRuns ? LoadAll().Where(r => !r.IsFinished) : [];
+        return SweepLocks(DateTime.UtcNow - retain, LiveBucketStems(live));
+    }
+
+    static int SweepLocks(DateTime cutoff, IReadOnlySet<string> spared)
+    {
+        try { return LockSweep.Sweep(RunsDir, LockGuardPath, cutoff, spared); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+    }
+
+    /// <summary>The lock stems a live run's name, slots and queue gate are named from.</summary>
+    static HashSet<string> LiveBucketStems(IEnumerable<RunRecord> live)
+    {
+        var stems = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var r in live)
+        {
+            if (r.Group is { } group) stems.Add(RunKey.LockStem(group));
+            if (r.Queue is { } queue) stems.Add(RunKey.LockStem(Admission.QueueKey(queue)));
+        }
+        return stems;
+    }
+
+    /// <summary>The store-wide guard every claim of a store lock shares and the lock sweep takes alone.</summary>
+    static string LockGuardPath => Path.Combine(RunsDir, LockSweep.GuardName);
+
+    /// <summary>True for a lock file in the runs directory, the only place the lock sweep looks.</summary>
+    static bool InRunsDir(string path) =>
+        string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(RunsDir), StringComparison.Ordinal);
 
     /// <summary>
     /// Stamps the owning runner over whatever the lock held before. This is no longer a staleness
@@ -609,7 +653,8 @@ public static class Store
 
     // THE LOCK OWNERSHIP INVARIANT, which every claim and release below obeys:
     //
-    //     a lock is claimed by opening its file exclusively, and a lock file is never unlinked.
+    //     a lock is claimed by opening its file exclusively, and a lock file is never unlinked
+    //     while anybody could be claiming it.
     //
     // Both halves are load-bearing, and neither is a check that can be tightened. Creating a lock
     // only after removing someone else's is two steps that no ordering makes atomic — two
@@ -620,9 +665,16 @@ public static class Store
     // fresh one and holds that. Measured on this platform, driving runs and a stale-lock sweep at
     // one name: 2% of rounds ran two runs of that name at once, and none once the sweep stopped
     // unlinking. Nothing is gained by removing them either — a lock whose holder is gone is taken
-    // over in place, because the kernel drops the hold when the process dies. So a lock file is
-    // created once per bucket and then lives as long as the tman home does, and holding it is the
+    // over in place, because the kernel drops the hold when the process dies. Holding it is the
     // whole of the claim.
+    //
+    // The one exception is LockSweep, and it is not a race with a claim but an exclusion of it:
+    // every claim of a lock in the runs directory holds the store-wide guard shared across its open
+    // and its flock, and the sweep unlinks only while holding that guard exclusively, and only a
+    // lock file it can itself flock exclusively. With nobody between the two steps of a claim, an
+    // unheld file has no claimant who opened it, so its name can go. Without that, the hub's store
+    // held 16,260 lock files against 888 records, and a Windows peer lists it over 9P in 2 s.
+    // Nothing else unlinks a lock file, and a lock outside the runs directory (a RunLog's) never is.
 
     /// <summary>
     /// Takes a bucket's dedup lock, or returns null when another runner holds the name.
@@ -658,8 +710,10 @@ public static class Store
     /// </summary>
     internal static FileStream? TryClaimLock(string path)
     {
+        // held across the open and the flock below, and no longer: see the ownership invariant
+        using var guard = InRunsDir(path) ? LockSweep.Share(LockGuardPath) : null;
         FileStream file;
-        // tman never removes a lock file, but a user or another tool can, and a claim that raced
+        // a user or another tool can remove a lock file without the guard, and a claim that raced
         // that removal reads as a fault it is not; one retry settles it without hiding a real one
         for (var attempt = 0; ; attempt++)
         {

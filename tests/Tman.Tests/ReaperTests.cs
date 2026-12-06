@@ -41,34 +41,101 @@ public class ReaperTests : IDisposable
         Assert.NotNull(Store.Load("recent000001"));
     }
 
-    [Fact]
-    public void Sweep_LeavesEveryLockFileWhereItIs()
+    /// <summary>
+    /// The lock sweep removes a lock only when nobody holds it, nobody has claimed it within the
+    /// retention, and no live run is named by it. Every lock here is aged past the retention, so
+    /// each survivor is spared for the reason it names rather than for being fresh.
+    /// </summary>
+    [UnixFact("the lock sweep runs on Linux and macOS; Windows leaves its lock files in place")]
+    public void Prune_RemovesAbandonedLockFiles_AndSparesHeldFreshAndLiveOnes()
     {
         Store.EnsureDirs();
-        var held = Store.LockPathFor("busy@/repo");
-        using (var stamp = new FileStream(held, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            Store.StampLockOwner(stamp);
+        var ancient = DateTime.UtcNow - TimeSpan.FromHours(48);
+        string Abandoned(string path, DateTime? at = null)
+        {
+            File.WriteAllText(path, $"2147483646 {DateTime.UtcNow:O}\n");
+            File.SetLastWriteTimeUtc(path, at ?? ancient);
+            return path;
+        }
+
+        var gone = Abandoned(Store.LockPathFor("gone@/repo"));
+        var goneSlot = Abandoned(Store.SlotPathFor("gone@/repo", 1));
+        var goneGate = Abandoned(Store.GatePathFor(Admission.QueueKey("gone")));
+        var held = Abandoned(Store.LockPathFor("busy@/repo"));
+        var fresh = Abandoned(Store.LockPathFor("recent@/repo"), DateTime.UtcNow);
+        var liveName = Abandoned(Store.LockPathFor("waiting@/repo"));
+        var liveSlot = Abandoned(Store.SlotPathFor("waiting@/repo", 0));
+        var liveGate = Abandoned(Store.GatePathFor(Admission.QueueKey("busyq")));
+        Store.Save(new RunRecord
+        {
+            Id = "waitingrun01",
+            Command = "/bin/echo",
+            Args = [],
+            State = RunState.Queued,
+            Group = "waiting@/repo",
+            Queue = "busyq",
+            StartedUtc = ancient,
+            HeartbeatUtc = DateTime.UtcNow,
+        });
+        // opening does not touch mtime: the lock stays held, and stays older than the cutoff
+        using var holder = new FileStream(held, FileMode.Open, FileAccess.Write, FileShare.None);
+
+        var pruned = Store.Prune(TimeSpan.FromHours(24));
+
+        Assert.Equal(3, pruned);
+        Assert.False(File.Exists(gone));
+        Assert.False(File.Exists(goneSlot));
+        Assert.False(File.Exists(goneGate));
+        foreach (var kept in new[] { held, fresh, liveName, liveSlot, liveGate })
+            Assert.True(File.Exists(kept), $"{Path.GetFileName(kept)} was removed");
+        // the guard every claim shares is never a candidate
+        Assert.True(File.Exists(Path.Combine(_home.Path, "runs", LockSweep.GuardName)));
+
+        // a name the sweep removed is created afresh by the next claim
+        var reclaimed = Store.TryAcquireNameLock("gone@/repo");
+        Assert.NotNull(reclaimed);
+        Store.ReleaseLock(reclaimed);
+        Assert.True(File.Exists(gone));
+    }
+
+    /// <summary>
+    /// A sweep that finds another tman mid-claim removes nothing that round rather than waiting
+    /// for it: the claim holds the guard shared, and the sweep never blocks on it.
+    /// </summary>
+    [UnixFact("the lock sweep runs on Linux and macOS; Windows leaves its lock files in place")]
+    public void PruneLocks_SkipsItsRound_WhileAClaimHoldsTheGuard()
+    {
+        Store.EnsureDirs();
+        var gone = Store.LockPathFor("gone@/repo");
+        File.WriteAllText(gone, "2147483646\n");
+        File.SetLastWriteTimeUtc(gone, DateTime.UtcNow - TimeSpan.FromHours(48));
+
+        using (LockSweep.Share(Path.Combine(_home.Path, "runs", LockSweep.GuardName)))
+            Assert.Equal(0, Store.PruneLocks(TimeSpan.FromHours(24)));
+        Assert.True(File.Exists(gone));
+
+        Assert.Equal(1, Store.PruneLocks(TimeSpan.FromHours(24)));
+        Assert.False(File.Exists(gone));
+    }
+
+    /// <summary>
+    /// Windows has no lock sweep: a delete pending there refuses the next claim's open as access
+    /// denied, which a claim would report as a store fault. Its lock files stay where they are.
+    /// </summary>
+    [WindowsFact("the lock sweep's Windows behaviour is to do nothing")]
+    public void Sweep_LeavesEveryLockFileWhereItIs_OnWindows()
+    {
+        Store.EnsureDirs();
         var abandoned = Store.LockPathFor("gone@/repo");
         File.WriteAllText(abandoned, $"2147483646 {DateTime.UtcNow:O}\n");
-        var slot = Store.SlotPathFor("busy@/repo", 0);
-        File.WriteAllText(slot, $"2147483646 {DateTime.UtcNow:O}\n");
-
-        // age every lock past the retention the sweep is given: a fresh lock survives an
-        // age-gated prune whether or not that prune looks at locks at all, so only an aged one
-        // can tell "the sweep leaves locks alone" apart from "the sweep has not got to them yet"
-        var ancient = DateTime.UtcNow - TimeSpan.FromHours(48);
-        foreach (var f in new[] { held, abandoned, slot }) File.SetLastWriteTimeUtc(f, ancient);
-
-        // reopening does not touch mtime — the lock stays held, and stays older than the cutoff
-        using var fs = new FileStream(held, FileMode.Open, FileAccess.Write, FileShare.None);
+        File.SetLastWriteTimeUtc(abandoned, DateTime.UtcNow - TimeSpan.FromHours(48));
 
         Reaper.Sweep(TimeSpan.FromHours(24), quiet: true);
 
-        // the sweep runs at the start of every command, including the one holding a lock, and a
-        // name it removed could be taken by a run that had already opened it — so it removes none
-        Assert.True(File.Exists(held));
         Assert.True(File.Exists(abandoned));
-        Assert.True(File.Exists(slot));
+        var claimed = Store.TryAcquireNameLock("gone@/repo");
+        Assert.NotNull(claimed);
+        Store.ReleaseLock(claimed);
     }
 
     [Fact]

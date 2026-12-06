@@ -680,7 +680,7 @@ like a clean run.
 | | |
 | --- | --- |
 | location | `.tman/` beside the governing `.tman.kdl`; `tman init --gitignore` ignores it |
-| three files per **alias**, not per run | `<alias>.log`, `<alias>.fail.log`, and `<alias>.lock`, so the path is nameable without looking a run id up first. The `.lock` is what keeps two runs from writing one log: a named run is already alone by its name lock, but `max-parallel 2` admits two unnamed `tman run -- npm test` at once, so each run claims the lock while it writes. The second claimant gets no log and says so — `tman: .tman/npm.log is held by a concurrent run; this run's output is not captured`. The lock file is never removed, for the same reason as the store's locks below |
+| three files per **alias**, not per run | `<alias>.log`, `<alias>.fail.log`, and `<alias>.lock`, so the path is nameable without looking a run id up first. The `.lock` is what keeps two runs from writing one log: a named run is already alone by its name lock, but `max-parallel 2` admits two unnamed `tman run -- npm test` at once, so each run claims the lock while it writes. The second claimant gets no log and says so — `tman: .tman/npm.log is held by a concurrent run; this run's output is not captured`. The lock file is never removed: it sits outside the store, where the store's lock sweep does not look |
 | nested runs | a run inside a supervised tree (`TMAN_RUN_ID` set) opens no log, as it claims no slot: its parent is already capturing the same output, and a second file under another name is the one an agent reads by mistake |
 | no `.tman.kdl` | no log — an unconfigured `tman run` has no project to write into, and `.tman/` dirs scattered through arbitrary cwds is not a side effect a supervisor should have |
 | size | the full log is capped at 64 MB, after which the most recent 512 KB is kept and the cut is marked |
@@ -772,23 +772,20 @@ same sweep before it does anything else:
   `docker rm -f -v` — see [Test fixtures in containers](#test-fixtures-in-containers). It asks
   docker only when an ended run is waiting on it, or once an hour otherwise, so `tman list` does not
   pay for a `docker ps`
+- deletes lock files (`*.lock`) last claimed before the same window that nobody holds and no
+  live run uses (Linux and macOS)
 
-Lock files are not part of it. A lock is claimed by holding its file open exclusively, so the
-kernel releases it when its runner dies and the next run of that bucket takes the same file over
-in place. Removing one is never safe while tman is running — a run that opened the name a moment
-earlier would take the lock as the sweep dropped it and end up holding a file with no name, while
-the next run created a fresh one — so nothing in tman removes them. `~/.tman/runs` keeps one
-`.lock` per bucket it has seen for the name dedup, plus one per parallel slot that bucket has ever
-handed out, plus one admission gate per queue.
-
-**The bound, stated plainly:** each is ~50 bytes but occupies one filesystem block, so budget about
-4 KB per bucket. A development machine reuses a handful of buckets and settles at a few dozen
-kilobytes. The one case that grows without limit is a host whose working directory changes every
-build — a CI runner whose workspace path carries a build number — which seeds a new bucket each
-time: on the order of 20 MB a year at twenty builds a day. If that is you, `rm ~/.tman/runs/*.lock`
-while no runs are live, from the same cleanup step that clears the workspace. tman deliberately
-does not do this for you: making it safe against a concurrent claim costs every `tman run` a
-store-wide lock, which is a poor trade for reclaiming a few megabytes a year.
+A lock is claimed by holding its file open exclusively, so the kernel releases it when its runner
+dies and the next run of that bucket takes the same file over in place. Removing one races a run
+that opened the name a moment earlier: it would take the lock as the sweep dropped it and hold a
+file with no name, while the next run created a fresh one. So every claim holds a store-wide guard,
+`~/.tman/runs/lockfiles.gc`, shared across its open and its lock, and the sweep removes lock files
+only while it holds that guard exclusively, only ones it can lock itself, and skips its round when a
+claim is in progress. A claim waits for a sweep that holds the guard, which is bounded to 250 ms a
+round. Windows leaves its lock files in place: there a file another process has open cannot be
+deleted, and an open during a delete is refused. `~/.tman/runs` there keeps one `.lock` per bucket it
+has seen, about 4 KB each, so a CI host whose workspace path changes every build can
+`rm ~/.tman/runs/*.lock` while no runs are live.
 
 `tman clean` runs that sweep on demand and prints the counts; it asks docker now rather than
 waiting for the hour. Records are canonical on disk: absolute resolved command paths, absolute cwd,

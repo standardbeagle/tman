@@ -447,6 +447,64 @@ public class SlotGateTests : IDisposable
         Assert.True(bad.Count == 0, $"{bad.Count} of {rounds} rounds were bad:\n{string.Join("\n", bad)}");
     }
 
+    /// <summary>
+    /// The measurement behind the ownership invariant, rerun against the lock sweep. Runs race for
+    /// one dead runner's name while the sweep unlinks unheld lock files in a tight loop, with no
+    /// retention and with the live-run courtesy off, so the name under contention is the one it
+    /// removes. An unlink between a claimant's open and its flock ran two runs of one name in 2% of
+    /// rounds; the guard every claim shares across those two steps must make that zero. Measured on
+    /// build3 at 4,000 rounds: 37 bad with the guard taken out, 0 with it (7,700 unlinks).
+    /// </summary>
+    [UnixFact("races real runs of the sleep binary against the lock sweep, which runs on Linux and macOS")]
+    public void ConcurrentRunsOfOneName_WhileTheLockSweepUnlinksInATightLoop_AdmitOnlyOne()
+    {
+        const int rounds = 400;
+        const int racerCount = 4;
+
+        Store.EnsureDirs();
+        var caps = new Caps { QueueTimeout = TimeSpan.FromSeconds(30) };
+        var lockPath = Store.LockPathFor(RunKey.For("dedup", Canon.ResolveCommand("sleep", Directory.GetCurrentDirectory()), _scope));
+        var runsDir = Path.Combine(_home.Path, "runs");
+        var bad = new List<string>();
+        var unlinked = 0;
+
+        for (var i = 0; i < rounds; i++)
+        {
+            // the dedup lock of a runner that was killed while holding it
+            File.WriteAllText(lockPath, $"2147483646 {DateTime.UtcNow:O}\n");
+
+            var atTheGate = new Barrier(racerCount + 1);
+            var racing = racerCount;
+            var racers = Enumerable.Range(0, racerCount)
+                .Select(_ => new Thread(() =>
+                {
+                    atTheGate.SignalAndWait();
+                    try { Sleep("0", caps, name: "dedup").GetAwaiter().GetResult(); }
+                    finally { Interlocked.Decrement(ref racing); }
+                }))
+                .ToList();
+            var sweeper = new Thread(() =>
+            {
+                atTheGate.SignalAndWait();
+                while (Volatile.Read(ref racing) > 0)
+                    Interlocked.Add(ref unlinked, Store.PruneLocks(TimeSpan.Zero, spareLiveRuns: false));
+            });
+            sweeper.Start();
+            foreach (var r in racers) r.Start();
+            foreach (var r in racers) r.Join();
+            sweeper.Join();
+
+            var runs = Store.LoadAll().ToList();
+            if (!IsGoodRound(runs))
+                bad.Add($"round {i}: {Describe(runs)}");
+            foreach (var f in Directory.EnumerateFiles(runsDir, "*.json")) File.Delete(f);
+        }
+
+        Assert.True(bad.Count == 0, $"{bad.Count} of {rounds} rounds were bad ({unlinked} unlinks):\n{string.Join("\n", bad)}");
+        // a sweep that never removed the name would pass without testing anything
+        Assert.True(unlinked >= rounds / 4, $"the sweep unlinked only {unlinked} lock files in {rounds} rounds");
+    }
+
     static string Describe(IEnumerable<RunRecord> runs) =>
         string.Join("; ", runs.Select(r => $"{r.StartedUtc:O}..{r.HeartbeatUtc:O}"));
 

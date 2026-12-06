@@ -269,10 +269,11 @@ public class HelpTextTests : IDisposable
     {
         var sweep = SweepParagraph(await ResolvedHelp());
 
-        // Reaper.Sweep is ReapOrphans + Store.Prune and opens no lock file. PruneStaleLocks and
-        // IsLockStale are gone: a lock whose holder died is taken over in place by the next
-        // claimant, because unlinking a name two runners may already have opened is what let two
-        // runs share one name.
+        // Reaper.Sweep is ReapOrphans + Store.Prune. PruneStaleLocks and IsLockStale are gone: a
+        // lock whose holder died is taken over in place by the next claimant, because unlinking a
+        // name two runners may already have opened is what let two runs share one name. The lock
+        // sweep Store.Prune runs now (LockSweep) removes only long-unclaimed, unheld locks, under a
+        // guard that excludes every claim in progress — it is not how a dead holder's bucket frees.
         //
         // Invariants 1 and 2: the sweep's two subjects, stated.
         Assert.Matches(new Regex("orphan", RegexOptions.IgnoreCase), sweep);

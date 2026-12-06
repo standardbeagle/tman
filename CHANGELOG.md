@@ -10,6 +10,16 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **The store removes lock files nobody has claimed within the retention.** Records were pruned after
+  24 h, but no lock file was ever removed, because removing one raced a claimant that had opened the name and
+  not yet locked it (measured: 2% of rounds ran two runs of one name). The hub's `~/.tman/runs` held 16,260
+  `*.lock` files against 888 records, and a Windows peer lists that directory over 9P within a 2 s timeout.
+  Every claim of a store lock now holds a store-wide guard (`runs/lockfiles.gc`, never removed) shared across
+  its open and its lock, and the sweep removes a lock file only while it holds the guard exclusively, only if
+  it can lock the file itself, only if it is older than the retention, and only if no live run uses it. A sweep
+  that finds a claim in progress skips its round. Rerunning the race against a sweep unlinking in a tight loop
+  (4,000 rounds on build3): 37 rounds ran two runs of one name without the guard, none with it. Windows leaves its lock files in place, as before.
+
 - **Work booked for the peer side is charged once.** A run labelled `on=peer` books, on this surface, work
   that runs on the peer (the WSL broker's hold for a Windows CI job). The peer's host figures show the
   same work as unbooked load, so it was charged twice: a 6-core Windows CI job cut the WSL surface from 10

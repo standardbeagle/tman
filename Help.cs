@@ -62,8 +62,8 @@ public static class Help
     const string Sweep = """
         every command sweeps: orphans (dead runner, live child) are killed, and finished records
         past the retention window are pruned. Set the window with `retain` in .tman.kdl defaults
-        (24h by default). Lock files are not part of it — a bucket whose holder died is taken over
-        in place by the next run that claims it.
+        (24h by default). Lock files nobody holds and no live run uses are removed after the same
+        window (not on Windows); a bucket whose holder died is taken over in place.
 
         docker containers labelled tman.run=<id> are removed (`docker rm -f -v`) once run <id> and
         every run above it have ended: by the run's own tman at its end, or by the sweep for a run
