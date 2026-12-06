@@ -257,6 +257,7 @@ public static class Runner
         var prevSampleTick = prevTick;
         var sampleFailures = 0;
         var treeDiag = "unknown";
+        var memPressure = new MemPressure();
         KnownError? unrecorded = null;
 
         try
@@ -322,6 +323,14 @@ public static class Runner
                     record.ThrottledNow = throttle.Now;
                     if (throttle.Now && throttle.OwnCgroup) progressed = true;
                 }
+                if (memPressure.Sample(record.Pid) is { } held)
+                {
+                    record.MemHighEvents = held.HighEvents;
+                    if (held.Held && !record.MemThrottledNow)
+                        Console.Error.WriteLine(
+                            $"tman: pid {record.Pid} is held at its memory.high (reclaim; full pressure {held.FullAvg10:0.#}%): it runs, slowly");
+                    record.MemThrottledNow = held.Held;
+                }
                 if (progressed) lastProgress = now;
 
                 // the sample fails mostly because the child is exiting, so this read must survive that
@@ -334,6 +343,7 @@ public static class Runner
                     }
                     catch (Exception e) when (ExitedMeanwhile(e, proc)) { }
                 }
+                if (memMb > 0) record.CurrentMemMb = memMb;
                 if (memMb > record.PeakMemMb) record.PeakMemMb = memMb;
 
                 // Only when there is no tree sample to read — the root is exiting under the sample —
@@ -432,6 +442,7 @@ public static class Runner
             record.HeartbeatUtc = Utc();
             record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
             record.ThrottledNow = false;
+            record.MemThrottledNow = false;
             if (killReason is not null && killRequested)
             {
                 record.EndOnKillRequest(killReason);

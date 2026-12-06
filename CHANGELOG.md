@@ -8,6 +8,19 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- **A run over its booking is charged what it uses.** Admission charges an admitted run the larger
+  of its booking and its tree's use now, cores and memory each. The overage no longer reads as
+  unattributed load that the user's reserve absorbs. `tman queue --json` reports each admitted run's
+  `currentMemMb`, `charged` and `overBooking`, and `tman queue` marks it "over its booking". Records
+  carry `currentMemMb`. On build3 (2026-12-06), one run booked at 8G held 12.9G with 17 runs queued.
+- **A run held at its memory.high reads as `throttled`.** This covers a run in a cgroup of its own:
+  a wrapper's `systemd-run --scope -p MemoryHigh=…`, or tman's own `--max-mem` scope. Such a run
+  counts as held when memory.events' `high` count rises or memory.pressure's `full avg10` reaches
+  `TMAN_MEM_PRESSURE_FULL` (10%). It then lists as `throttled` and is flagged in `tman queue --json`
+  (`throttled`, `memThrottled`) and in `tman list --json` (`memThrottledNow`, `memHighEvents`).
+
 ## [0.10.1] - 2026-12-06
 
 ### Fixed

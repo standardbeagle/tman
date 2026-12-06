@@ -49,6 +49,27 @@ public static class Admission
     internal static AdmissionCost CostOf(RunRecord r) => new(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0, r.AdmittedSlots ?? 0);
 
     /// <summary>
+    /// What an admitted run is charged for admission: the larger of its booking and what its tree uses now,
+    /// cores and memory each. A run over its booking takes the room it really holds, and the overage is
+    /// counted against it rather than as unattributed load, which the user's reserve absorbed first: on
+    /// build3 (2026-12-06) one run booked 8G and held 12.9G, and 17 runs queued behind the room it hid.
+    /// A run with no sample yet is charged its booking. Slots are never measured.
+    /// </summary>
+    internal static AdmissionCost ChargeOf(RunRecord r) => new(
+        Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
+        Math.Max(r.AdmittedMemMb ?? 0, r.CurrentMemMb ?? 0),
+        r.AdmittedSlots ?? 0);
+
+    /// <summary>How far an admitted run is over its booking now; null when it is within it.</summary>
+    internal static AdmissionCost? OverBooking(RunRecord r)
+    {
+        var charge = ChargeOf(r);
+        var cores = charge.Cores - (r.AdmittedCores ?? 0);
+        var mem = charge.MemMb - (r.AdmittedMemMb ?? 0);
+        return cores >= 0.5 || mem >= 256 ? new AdmissionCost(Math.Round(cores, 1), mem) : null;
+    }
+
+    /// <summary>
     /// One of the bucket's <paramref name="maxParallel"/> slots, or null when the run ended while
     /// queued — its record is then final and says why, and it has no child.
     /// </summary>
@@ -177,8 +198,8 @@ public static class Admission
 
     /// <summary>
     /// The host's load that no run in <paramref name="admitted"/> accounts for: what the host is
-    /// using, less each run's measured tree cores (its booked cores until it has a sample) and its
-    /// booked memory, never below zero. Build servers reparented out of a run's tree, and work tman
+    /// using, less each run's measured tree cores (its booked cores until it has a sample) and the
+    /// larger of its booked memory and what its tree holds, never below zero. Build servers reparented out of a run's tree, and work tman
     /// never started, show up here; what they are is not tman's to know. Null when the host's use
     /// cannot be measured.
     /// </summary>
@@ -189,8 +210,10 @@ public static class Admission
         var memMb = host.MemMb;
         foreach (var r in admitted)
         {
+            // what each run is charged is counted against it, never as unattributed load: its measured
+            // cores (an over-use is charged by ChargeOf), and the larger of its booking and what it holds
             cores -= r.CurrentCores ?? r.AdmittedCores ?? 0;
-            memMb -= r.AdmittedMemMb ?? 0;
+            memMb -= ChargeOf(r).MemMb;
         }
         return new AdmissionCost(Math.Max(0, cores), Math.Max(0, memMb));
     }
@@ -477,7 +500,7 @@ public static class Admission
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
     {
-        var costs = admitted.Select(CostOf).ToList();
+        var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
         // (see RunRecord.HeldRunning): it takes no place in line and no room, only a slot
         if (candidate.Hold && candidate.HeldRunning)

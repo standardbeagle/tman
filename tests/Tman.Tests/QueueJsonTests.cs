@@ -41,7 +41,8 @@ public class QueueJsonTests : IDisposable
     }
 
     void Seed(string id, double cores, long memMb, bool admitted, TimeSpan ago,
-        bool exclusive = false, bool hold = false, string? task = null, string queue = "q")
+        bool exclusive = false, bool hold = false, string? task = null, string queue = "q",
+        double? currentCores = null, long? currentMemMb = null, bool memThrottled = false)
     {
         var me = ProcUtil.OwnStart();
         var at = DateTime.UtcNow - ago;
@@ -50,7 +51,7 @@ public class QueueJsonTests : IDisposable
             Id = id, Name = id, Command = "/bin/sh", Args = ["-c", "work"], Group = id + "@" + _home.Path,
             State = admitted ? RunState.Running : RunState.Queued, Queue = queue,
             QueuedUtc = at, AdmittedUtc = admitted ? at : null, AdmittedCores = cores, AdmittedMemMb = memMb,
-            Exclusive = exclusive, Hold = hold,
+            Exclusive = exclusive, Hold = hold, CurrentCores = currentCores, CurrentMemMb = currentMemMb, MemThrottledNow = memThrottled,
             StartedUtc = at, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
             Pid = admitted ? Environment.ProcessId : 0, ChildStartUtc = admitted ? me.Utc : null,
             ChildStartTicks = admitted ? me.Ticks : null,
@@ -148,6 +149,77 @@ public class QueueJsonTests : IDisposable
             Assert.False(loaded.AdmitsProbe);
         }
         finally { Admission.MeasureHost = prevHost; }
+    }
+
+    [UnixFact("probes this test's own pid as the seeded run's runner")]
+    public void ARunOverItsBooking_IsChargedWhatItUses_AndFlagged()
+    {
+        // build3, 2026-12-06: a run booked 8G held 12.9G, the overage read as unattributed load the user's
+        // reserve absorbed, and 17 runs queued behind room nobody was charged for
+        Seed("overbooked01", cores: 2, memMb: 2048, admitted: true, TimeSpan.FromMinutes(5), currentCores: 3.5, currentMemMb: 5000);
+        var queue = Config.Queue("q");
+        var all = Store.LoadAll();
+        var prevHost = Admission.MeasureHost;
+        try
+        {
+            // the host's whole use is the run's own
+            Admission.MeasureHost = () => new Host.Usage(Cores: 3.5, MemMb: 5000);
+            var snap = QueueReport.Take(queue, all, 1, 1024, DateTime.UtcNow);
+
+            Assert.Equal(new Admission.AdmissionCost(0, 0), snap.Unattributed);
+            Assert.Equal(new Admission.AdmissionCost(2, 2048), snap.Booked);
+            Assert.Equal(0.5, snap.Free.Cores, precision: 6);
+            Assert.Equal(8192 - 5000, snap.Free.MemMb);
+            Assert.False(snap.AdmitsProbe);   // charged its booking, 2 cores were free and it was admitted
+
+            var run = Assert.Single(JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), DateTime.UtcNow))
+                .RootElement.GetProperty("queues")[0].GetProperty("admitted").EnumerateArray());
+            Assert.Equal(5000, run.GetProperty("currentMemMb").GetInt64());
+            Assert.Equal(3.5, run.GetProperty("charged").GetProperty("cores").GetDouble());
+            Assert.Equal(5000, run.GetProperty("charged").GetProperty("memMb").GetInt64());
+            Assert.Equal(1.5, run.GetProperty("overBooking").GetProperty("cores").GetDouble());
+            Assert.Equal(5000 - 2048, run.GetProperty("overBooking").GetProperty("memMb").GetInt64());
+
+            Assert.Contains("over its booking", QueueReport.Text([snap], new Dictionary<string, string>(), DateTime.UtcNow));
+        }
+        finally { Admission.MeasureHost = prevHost; }
+    }
+
+    [UnixFact("probes this test's own pid as the seeded run's runner")]
+    public void ARunHeldAtItsMemoryHigh_ReadsAsThrottled()
+    {
+        Seed("heldatmhigh1", cores: 2, memMb: 2048, admitted: true, TimeSpan.FromMinutes(5), currentMemMb: 3072, memThrottled: true);
+        var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, DateTime.UtcNow);
+
+        var run = Assert.Single(JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), DateTime.UtcNow))
+            .RootElement.GetProperty("queues")[0].GetProperty("admitted").EnumerateArray());
+        Assert.True(run.GetProperty("throttled").GetBoolean());
+        Assert.True(run.GetProperty("memThrottled").GetBoolean());
+        Assert.Equal(3072, run.GetProperty("charged").GetProperty("memMb").GetInt64());
+        Assert.Contains("held at its memory.high", QueueReport.Text([snap], new Dictionary<string, string>(), DateTime.UtcNow));
+    }
+
+    [Theory]
+    [InlineData("low 0\nhigh 1234\nmax 0\noom 0\noom_kill 0\n", 1234L)]
+    [InlineData("low 0\nmax 0\n", null)]
+    public void MemoryEvents_HighCount(string body, long? expected) => Assert.Equal(expected, MemPressure.ParseHighEvents(body));
+
+    [Theory]
+    [InlineData("some avg10=80.10 avg60=70.00 avg300=50.00 total=1\nfull avg10=42.50 avg60=30.00 avg300=20.00 total=1\n", 42.5)]
+    [InlineData("some avg10=1.00 avg60=0.00 avg300=0.00 total=1\n", null)]
+    public void MemoryPressure_FullAvg10(string body, double? expected) => Assert.Equal(expected, MemPressure.ParseFullAvg10(body));
+
+    [UnixFact("probes this test's own pid as the seeded run's runner")]
+    public void ARunWithinItsBooking_IsChargedItsBooking_AndNotFlagged()
+    {
+        Seed("within000001", cores: 2, memMb: 4096, admitted: true, TimeSpan.FromMinutes(5), currentCores: 1, currentMemMb: 1000);
+        var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, DateTime.UtcNow);
+
+        Assert.Equal(new Admission.AdmissionCost(2, 8192 - 4096), snap.Free);
+        var run = Assert.Single(JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), DateTime.UtcNow))
+            .RootElement.GetProperty("queues")[0].GetProperty("admitted").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("overBooking").ValueKind);
+        Assert.DoesNotContain("over its booking", QueueReport.Text([snap], new Dictionary<string, string>(), DateTime.UtcNow));
     }
 
     [UnixFact("probes this test's own pid as the seeded run's runner")]
