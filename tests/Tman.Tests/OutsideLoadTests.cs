@@ -285,6 +285,44 @@ public class OutsideLoadTests : IDisposable
         Assert.True(DateTime.UtcNow - published.At < TimeSpan.FromMinutes(1));
     }
 
+    [Fact]
+    public void A_peer_store_this_side_cannot_read_is_known_from_the_reading_the_peer_wrote_here()
+    {
+        // build1, 2026-12-06: Windows could not see \\wsl.localhost from its ssh session, and where it
+        // could, listing 12,743 WSL run records overran the peer timeout. WSL writes its reading here.
+        var unreadable = Path.Combine(_peer.Path, "not-there");
+        HostLoad.Write(_home.Path, new HostLoad.Reading(DateTime.UtcNow, "linux", 5, 8192, 3, 4096), HostLoad.PeerFileName);
+
+        var surface = Capacity.Compute(null, Box(unreadable, cores: 16));
+
+        Assert.True(surface.Peer!.Reachable);
+        Assert.Equal(3, surface.Peer.Cores, precision: 6);
+        Assert.Equal(4096, surface.Peer.MemMb);
+        Assert.Equal(new Admission.AdmissionCost(2, 4096), surface.Peer.Outside);
+        Assert.Contains(HostLoad.PeerFileName, surface.Peer.Error);
+    }
+
+    [Fact]
+    public void A_stale_reading_the_peer_wrote_here_leaves_the_peer_unreadable()
+    {
+        var unreadable = Path.Combine(_peer.Path, "not-there");
+        HostLoad.Write(_home.Path, new HostLoad.Reading(DateTime.UtcNow - TimeSpan.FromHours(1), "linux", 5, 8192, 3, 4096), HostLoad.PeerFileName);
+        Assert.False(Capacity.Compute(null, Box(unreadable)).Peer!.Reachable);
+    }
+
+    [Fact]
+    public void Publishing_also_writes_the_reading_into_the_peer_store()
+    {
+        HostLoad.Measure = () => new Host.Usage(4, 2048);
+        var prev = HostLoad.PeerStore;
+        HostLoad.PeerStore = () => _peer.Path;
+        try { HostLoad.Publish([], DateTime.UtcNow); }
+        finally { HostLoad.PeerStore = prev; }
+        var copy = HostLoad.Read(_peer.Path, HostLoad.PeerFileName);
+        Assert.NotNull(copy);
+        Assert.Equal(4, copy!.HostCores);
+    }
+
     [UnixFact("measures this host through /proc")]
     public async Task A_queue_report_on_a_shared_machine_publishes_the_host_load_with_no_admission()
     {

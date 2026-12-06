@@ -167,16 +167,24 @@ public static class Capacity
     internal static PeerReading ReadPeer(string store)
     {
         var read = Task.Run(() => ReadPeerStore(store));
+        PeerReading failed;
         try
         {
-            if (!read.Wait(PeerTimeout))
-                return new PeerReading(store, false, 0, 0, null, $"no answer within {Canon.Duration(PeerTimeout)}");
-            return read.Result;
+            if (read.Wait(PeerTimeout) && read.Result.Reachable) return read.Result;
+            failed = read.IsCompleted ? read.Result : new PeerReading(store, false, 0, 0, null, $"no answer within {Canon.Duration(PeerTimeout)}");
         }
         catch (AggregateException e)
         {
-            return new PeerReading(store, false, 0, 0, null, e.InnerException?.Message ?? e.Message);
+            failed = new PeerReading(store, false, 0, 0, null, e.InnerException?.Message ?? e.Message);
         }
+        // The peer's store could not be read here, but the peer may have written its reading into this
+        // store (HostLoad.PeerFileName). Fresh, it carries the peer's live bookings and its host's load,
+        // which is what admission needs from the peer.
+        if (HostLoad.Read(Store.Root, HostLoad.PeerFileName) is { } own && (DateTime.UtcNow - own.At).Duration() <= HostLoad.Fresh)
+            return new PeerReading(store, true, own.BookedCores, own.BookedMemMb,
+                OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null,
+                $"{failed.Error}; read the peer's own reading from {HostLoad.PeerFileName} instead", Load: own);
+        return failed;
     }
 
     static PeerReading ReadPeerStore(string store)

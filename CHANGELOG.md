@@ -10,6 +10,12 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A surface that cannot read its peer's store still sees the peer's bookings and load.** Each side
+  now also writes its reading into the peer's store (`peer-load.json`), and a peer whose runs cannot be
+  listed in time is read from that copy while it is fresh. Windows reaches a WSL store only through
+  `\\wsl.localhost`, which an ssh session or a service does not see, and where it did, listing 12,743 WSL
+  run records overran the 2 s peer timeout, so build1's Windows side fell back to its static share.
+
 - **A peer surface with no fresh load reading leaves this surface its share, not everything else.** A
   WSL surface whose Windows peer published no reading, or one over 2 minutes old, charged the Windows
   host's own load as zero and could book the whole machine less Windows' bookings, while Windows ran CI

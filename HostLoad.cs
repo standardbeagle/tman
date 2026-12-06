@@ -52,12 +52,31 @@ public static class HostLoad
             cores += r.CurrentCores ?? r.AdmittedCores ?? 0;
             mem += r.AdmittedMemMb ?? 0;
         }
-        Write(Store.Root, new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem));
+        var reading = new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem);
+        Write(Store.Root, reading);
+        // A copy in the peer's own store, for a peer that cannot read this store: Windows reaches a WSL
+        // store only through \\wsl.localhost, which a Windows logon session other than the one that
+        // owns the WSL instance (an ssh session, a service) does not see, and which listed 12,743 run
+        // records too slowly for the peer timeout where it did (build1, 2026-12-06). WSL writes /mnt/c
+        // freely. Best effort, bounded: a peer store this side cannot write is the peer's problem to
+        // report, never a delay here.
+        if (PeerStore() is { } peer)
+            _ = Task.Run(() => Write(peer, reading, PeerFileName)).Wait(TimeSpan.FromSeconds(1));
     }
 
-    internal static void Write(string store, Reading reading)
+    /// <summary>The peer's reading as the peer wrote it into this surface's own store.</summary>
+    public const string PeerFileName = "peer-load.json";
+
+    /// <summary>The physical host's peer store, or null; settable so a test can point it elsewhere.</summary>
+    internal static Func<string?> PeerStore = () =>
     {
-        var path = Path.Combine(store, FileName);
+        try { return Config.MachinePhysicalHost()?.Peer; }
+        catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException) { return null; }
+    };
+
+    internal static void Write(string store, Reading reading, string fileName = FileName)
+    {
+        var path = Path.Combine(store, fileName);
         var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         try
         {
@@ -73,11 +92,11 @@ public static class HostLoad
     }
 
     /// <summary>The peer's published reading, or null when it is absent or unreadable.</summary>
-    internal static Reading? Read(string store)
+    internal static Reading? Read(string store, string fileName = FileName)
     {
         try
         {
-            using var reader = new StreamReader(Store.OpenForRead(Path.Combine(store, FileName)));
+            using var reader = new StreamReader(Store.OpenForRead(Path.Combine(store, fileName)));
             return JsonSerializer.Deserialize(reader.ReadToEnd(), HostLoadJsonContext.Default.Reading);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }

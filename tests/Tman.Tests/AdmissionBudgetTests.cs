@@ -1293,7 +1293,9 @@ public class AdmissionBudgetTests : IDisposable
     {
         var usage = Host.MeasureUsage();
         Assert.NotNull(usage);
-        Assert.InRange(usage.Value.Cores, 0, Environment.ProcessorCount + 0.5);
+        // the machine's cores, not Environment.ProcessorCount: under fleet-run that is the run's booking
+        // (DOTNET_PROCESSOR_COUNT), while the measure is the whole host's busy cores
+        Assert.InRange(usage.Value.Cores, 0, Host.Cores + 0.5);
         Assert.InRange(usage.Value.MemMb, 1, Host.MemMb);
     }
 
