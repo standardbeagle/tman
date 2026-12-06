@@ -26,7 +26,8 @@ public sealed record PhysicalHost(string Name, double Cores, long MemMb, double 
 /// <item>with a physical-host whose peer store reads: the machine less the reserve, less what the
 /// peer has admitted, less the peer's load that none of its runs booked beyond its share of the
 /// reserve, when the peer has published a fresh reading of its host (<see cref="HostLoad"/>) (on Windows the WSL VM's resident memory, if larger, stands for the WSL surface's
-/// memory — it is the WSL surface's load, not the user's);</item>
+/// memory — it is the WSL surface's load, not the user's); with no fresh reading, never more than
+/// <see cref="PhysicalHost.Share"/> of the machine less the reserve;</item>
 /// <item>with a physical-host whose peer cannot be read in time: <see cref="PhysicalHost.Share"/> of
 /// the machine less the reserve — never all of it;</item>
 /// </list>
@@ -110,6 +111,15 @@ public static class Capacity
             var peerMem = Math.Max(peer.MemMb + (outside?.MemMb ?? 0), peer.VmMemMb ?? 0);
             cores = usableCores - peer.Cores - (outside?.Cores ?? 0);
             mem = usableMem - peerMem;
+            // A peer whose reading is absent or stale may be running anything its bookings do not show:
+            // on 2026-12-05 the Windows sides of beagle-ab and build1 ran CI and a spinning wsl.exe at
+            // 100% with no fresh reading, and WSL booked as if they were idle. Unknown is not zero: this
+            // surface then books no more than its share.
+            if (outside is null)
+            {
+                cores = Math.Min(cores, usableCores * physical.Share);
+                mem = Math.Min(mem, (long)(usableMem * physical.Share));
+            }
         }
         else
         {

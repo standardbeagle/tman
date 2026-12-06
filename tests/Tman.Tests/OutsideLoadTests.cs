@@ -192,12 +192,13 @@ public class OutsideLoadTests : IDisposable
     }
 
     [Fact]
-    public void AStaleOrAbsentReading_IsUnknown_AndChargesNothing()
+    public void AStaleOrAbsentReading_IsUnknown_AndLeavesThisSurfaceItsShare()
     {
+        // unknown is not zero: the peer may be running anything its bookings do not show (2026-12-05)
         var reserve = new UserReserve(2, 0);
         var absent = Capacity.Compute(reserve, Box(_peer.Path));
         Assert.Null(absent.Peer!.Outside);
-        Assert.Equal(Math.Min(4, Host.Cores), absent.Cores!.Value, precision: 6);
+        Assert.Equal(Math.Min((6 - 2) * 0.5, Host.Cores), absent.Cores!.Value, precision: 6);
 
         PeerLoad("linux", 6, 4096, 0, 0, DateTime.UtcNow - HostLoad.Fresh - TimeSpan.FromMinutes(1));
         var stale = Capacity.Compute(reserve, Box(_peer.Path));
@@ -282,5 +283,31 @@ public class OutsideLoadTests : IDisposable
         var published = HostLoad.Read(_home.Path)!;
         Assert.Equal(1, published.HostCores);
         Assert.True(DateTime.UtcNow - published.At < TimeSpan.FromMinutes(1));
+    }
+
+    [UnixFact("measures this host through /proc")]
+    public async Task A_queue_report_on_a_shared_machine_publishes_the_host_load_with_no_admission()
+    {
+        // A Windows surface admits nothing when its CI jobs are booked from the WSL side, so a reading
+        // written only at an admission went stale and the WSL peer charged Windows' own load as none.
+        _home.WriteFile("tman.kdl", $$"""
+            physical-host "box" {
+                cores 64
+                mem "64g"
+                peer "{{_peer.Path}}"
+            }
+            queue "q" {
+                cores 8
+                mem 16g
+            }
+            """);
+        using var cwd = new TempDir();
+        // the suite turns load measurement off for every process (AssumeAnIdleHost); this child must measure
+        var r = await TmanProcess.Run(_home.Path, cwd.Path, new Dictionary<string, string> { [Host.LoadEnvVar] = "on" }, "queue", "--json");
+        Assert.Equal(0, r.Exit);
+        var published = HostLoad.Read(_home.Path);
+        Assert.NotNull(published);
+        Assert.True(DateTime.UtcNow - published!.At < TimeSpan.FromMinutes(1));
+        Assert.Equal(0, published.BookedCores);
     }
 }

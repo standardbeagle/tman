@@ -93,6 +93,8 @@ public class CapacityTests : IDisposable
         Peer("c", 7, 7000, admitted: false);                                          // waiting: books nothing
         Peer("d", 7, 7000, admitted: true, finished: true);                           // over
         Peer("e", 7, 7000, admitted: true, stale: TimeSpan.FromHours(1));             // an orphan its tman has not swept
+        // a fresh reading whose host use is exactly its bookings: no unattributed load, so only bookings come off
+        HostLoad.Write(_peer.Path, new HostLoad.Reading(DateTime.UtcNow, "linux", 1.5, 1500, 1.5, 1500));
 
         var physical = new PhysicalHost("box", Cores: Host.Cores + 4, MemMb: Host.MemMb + 4000, Share: 0.5, Peer: _peer.Path);
         var surface = Capacity.Compute(new UserReserve(1, 1000), physical);
@@ -102,6 +104,34 @@ public class CapacityTests : IDisposable
         // the machine less the reserve less the peer, and never more than this surface itself sees
         Assert.Equal(Math.Min(Host.Cores, Host.Cores + 4 - 1 - 1.5), surface.Cores!.Value, precision: 6);
         Assert.Equal(Math.Min(Host.MemMb, Host.MemMb + 4000 - 1000 - 1500), surface.MemMb);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_reachable_peer_with_no_fresh_reading_leaves_this_surface_its_share_not_the_rest(bool stale)
+    {
+        // Unknown is not zero: on 2026-12-05 the Windows sides of beagle-ab and build1 ran CI and a spinning
+        // wsl.exe at 100% with no fresh reading, and the WSL side booked everything Windows had not booked.
+        Directory.CreateDirectory(Path.Combine(_peer.Path, "runs"));   // a reachable store
+        if (stale) HostLoad.Write(_peer.Path, new HostLoad.Reading(DateTime.UtcNow - TimeSpan.FromHours(1), "linux", 0, 0, 0, 0));
+        var physical = new PhysicalHost("box", Cores: Host.Cores, MemMb: Host.MemMb, Share: 0.5, Peer: _peer.Path);
+        var surface = Capacity.Compute(new UserReserve(0, 0), physical);
+        Assert.True(surface.Peer!.Reachable, surface.Peer.Error);
+        Assert.Null(surface.Peer.Outside);
+        Assert.Equal(Host.Cores * 0.5, surface.Cores!.Value, precision: 6);
+        Assert.Equal((long)(Host.MemMb * 0.5), surface.MemMb);
+    }
+
+    [Fact]
+    public void A_reachable_peer_with_a_fresh_idle_reading_leaves_this_surface_the_machine_less_its_bookings()
+    {
+        Directory.CreateDirectory(Path.Combine(_peer.Path, "runs"));   // a reachable store
+        HostLoad.Write(_peer.Path, new HostLoad.Reading(DateTime.UtcNow, "linux", 0, 0, 0, 0));
+        var physical = new PhysicalHost("box", Cores: Host.Cores, MemMb: Host.MemMb, Share: 0.5, Peer: _peer.Path);
+        var surface = Capacity.Compute(new UserReserve(0, 0), physical);
+        Assert.NotNull(surface.Peer!.Outside);
+        Assert.Equal(Host.Cores, surface.Cores!.Value, precision: 6);
     }
 
     void PeerRun(string id, bool admitted, bool finished)

@@ -231,10 +231,29 @@ public static class QueueReport
             if (peer.Outside is { } outside) Cost(w, "outside", outside);
             else w.WriteNull("outside");
             JsonReport.Time(w, "loadAt", peer.Load?.At);
+            // what the peer measured of its host: "fresh" is charged, "stale" and "missing" cap this side at its share
+            var now = DateTime.UtcNow;
+            w.WriteString("reading", peer.Load is not { } l ? "missing" : (now - l.At).Duration() > HostLoad.Fresh ? "stale" : "fresh");
+            if (peer.Load is { } m)
+            {
+                w.WriteStartObject("measured");
+                w.WriteString("os", m.Os);
+                w.WriteNumber("hostCores", Math.Round(m.HostCores, 2));
+                w.WriteNumber("hostMemMb", m.HostMemMb);
+                w.WriteNumber("bookedCores", Math.Round(m.BookedCores, 2));
+                w.WriteNumber("bookedMemMb", m.BookedMemMb);
+                JsonReport.Time(w, "at", m.At);
+                w.WriteNumber("ageSeconds", Math.Round((now - m.At).TotalSeconds));
+                w.WriteEndObject();
+            }
+            else w.WriteNull("measured");
             JsonReport.String(w, "error", peer.Error);
             w.WriteEndObject();
         }
         else w.WriteNull("peer");
+        // what this surface measures of its own use now (in WSL: the VM), beside the peer's measured figures
+        if (Host.LoadMeasured && Capacity.MeasureSelfAsGuest() is { } self) Cost(w, "measured", Math.Round(self.Cores, 2), self.MemMb);
+        else w.WriteNull("measured");
         // what this surface's queues may book between them, before each queue's own declared cap
         Cost(w, "surface", surface.Cores ?? 0, surface.MemMb ?? 0);
         w.WriteEndObject();

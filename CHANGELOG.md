@@ -10,6 +10,20 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A peer surface with no fresh load reading leaves this surface its share, not everything else.** A
+  WSL surface whose Windows peer published no reading, or one over 2 minutes old, charged the Windows
+  host's own load as zero and could book the whole machine less Windows' bookings, while Windows ran CI
+  and a spinning `wsl.exe` at 100% (beagle-ab and build1, 2026-12-05). Unknown is now capped at the
+  physical host's `share`. `tman queue --json` reports both sides' measured use: `host.physical.measured`
+  (this surface), and `host.physical.peer.reading` (`fresh`, `stale` or `missing`) with
+  `host.physical.peer.measured` (the peer's published figures and their age).
+
+- **A shared machine's load reading stays fresh when nothing admits there.** A surface that shares its
+  physical host published its host's load only during an admission. A Windows surface whose CI jobs are
+  booked from the WSL side admits nothing, so its reading went stale (beagle-ab) or never existed
+  (build1), and the WSL surface charged the Windows host's own load as none. `tman queue` now publishes
+  the reading too, so a periodic `tman queue` keeps it fresh.
+
 - **A queue's budget is the machine's, whatever `DOTNET_PROCESSOR_COUNT` says.** The host's cores were
   `Environment.ProcessorCount`, which .NET takes from `DOTNET_PROCESSOR_COUNT` and narrows to a cgroup
   CPU quota. fleet-run exported that variable (the run's booked cores, for its tools) and launched tman
