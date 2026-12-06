@@ -8,6 +8,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **A run's child gets its own temp directory, removed when the run ends.** `TMPDIR`, `TMP` and
+  `TEMP` point at `<inherited temp root>/tman-XXXXXX/t`. tman removes the directory when the run ends,
+  however it ended, and the sweep removes the directory a tman killed outright left behind, using its
+  owner file. Inside another tool's private temp it nests. `TMAN_PRIVATE_TMPDIR=0` opts out.
+  Unix only. Before this change, agnt's engine tests left their files and Chromium profiles in build3's
+  /tmp on every run.
+
 ## [0.10.1] - 2026-12-06
 
 ### Fixed

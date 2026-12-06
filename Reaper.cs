@@ -20,6 +20,8 @@ public static class Reaper
     public static SweepReport Sweep(TimeSpan retain, bool quiet = false, bool containersNow = false)
     {
         var reaped = ReapOrphans(quiet);
+        // the temp dirs of runs whose tman died before it could remove them
+        PrivateTmp.Sweep();
         // after the reap: a run whose runner died is finished by it, and its containers go in this same sweep
         var records = Store.LoadAll();
         IReadOnlyList<LabelledContainer> removed;
