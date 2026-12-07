@@ -78,6 +78,11 @@ public sealed class RunRecord
     public double PeakCores { get; set; }
     /// <summary>Cores the tree kept busy over its latest sample interval; null before the first.</summary>
     public double? CurrentCores { get; set; }
+    /// <summary>
+    /// Memory the tree holds now, in MB, from its latest sample; null before the first. Admission charges an
+    /// admitted run at the larger of this and its booking (<see cref="Admission.ChargeOf"/>).
+    /// </summary>
+    public long? CurrentMemMb { get; set; }
     /// <summary>The CPUs limit-cpus confined the run to; null when it set none. See <see cref="Confinement"/>.</summary>
     public int[]? Cpus { get; set; }
     /// <summary>
@@ -102,6 +107,13 @@ public sealed class RunRecord
     public double? ThrottledSeconds { get; set; }
     /// <summary>The kernel throttled the tree during the latest sample interval: slow because held, not stuck.</summary>
     public bool ThrottledNow { get; set; }
+    /// <summary>
+    /// The kernel is holding the run at its cgroup's memory.high this tick (see <see cref="MemPressure"/>): it
+    /// reads as running while reclaim stalls it. Admission charges it what it holds (<see cref="Admission.ChargeOf"/>).
+    /// </summary>
+    public bool MemThrottledNow { get; set; }
+    /// <summary>memory.events <c>high</c> events of the run's own cgroup since it started; null where unread.</summary>
+    public long? MemHighEvents { get; set; }
     /// <summary>
     /// While the run waits in a named queue with nothing admitted: the outside load — host load tman
     /// did not start, beyond the user's reserve — that is the whole reason it has not started. Null

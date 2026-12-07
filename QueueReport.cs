@@ -51,11 +51,14 @@ public static class QueueReport
             .ToList();
         var booked = new Admission.AdmissionCost(
             admitted.Sum(r => r.AdmittedCores ?? 0), admitted.Sum(r => r.AdmittedMemMb ?? 0), admitted.Sum(r => r.AdmittedSlots ?? 0));
+        // what admission charges the admitted runs: each at the larger of its booking and its use now
+        var charged = new Admission.AdmissionCost(
+            admitted.Sum(r => Admission.ChargeOf(r).Cores), admitted.Sum(r => Admission.ChargeOf(r).MemMb), booked.Slots);
         var unattributed = Admission.UnattributedLoad(admitted);
         // what admission books beside the admitted runs: the user's load beyond their reserve
         var outside = Capacity.BeyondReserve(unattributed, surface);
         var free = new Admission.AdmissionCost(
-            queue.Cores - booked.Cores - (outside?.Cores ?? 0), queue.MemMb - booked.MemMb - (outside?.MemMb ?? 0),
+            queue.Cores - charged.Cores - (outside?.Cores ?? 0), queue.MemMb - charged.MemMb - (outside?.MemMb ?? 0),
             (queue.Slots ?? 0) - booked.Slots);
 
         var probe = new Admission.AdmissionCost(probeCores ?? queue.DefaultCores, probeMemMb ?? queue.DefaultMemMb,
@@ -116,7 +119,24 @@ public static class QueueReport
                     w.WriteNumber("memMb", r.AdmittedMemMb ?? 0);
                     w.WriteNumber("slots", r.AdmittedSlots ?? 0);
                     JsonReport.Number(w, "currentCores", r.CurrentCores);
+                    JsonReport.Number(w, "currentMemMb", r.CurrentMemMb);
                     w.WriteNumber("peakMemMb", r.PeakMemMb);
+                    var charge = Admission.ChargeOf(r);
+                    w.WriteStartObject("charged");
+                    w.WriteNumber("cores", Math.Round(charge.Cores, 1));
+                    w.WriteNumber("memMb", charge.MemMb);
+                    w.WriteEndObject();
+                    if (Admission.OverBooking(r) is { } over)
+                    {
+                        w.WriteStartObject("overBooking");
+                        w.WriteNumber("cores", over.Cores);
+                        w.WriteNumber("memMb", over.MemMb);
+                        w.WriteEndObject();
+                    }
+                    else w.WriteNull("overBooking");
+                    // held by the kernel this tick: its cpu quota, or reclaim at its memory.high
+                    w.WriteBoolean("throttled", r.ThrottledNow || r.MemThrottledNow);
+                    w.WriteBoolean("memThrottled", r.MemThrottledNow);
                     JsonReport.Time(w, "queuedAt", r.QueuedUtc);
                     JsonReport.Time(w, "admittedAt", r.AdmittedUtc);
                     w.WriteNull("position");
@@ -170,7 +190,13 @@ public static class QueueReport
             if (admitted.Count == 0 && waiting.Count == 0) continue;
             sb.AppendLine($"  {"",-4}{"ID",-18}{"NAME",-16}{"CORES",-7}{"MEM",-9}{"AGE",-8}COMMAND");
             foreach (var r in admitted)
+            {
                 Row(sb, "run", r, r.AdmittedUtc!.Value, now);
+                if (Admission.OverBooking(r) is not null)
+                    sb.AppendLine($"  {"",-4}over its booking: uses {Describe(Admission.ChargeOf(r))} of {Describe(Admission.CostOf(r))} booked, and is charged what it uses");
+                if (r.MemThrottledNow)
+                    sb.AppendLine($"  {"",-4}throttled: held at its memory.high by reclaim, so it runs slowly");
+            }
             foreach (var (r, position) in waiting)
                 Row(sb, $"#{position}", r, r.QueuedUtc!.Value, now);
         }

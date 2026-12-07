@@ -757,6 +757,71 @@ failure path leaves the command exactly as written. Exit code 2 is the only one 
 as a block, and this hook never returns it — so `tman` being uninstalled costs supervision, never
 the build.
 
+## Sizing and charging a run
+
+A run is admitted at a cost, its booking. This section says how the booking is chosen and how a run
+that outgrows it is charged. The first part is shipped. The rest is the design under way (2026-12-06,
+operator direction: "memory preallocation needs to be predictive based on history, same with total
+cpu, etc., adjusted by code changes"), and each part is marked with its status.
+
+**Live charge (shipped).** An admitted run is charged the larger of its booking and what its tree uses
+now, cores and memory each (`Admission.ChargeOf`). The run's latest sample sets `currentMemMb` and
+`currentCores`. Before, a run past its memory booking showed its overage as *unattributed* load, which
+the user's reserve absorbed first. On build3, a run booked at 8G held 12.9G, and 17 runs queued behind
+room nobody was charged for. `tman queue --json` gives each admitted run `charged` and `overBooking`
+(null within its booking), and `tman queue` marks it "over its booking". Fixtures outside the run's
+tree, such as a test database in docker, are not in its tree, so they still read as unattributed.
+
+**Held at memory.high (shipped).** Some runs sit in a cgroup of their own that is not tman's: a
+wrapper's `systemd-run --scope -p MemoryHigh=…`, as fleet-run makes, or tman's own `--max-mem`
+scope. For those, every tick reads memory.events and memory.pressure. Such a run is held when the
+`high` count rose since the last tick, or when `full avg10` is at least `TMAN_MEM_PRESSURE_FULL`
+(10%). A held run:
+- lists as `throttled`, not `running`;
+- shows `throttled` and `memThrottled` in `tman queue --json`, and `memThrottledNow` and
+  `memHighEvents` in `tman list --json`;
+- is charged what it holds.
+
+Reclaim stalls every task in such a cgroup. On build3, one held run did 395 CPU-seconds in 8,187 s
+of wall time and still listed as running.
+
+**Where each part lives.** tman owns the history, the prediction, the live charge and admission,
+because it measures every run and decides admission. The caller owns what only it knows about the
+work: fleet-run passes the repository, the command shape and the features of the code change, as
+labels on the run. Placement across machines stays the caller's (fleet-run asks each runner).
+
+**History (planned).** Each finished run appends one line to `<store>/history/<key>.jsonl`:
+- its peak memory, peak cores, core-seconds and wall time;
+- its change features;
+- when it finished.
+
+A key's file keeps its last 32 lines and is rewritten in place when it grows past them. A key unused
+for 30 days goes in the store sweep, and the directory holds at most 2,000 keys, oldest first out.
+Run records are not the history: they are pruned after `retain` (24h).
+
+**The key (planned).** It is the repository (the `repo` label, else the project root's name), the
+command shape (the command with paths, filters and numbers reduced, as fleet-run's `peak` does now),
+and the host class (this machine's core count, bucketed). It is never the bucket key: a fleet-run
+worktree's path, and so its bucket, differs per run name.
+
+**Prediction (planned).** Each figure comes from the key's last runs, once there are at least 3:
+- memory: the highest peak × the change factor × 1.25 headroom;
+- cores: the p90 of each run's mean cores (core-seconds over wall time) × the change factor, capped
+  at its peak;
+- duration and core-seconds: the p90 × the change factor, for ETA and placement, not admission.
+
+With fewer than 3 runs, the figure is the repository's pooled p90 across shapes, else the queue's
+default. `--cores` and `--mem` are floors, not the truth: the booking is the larger of the floor and
+the prediction. Every booking says where it came from, for example "4.1G: highest peak 3.3G of 12
+runs × 1.0 change × 1.25".
+
+**Change factor (planned).** fleet-run diffs the commit it runs against the commits the history was
+learned from. It records the files changed, the lines changed, the test projects touched and the new
+test files. The factor is the test projects touched over the history's median, bounded to 0.5-2. A
+change touching no code (docs only) scales core-seconds and duration by 0.3 and leaves memory alone.
+The factor is fitted again from the recorded features once there is data. It stays a ratio a person
+can check by hand.
+
 ## Housekeeping
 
 There is no daemon and no cron entry. Every `tman` command — including `tman list` — performs the

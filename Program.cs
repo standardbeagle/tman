@@ -926,7 +926,7 @@ public static partial class Program
     static string StateLabel(RunRecord r, IEnumerable<RunRecord> all) =>
         Admission.Position(r, all) is { } position ? $"{StateLabel(r.State)} #{position}"
         // held by its max-cpu quota this second: slow because limited, not stuck
-        : r.State == RunState.Running && r.ThrottledNow ? "throttled"
+        : r.State == RunState.Running && (r.ThrottledNow || r.MemThrottledNow) ? "throttled"
         : StateLabel(r.State);
 
     /// <summary>A run that never had a child — queued, or unable to start — has no pid to show.</summary>

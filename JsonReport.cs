@@ -131,6 +131,7 @@ public static class JsonReport
         w.WriteNumber("peakMemMb", r.PeakMemMb);
         w.WriteNumber("peakCores", r.PeakCores);
         Number(w, "currentCores", r.CurrentCores);
+        Number(w, "currentMemMb", r.CurrentMemMb);
         w.WriteNumber("cpuSeconds", r.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
         CpuLimit(w, r);
@@ -155,6 +156,8 @@ public static class JsonReport
         Number(w, "throttledPeriods", r.ThrottledPeriods);
         Number(w, "throttledSeconds", r.ThrottledSeconds);
         w.WriteBoolean("throttledNow", r.ThrottledNow);
+        w.WriteBoolean("memThrottledNow", r.MemThrottledNow);
+        Number(w, "memHighEvents", r.MemHighEvents);
         w.WriteEndObject();
     }
 

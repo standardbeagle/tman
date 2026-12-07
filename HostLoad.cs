@@ -52,7 +52,8 @@ public static class HostLoad
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
             cores += r.CurrentCores ?? r.AdmittedCores ?? 0;
-            mem += r.AdmittedMemMb ?? 0;
+            // memory as admission charges it: the larger of its booking and what it holds now
+            mem += Admission.ChargeOf(r).MemMb;
         }
         var reading = new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem);
         Write(Store.Root, reading);
