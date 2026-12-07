@@ -8,7 +8,14 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
-## [0.11.0] - 2026-12-07
+## [0.11.1] - 2026-12-07
+
+### Fixed
+
+- The 0.11.0 release build failed on Intel macOS (a history test's runs read as 0 MB there and were not
+  recorded); 0.11.0 was never published, so 0.11.1 is the first release with predictive booking.
+
+## [0.11.0] - 2026-12-07 (not published)
 
 ### Added
 
