@@ -123,6 +123,14 @@ public static class Admission
     /// </summary>
     public static AdmissionCost ExpectedCost(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
     {
+        // the work's own history first (History.Predict): the declared cost is a floor under it
+        if (History.Predict(record.Labels, record.Group) is { } predicted)
+        {
+            record.Prediction = predicted;
+            var pc = Math.Max(predicted.Cores, aliasCores ?? 0);
+            var pm = Math.Max(predicted.MemMb, aliasMemMb ?? 0);
+            return new AdmissionCost(pc > 0 ? pc : queue.DefaultCores, pm > 0 ? pm : queue.DefaultMemMb);
+        }
         var history = Store.LoadAll()
             .Where(r => r.Group == record.Group && r.Id != record.Id && r.IsFinished)
             .OrderByDescending(r => r.StartedUtc)
@@ -338,6 +346,8 @@ public static class Admission
                 Console.Error.WriteLine(
                     $"tman: queued for '{queue.Name}' (needs {cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)}{slotNeed}; " +
                     $"budget {DescribeBudget(queue)}, queue-timeout {Canon.Duration(queue.Timeout)})");
+                if (record.Prediction is { } p)
+                    Console.Error.WriteLine($"tman: predicted from history: {p.Why}");
                 said = true;
                 lastReport = Stopwatch.GetTimestamp();
             }

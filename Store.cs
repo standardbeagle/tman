@@ -260,6 +260,9 @@ public sealed class RunRecord
     /// <summary>The names of the containers labelled with this run that tman removed once it was over; null for none.</summary>
     public string[]? RemovedContainers { get; set; }
 
+    /// <summary>What the run was predicted to use when it was admitted, from its key's history; null without one.</summary>
+    public History.Prediction? Prediction { get; set; }
+
     public bool IsNested => ParentId is not null;
 
     /// <summary>True once the run reached a terminal state and can be pruned.</summary>

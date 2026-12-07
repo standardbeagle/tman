@@ -1,0 +1,287 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Tman;
+
+/// <summary>
+/// What finished runs of the same work used, and what the next one is predicted to use. The design is
+/// README's "Sizing and charging a run". Run records cannot serve as the history, because they are pruned
+/// after <c>retain</c> (24h). Each key gets a file in <c>&lt;store&gt;/history/</c> instead: one JSON line per
+/// finished run, the last <see cref="Depth"/> kept. A key unused for <see cref="KeyTtl"/> is removed, and at
+/// most <see cref="MaxKeys"/> are kept, oldest first out (<see cref="Sweep"/>, at most once an hour).
+/// <para>
+/// The key comes from labels the caller supplies: the repository (<c>repo</c>), the run's name family
+/// (<see cref="FamilyLabel"/>) and the work it runs (<see cref="ShapeLabel"/>), plus this machine's
+/// class (its CPU count). fleet-run sets those labels. A run without them is keyed by its bucket, which
+/// for an alias is the alias in its project.
+/// </para>
+/// <para>
+/// The change labels (<see cref="ChangeTests"/>, <see cref="ChangeDocs"/>, ...) describe the code
+/// change the run tests. They are recorded with the run, and they scale the prediction
+/// (<see cref="Predict"/>).
+/// </para>
+/// </summary>
+public static class History
+{
+    public const string RepoLabel = "repo";
+    public const string FamilyLabel = "size.family";
+    public const string ShapeLabel = "size.shape";
+    /// <summary>Test projects (or test packages) the change touches.</summary>
+    public const string ChangeTests = "chg.tests";
+    /// <summary>"1" when the change touches nothing but documentation.</summary>
+    public const string ChangeDocs = "chg.docs";
+    public const string ChangeFiles = "chg.files";
+    public const string ChangeLines = "chg.lines";
+    public const string ChangeTestFiles = "chg.testfiles";
+    public const string ChangeNewTests = "chg.newtests";
+
+    public const int Depth = 32;
+    public const int MaxKeys = 2000;
+    public static readonly TimeSpan KeyTtl = TimeSpan.FromDays(30);
+    /// <summary>Runs a key needs before its own history predicts; below that, the repository's pooled runs do.</summary>
+    public const int MinRuns = 3;
+    /// <summary>Headroom over the highest measured peak: a run that outgrows its booking is slowed by reclaim.</summary>
+    public const double MemHeadroom = 1.25;
+    public const double FactorMin = 0.5, FactorMax = 2.0;
+    /// <summary>A docs-only change runs the same suites faster: compile and test caches stay warm.</summary>
+    public const double DocsOnlyTimeFactor = 0.3;
+
+    static readonly TimeSpan SweepEvery = TimeSpan.FromHours(1);
+
+    internal static string Dir => Path.Combine(Store.Root, "history");
+
+    /// <summary>One finished run, as its key's file keeps it.</summary>
+    public sealed class Entry
+    {
+        public string Key { get; set; } = "";
+        public DateTime EndedUtc { get; set; }
+        public long PeakMemMb { get; set; }
+        public double MeanCores { get; set; }
+        public double PeakCores { get; set; }
+        public double CpuSeconds { get; set; }
+        public double WallSeconds { get; set; }
+        /// <summary>The kernel held it at its memory.high, or culled it for memory: its peak is a floor.</summary>
+        public bool Held { get; set; }
+        public int? Tests { get; set; }
+        public bool Docs { get; set; }
+        public int? ExitCode { get; set; }
+    }
+
+    /// <summary>A run's predicted cost and where it came from.</summary>
+    public sealed class Prediction
+    {
+        public string Key { get; set; } = "";
+        /// <summary>"key" (this work's own runs), "pooled" (the repository's runs on this machine class).</summary>
+        public string Source { get; set; } = "";
+        public int Runs { get; set; }
+        public double Factor { get; set; } = 1;
+        public long MemMb { get; set; }
+        public double Cores { get; set; }
+        public double WallSeconds { get; set; }
+        public double CpuSeconds { get; set; }
+        public string Why { get; set; } = "";
+    }
+
+    public static string HostClass => $"{Host.MachineCpus}c";
+
+    /// <summary>The key <paramref name="labels"/> name; the bucket's when the caller supplied no shape.</summary>
+    public static string KeyFor(IReadOnlyDictionary<string, string>? labels, string? group)
+    {
+        if (labels is not null && labels.TryGetValue(ShapeLabel, out var shape) && shape.Length > 0)
+        {
+            labels.TryGetValue(RepoLabel, out var repo);
+            labels.TryGetValue(FamilyLabel, out var family);
+            return $"{repo ?? "-"}|{family ?? "-"}|{shape}|{HostClass}";
+        }
+        return $"bucket|{group ?? "-"}|{HostClass}";
+    }
+
+    /// <summary>The pool a key falls back on: the repository's runs on this machine class; null for a bucket key.</summary>
+    static string? PoolOf(string key)
+    {
+        if (key.StartsWith("bucket|", StringComparison.Ordinal)) return null;
+        var repo = key[..key.IndexOf('|')];
+        return repo == "-" ? null : repo + "|" + HostClass;
+    }
+
+    static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..16].ToLowerInvariant();
+
+    /// <summary>The file of <paramref name="key"/>: its pool's hash first, so the pool is one glob.</summary>
+    static string FileOf(string key) => Path.Combine(Dir, $"{Hash(PoolOf(key) ?? key)}-{Hash(key)}.jsonl");
+
+    /// <summary>
+    /// Files <paramref name="r"/> under its key, once it has finished in a way that says what the work
+    /// uses: exited (with any status), or culled by a limit, whose peak is then a floor. A killed run
+    /// stopped short, and a nested run is its parent's work, so neither is recorded. Never throws: a
+    /// history that cannot be written loses one sample, never the run.
+    /// </summary>
+    public static void Record(RunRecord r)
+    {
+        if (r.ParentId is not null || r.Hold) return;
+        if (r.State is not (RunState.Exited or RunState.Culled)) return;
+        var wall = r.WallSeconds ?? 0;
+        if (wall <= 0 || r.PeakMemMb <= 0) return;
+        var key = KeyFor(r.Labels, r.Group);
+        var entry = new Entry
+        {
+            Key = key,
+            EndedUtc = r.HeartbeatUtc,
+            PeakMemMb = r.PeakMemMb,
+            MeanCores = Math.Round(r.CpuSeconds > 0 ? r.CpuSeconds / wall : r.PeakCores, 2),
+            PeakCores = r.PeakCores,
+            CpuSeconds = Math.Round(r.CpuSeconds, 1),
+            WallSeconds = Math.Round(wall, 1),
+            Held = r.State == RunState.Culled || (r.MemHighEvents ?? 0) > 0,
+            Tests = IntLabel(r.Labels, ChangeTests),
+            Docs = r.Labels is not null && r.Labels.TryGetValue(ChangeDocs, out var d) && d == "1",
+            ExitCode = r.ExitCode,
+        };
+        try { Append(entry); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal static void Append(Entry entry)
+    {
+        Directory.CreateDirectory(Dir);
+        var file = FileOf(entry.Key);
+        var lines = File.Exists(file) ? File.ReadAllLines(file).Where(l => l.Length > 0).ToList() : [];
+        lines.Add(JsonSerializer.Serialize(entry, HistoryJson.Default.Entry));
+        if (lines.Count > Depth) lines = lines[^Depth..];
+        var tmp = file + "." + Environment.ProcessId + ".tmp";
+        File.WriteAllLines(tmp, lines);
+        File.Move(tmp, file, overwrite: true);
+    }
+
+    static List<Entry> Read(string file)
+    {
+        var entries = new List<Entry>();
+        try
+        {
+            foreach (var line in File.ReadLines(file))
+            {
+                if (line.Length == 0) continue;
+                try { if (JsonSerializer.Deserialize(line, HistoryJson.Default.Entry) is { } e) entries.Add(e); }
+                catch (JsonException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return entries;
+    }
+
+    /// <summary>
+    /// What a run under <paramref name="labels"/> is predicted to use, or null when neither its key nor
+    /// its pool has <see cref="MinRuns"/> runs. The figures:
+    /// <list type="bullet">
+    ///   <item>memory: the highest peak × the change factor (never below 1) × <see cref="MemHeadroom"/>,
+    ///     rounded up to 256 MB. A factor under 1 never lowers memory, because overrunning memory stalls
+    ///     a run while overrunning cores only slows it.</item>
+    ///   <item>cores: the p90 of each run's mean cores × the change factor, capped at the highest peak.</item>
+    ///   <item>duration and core-seconds: the p90 × the change factor, and × <see cref="DocsOnlyTimeFactor"/>
+    ///     for a docs-only change. These are for placement and ETA, not admission.</item>
+    /// </list>
+    /// The change factor is this change's test projects (<see cref="ChangeTests"/>) over the median of
+    /// the runs learned from, bounded to [<see cref="FactorMin"/>, <see cref="FactorMax"/>]. It is 1 when
+    /// either side is unknown, and 1 for a docs-only change, whose time factor stands alone.
+    /// </summary>
+    public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group)
+    {
+        var key = KeyFor(labels, group);
+        var entries = Directory.Exists(Dir) ? Read(FileOf(key)) : [];
+        var source = "key";
+        if (entries.Count < MinRuns)
+        {
+            if (PoolOf(key) is not { } pool || !Directory.Exists(Dir)) return null;
+            entries = Directory.EnumerateFiles(Dir, Hash(pool) + "-*.jsonl").SelectMany(Read)
+                .OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
+            if (entries.Count < MinRuns) return null;
+            source = "pooled";
+        }
+        return From(key, source, entries, IntLabel(labels, ChangeTests),
+            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1");
+    }
+
+    internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs)
+    {
+        var known = entries.Where(e => e.Tests is not null).Select(e => (double)e.Tests!.Value).ToList();
+        var median = known.Count > 0 ? Median(known) : (double?)null;
+        var factor = !docs && tests is { } t && median is > 0 ? Math.Clamp(t / median.Value, FactorMin, FactorMax) : 1.0;
+        var timeFactor = docs ? DocsOnlyTimeFactor : factor;
+
+        var peak = entries.Max(e => e.PeakMemMb);
+        var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
+        var peakCores = entries.Max(e => e.PeakCores);
+        var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
+        var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
+        var cpu = Math.Round(P90(entries.Select(e => e.CpuSeconds)) * timeFactor);
+
+        var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
+        var held = entries.Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "";
+        var change = docs ? $"docs-only change, time × {DocsOnlyTimeFactor:0.0#}"
+            : tests is { } tt && median is > 0 ? $"change × {factor:0.0#} ({tt} test projects vs median {median:0.#})"
+            : "change × 1.0";
+        var from = source == "key" ? $"{entries.Count} runs of this work" : $"{entries.Count} pooled runs of the repository (this work has under {MinRuns})";
+        var why = $"{g(memMb)}: highest peak {g(peak)} of {from} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
+                  $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
+        return new Prediction
+        {
+            Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
+            MemMb = memMb, Cores = cores, WallSeconds = wall, CpuSeconds = cpu, Why = why,
+        };
+    }
+
+    static int? IntLabel(IReadOnlyDictionary<string, string>? labels, string key) =>
+        labels is not null && labels.TryGetValue(key, out var v) && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    static double Median(List<double> values)
+    {
+        var s = values.OrderBy(v => v).ToList();
+        return s.Count % 2 == 1 ? s[s.Count / 2] : (s[s.Count / 2 - 1] + s[s.Count / 2]) / 2;
+    }
+
+    /// <summary>Nearest-rank 90th percentile; 0 for no values.</summary>
+    static double P90(IEnumerable<double> values)
+    {
+        var s = values.Where(v => v > 0).OrderBy(v => v).ToList();
+        if (s.Count == 0) return 0;
+        return s[Math.Clamp((int)Math.Ceiling(0.9 * s.Count) - 1, 0, s.Count - 1)];
+    }
+
+    /// <summary>
+    /// Removes key files unused for <see cref="KeyTtl"/>, then the oldest past <see cref="MaxKeys"/>, at most
+    /// once per <see cref="SweepEvery"/> (a marker file's mtime says when it last ran). Returns how many went.
+    /// </summary>
+    public static int Sweep(DateTime? now = null, bool force = false)
+    {
+        var at = now ?? DateTime.UtcNow;
+        if (!Directory.Exists(Dir)) return 0;
+        var marker = Path.Combine(Dir, ".swept");
+        try
+        {
+            if (!force && File.Exists(marker) && at - File.GetLastWriteTimeUtc(marker) < SweepEvery) return 0;
+            File.WriteAllText(marker, "");
+            File.SetLastWriteTimeUtc(marker, at);
+            var files = Directory.EnumerateFiles(Dir, "*.jsonl").Select(f => new FileInfo(f))
+                .OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+            var removed = 0;
+            for (var i = 0; i < files.Count; i++)
+            {
+                if (i < MaxKeys && at - files[i].LastWriteTimeUtc < KeyTtl) continue;
+                try { files[i].Delete(); removed++; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            // a writer that died between its temp file and the rename
+            foreach (var tmp in Directory.EnumerateFiles(Dir, "*.tmp"))
+                if (at - File.GetLastWriteTimeUtc(tmp) > TimeSpan.FromHours(1))
+                    try { File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return removed;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+    }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(History.Entry))]
+internal partial class HistoryJson : JsonSerializerContext;

@@ -1,0 +1,163 @@
+using System.Text.Json;
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// The per-key run history and the prediction it makes (<see cref="History"/>; README "Sizing and
+/// charging a run"): bounded per key, pruned by age and count, keyed by the labels the caller sends,
+/// and predicting memory, cores and time with the change factor and the docs-only scale.
+/// </summary>
+[Collection("cwd")]
+public sealed class HistoryTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly TempDir _cwd = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+
+    public HistoryTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        _home.Dispose();
+        _cwd.Dispose();
+    }
+
+    static Dictionary<string, string> Work(string shape = "./test", string repo = "track", string? tests = null, bool docs = false)
+    {
+        var l = new Dictionary<string, string> { [History.RepoLabel] = repo, [History.FamilyLabel] = "t", [History.ShapeLabel] = shape };
+        if (tests is not null) l[History.ChangeTests] = tests;
+        if (docs) l[History.ChangeDocs] = "1";
+        return l;
+    }
+
+    static RunRecord Finished(Dictionary<string, string> labels, long peakMb, double cpuSeconds, double wallSeconds, double peakCores = 8,
+        RunState state = RunState.Exited) => new()
+    {
+        Id = Guid.NewGuid().ToString("N")[..12], Command = "sh", Args = [], Group = "g", State = state,
+        PeakMemMb = peakMb, CpuSeconds = cpuSeconds, WallSeconds = wallSeconds, PeakCores = peakCores,
+        HeartbeatUtc = DateTime.UtcNow, ExitCode = 0, Labels = new SortedDictionary<string, string>(labels, StringComparer.Ordinal),
+    };
+
+    [Fact]
+    public void ARunIsRecordedUnderTheKeyItsLabelsName_AndOnlyTheLast32AreKept()
+    {
+        for (var i = 0; i < 40; i++) History.Record(Finished(Work(), 1000 + i, 100, 50));
+        var files = Directory.GetFiles(History.Dir, "*.jsonl");
+        Assert.Single(files);
+        var lines = File.ReadAllLines(files[0]);
+        Assert.Equal(History.Depth, lines.Length);
+        Assert.Contains("\"peakMemMb\":1039", lines[^1]);
+        Assert.Contains("\"peakMemMb\":1008", lines[0]);
+    }
+
+    [Fact]
+    public void AKilledOrNestedRunIsNotRecorded()
+    {
+        History.Record(Finished(Work(), 1000, 10, 10, state: RunState.Killed));
+        var nested = Finished(Work(), 1000, 10, 10);
+        nested.ParentId = "parent";
+        History.Record(nested);
+        Assert.False(Directory.Exists(History.Dir) && Directory.GetFiles(History.Dir, "*.jsonl").Length > 0);
+    }
+
+    [Fact]
+    public void UnderThreeRuns_ThereIsNoPrediction_ThenItIsHighestPeakTimesHeadroom()
+    {
+        History.Record(Finished(Work(), 3000, 400, 100));
+        History.Record(Finished(Work(), 3300, 200, 100));
+        Assert.Null(History.Predict(Work(), "g"));
+        History.Record(Finished(Work(), 2000, 300, 120));
+        var p = History.Predict(Work(), "g")!;
+        Assert.Equal("key", p.Source);
+        Assert.Equal(3, p.Runs);
+        // 3300 x 1.25 = 4125, rounded up to 256 -> 4352
+        Assert.Equal(4352, p.MemMb);
+        // p90 of mean cores 4, 2, 2.5 is 4
+        Assert.Equal(4, p.Cores);
+        Assert.Equal(120, p.WallSeconds);
+        Assert.Contains("highest peak 3.2G of 3 runs of this work", p.Why);
+    }
+
+    [Fact]
+    public void AKeyWithFewRunsFallsBackOnItsRepositorysPool_AndAnotherRepoIsNotPooled()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Work("dotnet test"), 2048, 100, 100));
+        for (var i = 0; i < 5; i++) History.Record(Finished(Work("./build", repo: "other"), 9000, 100, 100));
+        var p = History.Predict(Work("./lint"), "g")!;
+        Assert.Equal("pooled", p.Source);
+        Assert.Equal(2560, p.MemMb);
+        Assert.Contains("pooled runs of the repository", p.Why);
+        Assert.Null(History.Predict(Work("./lint", repo: "third"), "g"));
+    }
+
+    [Fact]
+    public void TheChangeFactorIsTestProjectsOverTheHistoryMedian_BoundedHalfToTwo()
+    {
+        for (var i = 0; i < 4; i++) History.Record(Finished(Work(tests: "4"), 2000, 400, 100));
+        var wide = History.Predict(Work(tests: "40"), "g")!;
+        Assert.Equal(2.0, wide.Factor);
+        Assert.Equal(200, wide.WallSeconds);
+        Assert.Equal(8, wide.Cores);   // 4 mean x 2, under the peak of 8
+        Assert.Equal(5120, wide.MemMb); // 2000 x 2 x 1.25
+        var narrow = History.Predict(Work(tests: "1"), "g")!;
+        Assert.Equal(0.5, narrow.Factor);
+        Assert.Equal(50, narrow.WallSeconds);
+        Assert.Equal(2560, narrow.MemMb); // memory is never scaled down
+        Assert.Contains("1 test projects vs median 4", narrow.Why);
+        Assert.Equal(1.0, History.Predict(Work(), "g")!.Factor);
+    }
+
+    [Fact]
+    public void ADocsOnlyChangeScalesTimeByAThird_AndLeavesMemoryAndCores()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Work(tests: "4"), 2000, 400, 100));
+        var p = History.Predict(Work(tests: "0", docs: true), "g")!;
+        Assert.Equal(1.0, p.Factor);
+        Assert.Equal(30, p.WallSeconds);
+        Assert.Equal(2560, p.MemMb);
+        Assert.Equal(4, p.Cores);
+        Assert.Contains("docs-only", p.Why);
+    }
+
+    [Fact]
+    public void TheSweepDropsKeysUnusedThirtyDays_AndKeepsAtMost2000()
+    {
+        History.Record(Finished(Work("old"), 100, 1, 1));
+        History.Record(Finished(Work("new"), 100, 1, 1));
+        var old = Directory.GetFiles(History.Dir, "*.jsonl").Single(f => File.ReadAllText(f).Contains("|old|"));
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-31));
+        Assert.Equal(1, History.Sweep(force: true));
+        Assert.Single(Directory.GetFiles(History.Dir, "*.jsonl"));
+
+        for (var i = 0; i < History.MaxKeys + 5; i++)
+            File.WriteAllText(Path.Combine(History.Dir, $"x-{i}.jsonl"), "");
+        History.Sweep(force: true);
+        Assert.Equal(History.MaxKeys, Directory.GetFiles(History.Dir, "*.jsonl").Length);
+        // at most once an hour unless forced
+        File.WriteAllText(Path.Combine(History.Dir, "late.jsonl"), "");
+        Assert.Equal(0, History.Sweep());
+    }
+
+    [Fact]
+    public async Task ARunRecordsItsHistory_AndTmanPredictReadsIt()
+    {
+        var env = new Dictionary<string, string> { ["TMAN_LABELS"] = "repo=demo,size.family=t,size.shape=sh" };
+        for (var i = 0; i < 3; i++)
+        {
+            var r = await TmanProcess.Run(_home.Path, _cwd.Path, env, "run", "--no-queue", "--", "sh", "-c", "head -c 20000000 /dev/zero | tail -c 1 >/dev/null; sleep 0.3");
+            Assert.Equal(0, r.Exit);
+        }
+        var p = await TmanProcess.Run(_home.Path, _cwd.Path, null, "predict", "--json",
+            "--label", "repo=demo", "--label", "size.family=t", "--label", "size.shape=sh");
+        Assert.Equal(0, p.Exit);
+        using var doc = JsonDocument.Parse(p.Out);
+        var predicted = doc.RootElement.GetProperty("predicted");
+        Assert.Equal(JsonValueKind.Object, predicted.ValueKind);
+        Assert.Equal(3, predicted.GetProperty("runs").GetInt32());
+        Assert.True(predicted.GetProperty("memMb").GetInt64() >= 256);
+        Assert.StartsWith("demo|t|sh|", doc.RootElement.GetProperty("key").GetString());
+    }
+}

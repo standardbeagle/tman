@@ -192,13 +192,17 @@ public static class QueueReport
             foreach (var r in admitted)
             {
                 Row(sb, "run", r, r.AdmittedUtc!.Value, now);
+                PredictedLine(sb, r);
                 if (Admission.OverBooking(r) is not null)
                     sb.AppendLine($"  {"",-4}over its booking: uses {Describe(Admission.ChargeOf(r))} of {Describe(Admission.CostOf(r))} booked, and is charged what it uses");
                 if (r.MemThrottledNow)
                     sb.AppendLine($"  {"",-4}throttled: held at its memory.high by reclaim, so it runs slowly");
             }
             foreach (var (r, position) in waiting)
+            {
                 Row(sb, $"#{position}", r, r.QueuedUtc!.Value, now);
+                PredictedLine(sb, r);
+            }
         }
         return sb.ToString().TrimEnd();
     }
@@ -235,6 +239,32 @@ public static class QueueReport
         w.WriteBoolean("detached", r.Detached);
         JsonReport.Owner(w, r);
         JsonReport.String(w, "agentSession", r.AgentSession);
+        Predicted(w, r);
+    }
+
+    /// <summary>What the run's history predicted, beside what it booked ("cores"/"memMb"): the booking is the prediction raised to any declared floor.</summary>
+    internal static void Predicted(Utf8JsonWriter w, RunRecord r) => Predicted(w, r.Prediction);
+
+    internal static void Predicted(Utf8JsonWriter w, History.Prediction? prediction)
+    {
+        if (prediction is not { } p) { w.WriteNull("predicted"); return; }
+        w.WriteStartObject("predicted");
+        w.WriteNumber("cores", p.Cores);
+        w.WriteNumber("memMb", p.MemMb);
+        w.WriteNumber("wallSeconds", p.WallSeconds);
+        w.WriteNumber("cpuSeconds", p.CpuSeconds);
+        w.WriteNumber("runs", p.Runs);
+        w.WriteNumber("factor", p.Factor);
+        w.WriteString("source", p.Source);
+        w.WriteString("key", p.Key);
+        w.WriteString("why", p.Why);
+        w.WriteEndObject();
+    }
+
+    static void PredictedLine(StringBuilder sb, RunRecord r)
+    {
+        if (r.Prediction is { } p)
+            sb.AppendLine($"  {"",-4}predicted {Describe(p.Cores, p.MemMb)}, booked {Describe(Admission.CostOf(r))}: {p.Why}");
     }
 
     /// <summary>The physical host this surface shares, and what the peer surface was found to book; null when none is declared.</summary>
