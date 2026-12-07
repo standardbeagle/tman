@@ -8,6 +8,20 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-07
+
+### Fixed
+
+- **A queued run whose caller is gone leaves the line.** `tman run` ends a waiting run when its stdout
+  or stderr is a pipe or socket whose reader closed (a killed ssh client, a dead supervisor), within one
+  10 s re-check, instead of holding its place for nobody: on beagle-ab a killed fleet-run's run held the
+  head for 1h16m. Files, /dev/null and terminals say nothing; holds are unchanged.
+- **A booking is cut to its queue's budget.** Above it a run was admitted only alone anyway; the cut
+  makes the free room, placement and backfill read what the queue can give.
+- **A pooled prediction pools only the same program, and is never scaled by the change.** `echo hi`
+  was predicted 7.8G from the repository's test suites, and a 6G pool × a change factor of 1.7 booked
+  12.8G.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added

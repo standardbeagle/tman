@@ -344,7 +344,7 @@ public static partial class Program
             // a queue other projects are waiting for
             if (!nested && caps.MaxParallel is { } maxPar && maxPar > 0)
             {
-                slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token);
+                slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
                 if (slotFile is null) return Runner.ExitCodeFor(record);
             }
             if (!nested && queue is not null)
@@ -352,7 +352,7 @@ public static partial class Program
                 record.Service = queue.Service;
                 var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
-                        reserve: queue.Reserve))
+                        reserve: queue.Reserve, callerGone: () => Caller.Gone()))
                     return Runner.ExitCodeFor(record);
             }
 

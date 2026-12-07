@@ -86,11 +86,11 @@ public sealed class HistoryTests : IDisposable
     {
         for (var i = 0; i < 3; i++) History.Record(Finished(Work("dotnet test"), 2048, 100, 100));
         for (var i = 0; i < 5; i++) History.Record(Finished(Work("./build", repo: "other"), 9000, 100, 100));
-        var p = History.Predict(Work("./lint"), "g")!;
+        var p = History.Predict(Work("dotnet format"), "g")!;
         Assert.Equal("pooled", p.Source);
         Assert.Equal(2560, p.MemMb);
-        Assert.Contains("p90 peak 2.0G of 3 pooled runs of the repository", p.Why);
-        Assert.Null(History.Predict(Work("./lint", repo: "third"), "g"));
+        Assert.Contains("p90 peak 2.0G of 3 pooled runs of the repository's dotnet commands", p.Why);
+        Assert.Null(History.Predict(Work("dotnet format", repo: "third"), "g"));
     }
 
     [Fact]
@@ -111,16 +111,40 @@ public sealed class HistoryTests : IDisposable
     [Fact]
     public void APooledPredictionBooksThePoolsP90Peak_ButNeverUnderThisCommandsOwnFewPeaks()
     {
-        for (var i = 0; i < 9; i++) History.Record(Finished(Work("./lint"), 1000, 100, 100));
-        History.Record(Finished(Work("./build"), 5000, 100, 100));
-        // the release tier: one run of its own, at 13G
-        var release = Work("scripts/test-release.sh");
-        Assert.Equal(1024 + 256, History.Predict(Work("./other"), "g")!.MemMb); // p90 of ten is 1000, not the 5000
+        for (var i = 0; i < 9; i++) History.Record(Finished(Work("pnpm_lint"), 1000, 100, 100));
+        History.Record(Finished(Work("pnpm_build"), 5000, 100, 100));
+        // the release tier: one run of its own, at 13G, among the repository's other pnpm commands
+        var release = Work("pnpm_test-release");
+        Assert.Equal(1024 + 256, History.Predict(Work("pnpm_other"), "g")!.MemMb); // p90 of ten is 1000, not the 5000
         History.Record(Finished(release, 13000, 100, 100));
         var p = History.Predict(release, "g")!;
         Assert.Equal("pooled", p.Source);
         Assert.Equal(16384, p.MemMb); // 13000 x 1.25 = 16250 -> 16384
         Assert.Contains("highest peak 12.7G of this command's 1 runs", p.Why);
+    }
+
+    [Fact]
+    public void APooledPredictionPoolsOnlyTheRepositorysRunsOfTheSameProgram()
+    {
+        // beagle-ab, 2026-12-07: `echo hi` was predicted 7.8G, the p90 peak of the repository's test suites
+        for (var i = 0; i < 6; i++) History.Record(Finished(Work("dotnet_test", tests: "5"), 6000, 100, 100));
+        Assert.Null(History.Predict(Work("echo_hi"), "g"));
+        var p = History.Predict(Work("dotnet_build"), "g")!;
+        Assert.Equal("pooled", p.Source);
+        Assert.Contains("pooled runs of the repository's dotnet commands", p.Why);
+    }
+
+    [Fact]
+    public void APooledPredictionIsNeverScaledByTheChange()
+    {
+        // build3, 2026-12-07: a 6G pooled p90 x a change factor of 1.7 x 1.25 booked the 12.8G head that 16 runs
+        // waited behind. The pool is other commands; its median of test projects says nothing about this one
+        for (var i = 0; i < 6; i++) History.Record(Finished(Work("dotnet_test", tests: "2"), 6000, 400, 100));
+        var p = History.Predict(Work("dotnet_test_X", tests: "40"), "g")!;
+        Assert.Equal("pooled", p.Source);
+        Assert.Equal(1.0, p.Factor);
+        Assert.Equal(7680, p.MemMb);   // 6000 x 1.25 = 7500 -> 7680, not doubled
+        Assert.Equal(100, p.WallSeconds);
     }
 
     [Fact]

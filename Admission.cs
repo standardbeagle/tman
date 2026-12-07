@@ -84,7 +84,7 @@ public static class Admission
     /// queued — its record is then final and says why, and it has no child.
     /// </summary>
     public static async Task<FileStream?> ClaimBucketSlot(
-        RunRecord record, int maxParallel, TimeSpan timeout, CancellationToken ct)
+        RunRecord record, int maxParallel, TimeSpan timeout, CancellationToken ct, Func<string?>? callerGone = null)
     {
         var group = record.Group!;
         // holding the slot file, rather than counting live runs, is what admits this run: every
@@ -94,7 +94,7 @@ public static class Admission
 
         var said = false;
         var since = Stopwatch.GetTimestamp();
-        slot = await Wait(record, timeout, ct, $"a '{group}' slot (all {maxParallel} busy)",
+        slot = await Wait(record, timeout, ct, $"a '{group}' slot (all {maxParallel} busy)", callerGone,
             tryClaim: () =>
             {
                 // a slot may be held by a live child whose runner died; free it before waiting on it
@@ -131,7 +131,24 @@ public static class Admission
     /// less than it peaks; the queue's unattributed-load accounting corrects real oversubscription.
     /// A run with no CPU-seconds or no measurable wall time stands in with its peak cores.
     /// </summary>
-    public static AdmissionCost ExpectedCost(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
+    public static AdmissionCost ExpectedCost(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb) =>
+        WithinBudget(Uncapped(record, queue, aliasCores, aliasMemMb), queue);
+
+    /// <summary>
+    /// <paramref name="cost"/> cut to what <paramref name="queue"/> can ever hold: its configured cores and
+    /// memory. A booking above the budget is admitted only alone (the lone-run rule in <see cref="Fits"/>),
+    /// so the cut changes no admission. What it changes is everything that reads the booking as room: a
+    /// head booked at 16G of a 12G queue showed "short of memory" for as long as anything ran, the scheduler
+    /// in front of the queue placed by it, and backfill (<see cref="StartEta"/>) could never find the
+    /// head a start. A budget the file does not bound (0) cuts nothing. Slots are a count, never cut.
+    /// </summary>
+    internal static AdmissionCost WithinBudget(AdmissionCost cost, NamedQueue queue) => cost with
+    {
+        Cores = queue.Cores > 0 ? Math.Min(cost.Cores, queue.Cores) : cost.Cores,
+        MemMb = queue.MemMb > 0 ? Math.Min(cost.MemMb, queue.MemMb) : cost.MemMb,
+    };
+
+    static AdmissionCost Uncapped(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
     {
         // the work's own history first (History.Predict): the declared cost is a floor under it
         if (History.Predict(record.Labels, record.Group) is { } predicted)
@@ -296,7 +313,7 @@ public static class Admission
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
         double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?, NamedQueue>? waiting = null,
-        bool reserve = false)
+        bool reserve = false, Func<string?>? callerGone = null)
     {
         // read before the record is saved: a config that changed between the caller's read and here
         // is one the caller judged by, and the follower picks up only what changes after it
@@ -333,6 +350,10 @@ public static class Admission
             { EndQueued(record, requested, killRequested: true); return false; }
             if (ct.IsCancellationRequested)
             { EndQueued(record, CancelledReason); return false; }
+            // a place held for a caller that is gone is held for nobody (see Caller): checked on every
+            // wake, so at the latest one backstop after the caller went, and always before an admission
+            if (callerGone?.Invoke() is { } gone)
+            { EndQueued(record, $"{CancelledReason}: {gone}"); return false; }
             // the budget is re-read before every attempt, so an edit made while the run waited is
             // judged by the attempt that follows it; a bad edit is said once and waited through
             if (live.Refresh() is { } note) Console.Error.WriteLine(note);
@@ -862,7 +883,7 @@ public static class Admission
     /// how long the run has waited after every claim that failed.
     /// </summary>
     static async Task<FileStream?> Wait(
-        RunRecord record, TimeSpan timeout, CancellationToken ct, string waitingFor,
+        RunRecord record, TimeSpan timeout, CancellationToken ct, string waitingFor, Func<string?>? callerGone,
         Func<FileStream?> tryClaim, Action<TimeSpan> waiting)
     {
         record.State = RunState.Queued;
@@ -876,6 +897,8 @@ public static class Admission
                 return EndQueued(record, requested, killRequested: true);
             if (ct.IsCancellationRequested)
                 return EndQueued(record, CancelledReason);
+            if (callerGone?.Invoke() is { } gone)
+                return EndQueued(record, $"{CancelledReason}: {gone}");
             if (tryClaim() is { } slot) return slot;
             var elapsed = Stopwatch.GetElapsedTime(since);
             if (elapsed >= timeout)
