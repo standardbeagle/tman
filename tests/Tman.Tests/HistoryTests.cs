@@ -209,7 +209,10 @@ public sealed class HistoryTests : IDisposable
         var env = new Dictionary<string, string> { ["TMAN_LABELS"] = "repo=demo,size.family=t,size.shape=sh" };
         for (var i = 0; i < 3; i++)
         {
-            var r = await TmanProcess.Run(_home.Path, _cwd.Path, env, "run", "--no-queue", "--", "sh", "-c", "sleep 2.5");
+            // a run is recorded only once its memory was sampled above zero, and a bare `sleep` reads as 0 MB
+            // on a slow runner (Intel macOS): hold ~8 MB for longer than one sample interval
+            var r = await TmanProcess.Run(_home.Path, _cwd.Path, env, "run", "--no-queue", "--", "sh", "-c",
+                "x=$(head -c 8000000 /dev/zero | tr '\\0' a); sleep 4; echo ${#x} >/dev/null");
             Assert.Equal(0, r.Exit);
         }
         var p = await TmanProcess.Run(_home.Path, _cwd.Path, null, "predict", "--json",
