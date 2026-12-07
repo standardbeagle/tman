@@ -825,7 +825,7 @@ to know before it chooses a machine. `tman queue` adds a line under each run tha
 queued run says it on stderr too:
 
 ```text
-tman: predicted from history: 4.3GB: highest peak 3.2G of 12 runs of this work × 1.0 × 1.25; 3.5 cores (p90 mean); ~6m; change × 1.0
+tman: predicted from history: 4.3G: highest peak 3.2G of 12 runs of this work × 1.0 × 1.25; 3.5 cores (p90 mean); ~6m; change × 1.0
 ```
 
 **Change factor (shipped).** fleet-run computes the change's features and passes them as labels:
