@@ -141,7 +141,7 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(0, History.Sweep());
     }
 
-    [Fact]
+    [UnixFact("probes this test's own pid as the queued run's runner")]
     public void AdmissionBooksThePrediction_WithTheDeclaredCostAsAFloor_AndTheQueueShowsBoth()
     {
         for (var i = 0; i < 3; i++) History.Record(Finished(Work(), 2000, 400, 100));
@@ -156,7 +156,11 @@ public sealed class HistoryTests : IDisposable
         run.AdmittedCores = cost.Cores;
         run.AdmittedMemMb = cost.MemMb;
         run.Queue = "q";
-        run.QueuedUtc = DateTime.UtcNow;
+        run.QueuedUtc = run.StartedUtc = DateTime.UtcNow;
+        var me = ProcUtil.OwnStart();
+        run.RunnerPid = Environment.ProcessId;
+        run.RunnerStartUtc = me.Utc;
+        run.RunnerStartTicks = me.Ticks;
         Store.Save(run);
         var snap = QueueReport.Take(queue, Store.LoadAll(), null, null, DateTime.UtcNow, null, Capacity.Current());
         var json = QueueReport.Json([snap], new SortedDictionary<string, string>(), DateTime.UtcNow, Capacity.Current());
