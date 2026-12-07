@@ -45,6 +45,11 @@ public static class Help
                               until this run exits (a perf audit); past the starvation bound it
                               starts beside what is still admitted and names it, but never
                               beside another exclusive run
+          --reserve           a large run that must not be starved: drain the queue for it now,
+                              not after the starvation bound. No later run starts ahead of it
+                              unless its history says it ends before this run could start; one
+                              reservation per queue (later reservers wait in line behind it); it
+                              lapses after 30m, and the run then waits in normal order
           --service           a run that never ends (a dev server, a watch): booked in the queue
                               like a hold, so no exclusive or starving run waits for it to end;
                               an alias whose block sets `service true` does the same
@@ -177,7 +182,7 @@ public static class Help
               --gitignore         ignore .tman/ and the shims in .gitignore
             """),
         new("hold",
-            ["tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--running] [--queue <name>] [--label K=V]...",
+            ["tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--running] [--reserve] [--queue <name>] [--label K=V]...",
              "tman hold --wait [--queue-timeout T] [--json] ...the same flags"],
             "reserve a queue admission for work tman did not start",
             """
@@ -203,13 +208,17 @@ public static class Help
                                   budget, so the load is booked under its name instead of counting
                                   as outside load that holds back the runs ahead of the hold; the
                                   slot budget still binds
+              --reserve           drain the queue for the hold while it waits, as `tman run --reserve`
+                                  does (not with --running, which waits for nothing)
               --queue Q           the machine queue to hold in (default: "default")
               --label K=V         file the hold under scope K=V, as `tman run --label` does
               --wait              return once admitted, printing the hold's id; the hold stays
               --queue-timeout T   give up waiting after T (default: the queue's queue-timeout)
               --json              with --wait: NDJSON on stdout — an "added" line at once, a
-                                  "waiting" line whenever the hold's place in line or the budget
-                                  it waits on moves (with "budget":{cores,memMb,slots}), then
+                                  "waiting" line whenever the hold's place in line, the budget
+                                  it waits on (with "budget":{cores,memMb,slots}) or the queue's
+                                  reservation ("run":{"reservation":{holderId,...,etaSeconds}})
+                                  changes, then
                                   "admitted" (or "ended" when the wait ends unadmitted), each
                                   {"schema":1,"event":...,"id":...,"queue":...,"position":...,"run":{...}}
 

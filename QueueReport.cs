@@ -32,7 +32,8 @@ public static class QueueReport
         bool ExclusiveHeld,
         Admission.AdmissionCost Probe,
         bool AdmitsProbe,
-        NamedQueue Declared);
+        NamedQueue Declared,
+        Admission.ReservationInfo? Reservation = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -70,8 +71,10 @@ public static class QueueReport
             Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now,
         };
         var admits = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside);
+        // the reservation, judged as admission judges it: the effective budget, beside outside load
+        var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
-            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared);
+            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation);
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
@@ -96,11 +99,17 @@ public static class QueueReport
                 SlotCost(w, "defaultCost", q.Queue.DefaultCores, q.Queue.DefaultMemMb, q.Queue.DefaultSlots);
                 w.WriteNumber("timeoutSeconds", q.Queue.Timeout.TotalSeconds);
                 w.WriteNumber("starvationBoundSeconds", Admission.StarvationBound.TotalSeconds);
+                w.WriteNumber("maxReservationWaitSeconds", Admission.MaxReservationWait.TotalSeconds);
                 SlotCost(w, "booked", q.Booked.Cores, q.Booked.MemMb, q.Booked.Slots);
                 if (q.Unattributed is { } u) Cost(w, "unattributed", u);
                 else w.WriteNull("unattributed");
                 SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
+                // draining: a reservation, or a waiter past the starvation bound, holds back later arrivals
+                w.WriteBoolean("draining", q.Reservation is not null
+                    || q.Waiting.Any(r => now - r.QueuedUtc!.Value >= Admission.StarvationBound && !Admission.LapsedReserver(r, now)));
+                if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
+                else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
                 w.WriteNumber("waitingCount", q.Waiting.Count);
                 w.WriteStartObject("probe");
@@ -161,6 +170,9 @@ public static class QueueReport
                     w.WriteNumber("slots", r.AdmittedSlots ?? 0);
                     Kind(w, r);
                     w.WriteBoolean("starving", now - r.QueuedUtc!.Value >= Admission.StarvationBound);
+                    w.WriteBoolean("reserve", r.Reserve);
+                    w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
+                    w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
                     JsonReport.WaitingForOutside(w, r);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
@@ -185,6 +197,12 @@ public static class QueueReport
                 (q.Queue.Slots is { } slots ? $"; slots {q.Booked.Slots}/{slots} booked" : "") +
                 (q.ExclusiveHeld ? "; held by an exclusive run" : ""));
             sb.AppendLine($"  a {Describe(q.Probe)} run arriving now: {(q.AdmitsProbe ? "admitted" : "waits")}");
+            if (q.Reservation is { } res)
+                sb.AppendLine(
+                    $"  draining for a reservation by {Admission.Who(res.Holder)}: " +
+                    (res.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
+                        : $"waiting on {string.Join(", ", res.WaitingOn.Select(Admission.Who))}") +
+                    $"; {Admission.DescribeEta(res.Eta, now)}; later runs wait unless predicted to end first");
             var admitted = q.Admitted.Where(r => Labels.Match(r.Labels, filter)).ToList();
             var waiting = Line(q, filter).ToList();
             if (admitted.Count == 0 && waiting.Count == 0) continue;
@@ -202,6 +220,11 @@ public static class QueueReport
             {
                 Row(sb, $"#{position}", r, r.QueuedUtc!.Value, now);
                 PredictedLine(sb, r);
+                if (q.Reservation?.Holder.Id == r.Id)
+                    sb.AppendLine($"  {"",-4}holds the queue's reservation" +
+                        (r.ReservedUtc is { } at ? $" (lapses in {Canon.Duration(at + Admission.MaxReservationWait - now)})" : ""));
+                else if (Admission.LapsedReserver(r, now))
+                    sb.AppendLine($"  {"",-4}its reservation lapsed after {Canon.Duration(Admission.MaxReservationWait)}: it waits in normal order");
             }
         }
         return sb.ToString().TrimEnd();

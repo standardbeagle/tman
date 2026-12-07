@@ -69,7 +69,7 @@ public static class JsonReport
                 w.WriteEndObject();
             }
             w.WritePropertyName("run");
-            WriteRun(w, r, all);
+            WriteRun(w, r, all, budget);
         });
 
     internal static string Document(Action<Utf8JsonWriter> body) => Document(body, Options);
@@ -87,7 +87,7 @@ public static class JsonReport
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    static void WriteRun(Utf8JsonWriter w, RunRecord r, IReadOnlyCollection<RunRecord> all)
+    static void WriteRun(Utf8JsonWriter w, RunRecord r, IReadOnlyCollection<RunRecord> all, NamedQueue? budget = null)
     {
         w.WriteStartObject();
         w.WriteString("id", r.Id);
@@ -123,6 +123,9 @@ public static class JsonReport
         Number(w, "admittedMemMb", r.AdmittedMemMb);
         Number(w, "admittedSlots", r.AdmittedSlots);
         w.WriteBoolean("exclusive", r.Exclusive);
+        w.WriteBoolean("reserve", r.Reserve);
+        Time(w, "reservedAt", r.ReservedUtc);
+        Reservation(w, r, all, budget);
         w.WriteBoolean("hold", r.Hold);
         w.WriteBoolean("detached", r.Detached);
         w.WriteBoolean("released", r.Released);
@@ -160,6 +163,64 @@ public static class JsonReport
         w.WriteBoolean("memThrottledNow", r.MemThrottledNow);
         Number(w, "memHighEvents", r.MemHighEvents);
         w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// <c>reservation</c>: for a run waiting in a queue whose reservation a run holds, that reservation —
+    /// <c>{holderId, holderName, holdsIt, draining, waitingOn: [ids], eta, etaSeconds}</c> — else null.
+    /// The ETA projects the admitted runs' median durations against the queue's declared budget; null
+    /// when a run it waits on has no history.
+    /// </summary>
+    internal static void Reservation(Utf8JsonWriter w, RunRecord r, IReadOnlyCollection<RunRecord> all, NamedQueue? queue = null)
+    {
+        if (r is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } name } || ReservationIn(name, all, queue) is not { } info)
+        {
+            w.WriteNull("reservation");
+            return;
+        }
+        ReservationBody(w, "reservation", info, r.Id);
+    }
+
+    /// <summary>A reservation's fields, as `tman list --json`, `tman queue --json` and `tman hold --wait --json` write them.</summary>
+    internal static void ReservationBody(Utf8JsonWriter w, string property, Admission.ReservationInfo info, string? self)
+    {
+        var now = DateTime.UtcNow;
+        w.WriteStartObject(property);
+        w.WriteString("holderId", info.Holder.Id);
+        String(w, "holderName", info.Holder.Name);
+        if (self is not null) w.WriteBoolean("holdsIt", info.Holder.Id == self);
+        w.WriteBoolean("draining", true);
+        Time(w, "queuedAt", info.Holder.QueuedUtc);
+        Time(w, "reservedAt", info.Holder.ReservedUtc);
+        Time(w, "lapsesAt", info.Holder.ReservedUtc + Admission.MaxReservationWait);
+        w.WriteStartArray("waitingOn");
+        foreach (var o in info.WaitingOn) w.WriteStringValue(o.Id);
+        w.WriteEndArray();
+        Time(w, "eta", info.Eta);
+        Number(w, "etaSeconds", info.Eta is { } e ? Math.Max(0, Math.Round((e - now).TotalSeconds)) : null);
+        w.WriteString("says", Admission.DescribeEta(info.Eta, now));
+        w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// The reservation in queue <paramref name="name"/>, judged against <paramref name="queue"/> when the
+    /// caller has the budget admission used, else the machine config's declaration (no ETA when it cannot
+    /// be read). Outside load is not measured here: a report must not take the host's reading for a list.
+    /// </summary>
+    internal static Admission.ReservationInfo? ReservationIn(string name, IReadOnlyCollection<RunRecord> all, NamedQueue? queue)
+    {
+        var list = all as List<RunRecord> ?? all.ToList();
+        if (Admission.ReservationHolder(name, list) is null) return null;
+        if (queue is null)
+        {
+            try { queue = Config.Queue(name); }
+            catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException)
+            {
+                var holder = Admission.ReservationHolder(name, list)!;
+                return new Admission.ReservationInfo(holder, Admission.AdmittedRuns(name, list).Where(o => !o.Hold && !o.Service).ToList(), null);
+            }
+        }
+        return Admission.ReservationOf(queue, list, null, null, DateTime.UtcNow);
     }
 
     /// <summary>

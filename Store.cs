@@ -234,6 +234,21 @@ public sealed class RunRecord
     public bool Service { get; set; }
 
     /// <summary>
+    /// True when the run asked to reserve its queue while it waits (`--reserve`): the earliest live
+    /// reserver in a queue holds its reservation, and the queue drains for it — no later run is
+    /// admitted ahead of it unless its predicted duration ends before the reserver could start anyway
+    /// (see <see cref="Admission.ReservationHolder"/>).
+    /// </summary>
+    public bool Reserve { get; set; }
+
+    /// <summary>
+    /// When this run became its queue's reservation holder; null while it has not. The reservation
+    /// lapses <see cref="Admission.MaxReservationWait"/> after this, and the run then waits as a plain
+    /// waiter that drains nothing, so a mis-sized reserver can never hold a machine idle.
+    /// </summary>
+    public DateTime? ReservedUtc { get; set; }
+
+    /// <summary>
     /// How long the run waited in its queue before admission, or before its queue-timeout ended it;
     /// null when it never queued.
     /// </summary>
