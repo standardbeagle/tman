@@ -142,12 +142,36 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
+    public void AdmissionBooksThePrediction_WithTheDeclaredCostAsAFloor_AndTheQueueShowsBoth()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Work(), 2000, 400, 100));
+        var queue = new NamedQueue("q", Cores: 16, MemMb: 32 * 1024, TimeSpan.FromHours(1), 1, 1024);
+        var run = Finished(Work(), 0, 0, 0);
+        run.State = RunState.Queued;
+        var cost = Admission.ExpectedCost(run, queue, aliasCores: 6, aliasMemMb: 1024);
+        Assert.Equal(6, cost.Cores);        // the declared 6 over the predicted 4
+        Assert.Equal(2560, cost.MemMb);     // the predicted 2.5G over the declared 1G
+        Assert.NotNull(run.Prediction);
+
+        run.AdmittedCores = cost.Cores;
+        run.AdmittedMemMb = cost.MemMb;
+        run.Queue = "q";
+        run.QueuedUtc = DateTime.UtcNow;
+        Store.Save(run);
+        var snap = QueueReport.Take(queue, Store.LoadAll(), null, null, DateTime.UtcNow, null, Capacity.Current());
+        var json = QueueReport.Json([snap], new SortedDictionary<string, string>(), DateTime.UtcNow, Capacity.Current());
+        Assert.Contains("\"predicted\":{\"cores\":4,\"memMb\":2560", json);
+        var text = QueueReport.Text([snap], new SortedDictionary<string, string>(), DateTime.UtcNow);
+        Assert.Contains("predicted 4 cores, 2.5GB, booked 6 cores, 2.5GB", text);
+    }
+
+    [Fact]
     public async Task ARunRecordsItsHistory_AndTmanPredictReadsIt()
     {
         var env = new Dictionary<string, string> { ["TMAN_LABELS"] = "repo=demo,size.family=t,size.shape=sh" };
         for (var i = 0; i < 3; i++)
         {
-            var r = await TmanProcess.Run(_home.Path, _cwd.Path, env, "run", "--no-queue", "--", "sh", "-c", "head -c 20000000 /dev/zero | tail -c 1 >/dev/null; sleep 0.3");
+            var r = await TmanProcess.Run(_home.Path, _cwd.Path, env, "run", "--no-queue", "--", "sh", "-c", "sleep 2.5");
             Assert.Equal(0, r.Exit);
         }
         var p = await TmanProcess.Run(_home.Path, _cwd.Path, null, "predict", "--json",
