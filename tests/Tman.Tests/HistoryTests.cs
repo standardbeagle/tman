@@ -160,7 +160,11 @@ public sealed class HistoryTests : IDisposable
         Store.Save(run);
         var snap = QueueReport.Take(queue, Store.LoadAll(), null, null, DateTime.UtcNow, null, Capacity.Current());
         var json = QueueReport.Json([snap], new SortedDictionary<string, string>(), DateTime.UtcNow, Capacity.Current());
-        Assert.Contains("\"predicted\":{\"cores\":4,\"memMb\":2560", json);
+        var waiter = JsonDocument.Parse(json).RootElement.GetProperty("queues")[0].GetProperty("waiting")[0];
+        Assert.Equal(6, waiter.GetProperty("cores").GetDouble());
+        Assert.Equal(4, waiter.GetProperty("predicted").GetProperty("cores").GetDouble());
+        Assert.Equal(2560, waiter.GetProperty("predicted").GetProperty("memMb").GetInt64());
+        Assert.Equal(3, waiter.GetProperty("predicted").GetProperty("runs").GetInt32());
         var text = QueueReport.Text([snap], new SortedDictionary<string, string>(), DateTime.UtcNow);
         Assert.Contains("predicted 4 cores, 2.5GB, booked 6 cores, 2.5GB", text);
     }
