@@ -814,8 +814,9 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 - cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;
 - duration and core-seconds: the p90 × the change factor, for ETA and placement, not admission.
 
-With fewer than 3 runs of the key, the figures come from the repository's runs on this host class,
-pooled across shapes (up to 128 of them). With fewer than 3 of those, admission falls back on the
+With fewer than 3 runs of the key, the figures come from the same command under any run name (agents
+name each run their own way, and `./test` is the same suite whoever runs it), then from the repository's
+runs on this host class, pooled across commands (up to 128 of them). With fewer than 3 of those, admission falls back on the
 bucket's run records as before, then on the queue's default. `--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
 

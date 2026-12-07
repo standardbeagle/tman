@@ -94,6 +94,21 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
+    public void AFewRunsUnderOneNameJoinTheSameCommandUnderOtherNames_BeforeTheRepositoryPool()
+    {
+        var named = (string family) => new Dictionary<string, string>(Work()) { [History.FamilyLabel] = family };
+        History.Record(Finished(named("tr-target"), 3000, 100, 100));
+        History.Record(Finished(named("svcstart"), 3200, 100, 100));
+        History.Record(Finished(named("runtmp"), 2800, 100, 100));
+        History.Record(Finished(Work("dotnet build"), 9000, 100, 100));
+        var p = History.Predict(named("new-agent"), "g")!;
+        Assert.Equal("shape", p.Source);
+        Assert.Equal(3, p.Runs);
+        Assert.Equal(4096, p.MemMb); // 3200 x 1.25 = 4000 -> 4096; the build's 9000 is another command
+        Assert.Contains("3 runs of this command under any run name", p.Why);
+    }
+
+    [Fact]
     public void TheChangeFactorIsTestProjectsOverTheHistoryMedian_BoundedHalfToTwo()
     {
         for (var i = 0; i < 4; i++) History.Record(Finished(Work(tests: "4"), 2000, 400, 100));

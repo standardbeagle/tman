@@ -74,7 +74,7 @@ public static class History
     public sealed class Prediction
     {
         public string Key { get; set; } = "";
-        /// <summary>"key" (this work's own runs), "pooled" (the repository's runs on this machine class).</summary>
+        /// <summary>"key" (this work's own runs), "shape" (the same command under any run name), "pooled" (the repository's runs on this machine class).</summary>
         public string Source { get; set; } = "";
         public int Runs { get; set; }
         public double Factor { get; set; } = 1;
@@ -109,8 +109,23 @@ public static class History
 
     static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..16].ToLowerInvariant();
 
-    /// <summary>The file of <paramref name="key"/>: its pool's hash first, so the pool is one glob.</summary>
-    static string FileOf(string key) => Path.Combine(Dir, $"{Hash(PoolOf(key) ?? key)}-{Hash(key)}.jsonl");
+    /// <summary>The work a key names in any family: repo|shape|host; null for a bucket key.</summary>
+    static string? ShapeOf(string key)
+    {
+        if (PoolOf(key) is null) return null;
+        var p = key.Split('|');
+        return p.Length < 4 ? null : $"{p[0]}|{string.Join('|', p[2..^1])}|{p[^1]}";
+    }
+
+    /// <summary>
+    /// The file of <paramref name="key"/>: its pool's hash, then its shape's, then its own, so the pool and the
+    /// shape are each one glob.
+    /// </summary>
+    static string FileOf(string key) =>
+        Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
+
+    static List<Entry> ReadGlob(string pattern) =>
+        Directory.EnumerateFiles(Dir, pattern).SelectMany(Read).OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
 
     /// <summary>
     /// Files <paramref name="r"/> under its key, once it has finished in a way that says what the work
@@ -191,13 +206,19 @@ public static class History
         var key = KeyFor(labels, group);
         var entries = Directory.Exists(Dir) ? Read(FileOf(key)) : [];
         var source = "key";
+        // too few runs of this key: the same work under any run name (an agent names each run its own way,
+        // and `./test` is the same suite whoever runs it), then the repository's runs of any work
         if (entries.Count < MinRuns)
         {
             if (PoolOf(key) is not { } pool || !Directory.Exists(Dir)) return null;
-            entries = Directory.EnumerateFiles(Dir, Hash(pool) + "-*.jsonl").SelectMany(Read)
-                .OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
+            entries = ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl");
+            source = "shape";
+            if (entries.Count < MinRuns)
+            {
+                entries = ReadGlob(Hash(pool) + "-*.jsonl");
+                source = "pooled";
+            }
             if (entries.Count < MinRuns) return null;
-            source = "pooled";
         }
         return From(key, source, entries, IntLabel(labels, ChangeTests),
             labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1");
@@ -222,7 +243,12 @@ public static class History
         var change = docs ? $"docs-only change, time × {DocsOnlyTimeFactor:0.0#}"
             : tests is { } tt && median is > 0 ? $"change × {factor:0.0#} ({tt} test projects vs median {median:0.#})"
             : "change × 1.0";
-        var from = source == "key" ? $"{entries.Count} runs of this work" : $"{entries.Count} pooled runs of the repository (this work has under {MinRuns})";
+        var from = source switch
+        {
+            "key" => $"{entries.Count} runs of this work",
+            "shape" => $"{entries.Count} runs of this command under any run name",
+            _ => $"{entries.Count} pooled runs of the repository (this command has under {MinRuns})",
+        };
         var why = $"{g(memMb)}: highest peak {g(peak)} of {from} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
         return new Prediction
