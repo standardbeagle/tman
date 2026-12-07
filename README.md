@@ -111,6 +111,7 @@ tman init --shims --gitignore
 | `--queue Q` | — | wait in the machine-wide [named queue](#named-queues) Q, admitted by measured cost; with no queue named anywhere, the machine's `default` queue if one is declared |
 | `--no-queue` | off | join no queue, even one the alias, `defaults`, or the machine's `default` names |
 | `--exclusive` | off | run alone in its queue: wait for admitted runs to finish — not for `tman hold` bookings, service runs or load outside the queue — then hold the queue until it exits; holds are still admitted beside it. Past the starvation bound it stops waiting and starts beside the runs still admitted, naming them on stderr — but never beside another exclusive run |
+| `--reserve` | off | drain the queue for this run now, not after the starvation bound: no later run is admitted ahead of it unless its history says it ends before this run could start. One reservation per queue; it lapses after 30 min. See [Reservations](#reservations) |
 | `--service` | off | a long-lived run (a dev server, a watcher): it books its cost in the queue like a `tman hold`, so it never holds back an exclusive or a starving run, which cannot wait for it to end |
 | `--label K=V` | — | file the run under scope `K=V`; repeatable. `TMAN_LABELS="k=v,k=v"` in the environment does the same for every tman a shell starts, so a supervisor sets it once in an agent's environment and every run in that turn carries its task, step and attempt without the commands changing; a flag wins a key both name. The run hands the merged set to its children as `TMAN_LABELS`, so a nested run carries its parent's scope. A key is letters, digits, `_`, `-` or `.`; a value is non-empty and holds no comma. A label tman cannot read refuses the run with exit 127. `tman list` and `tman queue` filter by labels |
 
@@ -399,8 +400,9 @@ queue is the only limit they all share. A machine that declares no `default` que
 
 - **Arrival order, with gaps filled.** A run saves itself as `queued` in the queue's line before its
   first claim, and claims a place only while nobody who joined earlier is still waiting. A small run
-  may start ahead of a larger waiting one when its cost fits the gap; a run waiting past a bound is
-  admitted next whatever its size, so nothing starves: it starts as soon as no ordinary run is
+  may start ahead of a larger waiting one when its cost fits the gap and it is not predicted to outlast
+  the wait (see [Reservations](#reservations)); a run waiting past a bound is admitted next whatever its
+  size (a `--reserve` run holds back later arrivals from the moment it joins), so nothing starves: it starts as soon as no ordinary run is
   admitted, even if `tman hold` bookings, service runs or load outside the queue leave it no room.
   A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an
   exclusive or a starving waiter, which starts beside holds anyway.
@@ -463,6 +465,45 @@ queue is the only limit they all share. A machine that declares no `default` que
   until that pid exits. See [Holds](#holds).
 - A queue nobody declared is refused with exit 127, naming the machine config. Nested runs join no
   queue, like they claim no bucket slot. The queue is read only when a run joins one.
+
+### Reservations
+
+A queue fills gaps: a small run starts ahead of a larger waiting one when it fits, so on a busy host a
+large run can sit behind a stream of smaller ones that always fit, until it reaches the starvation bound.
+`tman run --reserve` (or `tman hold --reserve`) makes a large run drain its queue at once:
+
+- **The reserver holds the queue's reservation from the moment it joins.** No later run is admitted
+  ahead of it, whether it fits or not, unless it is predicted to end first (below). Runs already
+  admitted finish, and the reserver starts as soon as it fits. Runs that joined earlier keep their place.
+  An exclusive run does not start ahead of an earlier reservation.
+- **Holds and outside load are not waited out forever.** Past the starvation bound the reserver starts
+  once only holds, services and outside load remain, exactly as a starving run does.
+- **One per queue.** A later reserver waits in arrival order behind the holder and takes the
+  reservation when the holder is admitted, cancelled, killed, or its runner (a hold's owner) dies.
+  Nothing has to release it: the reservation is read from the waiters' records on every attempt.
+- **Bounded.** A reservation lapses 30 minutes after it began. The run then waits as a plain waiter that
+  drains nothing — starving or not — so later runs that fit are admitted past it again, and it says so:
+  `tman: reservation in 'default' lapsed after 30m00s without starting; waiting in normal order ...`.
+  A reserver that cannot fit, or waits on an admitted run that never ends, cannot hold a machine idle.
+
+**Backfill by predicted duration.** When a large run waits, a smaller later run that fits the gap starts
+ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
+p90 duration against the time the admitted runs free enough room, each projected to end at its median
+duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
+the starvation bound — a run with no history, or behind admitted runs with none, waits. Past a plain
+waiter with no reservation and no history on either side, the gap is filled as before.
+
+A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
+
+```
+tman: queued behind reservation by suite [agent-7] (9f2c41d0a1b2c3d4) (draining, ~12 min)
+tman: holding the reservation in 'default': draining, no later run starts ahead unless it ends first; waiting on 2 admitted run(s): build (a1...), test (b2...); ~12 min (lapses after 30m00s)
+```
+
+`tman list` shows the holder as `reserving #N` and prints a line per draining queue; `tman queue`
+names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining` and
+`reservation` (`holderId`, `waitingOn`, `eta`, `etaSeconds`, `lapsesAt`) per queue, and `tman list --json`
+and `tman hold --wait --json` carry `reserve`, `reservedAt` and `reservation` on each run.
 
 ### Count budgets (slots)
 

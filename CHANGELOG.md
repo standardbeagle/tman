@@ -8,6 +8,39 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`tman run --reserve` / `tman hold --reserve`: a large run can make its queue drain for it now.**
+  A waiting run with `--reserve` holds its queue's reservation at once, rather than after the 5-minute
+  starvation bound: no later run is admitted ahead of it, whether it fits or not, unless its history
+  says it ends before the reserver could start anyway (below). Running work finishes, and the reserver
+  starts as soon as it fits; past the starvation bound it starts once only holds, services and outside
+  load remain, as a starving run does. One reservation per queue: later reservers wait in arrival order
+  behind it and take it in turn. A reservation ends when its run is admitted, cancelled, killed, or its
+  runner (a hold's owner) dies, and **lapses after 30 minutes** (`MaxReservationWait`): the run then waits
+  in normal order and drains nothing, starving or not, and says so on stderr, so a mis-sized reserver
+  can never hold a machine idle. An exclusive run does not start ahead of an earlier reservation. On
+  build3 (2026-12-07) a 12G run sat behind smaller ones that kept fitting in a 22.8G queue, 16 runs
+  queued while 23 of 31 cores were idle.
+- **Visibility.** A waiter says `queued behind reservation by <name> (<id>) (draining, ~N min)`, and the
+  holder says which admitted runs it waits on, when it gives up the reservation, and repeats it in each
+  minute's `still queued` line. `tman list` shows the holder as `reserving #N` and a line per draining
+  queue; `tman queue` names the reservation, the runs it waits on and its ETA. `tman queue --json` adds
+  `draining`, `reservation` (`holderId`, `waitingOn`, `eta`, `etaSeconds`, `lapsesAt`, ...) and
+  `maxReservationWaitSeconds` per queue and `reserve`/`holdsReservation`/`reservationLapsed` per waiter;
+  `tman list --json` and `tman hold --wait --json` carry `reserve`, `reservedAt` and `reservation` on
+  each run, and the hold's `waiting` line repeats when the reservation changes hands.
+- History predictions carry `medianWallSeconds`, the typical duration a reservation's ETA projects with.
+
+### Changed
+
+- **Backfill is judged by how long the run will take.** A run that fits a gap an earlier, larger waiter
+  cannot take is admitted ahead of it only if its p90 duration ends before that waiter could start,
+  projected from the admitted runs' median durations. Past a draining waiter (a reservation, or a run
+  past the starvation bound) a run with no history, or an ETA that cannot be projected, is not
+  admitted ahead: a starving waiter used to block every later run, and now lets through those that
+  provably end first. Past a plain waiter, with no history either side, the gap is filled as before.
+
 ## [0.11.1] - 2026-12-07
 
 ### Fixed

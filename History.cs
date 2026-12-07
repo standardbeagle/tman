@@ -81,6 +81,11 @@ public static class History
         public long MemMb { get; set; }
         public double Cores { get; set; }
         public double WallSeconds { get; set; }
+        /// <summary>
+        /// The median duration × the time factor: a run's typical length, which a reservation's ETA
+        /// projects admitted runs to end by (0 in a record from before it was kept: unknown).
+        /// </summary>
+        public double MedianWallSeconds { get; set; }
         public double CpuSeconds { get; set; }
         public string Why { get; set; } = "";
     }
@@ -247,6 +252,8 @@ public static class History
         var peakCores = entries.Max(e => e.PeakCores);
         var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
         var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
+        var walls = entries.Select(e => e.WallSeconds).Where(v => v > 0).ToList();
+        var medianWall = walls.Count > 0 ? Math.Round(Median(walls) * timeFactor) : 0;
         var cpu = Math.Round(P90(entries.Select(e => e.CpuSeconds)) * timeFactor);
 
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
@@ -268,7 +275,7 @@ public static class History
         return new Prediction
         {
             Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
-            MemMb = memMb, Cores = cores, WallSeconds = wall, CpuSeconds = cpu, Why = why,
+            MemMb = memMb, Cores = cores, WallSeconds = wall, MedianWallSeconds = medianWall, CpuSeconds = cpu, Why = why,
         };
     }
 

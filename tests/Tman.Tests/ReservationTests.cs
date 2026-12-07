@@ -1,0 +1,329 @@
+using System.Text.Json;
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// `--reserve`: a large waiter drains its queue at once instead of after the starvation bound. No later
+/// run is admitted ahead of it unless its history says it ends before the reserver could start anyway;
+/// one reservation per queue; it ends with the waiter (admitted, cancelled, killed, owner gone) and
+/// lapses after <see cref="Admission.MaxReservationWait"/>. Records stand in for runs tman did not
+/// start: their runner is this test process, so the queue sees them live.
+/// </summary>
+[Collection("cwd")]
+public class ReservationTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+    readonly TimeSpan _prevBound = Admission.StarvationBound;
+    readonly TimeSpan _prevMaxWait = Admission.MaxReservationWait;
+    readonly NamedQueue _q;
+
+    public ReservationTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 8\n    mem 8g\n}\n");
+        // short enough that a refused claim ends quickly; every refusal below is a verdict, not a race
+        _q = Config.Queue("q") with { Timeout = TimeSpan.FromMilliseconds(600) };
+    }
+
+    public void Dispose()
+    {
+        Admission.StarvationBound = _prevBound;
+        Admission.MaxReservationWait = _prevMaxWait;
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
+        _home.Dispose();
+    }
+
+    static History.Prediction Lasting(double medianSeconds, double p90Seconds) =>
+        new() { Key = "k", Source = "key", Runs = 5, MedianWallSeconds = medianSeconds, WallSeconds = p90Seconds };
+
+    /// <summary>An admitted finite run, predicted (when given) to end <paramref name="median"/> after its admission.</summary>
+    RunRecord Occupy(string id, double cores, long memMb, TimeSpan? median = null, bool hold = false)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Name = id, Command = "/bin/sh", Args = [], Group = id + "@" + _home.Path, State = RunState.Running,
+            Hold = hold, Queue = "q", AdmittedUtc = DateTime.UtcNow, AdmittedCores = cores, AdmittedMemMb = memMb,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Cwd = "/tmp", Pid = Environment.ProcessId, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+            Prediction = median is { } m ? Lasting(m.TotalSeconds, m.TotalSeconds * 1.5) : null,
+        };
+        Store.Save(r);
+        return r;
+    }
+
+    /// <summary>A live waiter that joined <paramref name="joinedAgo"/> ago.</summary>
+    RunRecord Wait(string id, double cores, long memMb, TimeSpan joinedAgo, bool reserve = false,
+        DateTime? reservedUtc = null, int? runnerPid = null, bool exclusive = false)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Name = id, Command = "/bin/sh", Args = [], Group = id + "@" + _home.Path, State = RunState.Queued,
+            Queue = "q", AdmittedCores = cores, AdmittedMemMb = memMb, Reserve = reserve, ReservedUtc = reservedUtc,
+            Exclusive = exclusive, QueuedUtc = DateTime.UtcNow - joinedAgo, StartedUtc = DateTime.UtcNow,
+            HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp", Pid = 0,
+            RunnerPid = runnerPid ?? Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Store.Save(r);
+        return r;
+    }
+
+    void Clear(string id)
+    {
+        var r = Store.Load(id)!;
+        r.State = RunState.Killed;
+        r.KillReason = "test";
+        Store.Save(r);
+    }
+
+    /// <summary>A newcomer costing 1 core and 512 MB, predicted (when given) to take <paramref name="p90"/>.</summary>
+    static RunRecord Small(string name, TimeSpan? p90 = null)
+    {
+        var r = Runner.NewRecord("go", ["test"], new Caps(), name, null, name + "@/s", "/tmp");
+        if (p90 is { } d) r.Prediction = Lasting(d.TotalSeconds / 2, d.TotalSeconds);
+        return r;
+    }
+
+    Task<bool> Claim(RunRecord r, double cores = 1, long memMb = 512, bool reserve = false, bool exclusive = false) =>
+        Admission.ClaimAdmission(r, _q, new Admission.AdmissionCost(cores, memMb), exclusive, null, null, default, reserve: reserve);
+
+    // ---- a reservation drains the queue at once ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AReservation_BlocksALaterRunThatFits_UntilTheReserverStarts()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        var reserver = Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+
+        // the newcomer fits beside the admitted run, and without the reservation it would be admitted
+        // ahead of the larger waiter (AdmissionBudgetTests covers that gap-fill)
+        Assert.False(await Claim(Small("small")), "a later run that fits was admitted ahead of a reservation");
+
+        Clear("finite000001");
+        Assert.True(await Claim(reserver, cores: 8, memMb: 8192, reserve: true), "the reserver did not start once the queue drained");
+        Assert.NotNull(reserver.AdmittedUtc);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task WithoutReserve_TheSameLaterRun_FillsTheGap()
+    {
+        // the control for the test above: the same queue and waiter, but no reservation
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        Wait("largewait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1));
+        Assert.True(await Claim(Small("small")));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AReservation_IsReleased_WhenTheReserverIsCancelled()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.NotNull(Admission.ReservationHolder("q", Store.LoadAll()));
+
+        Clear("reserver0001");
+        Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
+        Assert.True(await Claim(Small("small")), "a cancelled reservation still held the queue");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AReservation_IsReleased_WhenItsOwnerDies()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        // a waiter whose runner is gone (killed outright, or a hold whose owner died) holds nothing
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true, runnerPid: 2_000_000_000);
+        Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
+        Assert.True(await Claim(Small("small")), "a dead reserver still held the queue");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AReservation_Lapses_AfterTheMaxWait_AndThenDrainsNothing()
+    {
+        Admission.MaxReservationWait = TimeSpan.FromMilliseconds(200);
+        Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        // reserved a second ago, joined ten: past both the lapse and the starvation bound. A lapsed
+        // reserver must not drain as a starving run either, or the lapse would change nothing
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(10), reserve: true,
+            reservedUtc: DateTime.UtcNow - TimeSpan.FromSeconds(1));
+        Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
+        Assert.True(await Claim(Small("small")), "a lapsed reservation still held the queue");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task TheHolder_StampsWhenItsReservationBegan_AndSaysItLapsed()
+    {
+        Admission.MaxReservationWait = TimeSpan.FromMilliseconds(300);
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        var reserver = Small("big");
+        var stderr = new StringWriter();
+        var prevErr = Console.Error;
+        Console.SetError(stderr);
+        try
+        {
+            var claim = Admission.ClaimAdmission(reserver, _q with { Timeout = TimeSpan.FromSeconds(2) },
+                new Admission.AdmissionCost(8, 8192), false, null, null, default, reserve: true);
+            // past the lapse, any queue event has the waiter judge again rather than park to its timeout
+            await Task.WhenAny(claim, Task.Delay(700));
+            Store.TouchQueue(Admission.QueueKey("q"));
+            Assert.False(await claim.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally { Console.SetError(prevErr); }
+        Assert.NotNull(reserver.ReservedUtc);
+        var said = stderr.ToString();
+        Assert.Contains("holding the reservation in 'q'", said);
+        Assert.Contains("waiting on 1 admitted run(s): finite000001", said);
+        Assert.Contains("reservation in 'q' lapsed after", said);
+    }
+
+    // ---- one reservation per queue ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task OnlyOneReservationPerQueue_TheNextReserverTakesItWhenTheFirstEnds()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(2), reserve: true);
+        Wait("reserver0002", cores: 6, memMb: 6144, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.Equal("reserver0001", Admission.ReservationHolder("q", Store.LoadAll())?.Id);
+
+        // the second reserver waits in arrival order: it fits beside the admitted run no more than the
+        // first, and a reserver behind a reservation is an ordinary waiter
+        var third = Wait("reserver0003", cores: 1, memMb: 512, joinedAgo: TimeSpan.Zero, reserve: true);
+        Assert.False(await Claim(third, reserve: true), "a later reserver was admitted ahead of the reservation");
+
+        Clear("reserver0001");
+        Assert.Equal("reserver0002", Admission.ReservationHolder("q", Store.LoadAll())?.Id);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AnExclusiveRun_DoesNotStartAheadOfAnEarlierReservation()
+    {
+        // only a hold is admitted: an exclusive run would start now, and hold the queue the
+        // reservation drains for
+        Occupy("agenthold001", cores: 1, memMb: 512, hold: true);
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.False(await Claim(Small("audit"), exclusive: true), "an exclusive run started ahead of a reservation");
+    }
+
+    // ---- backfill: a later run passes a draining waiter only if it ends first ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAReservation_IsAllowed_WhenTheRunIsPredictedToEndFirst()
+    {
+        // the admitted run's median says it ends in ten minutes; the reserver can start only then
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromMinutes(2))),
+            "a run predicted to end long before the reserver could start was refused");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAReservation_IsRefused_WhenTheRunWouldOutlastTheDrain()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.False(await Claim(Small("suite", p90: TimeSpan.FromMinutes(20))),
+            "a run predicted to outlast the drain was admitted ahead of the reserver");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAReservation_IsRefused_WithNoHistory()
+    {
+        // no history for the newcomer
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.False(await Claim(Small("unknown")), "a run with no history passed a reservation");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAReservation_IsRefused_WhenTheDrainIsNotPredictable()
+    {
+        // the admitted run has no history, so when the reserver could start is unknown
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.False(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))),
+            "a run passed a reservation whose start cannot be predicted");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAPlainLargeWaiter_IsRefused_WhenHistorySaysItWouldDelayIt()
+    {
+        // no reservation: the larger waiter fits once the admitted run ends in ten minutes, and the
+        // newcomer would still be running then
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("largewait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1));
+        Assert.False(await Claim(Small("suite", p90: TimeSpan.FromMinutes(20))));
+        // with no history it fills the gap, as it always did
+        Assert.True(await Claim(Small("unknown")));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAStarvingWaiter_IsAllowed_WhenTheRunEndsFirst()
+    {
+        Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("largewait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1));
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromMinutes(1))));
+        Assert.False(await Claim(Small("unknown")), "a run with no history passed a starving waiter");
+    }
+
+    // ---- what the reports say ----
+
+    [UnixFact("writes records this process's runner owns")]
+    public void TheQueueReport_NamesTheReservation_TheRunsItWaitsOn_AndItsEta()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Wait("smallwait001", cores: 1, memMb: 512, joinedAgo: TimeSpan.Zero);
+        var now = DateTime.UtcNow;
+        var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, now, surface: Capacity.Compute(null, null));
+
+        var text = QueueReport.Text([snap], new Dictionary<string, string>(), now);
+        Assert.Contains("draining for a reservation by reserver0001 (reserver0001): waiting on finite000001 (finite000001); ~10 min", text);
+        Assert.Contains("holds the queue's reservation", text);
+
+        using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
+        var q = doc.RootElement.GetProperty("queues")[0];
+        Assert.True(q.GetProperty("draining").GetBoolean());
+        var res = q.GetProperty("reservation");
+        Assert.Equal("reserver0001", res.GetProperty("holderId").GetString());
+        Assert.Equal("finite000001", res.GetProperty("waitingOn")[0].GetString());
+        Assert.InRange(res.GetProperty("etaSeconds").GetDouble(), 540, 600);
+        var waiting = q.GetProperty("waiting");
+        Assert.True(waiting[0].GetProperty("holdsReservation").GetBoolean());
+        Assert.False(waiting[1].GetProperty("holdsReservation").GetBoolean());
+
+        // `tman list --json` carries it on each waiter, from the holder's side and from behind it
+        using var list = JsonDocument.Parse(JsonReport.Runs(Store.LoadAll(), Store.LoadAll()));
+        var behind = list.RootElement.GetProperty("runs").EnumerateArray().Single(r => r.GetProperty("id").GetString() == "smallwait001");
+        Assert.Equal("reserver0001", behind.GetProperty("reservation").GetProperty("holderId").GetString());
+        Assert.False(behind.GetProperty("reservation").GetProperty("holdsIt").GetBoolean());
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AWaiterBehindAReservation_SaysWhoseItIs()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        var stderr = new StringWriter();
+        var prevErr = Console.Error;
+        Console.SetError(stderr);
+        try { Assert.False(await Claim(Small("unknown"))); }
+        finally { Console.SetError(prevErr); }
+        Assert.Contains("tman: queued behind reservation by reserver0001 (reserver0001) (draining, ~10 min)", stderr.ToString());
+    }
+
+    [Fact]
+    public async Task ReserveWithNoQueue_IsRefused()
+    {
+        Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--reserve", "--no-queue", "--", "true"]));
+        Assert.Equal(Runner.ExitNotFound, await Program.Main(["hold", "--reserve", "--running"]));
+    }
+}

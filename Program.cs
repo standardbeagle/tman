@@ -95,7 +95,7 @@ public static partial class Program
         Reaper.Sweep(Retention());
 
         string? name = null, aliasName = null, queueName = null;
-        bool replace = false, noQueue = false, exclusive = false, service = false;
+        bool replace = false, noQueue = false, exclusive = false, service = false, reserve = false;
         var cliCaps = new Caps();
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cliCores = null;
@@ -121,6 +121,7 @@ public static partial class Program
                     case "--no-queue": noQueue = true; break;
                     case "--exclusive": exclusive = true; break;
                     case "--service": service = true; break;
+                    case "--reserve": reserve = true; break;
                     case "--label": Labels.AddFlag(cliLabels, Next()); break;
                     // The run's expected cost, as an alias's `cores`/`mem` declare it: a floor under the
                     // bucket's measured history, for a command the queue has not measured yet.
@@ -154,6 +155,8 @@ public static partial class Program
             throw new FormatException("a run that never ends cannot hold the queue alone; --service and --exclusive cannot both be given");
         if (noQueue && cliSlots is not null)
             throw new FormatException("--slots is a queue's count; --no-queue and --slots cannot both be given");
+        if (noQueue && reserve)
+            throw new FormatException("--reserve drains a queue for the run; --no-queue and --reserve cannot both be given");
         // read before anything waits or is replaced: a scope tman cannot read refuses the run whole
         var labels = Labels.ForNewRun(cliLabels);
 
@@ -182,7 +185,7 @@ public static partial class Program
                 alias.Command, args, caps, name ?? alias.Name, alias.Name, replace,
                 RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
                 queue: noQueue || aliasNoQueue ? null : Join(queueName ?? alias.Queue ?? config.DefaultQueue,
-                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots),
+                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
                 labels: labels);
@@ -195,7 +198,7 @@ public static partial class Program
             return await GatedRun(
                 cmdArgs[0], cmdArgs[1..].ToArray(), caps, name, null, replace,
                 RunKey.ScopeDir(config), config?.Dir,
-                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots),
+                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
                 labels: labels);
         }
@@ -212,7 +215,8 @@ public static partial class Program
     /// `--queue-timeout` overrides the queue's own: a project's `queue-timeout` sizes its bucket's
     /// wait, and is no judge of a line shared across projects.
     /// </param>
-    internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive, bool service = false, int? slots = null)
+    internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive, bool service = false, int? slots = null,
+        bool reserve = false)
     {
         // an exclusive run names its own queue, or joins the machine's "default": exclusivity is a
         // claim on the shared limit, and a run that holds a queue only if it happens to name one
@@ -223,11 +227,14 @@ public static partial class Program
             if (exclusive)
                 throw new FormatException(
                     "an exclusive run needs a queue: name one with --queue, or declare the machine's \"default\" queue in " + Config.MachineConfigPath);
+            if (reserve)
+                throw new FormatException(
+                    "--reserve needs a queue to drain: name one with --queue, or declare the machine's \"default\" queue in " + Config.MachineConfigPath);
             return null;
         }
         var queue = Config.Queue(resolved);
         if (cliQueueTimeout is { } timeout) queue = queue with { Timeout = timeout };
-        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots);
+        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots, reserve);
     }
 
     /// <summary>`--slots N`: a whole count, 0 for a booking that takes none.</summary>
@@ -249,7 +256,7 @@ public static partial class Program
     const string ReplacedReason = "replaced by newer run";
 
     /// <summary>A queue a run joins, with the exclusivity it brings, or as a service that never ends.</summary>
-    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0);
+    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0, bool Reserve = false);
 
     /// <param name="queue">The queue this run joins after its bucket admits it, or null.</param>
     internal static async Task<int> GatedRun(
@@ -344,7 +351,8 @@ public static partial class Program
             {
                 record.Service = queue.Service;
                 var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
-                if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token))
+                if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
+                        reserve: queue.Reserve))
                     return Runner.ExitCodeFor(record);
             }
 
@@ -402,6 +410,15 @@ public static partial class Program
                 $"{StateLabel(r, records),-12}{Canon.Duration(now - r.StartedUtc),-8}" +
                 $"{Canon.Mem(r.PeakMemMb),-9}{Canon.CommandLine(r.Command, r.Args)}");
         }
+        // a queue draining for a reservation says so under the list: its waiters are not stuck, they
+        // are held behind the reserver until the runs it waits on end
+        foreach (var queue in runs.Where(r => r.Queue is not null && Admission.Position(r, records) is not null)
+                     .Select(r => r.Queue!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            if (JsonReport.ReservationIn(queue, records, null) is { } info)
+                Console.WriteLine(
+                    $"queue '{queue}' is draining for a reservation by {Admission.Who(info.Holder)}: " +
+                    (info.WaitingOn.Count == 0 ? "waiting for room" : $"waiting on {info.WaitingOn.Count} admitted run(s)") +
+                    $", {Admission.DescribeEta(info.Eta, now)}; later runs wait behind it unless they end first");
         return 0;
     }
 
@@ -422,14 +439,14 @@ public static partial class Program
     {
         const string usage =
             "usage: tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label k=v]... " +
-            "[--wait] [--queue-timeout T] [--json]";
+            "[--wait] [--queue-timeout T] [--json] [--reserve]";
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cores = null;
         long? memMb = null;
         int? pid = null, slots = null;
         string? queueName = null;
         TimeSpan? queueTimeout = null;
-        bool wait = false, json = false, running = false;
+        bool wait = false, json = false, running = false, reserve = false;
         for (var i = 0; i < argv.Length; i++)
         {
             string Next() => ++i < argv.Length ? argv[i] : throw new FormatException(usage);
@@ -453,6 +470,7 @@ public static partial class Program
                 case "--wait": wait = true; break;
                 case "--json": json = true; break;
                 case "--running": running = true; break;
+                case "--reserve": reserve = true; break;
                 case "--queue-timeout":
                     queueTimeout = Caps.With(new Caps(), "queue-timeout", Next(), "--queue-timeout").QueueTimeout;
                     break;
@@ -461,9 +479,11 @@ public static partial class Program
             }
         }
         if (json && !wait) throw new FormatException("--json reports the admission `--wait` returns on; give --wait with it");
+        if (running && reserve)
+            throw new FormatException("a hold of work already running is admitted at once and waits for nothing; --running and --reserve cannot both be given");
         var labels = Labels.ForNewRun(cliLabels);
 
-        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots)
+        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots, reserve: reserve)
             ?? throw new FormatException("no machine queue to hold: declare one in the machine config, or pass --queue");
         // a cost not given is the queue's default — nothing, in a queue that only counts slots
         var cost = new Admission.AdmissionCost(cores ?? join.Queue.DefaultCores, memMb ?? join.Queue.DefaultMemMb, join.Slots);
@@ -509,6 +529,7 @@ public static partial class Program
             State = RunState.Queued,
             Hold = true,
             HeldRunning = running,
+            Reserve = reserve,
         };
 
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
@@ -530,17 +551,22 @@ public static partial class Program
         });
         int? lastPosition = null;
         NamedQueue? lastBudget = null;
+        string? lastHolder = null;
         try
         {
             // said when the hold's place in line moves or the budget it waits on does: a machine
             // config edit mid-wait changes what it is waiting for as surely as a release ahead of it
+            // and when the queue's reservation changes hands: a hold behind one waits on it, not on room
             Action<int?, NamedQueue>? waiting = !json ? null : (position, budget) =>
             {
-                if (position == lastPosition && lastBudget is { } b
+                var all = Store.LoadAll();
+                var holder = Admission.ReservationHolder(budget.Name, all)?.Id;
+                if (position == lastPosition && holder == lastHolder && lastBudget is { } b
                     && b.Cores == budget.Cores && b.MemMb == budget.MemMb && b.Slots == budget.Slots) return;
                 lastPosition = position;
                 lastBudget = budget;
-                Console.WriteLine(JsonReport.Event("waiting", record, Store.LoadAll(), rev: null, budget));
+                lastHolder = holder;
+                Console.WriteLine(JsonReport.Event("waiting", record, all, rev: null, budget));
             };
             record.Queue = join.Queue.Name;
             if (json)
@@ -549,7 +575,8 @@ public static partial class Program
                 // when the hold is admitted at once
                 Console.WriteLine(JsonReport.Event("added", record, [record], rev: null));
             }
-            var admitted = await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cost.Cores, cost.MemMb, watching.Token, waiting);
+            var admitted = await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cost.Cores, cost.MemMb, watching.Token, waiting,
+                reserve: join.Reserve);
             watching.Cancel();
             await watcher;
             if (!admitted)
@@ -952,7 +979,8 @@ public static partial class Program
 
     /// <summary>The state, with a named-queue waiter's place in line: `queued #2`.</summary>
     static string StateLabel(RunRecord r, IEnumerable<RunRecord> all) =>
-        Admission.Position(r, all) is { } position ? $"{StateLabel(r.State)} #{position}"
+        Admission.Position(r, all) is { } position
+            ? (r.Reserve && Admission.ReservationHolder(r.Queue!, all)?.Id == r.Id ? "reserving" : StateLabel(r.State)) + $" #{position}"
         // held by its max-cpu quota this second: slow because limited, not stuck
         : r.State == RunState.Running && (r.ThrottledNow || r.MemThrottledNow) ? "throttled"
         : StateLabel(r.State);
