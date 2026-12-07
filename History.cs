@@ -129,8 +129,25 @@ public static class History
     static string FileOf(string key) =>
         Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
 
-    static List<Entry> ReadGlob(string pattern) =>
-        Directory.EnumerateFiles(Dir, pattern).SelectMany(Read).OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
+    static List<Entry> ReadGlob(string pattern, Func<Entry, bool>? keep = null) =>
+        Directory.EnumerateFiles(Dir, pattern).SelectMany(Read).Where(keep ?? (_ => true))
+            .OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
+
+    /// <summary>
+    /// The program a key's shape runs: the shape's first word (fleet-run sends the shape with its spaces as
+    /// <c>_</c>, so "dotnet test" arrives as "dotnet_test" and its program is "dotnet"). Null for a bucket key.
+    /// A program whose own name holds an underscore is cut there too ("run_tests.sh" is "run"); the pool
+    /// that serves is then a little wider, never another command's.
+    /// </summary>
+    internal static string? ProgramOf(string key)
+    {
+        if (PoolOf(key) is null) return null;
+        var p = key.Split('|');
+        if (p.Length < 4) return null;
+        var shape = string.Join('|', p[2..^1]);
+        var cut = shape.IndexOfAny([' ', '_']);
+        return cut > 0 ? shape[..cut] : shape;
+    }
 
     /// <summary>
     /// Files <paramref name="r"/> under its key, once it has finished in a way that says what the work
@@ -221,8 +238,11 @@ public static class History
             source = "shape";
             if (entries.Count < MinRuns)
             {
+                // the repository's runs of the same program only: a pool across commands sized `echo hi` by
+                // the repository's test suites (7.8G on beagle-ab, 2026-12-07), and a lint by its release tier
                 own = entries;
-                entries = ReadGlob(Hash(pool) + "-*.jsonl");
+                var program = ProgramOf(key);
+                entries = ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program);
                 source = "pooled";
             }
             if (entries.Count < MinRuns) return null;
@@ -240,12 +260,15 @@ public static class History
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
         IReadOnlyList<Entry>? own = null)
     {
-        var known = entries.Where(e => e.Tests is not null).Select(e => (double)e.Tests!.Value).ToList();
+        var pooled = source == "pooled";
+        // the change factor scales this work by how much of it the change touches, against the same work's
+        // own runs. A pool is other commands: its median says nothing about this one, and scaling a pool's
+        // peak by it doubled a 6G p90 to the 12.8G head that blocked build3's queue (2026-12-07)
+        var known = pooled ? [] : entries.Where(e => e.Tests is not null).Select(e => (double)e.Tests!.Value).ToList();
         var median = known.Count > 0 ? Median(known) : (double?)null;
         var factor = !docs && tests is { } t && median is > 0 ? Math.Clamp(t / median.Value, FactorMin, FactorMax) : 1.0;
         var timeFactor = docs ? DocsOnlyTimeFactor : factor;
 
-        var pooled = source == "pooled";
         var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
         var peak = pooled ? Math.Max((long)P90(entries.Select(e => (double)e.PeakMemMb)), ownPeak) : entries.Max(e => e.PeakMemMb);
         var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
@@ -265,7 +288,7 @@ public static class History
         {
             "key" => $"{entries.Count} runs of this work",
             "shape" => $"{entries.Count} runs of this command under any run name",
-            _ => $"{entries.Count} pooled runs of the repository (this command has under {MinRuns})",
+            _ => $"{entries.Count} pooled runs of the repository's {ProgramOf(key)} commands (this command has under {MinRuns})",
         };
         var peakIs = !pooled ? $"highest peak {g(peak)} of {from}"
             : ownPeak >= peak && ownPeak > 0 ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"

@@ -409,6 +409,17 @@ queue is the only limit they all share. A machine that declares no `default` que
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
+- **A waiter whose caller is gone leaves the line.** `tman run` ends a queued run, as `cancelled while
+  queued: its caller is gone (nobody reads its stderr)`, when its stdout or stderr is a pipe or socket
+  whose reader has closed: ssh closes a session's pipes when its client goes, and so does any
+  supervisor that reads a run's output. It is checked on every wake, so within one 10 s re-check. A
+  file, /dev/null or a terminal says nothing, and reparenting is not a sign (`setsid -f tman run …` is
+  a supported way to outlive a shell). A `tman hold` keeps its own owner rule. On beagle-ab
+  (2026-12-07) a run left by a killed fleet-run held the head for 1h16m.
+- **A booking is cut to what the queue can hold.** A run's cost is cut to its queue's `cores` and `mem`:
+  above them it is admitted only alone anyway (the lone-run rule), so the cut changes no admission, but
+  every reader of the booking (the free room `tman queue` reports, a placer, a reservation's ETA, backfill) sees what the
+  queue can really give. `tman hold` books what it is told.
 - **Load outside the queue counts.** Booked costs miss work that left a run's tree (a `dotnet` build
   server reparented to init) and work tman never started (an agent CLI, a headless browser), so
   beside admitted work the queue also books the host's **unattributed load**: busy cores from
@@ -857,7 +868,9 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 
 With fewer than 3 runs of the key, the figures come from the same command under any run name (agents
 name each run their own way, and `./test` is the same suite whoever runs it), then from the repository's
-runs on this host class, pooled across commands (up to 128 of them). With fewer than 3 of those, admission falls back on the
+runs on this host class that run the same program (the shape's first word, up to 128 of them): a pool
+across commands sized `echo hi` by the repository's test suites. The change factor never scales a pooled
+prediction, whose median is other commands'. With fewer than 3 of those, admission falls back on the
 bucket's run records as before, then on the queue's default. `--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
 
