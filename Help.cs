@@ -272,6 +272,20 @@ public static class Help
 
             exit: 0, or 127 for an undeclared queue or a bad flag.
             """),
+        new("predict",
+            ["tman predict [--label K=V]... [--json]"],
+            "what a run with these labels is predicted to use here",
+            """
+            Reads the history tman keeps of finished runs (<store>/history/, the last 32 runs per key)
+            and says what a run carrying these labels would book on this machine, and why. The key is
+            the labels repo, size.family and size.shape plus this machine's CPU count; chg.tests and
+            chg.docs describe the change and scale the figures. A key with under 3 runs falls back on
+            the repository's pooled runs; with under 3 of those there is no prediction.
+
+              --label K=V         a label the run would carry (repeatable)
+              --json              {"schema":1,"key":...,"predicted":{cores,memMb,wallSeconds,
+                                  cpuSeconds,runs,factor,source,key,why} or null}
+            """),
         new("probe",
             ["tman probe --pid <pid> [--start-ticks <ticks>]"],
             """

@@ -136,6 +136,7 @@ public static class JsonReport
         Number(w, "wallSeconds", r.WallSeconds);
         CpuLimit(w, r);
         WaitingForOutside(w, r);
+        QueueReport.Predicted(w, r);
         WriteLabels(w, r.Labels);
         w.WriteEndObject();
     }

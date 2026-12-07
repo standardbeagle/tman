@@ -40,6 +40,7 @@ public static partial class Program
                 case "probe": return CmdProbe(rest);
                 case "hold": return await CmdHold(rest);
                 case "queue": return CmdQueue(rest);
+                case "predict": return CmdPredict(rest);
                 case "release": return await CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
                 case "--version" or "-v": Console.WriteLine($"tman {Version}"); return 0;
@@ -714,6 +715,33 @@ public static partial class Program
     /// `tman queue`: the machine queues as admission sees them, for a scheduler choosing what to
     /// start. Sweeps first, as `list` does, so a dead runner's admission is not reported as held.
     /// </summary>
+    /// <summary>
+    /// `tman predict`: what a run carrying these labels would be predicted to use on this machine, from
+    /// its key's history (<see cref="History.Predict"/>). A placer (fleet-run) asks it on each host before
+    /// it chooses one, so placement and admission use one predictor.
+    /// </summary>
+    static int CmdPredict(string[] argv)
+    {
+        var args = ReadReportArgs("predict", argv, ["--json"], positionals: 0);
+        var labels = args.Filter.Count > 0 ? args.Filter : null;
+        var p = History.Predict(labels, null);
+        if (args.Switches.Contains("--json"))
+        {
+            using var ms = new MemoryStream();
+            using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteNumber("schema", 1);
+                w.WriteString("key", History.KeyFor(labels, null));
+                QueueReport.Predicted(w, p);
+                w.WriteEndObject();
+            }
+            Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
+        }
+        else Console.WriteLine(p is null ? $"no prediction for {History.KeyFor(labels, null)}: under {History.MinRuns} runs of it or its repository" : p.Why);
+        return 0;
+    }
+
     static int CmdQueue(string[] argv)
     {
         var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots"]);

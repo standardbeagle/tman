@@ -480,6 +480,8 @@ public static class Runner
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
+        // what the work used, under its key, for the next run's prediction
+        History.Record(record);
         // after the outcome is on disk: the run is over in the store before its fixtures are judged
         Containers.AfterRun(record);
 
