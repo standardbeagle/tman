@@ -89,7 +89,7 @@ public sealed class HistoryTests : IDisposable
         var p = History.Predict(Work("./lint"), "g")!;
         Assert.Equal("pooled", p.Source);
         Assert.Equal(2560, p.MemMb);
-        Assert.Contains("pooled runs of the repository", p.Why);
+        Assert.Contains("p90 peak 2.0G of 3 pooled runs of the repository", p.Why);
         Assert.Null(History.Predict(Work("./lint", repo: "third"), "g"));
     }
 
@@ -106,6 +106,21 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(3, p.Runs);
         Assert.Equal(4096, p.MemMb); // 3200 x 1.25 = 4000 -> 4096; the build's 9000 is another command
         Assert.Contains("3 runs of this command under any run name", p.Why);
+    }
+
+    [Fact]
+    public void APooledPredictionBooksThePoolsP90Peak_ButNeverUnderThisCommandsOwnFewPeaks()
+    {
+        for (var i = 0; i < 9; i++) History.Record(Finished(Work("./lint"), 1000, 100, 100));
+        History.Record(Finished(Work("./build"), 5000, 100, 100));
+        // the release tier: one run of its own, at 13G
+        var release = Work("scripts/test-release.sh");
+        Assert.Equal(1024 + 256, History.Predict(Work("./other"), "g")!.MemMb); // p90 of ten is 1000, not the 5000
+        History.Record(Finished(release, 13000, 100, 100));
+        var p = History.Predict(release, "g")!;
+        Assert.Equal("pooled", p.Source);
+        Assert.Equal(16384, p.MemMb); // 13000 x 1.25 = 16250 -> 16384
+        Assert.Contains("highest peak 12.7G of this command's 1 runs", p.Why);
     }
 
     [Fact]

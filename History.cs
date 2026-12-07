@@ -206,6 +206,7 @@ public static class History
         var key = KeyFor(labels, group);
         var entries = Directory.Exists(Dir) ? Read(FileOf(key)) : [];
         var source = "key";
+        List<Entry> own = [];
         // too few runs of this key: the same work under any run name (an agent names each run its own way,
         // and `./test` is the same suite whoever runs it), then the repository's runs of any work
         if (entries.Count < MinRuns)
@@ -215,23 +216,33 @@ public static class History
             source = "shape";
             if (entries.Count < MinRuns)
             {
+                own = entries;
                 entries = ReadGlob(Hash(pool) + "-*.jsonl");
                 source = "pooled";
             }
             if (entries.Count < MinRuns) return null;
         }
         return From(key, source, entries, IntLabel(labels, ChangeTests),
-            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1");
+            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own);
     }
 
-    internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs)
+    /// <param name="own">
+    /// For a pooled prediction, the one or two runs of this command there are. The pool's memory is its p90
+    /// peak, not its highest: the repository's biggest suite would otherwise size its lint. But this command's
+    /// own peaks, however few, are a floor under it (bifrost's release tier peaked at 13G in a pool whose p90
+    /// is 5G).
+    /// </param>
+    internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
+        IReadOnlyList<Entry>? own = null)
     {
         var known = entries.Where(e => e.Tests is not null).Select(e => (double)e.Tests!.Value).ToList();
         var median = known.Count > 0 ? Median(known) : (double?)null;
         var factor = !docs && tests is { } t && median is > 0 ? Math.Clamp(t / median.Value, FactorMin, FactorMax) : 1.0;
         var timeFactor = docs ? DocsOnlyTimeFactor : factor;
 
-        var peak = entries.Max(e => e.PeakMemMb);
+        var pooled = source == "pooled";
+        var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
+        var peak = pooled ? Math.Max((long)P90(entries.Select(e => (double)e.PeakMemMb)), ownPeak) : entries.Max(e => e.PeakMemMb);
         var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
         var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
@@ -239,7 +250,7 @@ public static class History
         var cpu = Math.Round(P90(entries.Select(e => e.CpuSeconds)) * timeFactor);
 
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
-        var held = entries.Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "";
+        var held = (pooled ? own ?? [] : entries).Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "";
         var change = docs ? $"docs-only change, time × {DocsOnlyTimeFactor:0.0#}"
             : tests is { } tt && median is > 0 ? $"change × {factor:0.0#} ({tt} test projects vs median {median:0.#})"
             : "change × 1.0";
@@ -249,7 +260,10 @@ public static class History
             "shape" => $"{entries.Count} runs of this command under any run name",
             _ => $"{entries.Count} pooled runs of the repository (this command has under {MinRuns})",
         };
-        var why = $"{g(memMb)}: highest peak {g(peak)} of {from} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
+        var peakIs = !pooled ? $"highest peak {g(peak)} of {from}"
+            : ownPeak >= peak && ownPeak > 0 ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
+            : $"p90 peak {g(peak)} of {from}";
+        var why = $"{g(memMb)}: {peakIs} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
         return new Prediction
         {
