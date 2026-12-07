@@ -760,9 +760,8 @@ the build.
 ## Sizing and charging a run
 
 A run is admitted at a cost, its booking. This section says how the booking is chosen and how a run
-that outgrows it is charged. The first part is shipped. The rest is the design under way (2026-12-06,
-operator direction: "memory preallocation needs to be predictive based on history, same with total
-cpu, etc., adjusted by code changes"), and each part is marked with its status.
+that outgrows it is charged. Every part below is shipped. The direction (2026-12-06, operator) was: "memory preallocation needs
+to be predictive based on history, same with total cpu, etc., adjusted by code changes".
 
 **Live charge (shipped).** An admitted run is charged the larger of its booking and what its tree uses
 now, cores and memory each (`Admission.ChargeOf`). The run's latest sample sets `currentMemMb` and
@@ -790,37 +789,52 @@ because it measures every run and decides admission. The caller owns what only i
 work: fleet-run passes the repository, the command shape and the features of the code change, as
 labels on the run. Placement across machines stays the caller's (fleet-run asks each runner).
 
-**History (planned).** Each finished run appends one line to `<store>/history/<key>.jsonl`:
-- its peak memory, peak cores, core-seconds and wall time;
-- its change features;
+**History (shipped, 0.11).** Each finished run appends one line to its key's file in
+`<store>/history/` (`History.Record`):
+- its peak memory, mean and peak cores, core-seconds and wall time;
+- whether it was held at its memory.high or culled (its peak is then a floor);
+- its change features (`chg.tests`, `chg.docs`);
 - when it finished.
 
-A key's file keeps its last 32 lines and is rewritten in place when it grows past them. A key unused
-for 30 days goes in the store sweep, and the directory holds at most 2,000 keys, oldest first out.
-Run records are not the history: they are pruned after `retain` (24h).
+Only runs that exited or were culled are recorded: a killed run stopped short, a nested run is its
+parent's work, and a run that ended before its first sample (1s) measured nothing. A key's file keeps
+its last 32 lines. The sweep (at most once an hour) removes a key unused for 30 days and keeps at most
+2,000 keys, oldest first out. Run records are not the history: they are pruned after `retain` (24h).
 
-**The key (planned).** It is the repository (the `repo` label, else the project root's name), the
-command shape (the command with paths, filters and numbers reduced, as fleet-run's `peak` does now),
-and the host class (this machine's core count, bucketed). It is never the bucket key: a fleet-run
-worktree's path, and so its bucket, differs per run name.
+**The key (shipped).** The caller names it in labels: `repo`, `size.family` (the run's name with its
+trailing number cut, so `rel043` is `rel`) and `size.shape` (the command reduced to the work it runs,
+as fleet-run reads it through `bash -c`, `cd … &&`, `env` and the like). tman adds the host class, this
+machine's CPU count, because the same suite costs different core-seconds on 8 and 32 cores. A run
+without `size.shape` is keyed by its bucket. The key is never the bucket key when the caller names
+one: a fleet-run worktree's path, and so its bucket, differs per run name.
 
-**Prediction (planned).** Each figure comes from the key's last runs, once there are at least 3:
-- memory: the highest peak × the change factor × 1.25 headroom;
-- cores: the p90 of each run's mean cores (core-seconds over wall time) × the change factor, capped
-  at its peak;
+**Prediction (shipped).** Each figure comes from the key's last runs, once there are at least 3
+(`History.Predict`):
+- memory: the highest peak × the change factor (never below 1) × 1.25 headroom, rounded up to 256 MB;
+- cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;
 - duration and core-seconds: the p90 × the change factor, for ETA and placement, not admission.
 
-With fewer than 3 runs, the figure is the repository's pooled p90 across shapes, else the queue's
-default. `--cores` and `--mem` are floors, not the truth: the booking is the larger of the floor and
-the prediction. Every booking says where it came from, for example "4.1G: highest peak 3.3G of 12
-runs × 1.0 change × 1.25".
+With fewer than 3 runs of the key, the figures come from the repository's runs on this host class,
+pooled across shapes (up to 128 of them). With fewer than 3 of those, admission falls back on the
+bucket's run records as before, then on the queue's default. `--cores` and `--mem` (and an alias's
+`cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
 
-**Change factor (planned).** fleet-run diffs the commit it runs against the commits the history was
-learned from. It records the files changed, the lines changed, the test projects touched and the new
-test files. The factor is the test projects touched over the history's median, bounded to 0.5-2. A
-change touching no code (docs only) scales core-seconds and duration by 0.3 and leaves memory alone.
-The factor is fitted again from the recorded features once there is data. It stays a ratio a person
-can check by hand.
+Every prediction says where it came from. `tman predict --label …` prints it, for a placer that wants
+to know before it chooses a machine. `tman queue` adds a line under each run that has one, and
+`tman queue --json` and `tman list --json` give each run a `predicted` object (null without one). A
+queued run says it on stderr too:
+
+```text
+tman: predicted from history: 4.3GB: highest peak 3.2G of 12 runs of this work × 1.0 × 1.25; 3.5 cores (p90 mean); ~6m; change × 1.0
+```
+
+**Change factor (shipped).** fleet-run computes the change's features and passes them as labels:
+`chg.files`, `chg.lines`, `chg.tests` (test projects or test packages touched), `chg.testfiles`,
+`chg.newtests` and `chg.docs` (`1` when only documentation changed). The factor is `chg.tests` over
+the median `chg.tests` of the runs learned from, bounded to 0.5-2, and 1 when either is unknown. It
+scales cores, time and (only upward) memory. A docs-only change keeps factor 1 and scales core-seconds
+and duration by 0.3. The other features are recorded for a later fit. The factor stays a ratio a
+person can check by hand.
 
 ## Housekeeping
 

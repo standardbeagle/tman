@@ -8,6 +8,19 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **A run is booked at what its work used before.** Each finished run is recorded under a key the
+  caller's labels name (`repo`, `size.family`, `size.shape`) plus this machine's CPU count, the last 32
+  runs per key in `<store>/history/`, pruned by the sweep (30 days unused, at most 2,000 keys).
+  Admission books the highest peak × 1.25 for memory and the p90 of mean cores, with `--cores`/`--mem`
+  as floors. A key with under 3 runs uses the repository's pooled runs. A change factor from the
+  `chg.tests` label (test projects touched over the history's median, bounded 0.5-2) scales the
+  figures, and `chg.docs=1` scales the time by 0.3. See README "Sizing and charging a run".
+- **`tman predict --label K=V… [--json]`** says what a run with those labels would book here, and why.
+- `tman queue` shows each run's prediction beside its booking; `tman queue --json` and
+  `tman list --json` carry `predicted`. A queued run prints its prediction on stderr.
+
 ## [0.10.2] - 2026-12-06
 
 ### Added
