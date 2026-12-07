@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-06
+
 ### Added
 
 - **A run's child gets its own temp directory, removed when the run ends.** `TMPDIR`, `TMP` and
