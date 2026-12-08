@@ -229,8 +229,9 @@ public static class Help
             take it in between, and the old owner's exit no longer ends it. A supervisor replaced by
             a successor (a daemon's live upgrade) moves its holds to the successor's pid this way.
             Name the holds by id, or move every hold --from owns (narrowed by --label). With ids,
-            --from makes it a compare-and-swap: a hold held for any other pid is left alone. The
-            --to process must be running. A waiting hold, and one a tman process keeps (no --wait),
+            --from makes it a compare-and-swap: a hold held for any other pid is left alone. A hold
+            already held for --to is a success, so donor and successor may both ask. The --to
+            process must be running. A waiting hold, and one a tman process keeps (no --wait),
             cannot be moved. Exit 0 when every hold moved (or was already held for --to), else 1.
 
             exit: 0 when admitted (--wait) or when the held pid exited, 75 when stopped by tman

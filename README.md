@@ -662,8 +662,9 @@ The hold keeps its admission, cost, slot, labels and id; only its owner (pid and
 `owner.transferredFrom` / `owner.transferredAt` in `tman list --json` say from whom and when. The
 old owner's exit no longer ends it — the sweep re-reads a hold under the same lock a transfer
 writes it under before it ends one whose owner is gone, so a sweep that read the record before the
-transfer cannot end it afterwards. The target must be a running process. A waiting hold and a hold
-a tman process keeps (no `--wait`) are refused, as is a hold `--from` does not own.
+transfer cannot end it afterwards. The target must be a running process; a hold already held for it succeeds,
+so a donor and its successor can both ask. A waiting hold and a hold a tman process keeps (no
+`--wait`) are refused, as is a hold `--from` does not own.
 
 ## .tman.kdl
 

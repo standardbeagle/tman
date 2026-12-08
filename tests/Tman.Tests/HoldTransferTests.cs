@@ -86,6 +86,11 @@ public class HoldTransferTests : IDisposable
         Assert.True(moved.Exit == 0, moved.Err);
         Assert.Contains($"now held for pid {adopter.Id}", moved.Out);
 
+        // asked again, by either side, it is already there: success, nothing changes
+        var again = await Tman("hold", "transfer", id, "--from", donor.Id.ToString(), "--to", adopter.Id.ToString());
+        Assert.True(again.Exit == 0, again.Err);
+        Assert.Contains("already held", again.Out);
+
         var run = await Run(id);
         Assert.Equal("running", run.GetProperty("state").GetString());
         Assert.Equal(adopter.Id, run.GetProperty("owner").GetProperty("pid").GetInt32());

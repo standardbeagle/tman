@@ -52,13 +52,15 @@ public static class HoldTransfer
         if (!r.Hold) return (Outcome.NotAHold, r);
         if (r.State == RunState.Queued || r.AdmittedUtc is null) return (Outcome.Waiting, r);
         if (!r.Detached) return (Outcome.NotDetached, r);
-        if (fromPid is { } from && r.OwnerPid != from) return (Outcome.NotFromOwner, r);
         // the target must be the process the caller named, and alive: a hold handed to a gone
         // process would be given back by the next sweep, which is a release, not a transfer
         if (ProcUtil.Identify(toPid, toStart.Utc, toStart.Ticks) != ProcessIdentity.Mine) return (Outcome.TargetGone, r);
+        // already where it is asked to go — whoever moved it — is success, so donor and successor can
+        // both ask without the slower one failing (and then giving the booking back)
         if (r.OwnerPid == toPid && r.RunnerPid == toPid
             && ProcUtil.Identify(r.RunnerPid, r.RunnerStartUtc, r.RunnerStartTicks) == ProcessIdentity.Mine)
             return (Outcome.AlreadyOwned, r);
+        if (fromPid is { } from && r.OwnerPid != from) return (Outcome.NotFromOwner, r);
 
         r.TransferredFromPid = r.OwnerPid;
         r.TransferredUtc = DateTime.UtcNow;
