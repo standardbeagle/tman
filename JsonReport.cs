@@ -251,6 +251,8 @@ public static class JsonReport
         w.WriteNumber("pid", pid);
         Number(w, "startTicks", r.OwnerStartTicks);
         Time(w, "startedAt", r.OwnerStartUtc);
+        Number(w, "transferredFrom", r.TransferredFromPid);
+        Time(w, "transferredAt", r.TransferredUtc);
         w.WriteEndObject();
     }
 

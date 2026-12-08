@@ -208,6 +208,14 @@ public sealed class RunRecord
     /// <summary>The hold was ended by `tman release`, not killed: its owner gave its booking back.</summary>
     public bool Released { get; set; }
 
+    /// <summary>
+    /// The owner pid a `tman hold transfer` last took the hold from; null for a hold never handed on.
+    /// The booking itself is untouched by a transfer — only <see cref="OwnerPid"/> and the runner fields move.
+    /// </summary>
+    public int? TransferredFromPid { get; set; }
+    /// <summary>When the hold was last handed to its current owner.</summary>
+    public DateTime? TransferredUtc { get; set; }
+
     /// <summary>True when this run may never run beside another admitted run (a perf audit).</summary>
     public bool Exclusive { get; set; }
 
@@ -412,6 +420,13 @@ public static class Store
     /// </summary>
     public static string GatePathFor(string runKey) =>
         Path.Combine(RunsDir, $"{RunKey.LockStem(runKey)}-gate.lock");
+
+    /// <summary>
+    /// The lock a detached hold's owner is changed under (`tman hold transfer`), and under which the
+    /// sweep ends a hold whose owner is gone after re-reading it, so the two never interleave. Store-wide
+    /// and claimed transiently: both sides hold it for one record read and one save.
+    /// </summary>
+    internal static string HoldOwnerLockPath => Path.Combine(RunsDir, "hold-owner.lock");
 
     /// <summary>
     /// How many times a rename refused by another writer replacing the same record is re-attempted
