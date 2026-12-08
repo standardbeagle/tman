@@ -49,7 +49,7 @@ public static class Reaper
             {
                 // a detached hold's "runner" is its owner: the owner is gone, so the booking is
                 // given back. Nothing was started for it, so there is nothing to kill
-                EndDetachedHold(r, RunState.Exited, $"owner pid {r.RunnerPid} exited", released: false);
+                EndIfOwnerGone(r);
                 continue;
             }
 
@@ -95,6 +95,23 @@ public static class Reaper
             reaped.Add(r);
         }
         return reaped;
+    }
+
+    /// <summary>
+    /// Ends a detached hold whose owner is gone, judged on the record as it is NOW, under the
+    /// hold-owner lock (<see cref="HoldTransfer"/>): <paramref name="seen"/> may have been read
+    /// before a `tman hold transfer` handed the hold to a live process, and ending it on the old
+    /// owner's exit would free the booking the transfer exists to keep. A lock that stays busy
+    /// leaves the hold for the next sweep. True when the hold was ended here.
+    /// </summary>
+    internal static bool EndIfOwnerGone(RunRecord seen)
+    {
+        using var held = HoldTransfer.ClaimOwnerLock(TimeSpan.FromMilliseconds(500));
+        if (held is null) return false;
+        var r = Store.Load(seen.Id);
+        if (r is null || r.IsFinished || !r.Detached || RunnerAlive(r)) return false;
+        EndDetachedHold(r, RunState.Exited, $"owner pid {r.RunnerPid} exited", released: false);
+        return true;
     }
 
     internal static bool RunnerAlive(RunRecord r) =>

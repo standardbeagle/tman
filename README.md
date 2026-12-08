@@ -86,6 +86,7 @@ tman init --shims --gitignore
 | `tman status [id\|name\|id-prefix] [--json]` | summary counts and the host's unattributed load, or one run's detail |
 | `tman init [--shims] [--gitignore]` | scaffold `.tman.kdl` + shims (aliases it cannot detect are left commented out, so `./test` fails loudly instead of faking a pass); shims are named after the aliases in the config on disk, so re-running it in a project that already has one shims that file's aliases; `--gitignore` ignores `.tman/` and the shims, and skips an alias whose name is already a directory, so `/test` never hides a `test/` tree |
 | `tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label K=V]... [--wait [--queue-timeout T] [--json]]` | book the cost of work another program started into a machine queue, for as long as it lives, so a client such as an agent runner reserves admission without tman knowing what the work is. Without `--pid`, the hold lasts until it is killed (Ctrl+C). With `--wait` it returns once admitted, printing the hold's id, and the hold lives on with no tman process until its owner (`--pid`, else the calling process) exits or it is released — see [Holds](#holds). The queue defaults to the machine's `default`. Labels work as on `tman run` |
+| `tman hold transfer <hold-id>... --to <pid> [--from <pid>]` | hand an admitted `--wait` hold to another owner process without giving its booking back, so no waiter can take it in between; `--from <pid> --to <pid>` moves every hold that pid owns — see [Holds](#holds) |
 | `tman release <hold-id>... [--reason <text>]` | give a hold's booking back: it ends `released` (exit status 0), not killed. Refuses a run (`tman kill` ends those) |
 | `tman watch --json [--queue <name>] [--label K=V]...` | the run store as an NDJSON stream of changes — admissions, waits, exits, holds, budget — until Ctrl+C; see [Reports for another program](#reports-for-another-program) |
 | `tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N]` | each machine queue as admission sees it: budget, admitted runs and what they book, unattributed host load, what is free, the line in order, and whether a run costing `--cores`/`--mem` (default: the queue's `cores-default`/`mem-default`) arriving now would be admitted at once — the queue's own rule, not a copy. `--label` narrows the entries, never the totals. `--json`: see [Reports for another program](#reports-for-another-program). An alias named `queue` is reached with `tman run --alias queue` |
@@ -646,6 +647,24 @@ as `tman probe` compares), and every tman command's sweep gives the booking back
 is gone, so a reused pid never keeps it. `tman kill <id>` and `tman release <id>` end it at once and
 touch nothing else; the owner is never signalled. Holds are named by id, since every hold is named
 `hold`.
+
+A `--wait` hold can change owner without being given back. A supervisor replaced by a successor
+while the work it booked keeps running — a daemon's live upgrade that hands its terminals to the
+new daemon — moves the booking instead of releasing it and booking again, which left a moment in
+which the next waiter in the queue took the slot:
+
+```sh
+tman hold transfer "$id" --from $old_pid --to $new_pid   # compare-and-swap on the current owner
+tman hold transfer --from $old_pid --to $new_pid --label kind=agent   # every agent hold old_pid owns
+```
+
+The hold keeps its admission, cost, slot, labels and id; only its owner (pid and start) changes, and
+`owner.transferredFrom` / `owner.transferredAt` in `tman list --json` say from whom and when. The
+old owner's exit no longer ends it — the sweep re-reads a hold under the same lock a transfer
+writes it under before it ends one whose owner is gone, so a sweep that read the record before the
+transfer cannot end it afterwards. The target must be a running process; a hold already held for it succeeds,
+so a donor and its successor can both ask. A waiting hold and a hold a tman process keeps (no
+`--wait`) are refused, as is a hold `--from` does not own.
 
 ## .tman.kdl
 

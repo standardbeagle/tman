@@ -183,7 +183,9 @@ public static class Help
             """),
         new("hold",
             ["tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--running] [--reserve] [--queue <name>] [--label K=V]...",
-             "tman hold --wait [--queue-timeout T] [--json] ...the same flags"],
+             "tman hold --wait [--queue-timeout T] [--json] ...the same flags",
+             "tman hold transfer <hold-id>... --to <pid> [--from <pid>]",
+             "tman hold transfer --from <pid> --to <pid> [--label K=V]..."],
             "reserve a queue admission for work tman did not start",
             """
             Books the cost of a process tree another program started into a machine queue, for as
@@ -221,6 +223,16 @@ public static class Help
                                   changes, then
                                   "admitted" (or "ended" when the wait ends unadmitted), each
                                   {"schema":1,"event":...,"id":...,"queue":...,"position":...,"run":{...}}
+
+            `tman hold transfer` hands an admitted --wait hold to another owner process without
+            giving its booking back: its admission, cost and slot stay as they are, so no waiter can
+            take it in between, and the old owner's exit no longer ends it. A supervisor replaced by
+            a successor (a daemon's live upgrade) moves its holds to the successor's pid this way.
+            Name the holds by id, or move every hold --from owns (narrowed by --label). With ids,
+            --from makes it a compare-and-swap: a hold held for any other pid is left alone. A hold
+            already held for --to is a success, so donor and successor may both ask. The --to
+            process must be running. A waiting hold, and one a tman process keeps (no --wait),
+            cannot be moved. Exit 0 when every hold moved (or was already held for --to), else 1.
 
             exit: 0 when admitted (--wait) or when the held pid exited, 75 when stopped by tman
             (`tman kill`, queue timeout), 130 when cancelled or refused.

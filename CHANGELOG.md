@@ -8,6 +8,17 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`tman hold transfer`: a hold changes owner without being given back.** `tman hold transfer <id>
+  --from <old> --to <new>` (or `--from <old> --to <new>` for every hold the old pid owns) rewrites an
+  admitted `--wait` hold's owner in place: its admission, cost and slot never leave the queue, so no
+  waiter takes it in between, and the old owner's exit no longer ends it. A daemon's live upgrade
+  used to release each agent's hold and book it again under the successor's pid, and the next waiter
+  in the `agents` queue took the slot in that gap. The sweep now re-reads a detached hold under the
+  same lock a transfer writes it under before ending it for a gone owner. `tman list --json` reports
+  `owner.transferredFrom` and `owner.transferredAt`.
+
 ## [0.12.1] - 2026-12-07
 
 ### Fixed

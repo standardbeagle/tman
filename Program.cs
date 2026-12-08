@@ -437,6 +437,7 @@ public static partial class Program
     /// </summary>
     static async Task<int> CmdHold(string[] argv)
     {
+        if (argv.Length > 0 && argv[0] == "transfer") return HoldTransfer.Cmd(argv[1..]);
         const string usage =
             "usage: tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label k=v]... " +
             "[--wait] [--queue-timeout T] [--json] [--reserve]";
