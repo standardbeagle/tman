@@ -10,6 +10,15 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **`run-ceiling`: a machine-wide bound on every run.** `run-ceiling { mem "2g"; cores 2; service-mem
+  "3g"; override-env "FLEET_HUB_OK"; advice "…" }` in `~/.tman/tman.kdl` holds each run started on the
+  machine to that memory (a kernel `limit-mem`) and CPU (`limit-cpus` plus a `max-cpu` quota), whatever
+  its project asks for; a run's own tighter limit stands. Long-lived runs (`--service`, `service true`, or
+  a recognisable dev server such as `pnpm dev`, `next dev`, `vite`) get the `service-*` figures. A run the
+  ceiling ends says so on stderr and in its record, with the machine's advice; `tman status` and
+  `--json` (`ceiling`) name what the ceiling lowered. `VAR=1` (the `override-env`) lifts it for one run,
+  which is said on stderr and appended to `~/.tman/ceiling-overrides.jsonl`. For an agent hub that must
+  not build: one agent's suite there took the memory every other session lived in.
 - **`tman hold transfer`: a hold changes owner without being given back.** `tman hold transfer <id>
   --from <old> --to <new>` (or `--from <old> --to <new>` for every hold the old pid owns) rewrites an
   admitted `--wait` hold's owner in place: its admission, cost and slot never leave the queue, so no

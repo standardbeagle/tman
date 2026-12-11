@@ -232,6 +232,7 @@ public static class Config
         string? cgroup = null;
         UserReserve? reserve = null;
         PhysicalHost? physical = null;
+        RunCeiling? ceiling = null;
         List<KdlNode> nodes;
         try { nodes = Kdl.Parse(text); }
         catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
@@ -283,19 +284,26 @@ public static class Config
                     if (physical is not null) throw new FormatException($"{path}: physical-host is declared twice");
                     physical = ReadPhysicalHost(n, $"{path}, physical-host");
                     break;
+                case "run-ceiling":
+                    if (ceiling is not null) throw new FormatException($"{path}: run-ceiling is declared twice");
+                    ceiling = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
+                    break;
                 default:
-                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue, user-reserve, physical-host or cgroup)");
+                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue, user-reserve, physical-host, run-ceiling or cgroup)");
             }
         }
-        return new MachineConfig(queues, cgroup, reserve, physical);
+        return new MachineConfig(queues, cgroup, reserve, physical, ceiling);
     }
 
     internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
-        UserReserve? Reserve = null, PhysicalHost? Physical = null);
+        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null);
 
     /// <summary>The machine's user reserve, or null when the machine config declares none.</summary>
     public static UserReserve? MachineUserReserve() => LoadMachine().Reserve;
+
+    /// <summary>The most any one run on this machine may take, or null when the machine config sets none.</summary>
+    public static RunCeiling? MachineRunCeiling() => LoadMachine().Ceiling;
 
     /// <summary>The physical host this surface shares, or null when it declares none.</summary>
     public static PhysicalHost? MachinePhysicalHost() => LoadMachine().Physical;

@@ -563,6 +563,48 @@ no `physical-host`) keeps every declared budget exactly, even one larger than th
 --json` reports the reserve as `host.userReserve` and each queue's `budget` (what admission uses)
 beside its `declaredBudget`.
 
+### Run ceiling
+
+`run-ceiling` in `~/.tman/tman.kdl` is the most memory and CPU any one run on the machine may take,
+whatever its project's `.tman.kdl` or flags ask for. It is for a machine whose job is not building — an
+agent hub, a laptop — where one agent's full suite can take the memory every other session lives in:
+
+```kdl
+run-ceiling {
+    mem "2g"              // required: limit-mem for every run
+    cores 2               // optional: limit-cpus 2 and a max-cpu quota of 2 cores
+    service-mem "3g"      // optional: for a long-lived run instead (default: mem)
+    service-cores 2       // optional (default: cores)
+    override-env "FLEET_HUB_OK"   // optional: VAR=1 lifts the ceiling for one run, logged
+    advice "this is the agent hub: run builds and suites on a runner (fleet-run -- '<command>')"
+}
+```
+
+The ceiling is held with the same kernel limits as a project's own [`limit-mem`, `limit-cpus` and
+`max-cpu`](#kernel-enforced-limits): the run's tree is in a memory cgroup it cannot swap past, pinned to
+that many CPUs (so `nproc` and every worker pool see them), and throttled to that many cores. A run's
+own tighter limit stands; the ceiling lowers only what is higher or absent, and `tman status` /
+`--json` name what it lowered (`ceiling`). A run that outgrows it is ended by the kernel, and the
+reason on stderr and in the record names the ceiling and the `advice`:
+
+```
+tman: pid 41213 ended: tree memory reached limit-mem 2.0GB; the kernel ended the tree: this machine's
+run-ceiling (~/.tman/tman.kdl) holds every run to it; FLEET_HUB_OK=1 lifts it for a run that must be
+here. this is the agent hub: run builds and suites on a runner (fleet-run -- '<command>')
+```
+
+A long-lived run gets the `service-*` figures: one declared a service (`--service`, an alias's
+`service true`), or one whose command line is recognisably a dev server or watcher — `npm`/`pnpm`/
+`yarn`/`bun` running a `dev`, `start`, `serve`, `preview` or `watch` script (or `dev:*` and the like),
+`next dev`, `vite`, `astro dev`, `ng serve`, `webpack serve`, `dotnet watch`, `nodemon`, `uvicorn`,
+`flask run`, `hugo server`. Anything else is a step. A nested run (one a supervised run starts) is
+inside its parent's limits already and is not lowered again. `tman hold` starts nothing and is not
+affected.
+
+The override is the escape hatch for a run that genuinely belongs on the machine: started with the
+variable `override-env` names set to `1`, it is held to nothing but its own caps, says so on stderr,
+and is appended to `~/.tman/ceiling-overrides.jsonl` (time, command, args, cwd, agent session).
+
 ### One machine, two surfaces (WSL and Windows)
 
 A WSL distro and the Windows install beside it are two tman stores on one set of hardware, and each
@@ -1048,7 +1090,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
       "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
-      "killReason": null, "killRequested": false, "culledBy": null,
+      "killReason": null, "killRequested": false, "culledBy": null, "ceiling": null,
       "queuedAt": "2026-10-26T14:02:11.52Z", "admittedAt": "2026-10-26T14:02:11.58Z",
       "startedAt": "2026-10-26T14:02:11.60Z", "endedAt": "2026-10-26T14:05:40.11Z",
       "heartbeatAt": "2026-10-26T14:05:40.11Z", "queue": "default", "position": null,
