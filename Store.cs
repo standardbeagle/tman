@@ -122,6 +122,14 @@ public sealed class RunRecord
     public Admission.AdmissionCost? WaitingForOutside { get; set; }
     public string? KillReason { get; set; }
     /// <summary>
+    /// What the machine's run-ceiling lowered in this run's caps (e.g. "limit-mem 2g, limit-cpus 2"), or
+    /// null when it lowered nothing — the run's own limits were within it, the machine sets none, or the
+    /// run was started with the ceiling's override. See <see cref="RunCeiling"/>.
+    /// </summary>
+    public string? Ceiling { get; set; }
+    /// <summary>What to tell the user when the ceiling ends this run: where it is declared and what to do instead.</summary>
+    public string? CeilingAdvice { get; set; }
+    /// <summary>
     /// The cap a <see cref="RunState.Culled"/> run crossed — max-mem, max-cpu or limit-mem — so a
     /// reader tells a memory kill from a CPU one by this field, never by the reason's wording. Null
     /// for any other outcome, and on a culled record written before tman recorded it.

@@ -111,6 +111,8 @@ public static class JsonReport
         String(w, "killReason", r.KillReason);
         w.WriteBoolean("killRequested", r.KillRequested);
         String(w, "culledBy", r.CulledBy);
+        // what the machine's run-ceiling lowered in the run's caps; null when nothing
+        String(w, "ceiling", r.Ceiling);
         Time(w, "queuedAt", QueuedAt(r));
         Time(w, "admittedAt", r.AdmittedUtc);
         Time(w, "startedAt", StartedAt(r));

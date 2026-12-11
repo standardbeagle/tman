@@ -441,6 +441,8 @@ public static class Runner
             var verdict = confinement.Verdict();
             if (killReason is null && verdict is not null)
             {
+                // the machine's ceiling, not the project's own limit: say so, and what to do instead
+                if (record.Ceiling is not null && record.CeilingAdvice is { } advice) verdict = $"{verdict}: {advice}";
                 Console.Error.WriteLine($"tman: pid {record.Pid} ended: {verdict}");
                 killReason = verdict;
                 killState = RunState.Culled;

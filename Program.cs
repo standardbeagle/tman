@@ -87,7 +87,7 @@ public static partial class Program
             RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
             queue: alias.NoQueue ? null : Join(alias.Queue ?? config.DefaultQueue, null, alias.Exclusive, alias.Service),
             expectedCores: alias.ExpectedCores ?? config.ExpectedCores, expectedMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb,
-            labels: Labels.ForNewRun(null));
+            labels: Labels.ForNewRun(null), service: alias.Service);
     }
 
     static async Task<int> CmdRun(string[] argv, string? _)
@@ -188,7 +188,7 @@ public static partial class Program
                     cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
-                labels: labels);
+                labels: labels, service: alias.Service || service);
         }
 
         if (cmdArgs.Count == 0) throw new FormatException("run requires a command");
@@ -200,7 +200,7 @@ public static partial class Program
                 RunKey.ScopeDir(config), config?.Dir,
                 queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
-                labels: labels);
+                labels: labels, service: service);
         }
     }
 
@@ -262,14 +262,34 @@ public static partial class Program
     internal static async Task<int> GatedRun(
         string command, string[] args, Caps caps, string? name, string? alias, bool replace,
         string scopeDir, string? logDir = null, string? cwd = null, QueueJoin? queue = null,
-        double? expectedCores = null, long? expectedMemMb = null, SortedDictionary<string, string>? labels = null)
+        double? expectedCores = null, long? expectedMemMb = null, SortedDictionary<string, string>? labels = null,
+        bool service = false)
     {
+        // a supervised process that re-enters tman is one logical run, not a second claim on a slot
+        var nested = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not null;
+        // the machine's ceiling, before anything waits: a run it lowers queues as the run it will be.
+        // A nested run is inside its parent's scope already, which the ceiling bounded at the top
+        string? ceilingApplied = null, ceilingAdvice = null;
+        if (!nested && Config.MachineRunCeiling() is { } ceiling)
+        {
+            if (ceiling.Overridden())
+            {
+                Console.Error.WriteLine(
+                    $"tman: {ceiling.OverrideEnv}=1: this run is not held to the machine's run-ceiling " +
+                    $"({Config.MachineConfigPath}); recorded in {RunCeiling.OverrideLogPath}");
+                ceiling.LogOverride(command, args, cwd);
+            }
+            else
+            {
+                var isService = service || RunCeiling.LooksLikeServer(command, args);
+                (caps, ceilingApplied) = ceiling.Apply(caps, isService, Host.MachineCpus);
+                if (ceilingApplied is not null) ceilingAdvice = ceiling.Explain();
+            }
+        }
         // before any waiting: a run this machine can never confine must not sit in a queue first
         if (Confinement.Refusal(caps) is { } refusal) throw new FormatException(refusal);
         command = Canon.ResolveCommand(command, cwd ?? Directory.GetCurrentDirectory());
         var group = RunKey.For(name, command, scopeDir);
-        // a supervised process that re-enters tman is one logical run, not a second claim on a slot
-        var nested = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not null;
 
         var queueTimeout = caps.QueueTimeout ?? TimeSpan.FromMinutes(5);
 
@@ -337,6 +357,7 @@ public static partial class Program
         Interrupt.Listen(onCancel);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
+        (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         FileStream? slotFile = null;
         try
         {
@@ -1015,6 +1036,7 @@ public static partial class Program
         Row("heartbeat", $"{r.HeartbeatUtc:u} ({Canon.Duration(now - r.HeartbeatUtc)} ago)");
         Row("peak mem", Canon.Mem(r.PeakMemMb));
         Row("caps", DescribeCaps(r.Caps));
+        Row("ceiling", r.Ceiling is null ? null : $"{r.Ceiling} (the machine's run-ceiling)");
         Row("cpus", r.Cpus is null ? null : string.Join(",", r.Cpus));
         Row("cpu limit", CpuLimitLabel(r));
         Row("killed", r.KillReason);
