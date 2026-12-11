@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Added
 
 - **`run-ceiling`: a machine-wide bound on every run.** `run-ceiling { mem "2g"; cores 2; service-mem
@@ -19,6 +21,11 @@ below 1.0, behavior changes land in minor releases.
   `--json` (`ceiling`) name what the ceiling lowered. `VAR=1` (the `override-env`) lifts it for one run,
   which is said on stderr and appended to `~/.tman/ceiling-overrides.jsonl`. For an agent hub that must
   not build: one agent's suite there took the memory every other session lived in.
+
+## [0.13.0] - 2026-12-08
+
+### Added
+
 - **`tman hold transfer`: a hold changes owner without being given back.** `tman hold transfer <id>
   --from <old> --to <new>` (or `--from <old> --to <new>` for every hold the old pid owns) rewrites an
   admitted `--wait` hold's owner in place: its admission, cost and slot never leave the queue, so no
@@ -1089,7 +1096,10 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/standardbeagle/tman/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/standardbeagle/tman/compare/v0.12.1...v0.13.0
+[0.12.1]: https://github.com/standardbeagle/tman/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/standardbeagle/tman/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/standardbeagle/tman/compare/v0.10.1...v0.11.1
 [0.10.1]: https://github.com/standardbeagle/tman/compare/v0.10.0...v0.10.1
