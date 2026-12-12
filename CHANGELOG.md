@@ -18,6 +18,17 @@ below 1.0, behavior changes land in minor releases.
   waiters held 51-81 MB of RSS each from parsing them with swap full (2026-12-12). The move is
   crash-safe (archive copy fsynced before the live name goes; a duplicate reads as its live copy),
   bounded to 500 records or 2 s per command, and runs beside older tman binaries during a rollout.
+- **Upgrading build3: its store is already partly migrated.** On 2026-12-12 a test run of this change on
+  build3 reached the runner's real `~/.tman` (a test class put `TMAN_HOME` back to unset while work was
+  still running) and moved finished records into `runs/done`; a retention pass then deleted 306
+  archived successes' JSON. Build3's store holds 917 records in `runs/done`, 2,500 lines in
+  `runs/done/index.jsonl` (some for the deleted successes), about 2,030 records in `runs/`, and possibly
+  a leftover `runs/archive.lock`. No failure's record was lost. The first upgraded tman there moves only
+  the finished records still in `runs/`, adds an index line only for a record not already archived,
+  reads a summary whose JSON is gone as history (`tman status` resolves it from the summary), and takes
+  the left-over lock over as any lock whose holder is gone. Until then tman 0.14.0 on build3 does not
+  see `runs/done`, so its `tman list --all` misses those runs. The test suite's default store is now a
+  per-process temp dir, so a test can no longer reach a real store.
 
 ## [0.14.0] - 2026-12-11
 

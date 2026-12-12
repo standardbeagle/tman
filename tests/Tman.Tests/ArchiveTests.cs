@@ -202,6 +202,55 @@ public class ArchiveTests : IDisposable
 
     sealed class SimulatedCrash : Exception;
 
+    /// <summary>
+    /// build3's store as the first released tman with the archive will find it (2026-12-12): a test run
+    /// of this branch reached the runner's real ~/.tman and half-migrated it, and a retention pass then
+    /// deleted archived successes' JSON while their index lines stayed (917 records in runs/done, 2,500
+    /// index lines, ~2,030 records still in runs/, an archive.lock left behind). The upgrade must carry
+    /// that over as it stands: move what is still live-and-finished once, keep every summary readable,
+    /// never re-migrate or re-index what is already archived, and leave nothing stranded.
+    /// </summary>
+    [Fact]
+    public void APartlyMigratedStore_IsCarriedOverAsItStands()
+    {
+        // archived by the earlier pass: JSON and index line
+        foreach (var id in new[] { "donejson01", "donejson02" }) Store.Save(Record(id));
+        // archived, then its JSON deleted by retention: only the index line is left
+        Store.Save(Record("indexonly1"));
+        File.Delete(Archived("indexonly1"));
+        // archived, then saved live again (a duplicate an older tman or a cut-short move left)
+        var twice = Record("bothplace1");
+        Store.Save(twice);
+        WriteLegacy(twice);
+        // never reached by the earlier pass: finished and live records an older tman left in runs/
+        foreach (var id in new[] { "legacydone1", "legacydone2" }) WriteLegacy(Record(id));
+        WriteLegacy(Record("stilllive1", RunState.Queued));
+        // the lock the interrupted pass held, stamped by a process long gone
+        File.WriteAllText(Path.Combine(RunsDir, "archive.lock"), "999999 2026-12-12T21:35:02.0000000Z\n");
+        var indexBefore = File.ReadAllLines(Store.IndexPath).Length;
+
+        Assert.Equal(3, Store.ArchiveFinished());
+
+        Assert.Equal(["stilllive1"], Store.LoadLive().Select(r => r.Id));
+        Assert.Equal(["bothplace1", "donejson01", "donejson02", "legacydone1", "legacydone2"],
+            Directory.EnumerateFiles(DoneDir, "*.json").Select(Path.GetFileNameWithoutExtension).Order());
+        // one new line for each record that was not yet archived; none for the duplicate
+        Assert.Equal(indexBefore + 2, File.ReadAllLines(Store.IndexPath).Length);
+        Assert.Equal(1, IndexIds().Count(i => i == "bothplace1"));
+        // a summary whose JSON is gone still reads as history, and `status` resolves it from the summary
+        var history = Store.LoadHistory();
+        Assert.Equal(
+            ["bothplace1", "donejson01", "donejson02", "indexonly1", "legacydone1", "legacydone2", "stilllive1"],
+            history.Select(r => r.Id).Order());
+        Assert.Equal(RunState.Exited, Reaper.Resolve("indexonly1")!.State);
+        Assert.Empty(Directory.EnumerateFiles(DoneDir, "*.tmp"));
+
+        // the next tman finds nothing to do
+        var indexAfter = File.ReadAllLines(Store.IndexPath).Length;
+        Assert.Equal(0, Store.ArchiveFinished());
+        Assert.Equal(indexAfter, File.ReadAllLines(Store.IndexPath).Length);
+    }
+
     [Fact]
     public void History_KeepsOnlyTheNewestMatches_WhenAskedFor()
     {

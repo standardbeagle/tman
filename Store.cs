@@ -822,8 +822,10 @@ public static class Store
         if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;
 
         Directory.CreateDirectory(ArchiveDir);
-        AppendToIndex(r);
         var archived = ArchivePathFor(id);
+        // the same record already archived, its line already in the index: a move a crash cut short
+        // after the copy, now finished. A second line would be a duplicate every reader has to skip
+        if (!SameArchivedCopy(archived, text)) AppendToIndex(r);
         var tmp = $"{archived}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         using (var copy = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
         {
@@ -843,6 +845,13 @@ public static class Store
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return true;
+    }
+
+    /// <summary>True when the archive already holds exactly <paramref name="text"/> for this record.</summary>
+    static bool SameArchivedCopy(string archived, string text)
+    {
+        try { return File.Exists(archived) && ReadShared(archived) == text; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>
