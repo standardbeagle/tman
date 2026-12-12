@@ -203,6 +203,21 @@ public class ArchiveTests : IDisposable
     sealed class SimulatedCrash : Exception;
 
     [Fact]
+    public void History_KeepsOnlyTheNewestMatches_WhenAskedFor()
+    {
+        // a cost read from past runs wants a run's last few predecessors, not every one in the window
+        for (var i = 0; i < 40; i++) Store.Save(Record($"hist{i:000000}"));
+        var other = Record("othergroup");
+        other.Group = "lint@/repo";
+        Store.Save(other);
+
+        var newest = Store.LoadHistory(r => r.Group == "build@/repo", newest: 3);
+
+        Assert.Equal(["hist000039", "hist000038", "hist000037"], newest.Select(r => r.Id));
+        Assert.Equal(40, Store.LoadHistory(r => r.Group == "build@/repo").Count);
+    }
+
+    [Fact]
     public void ATornIndexLine_CostsOnlyItself()
     {
         Store.Save(Record("before0001"));

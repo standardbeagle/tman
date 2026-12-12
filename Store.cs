@@ -646,20 +646,44 @@ public static class Store
     /// and a cost read from past runs use; a caller that needs one whole record loads it by id.
     /// An index line repeated (a move a crash cut short, then made again) is read once, the last winning.
     /// </summary>
-    public static List<RunRecord> LoadHistory(Func<RunRecord, bool>? where = null)
+    /// <param name="newest">
+    /// Keep only this many archived matches, the latest in the index (which is the order runs were
+    /// archived in, about the order they ended): a caller after a run's last few predecessors then
+    /// holds those, not every match in the window.
+    /// </param>
+    public static List<RunRecord> LoadHistory(Func<RunRecord, bool>? where = null, int? newest = null)
     {
         where ??= _ => true;
         var live = LoadLive();
         var shadowed = live.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        // insertion-ordered by last appearance, so a repeated id counts as its latest line
         var archived = new Dictionary<string, RunRecord>(StringComparer.Ordinal);
+        var order = new List<string>();
         foreach (var line in IndexLines())
         {
             if (RunSummary.FromLine(line) is not { } s || shadowed.Contains(s.Id)) continue;
             var r = s.ToRecord();
-            if (where(r)) archived[s.Id] = r;
-            else archived.Remove(s.Id);
+            if (!where(r)) { archived.Remove(s.Id); continue; }
+            archived[s.Id] = r;
+            order.Add(s.Id);
+            if (newest is { } n && order.Count > 2 * n + 16) Trim(n);
         }
-        return [.. live.Where(where), .. archived.Values];
+        if (newest is { } keep) Trim(keep);
+        var kept = new List<RunRecord>(live.Where(where));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = order.Count - 1; i >= 0; i--)
+            if (seen.Add(order[i]) && archived.TryGetValue(order[i], out var r)) kept.Add(r);
+        return kept;
+
+        void Trim(int n)
+        {
+            // the latest n distinct ids survive; everything older leaves memory now
+            var latest = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = order.Count - 1; i >= 0 && latest.Count < n; i--)
+                if (archived.ContainsKey(order[i])) latest.Add(order[i]);
+            foreach (var id in archived.Keys.Where(id => !latest.Contains(id)).ToList()) archived.Remove(id);
+            order.RemoveAll(id => !latest.Contains(id));
+        }
     }
 
     static IEnumerable<string> IndexLines()

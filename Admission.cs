@@ -160,7 +160,7 @@ public static class Admission
         }
         // history, read once per run before it queues, from the archive's index and filtered as it is
         // read: never every archived record, and never the archive held in memory whole
-        var history = Store.LoadHistory(r => r.Group == record.Group && r.Id != record.Id && r.IsFinished)
+        var history = Store.LoadHistory(r => r.Group == record.Group && r.Id != record.Id && r.IsFinished, newest: HistoryDepth * 4)
             .OrderByDescending(r => r.StartedUtc)
             .Take(HistoryDepth)
             .ToList();
