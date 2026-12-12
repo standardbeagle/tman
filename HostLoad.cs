@@ -51,6 +51,8 @@ public static class HostLoad
         foreach (var r in all)
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
+            // booked here, running on the peer: the peer's host figures hold it, not this host's
+            if (Capacity.RunsOnPeer(r)) continue;
             cores += r.CurrentCores ?? r.AdmittedCores ?? 0;
             // memory as admission charges it: the larger of its booking and what it holds now
             mem += Admission.ChargeOf(r).MemMb;

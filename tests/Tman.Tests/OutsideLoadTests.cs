@@ -317,6 +317,49 @@ public class OutsideLoadTests : IDisposable
         finally { Capacity.OwnPeerWork = prev; }
     }
 
+    static RunRecord Booked(string id, double cores, long memMb, bool onPeer, DateTime now) => new()
+    {
+        Id = id, Command = "x", Args = [], Queue = "q", State = RunState.Running, Hold = onPeer,
+        AdmittedUtc = now, AdmittedCores = cores, AdmittedMemMb = memMb, StartedUtc = now, HeartbeatUtc = now,
+        Labels = onPeer ? new SortedDictionary<string, string> { [Capacity.OnLabel] = Capacity.OnPeer } : null,
+    };
+
+    [Fact]
+    public void Work_booked_here_for_the_peer_hides_none_of_this_hosts_own_outside_load()
+    {
+        // WSL: 7 busy cores of its own, 1 of them a booked run; a 6-core hold for a Windows CI job is
+        // booked here too, but runs on Windows and is no part of the 7
+        Admission.MeasureHost = () => new Host.Usage(7, 8192);
+        var now = DateTime.UtcNow;
+        var outside = Admission.UnattributedLoad([Booked("local0000001", 1, 1024, false, now), Booked("peerhold0001", 6, 4096, true, now)]);
+        Assert.Equal(new Admission.AdmissionCost(6, 7168), outside);
+    }
+
+    [Fact]
+    public void Work_booked_here_for_the_peer_is_not_published_as_this_hosts_booked_load()
+    {
+        HostLoad.Measure = () => new Host.Usage(7, 9000);
+        var now = DateTime.UtcNow;
+        HostLoad.Publish([Booked("local0000001", 1, 1000, false, now), Booked("peerhold0001", 6, 4000, true, now)], now);
+        var read = HostLoad.Read(_home.Path)!;
+        Assert.Equal(1, read.BookedCores, precision: 6);
+        Assert.Equal(1000, read.BookedMemMb);
+    }
+
+    [Fact]
+    public void The_peers_booking_of_work_that_runs_here_is_not_charged_again_as_a_peer_booking()
+    {
+        // the WSL store, read from Windows: a 2-core run of its own and a 6-core hold for a Windows CI
+        // job, which Windows already measures as its own load
+        var now = DateTime.UtcNow;
+        foreach (var r in new[] { Booked("local0000001", 2, 1024, false, now), Booked("peerhold0001", 6, 4096, true, now) })
+            File.WriteAllText(Path.Combine(_peer.Path, "runs", r.Id + ".json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+        var peer = Capacity.ReadPeer(_peer.Path);
+        Assert.True(peer.Reachable, peer.Error);
+        Assert.Equal(2, peer.Cores);
+        Assert.Equal(1024, peer.MemMb);
+    }
+
     [Fact]
     public void Only_live_admitted_runs_labelled_on_peer_count_as_work_for_the_peer()
     {

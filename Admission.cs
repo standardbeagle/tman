@@ -246,6 +246,8 @@ public static class Admission
         var memMb = host.MemMb;
         foreach (var r in admitted)
         {
+            // work booked here that runs on the peer host is not in this host's figures (Capacity.RunsOnPeer)
+            if (Capacity.RunsOnPeer(r)) continue;
             // what each run is charged is counted against it, never as unattributed load: its measured
             // cores (an over-use is charged by ChargeOf), and the larger of its booking and what it holds
             cores -= r.CurrentCores ?? r.AdmittedCores ?? 0;
@@ -545,9 +547,15 @@ public static class Admission
     {
         var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
-        // (see RunRecord.HeldRunning): it takes no place in line and no room, only a slot
+        // (see RunRecord.HeldRunning): it takes no place in line and is never refused room, only a
+        // slot. Its booking is still charged in full beside everything admitted after it (ChargeOf),
+        // and while it holds the queue over budget nothing else is (OverBudget below)
         if (candidate.Hold && candidate.HeldRunning)
             return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
+        // what the admitted runs book, outside load aside: past the budget only through the lone-run
+        // rule, one starvation pass beside undrainable work, or a running hold, and while it is past
+        // it no admission adds to it — however long a waiter has waited
+        var overBudget = costs.Sum(c => c.Cores) > queue.Cores || costs.Sum(c => c.MemMb) > queue.MemMb;
         if (outside is { } load) costs.Add(load);
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
@@ -563,7 +571,10 @@ public static class Admission
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run
         // past the starvation bound — except a reserver whose reservation lapsed, which drains nothing
-        bool Drains(RunRecord o) => o.Id == holder?.Id || (Starving(o) && !LapsedReserver(o, now));
+        // A hold past the bound drains nothing: it waits for room like any hold (below), and work its
+        // admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers
+        // would wait on itself
+        bool Drains(RunRecord o) => o.Id == holder?.Id || (Starving(o) && !o.Hold && !LapsedReserver(o, now));
         if (exclusive)
         {
             // an exclusive run starts once no finite run is admitted, whatever holds and outside
@@ -634,9 +645,17 @@ public static class Admission
         // an exclusive run that got here starts whatever the cores and memory budget, and a starving
         // one once no finite run is admitted (see above); the lone-run rule in Fits is the same
         // guarantee for an empty queue. The slot budget binds both: it counts holds and services,
-        // which neither waits for, and a slot cap that starvation could pass is no cap
-        if (exclusive || (starving && onlyUndrainable))
-            return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
+        // which neither waits for, and a slot cap that starvation could pass is no cap.
+        // Neither stacks. A queue already over budget admits neither until it is back under, and a
+        // HOLD is never let past the budget by starvation beside other bookings: holds are what it
+        // starts beside, so each one admitted that way left the next starving hold "beside only
+        // holds" again, and they piled up. beagle-ab 2026-12-12: the default queue, 6 cores
+        // effective, had 22 cores booked, nearly all of it holds admitted at the starvation bound.
+        // A hold still starts past the bound on an otherwise empty queue (outside load alone can
+        // last for hours), and a finite or exclusive run still starts beside holds it cannot drain
+        // (build1 2026-10-14): that is one admission past the budget, which then holds the rest.
+        if (exclusive || (starving && onlyUndrainable && (!candidate.Hold || admitted.Count == 0)))
+            return !(overBudget && admitted.Count > 0) && SlotsFit(cost, costs.Sum(c => c.Slots), queue);
         return FitsNow(cost);
     }
 
@@ -680,7 +699,7 @@ public static class Admission
     /// True when waiting <paramref name="waiter"/> starts once no finite run is admitted, beside any
     /// holds, whatever they book — so no hold can delay it.
     /// </summary>
-    static bool StartsBesideHolds(RunRecord waiter) => waiter.Exclusive || Starving(waiter);
+    static bool StartsBesideHolds(RunRecord waiter) => waiter.Exclusive || (Starving(waiter) && !waiter.Hold);
 
     /// <summary>
     /// The run holding <paramref name="queue"/>'s reservation: the earliest live waiter that asked to
