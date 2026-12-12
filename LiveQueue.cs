@@ -72,6 +72,77 @@ internal sealed class LiveQueue
         catch (FormatException e) { _pending = Say(e.Message); }
     }
 
+    /// <summary>A follower that starts from a definition already read, without reading the file again.</summary>
+    LiveQueue(NamedQueue queue, UserReserve? reserve, PhysicalHost? physical, byte[]? seen)
+    {
+        Queue = queue;
+        _timeout = queue.Timeout;
+        _path = Config.MachineConfigPath;
+        Reserve = reserve;
+        Physical = physical;
+        _seen = seen is null ? null : SHA256.HashData(seen);
+    }
+
+    /// <summary>
+    /// The definition an arbiter (see <see cref="Arbiter"/>) judges <paramref name="queueName"/> by:
+    /// the machine config as it is when it parses and declares the queue, else the last one that did,
+    /// as <see cref="RememberGood"/> kept it beside the run store. The rule is the one above — a bad
+    /// edit is waited through on the last good reading, never acted on — but the arbiter is often a
+    /// process that has read nothing before, so the last good reading has to outlive the process
+    /// that made it. Null when neither declares the queue: nobody can be judged, and the waiters
+    /// wait (bounded by their own queue-timeouts) until a definition returns.
+    /// </summary>
+    public static LiveQueue? ForArbiter(string queueName)
+    {
+        foreach (var bytes in new[] { ReadQuietly(Config.MachineConfigPath), ReadQuietly(LastGoodPath(queueName)) })
+        {
+            if (bytes is null) continue;
+            Config.MachineConfig machine;
+            try { machine = Config.ParseMachine(Text(bytes), Config.MachineConfigPath); }
+            catch (FormatException) { continue; }
+            if (!machine.Queues.TryGetValue(queueName, out var queue)) continue;
+            return new LiveQueue(queue, machine.Reserve, machine.Physical, bytes);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Keeps the machine config's current bytes as <paramref name="queueName"/>'s last good definition
+    /// when they parse and declare it, so an arbiter that starts while the file is broken judges by
+    /// them (<see cref="ForArbiter"/>). Written only when the bytes differ from the kept copy, so a
+    /// pass over an unchanged file writes nothing. A copy that cannot be written leaves the old one:
+    /// it is a fallback for a broken file, and its absence only means a broken file pauses admission.
+    /// </summary>
+    public static void RememberGood(string queueName)
+    {
+        var bytes = ReadQuietly(Config.MachineConfigPath);
+        if (bytes is null) return;
+        var kept = LastGoodPath(queueName);
+        if (ReadQuietly(kept) is { } old && old.AsSpan().SequenceEqual(bytes)) return;
+        try
+        {
+            if (!Config.ParseMachine(Text(bytes), Config.MachineConfigPath).Queues.ContainsKey(queueName)) return;
+        }
+        catch (FormatException) { return; }
+        try
+        {
+            var tmp = $"{kept}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+            File.WriteAllBytes(tmp, bytes);
+            StoreRename.Replace(tmp, kept);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Where <paramref name="queueName"/>'s last good machine config is kept, beside its gate.</summary>
+    static string LastGoodPath(string queueName) =>
+        Store.MarkerPath(RunKey.LockStem(Admission.QueueKey(queueName)) + "-gate.kdl");
+
+    static byte[]? ReadQuietly(string path)
+    {
+        try { return File.ReadAllBytes(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>The surface the current definition's reserve and physical host leave this queue.</summary>
     public Capacity.Surface Surface() => Capacity.Compute(Reserve, Physical);
 

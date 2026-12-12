@@ -270,6 +270,16 @@ public sealed class RunRecord
     /// </summary>
     public double? QueuedSeconds { get; set; }
 
+    /// <summary>
+    /// True when this waiter is admitted by its queue's arbiter, which writes the admission into this
+    /// record, rather than by itself (see <see cref="Arbiter"/>). False on a waiter an older tman
+    /// started, which admits itself and which no arbiter writes.
+    /// </summary>
+    public bool Arbitrated { get; set; }
+
+    /// <summary>Where the waiter stands, as the last arbiter pass saw it; null when no pass has.</summary>
+    public Arbiter.WaitNote? Waiting { get; set; }
+
     /// <summary>Length of a run id: random hex, then the issuing store's <see cref="Store.Tag"/>.</summary>
     public const int IdLength = 16;
 
@@ -1167,6 +1177,9 @@ public static class Store
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>The file <see cref="TouchQueue"/> writes, which a queue's waiters watch.</summary>
+    internal static string QueueEventPath(string gate) => EventPathFor(gate);
+
     static string EventFileName(string gate) => RunKey.LockStem(gate) + "-gate.evt";
 
     static string EventPathFor(string gate) => Path.Combine(RunsDir, EventFileName(gate));
@@ -1206,7 +1219,7 @@ public static class Store
 
         /// <summary>
         /// Wakes the waiter. Reached on the watcher's own thread, and a caller may dispose the wake
-        /// in the same breath as it touches the event file (TryAdmit touches, ClaimAdmission
+        /// in the same breath as it touches the event file (Arbiter.Pass touches, ClaimAdmission
         /// returns and disposes), so a signal can land after <see cref="Dispose"/> has freed the
         /// semaphore: that late signal is ignored, not thrown out of a FileSystemWatcher handler
         /// nothing catches.

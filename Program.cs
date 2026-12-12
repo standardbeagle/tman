@@ -44,6 +44,8 @@ public static partial class Program
                 case "predict": return CmdPredict(rest);
                 case "release": return await CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
+                // started by a waiting run, never by a person: one admission pass for a queue's line
+                case Arbiter.Command: return Arbiter.Cmd(rest);
                 case "--version" or "-v": Console.WriteLine($"tman {Version}"); return 0;
                 default:
                     {
@@ -581,16 +583,17 @@ public static partial class Program
             // said when the hold's place in line moves or the budget it waits on does: a machine
             // config edit mid-wait changes what it is waiting for as surely as a release ahead of it
             // and when the queue's reservation changes hands: a hold behind one waits on it, not on room
+            // what changed is judged from the hold's own record (the arbiter's note), and the store is
+            // read only to write an event that is said: a waiting hold must not read it on every wake
             Action<int?, NamedQueue>? waiting = !json ? null : (position, budget) =>
             {
-                var all = Store.LoadLive();
-                var holder = Admission.ReservationHolder(budget.Name, all)?.Id;
+                var holder = record.Waiting?.ReservationHolder;
                 if (position == lastPosition && holder == lastHolder && lastBudget is { } b
                     && b.Cores == budget.Cores && b.MemMb == budget.MemMb && b.Slots == budget.Slots) return;
                 lastPosition = position;
                 lastBudget = budget;
                 lastHolder = holder;
-                Console.WriteLine(JsonReport.Event("waiting", record, all, rev: null, budget));
+                Console.WriteLine(JsonReport.Event("waiting", record, Store.LoadLive(), rev: null, budget));
             };
             record.Queue = join.Queue.Name;
             if (json)

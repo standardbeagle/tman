@@ -1052,7 +1052,7 @@ public class AdmissionBudgetTests : IDisposable
     {
         var wake = Store.WatchQueue(Admission.QueueKey("disposed"));
         wake.Dispose();
-        // the watcher delivers events on its own thread, and TryAdmit touches the queue's event file
+        // the watcher delivers events on its own thread, and Arbiter.Pass touches the queue's event file
         // in the same breath that ClaimAdmission disposes the wake: a Signal that lands after Dispose
         // must be ignored, not throw ObjectDisposedException out of a FileSystemWatcher handler
         wake.Signal();

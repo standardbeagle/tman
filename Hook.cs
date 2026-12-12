@@ -169,7 +169,7 @@ public static class Hook
     /// which is the honest answer: this hook cannot show that a differently-named file is tman.
     /// </para>
     /// </summary>
-    static bool IsProvenTmanExecutable(string? path) =>
+    internal static bool IsProvenTmanExecutable(string? path) =>
         !string.IsNullOrEmpty(path)
         && Path.IsPathFullyQualified(path)
         // Path.GetFileName, not Basename: this is a filesystem path, so the platform's own
