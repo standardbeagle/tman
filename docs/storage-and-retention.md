@@ -263,6 +263,59 @@ last prune: 2026-12-12 12:51:03 (2 min ago): 31 records, 1.2 MB freed
 `--json` gives the same data as one document. The last prune comes from a stamp file that `Prune`
 writes (`runs/prune.last`: time, counts, bytes).
 
+## Retention as implemented [retention]
+
+Where the design above left a choice open, or was wrong for this part, this is what the code does
+(`Retention.cs`, `Staged.cs`, `StorageReport.cs`).
+
+- **Cadence.** The retention pass runs from every command's sweep at most once per 15 minutes,
+  gated by the write time of `runs/prune.last`, which the pass touches before it starts so the tman
+  calls that start together do not all run it. `tman clean` forces it. A success's full record
+  therefore lives `retain-success` plus up to 15 minutes.
+- **Success or failure, without opening records.** The archive is aged by file mtime as designed. To
+  tell a success from a failure, the pass reads the index, and parses only the lines whose id
+  (found by a plain string search) names a record it must judge. A record with no index line is
+  read once. **A success with no summary line is not compacted**: its record is all that is left of
+  it, so it ages out with `retain`. The index line is read by field name in either case (`Id` or
+  `id`, `State` as a number or a name, `HeartbeatUtc` or `ended`), so retention does not depend on
+  the rest of the summary's shape.
+- **Archive cap order (64 MB).** Unreadable records, then successes, then failures that a later
+  pass of the same group superseded, then failures that a newer failure of the same group repeats,
+  then the rest; oldest first within each. Superseded and repeated failures are dropped early only
+  under cap pressure. Inside the cap a failure keeps its full record for `retain` (24 h), as the
+  table says. The brief's "deduplicated, aged out once a pass supersedes it" is applied in full to
+  **logs** (one log per slug, which a pass replaces) and to records as this eviction order.
+- **Index compaction** drops torn lines, all but the last line of an id, and lines past
+  `retain-summary`, then the oldest lines over 16 MB. It never drops a line whose full record is
+  still in `done/`. It rewrites the index only when it is over its cap or its oldest line is past
+  the window by a seventh of the window (a day of 7 d). A busy host therefore rewrites it about once
+  a day, not every pass. If the index changed size while it was read, it is not replaced.
+- **Windows in `.tman.kdl`.** `retain-success` and `retain-summary` are new keys beside `retain`.
+  Durations take `d`. A success is never kept longer than `retain`, and a summary never shorter
+  than it: both are clamped.
+- **Kill requests** with no live record are reaped after 1 h (the age guard), not only at archive
+  time or after `retain`.
+- **Temp files.** `*.tmp` older than 1 h anywhere under the store (4 levels deep) and in a
+  project's `.tman/`.
+- **Run logs.** A passing run's log is cut at close, under its slug lock, to 256 KB **including**
+  the one-line header that says so. That way the next sweep finds it within the bound and leaves it
+  alone. Each run's close also sweeps its project's other slugs, each only under its own lock, and
+  a slug a run holds is skipped. On Windows a lock opened exclusive cannot be unlinked, so an
+  unused slug's lock is released first and then removed.
+- **Ceiling overrides** are appended and capped under `~/.tman/ceiling-overrides.lock`. Past 1 MB
+  the log is rewritten to its newest half from a line boundary. If the lock stays held for 1 s the
+  override is still appended: losing the record is worse than a log briefly over its cap.
+- **History** gets its 16 MB byte cap in the retention pass (newest kept), beside `History.Sweep`'s
+  key count and age bounds.
+- **Space.** A volume whose free space cannot be read is not treated as full: an unknown is not a
+  refusal, and every guarded write is staged anyway. Deletes are never gated, so a full disk still
+  gets what is due removed. A skipped or failed rewrite is said once per process on stderr.
+- **`tman storage`** has a `count` column rather than `files`, because summaries are lines. It adds
+  `ceiling overrides`, `other` (stamps, host readings, config) and a `free:` line for the store's
+  volume. The JSON form (schema 1) has `kinds[]` (`kind`, `label`, `files`, `bytes`, `capBytes`,
+  `policy`), `storeBytes`, `policy` (every window and cap), `volume`, and `lastPrune` (the stamp:
+  `at`, `tookMs`, `forced`, `files`, `bytes`, `compacted`, `evicted`, `indexCompactedUtc`, `kinds[]`).
+
 ## Tests that hold this
 
 - A synthetic store of 10,000 archived records. The live path (`LoadLive` plus an admission attempt)

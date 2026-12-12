@@ -720,6 +720,8 @@ defaults {
     stall "30m"       // hang backstop, not a runtime budget — see --stall above
     max-parallel 2
     retain "24h"      // how long finished run records are kept
+    retain-success "1h"   // a passing run's full record; its summary line stays
+    retain-summary "7d"   // a finished run's summary line
     // opt-in ceilings — a build is supposed to saturate cores and can want several GB
     // max-mem 8192      // MB, summed across the process tree
     // max-cpu 95        // percent of the machine the tree is held to (a kernel quota; throttles)
@@ -978,6 +980,17 @@ same sweep before it does anything else:
   pay for a `docker ps`
 - deletes lock files (`*.lock`) last claimed before the same window that nobody holds and no
   live run uses (Linux and macOS)
+- at most every 15 minutes, runs the retention pass (`tman storage` shows its policy and what it
+  last freed): a passing run's archived record goes after `retain-success` (1h) leaving its summary
+  line, which stays for `retain-summary` (7d); the archive is capped at 64 MB, the summary index and
+  the prediction history at 16 MB each, `ceiling-overrides.jsonl` at 1 MB; temp files a killed writer
+  left (`*.tmp`) go after an hour, and so do kill requests for runs that are gone. Rewrites are staged
+  and skipped when the volume has less than 64 MB (or 1%) free; deletes are not
+
+A passing run's log in `.tman/` is cut to its last 256 KB when it ends; a failing one is kept whole
+beside its digest until a pass of the same alias supersedes it, and cut to its tail after 7 days.
+A project's `.tman/*.log` is capped at 256 MB (passing logs go first, then the oldest failing ones,
+keeping their digests), and an alias untouched for 30 days loses its log, digest and lock.
 
 A lock is claimed by holding its file open exclusively, so the kernel releases it when its runner
 dies and the next run of that bucket takes the same file over in place. Removing one races a run
