@@ -157,6 +157,22 @@ public static class Help
             before it acts; this is the same sweep, on demand, with the counts. It asks docker for
             labelled containers now, rather than waiting for the sweep's hourly look.
             """),
+        new("storage",
+            ["tman storage [--json]"],
+            "what the store keeps: size per kind, the retention policy, the last prune",
+            """
+            Prints each kind of data tman keeps under ~/.tman (live and archived run records, run
+            summaries, prediction history, locks, kill requests, temp files, the ceiling-override
+            log) and this project's run logs: how many files, how many bytes, the cap, and how long
+            each is kept. Then the last retention pass: when, and what it freed.
+
+            Retention keeps a failure's record for `retain` (24h) and a success's for
+            `retain-success` (1h), after which its summary line stays for `retain-summary` (7d).
+            A passing run's log is cut to its last 256 KB; a failing one is kept until a pass of
+            the same alias supersedes it. Set the windows in .tman.kdl defaults.
+
+              --json              the same as one JSON document
+            """),
         new("status",
             ["tman status [<id|name|id-prefix>] [--json]"],
             "summary or run detail",

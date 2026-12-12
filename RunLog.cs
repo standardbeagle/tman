@@ -19,6 +19,10 @@ namespace Tman;
 /// alias. A stale one reporting an already-fixed failure would be worse than no digest at all,
 /// because it reads exactly like a real one.
 ///
+/// What is kept once a run is over is <see cref="Retention"/>'s: a passing run's log is cut to its
+/// last 256 KB, a failing one is kept whole until a pass supersedes it, and each project's
+/// <c>.tman/</c> is bounded (docs/storage-and-retention.md, "Run logs").
+///
 /// Named per alias, not per run id: an agent must be able to name the path without first looking
 /// up which run it wants. Two concurrent runs of the same key in the same directory would then
 /// share a file, so they are excluded: a named run by the dedup name lock, and an unnamed run —
@@ -210,24 +214,47 @@ public sealed class RunLog : IDisposable
 
         // the lock outlives the digest write: released first, a run claiming the slug in between
         // would clear the digest and open its log, and then this one's digest would land beside a
-        // log it does not describe
+        // log it does not describe. The same holds for the tail cut and the project sweep below
         try
         {
             var passed = record.State == RunState.Exited && record.ExitCode == 0;
-            if (passed) return;
-
-            try
+            if (!passed)
             {
-                File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
-                Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
+                try
+                {
+                    File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
+                    Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            KeepToPolicy(passed);
         }
         finally
         {
             _hold.Dispose();
         }
+    }
+
+    /// <summary>
+    /// What this log, and the project's others, keep once the run is over (see <see cref="Retention"/>):
+    /// a pass is not evidence, so its log is cut to its tail (<see cref="RetentionPolicy.LogTailBytes"/>),
+    /// enough for `tail` of the last run; a failure's log stays whole beside its digest until a pass of
+    /// the slug supersedes it. Then the other slugs of the project are kept to the project's bounds. A
+    /// log that cannot be cut is left whole; this never fails the run it ends.
+    /// </summary>
+    void KeepToPolicy(bool passed)
+    {
+        try
+        {
+            var policy = RetentionPolicy.Default;
+            if (passed && _captureError is null) Retention.CutLogToTail(LogPath, policy.LogTailBytes, "the run passed");
+            var dir = Path.GetDirectoryName(LogPath)!;
+            var slug = Path.GetFileName(LogPath)[..^LogSuffix.Length];
+            Retention.SweepProjectLogs(dir, slug, policy, DateTime.UtcNow);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     IEnumerable<string> Header(RunRecord record)

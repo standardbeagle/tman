@@ -35,6 +35,8 @@ public static class Reaper
         // command this sweep runs ahead of is not failed for it
         catch (KnownError) { removed = []; }
         var byId = records.ToDictionary(r => r.Id, StringComparer.Ordinal);
+        // before the age prune, so what retention takes (and the bytes it frees) is counted as its own
+        Retention.Sweep(retain, force: containersNow);
         var pruned = Store.Prune(retain, keep: r => Containers.HeldForAnOuterRun(r, byId));
         return new SweepReport(reaped, pruned, removed);
     }
