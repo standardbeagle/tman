@@ -320,6 +320,35 @@ public static class History
     }
 
     /// <summary>
+    /// Keeps the key files to <paramref name="cap"/> bytes, the most recently written first: once the newest
+    /// files fill it, every older one goes. The count and age bounds (<see cref="Sweep"/>) hold it near
+    /// 16 MB already; this is the bound that holds whatever a line grows to. Returns what went.
+    /// </summary>
+    internal static (int Files, long Bytes) CapBytes(long cap)
+    {
+        if (!Directory.Exists(Dir)) return (0, 0);
+        var files = Directory.EnumerateFiles(Dir, "*.jsonl").Select(f => new FileInfo(f))
+            .OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+        long kept = 0;
+        var full = false;
+        var (removed, freed) = (0, 0L);
+        foreach (var f in files)
+        {
+            if (!full && kept + f.Length <= cap) { kept += f.Length; continue; }
+            full = true;
+            try
+            {
+                var bytes = f.Length;
+                f.Delete();
+                removed++;
+                freed += bytes;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return (removed, freed);
+    }
+
+    /// <summary>
     /// Removes key files unused for <see cref="KeyTtl"/>, then the oldest past <see cref="MaxKeys"/>, at most
     /// once per <see cref="SweepEvery"/> (a marker file's mtime says when it last ran). Returns how many went.
     /// </summary>

@@ -34,6 +34,7 @@ public static partial class Program
                 case "list" or "ls": return CmdList(rest);
                 case "kill": return CmdKill(rest);
                 case "clean": return CmdClean(rest);
+                case "storage": return CmdStorage(rest);
                 case "status": return CmdStatus(rest);
                 case "init": return CmdInit(rest);
                 case "hook": return CmdHook(rest);
@@ -964,6 +965,7 @@ public static partial class Program
         Console.WriteLine(
             $"tman: reaped {swept.Reaped.Count} orphan(s), removed {swept.RemovedContainers.Count} container(s), " +
             $"pruned {swept.Pruned} record(s) older than {Canon.Duration(retain)}");
+        Console.WriteLine($"tman: {StorageReport.Describe(Tman.Retention.ThisProcess)}");
         return 0;
     }
 

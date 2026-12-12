@@ -36,6 +36,12 @@ public sealed record RunCeiling(
     public static string OverrideLogPath => Path.Combine(Store.Root, "ceiling-overrides.jsonl");
 
     /// <summary>
+    /// The override log's bound: past it, it is rewritten to its newest half (<see cref="Retention.CapAppendLog"/>).
+    /// About 3,000 overrides at the usual line length, which is months of a hub's.
+    /// </summary>
+    public static long OverrideLogCapBytes => RetentionPolicy.Default.OverridesCapBytes;
+
+    /// <summary>
     /// <c>run-ceiling { mem "2g"; cores 2; service-mem "3g"; service-cores 2; override-env "X"; advice "…" }</c>.
     /// <c>mem</c> is required — a ceiling with no memory figure is not the ceiling this exists for; the
     /// rest are optional, and the service figures default to the run figures.
@@ -142,7 +148,12 @@ public sealed record RunCeiling(
         try
         {
             Directory.CreateDirectory(Store.Root);
+            // appended and capped under one lock, so a rewrite to the newest half never drops an
+            // append that landed between its read and its rename. A lock that stays held is not a
+            // reason to lose the record: it is appended anyway, and the next append caps it
+            using var held = Retention.ClaimLock(Retention.OverridesLockPath, TimeSpan.FromSeconds(1));
             File.AppendAllText(OverrideLogPath, line + "\n");
+            if (held is not null) Retention.CapAppendLogHeld(OverrideLogPath, OverrideLogCapBytes);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

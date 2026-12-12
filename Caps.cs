@@ -32,6 +32,10 @@ public sealed record Caps
     public TimeSpan? QueueTimeout { get; init; }
     /// <summary>How long finished run records survive before automatic pruning.</summary>
     public TimeSpan? Retain { get; init; }
+    /// <summary>How long a passing run's full archived record survives; its summary line stays (see <see cref="Retention"/>).</summary>
+    public TimeSpan? RetainSuccess { get; init; }
+    /// <summary>How long a finished run's summary line survives in the archive's index (see <see cref="Retention"/>).</summary>
+    public TimeSpan? RetainSummary { get; init; }
 
     /// <summary>
     /// The hang backstop, used both here and by the config `tman init` scaffolds — one question,
@@ -54,6 +58,8 @@ public sealed record Caps
         MaxParallel = 2,
         QueueTimeout = TimeSpan.FromMinutes(5),
         Retain = TimeSpan.FromHours(24),
+        RetainSuccess = TimeSpan.FromHours(1),
+        RetainSummary = TimeSpan.FromDays(7),
     };
 
     public Caps MergeOver(Caps? lower) => lower is null ? this : new Caps
@@ -68,6 +74,8 @@ public sealed record Caps
         LimitMemMb = LimitMemMb ?? lower.LimitMemMb,
         QueueTimeout = QueueTimeout ?? lower.QueueTimeout,
         Retain = Retain ?? lower.Retain,
+        RetainSuccess = RetainSuccess ?? lower.RetainSuccess,
+        RetainSummary = RetainSummary ?? lower.RetainSummary,
     };
 
     /// <summary>Whether max-cpu culls rather than limits: only when someone wrote <c>max-cpu-action kill</c>.</summary>
@@ -94,6 +102,7 @@ public sealed record Caps
                 "ms" => TimeSpan.FromMilliseconds(n),
                 "m" or "min" or "mins" => TimeSpan.FromMinutes(n),
                 "h" or "hr" or "hrs" => TimeSpan.FromHours(n),
+                "d" or "day" or "days" => TimeSpan.FromDays(n),
                 _ => null,
             };
         }
@@ -124,7 +133,7 @@ public sealed record Caps
 
     /// <summary>The settings a caps-bearing `.tman.kdl` block may hold, in the order the docs list them.</summary>
     public static readonly IReadOnlyList<string> Keys =
-        ["max-time", "stall", "max-mem", "max-cpu", "max-cpu-action", "max-parallel", "limit-cpus", "limit-mem", "queue-timeout", "retain"];
+        ["max-time", "stall", "max-mem", "max-cpu", "max-cpu-action", "max-parallel", "limit-cpus", "limit-mem", "queue-timeout", "retain", "retain-success", "retain-summary"];
 
     /// <summary>
     /// <paramref name="caps"/> with <paramref name="key"/> set from <paramref name="value"/>: the one
@@ -144,6 +153,8 @@ public sealed record Caps
             "stall" => caps with { Stall = ParseDuration(value) ?? throw Bad(duration) },
             "queue-timeout" => caps with { QueueTimeout = ParseDuration(value) ?? throw Bad(duration) },
             "retain" => caps with { Retain = ParseDuration(value) ?? throw Bad(duration) },
+            "retain-success" => caps with { RetainSuccess = ParseDuration(value) ?? throw Bad(duration) },
+            "retain-summary" => caps with { RetainSummary = ParseDuration(value) ?? throw Bad(duration) },
             "max-mem" => caps with { MaxMemMb = ParseMemMb(value) ?? throw Bad(size) },
             // zero would be a ceiling nothing can run under, which is a typo, not a limit
             "limit-mem" => caps with { LimitMemMb = ParseMemMb(value) is { } mb and > 0 ? mb : throw Bad(size) },

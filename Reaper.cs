@@ -36,6 +36,9 @@ public static class Reaper
         catch (KnownError) { removed = []; }
         var byId = records.ToDictionary(r => r.Id, StringComparer.Ordinal);
         var pruned = Store.Prune(retain, keep: r => Containers.HeldForAnOuterRun(r, byId));
+        // after the age prune, which owns `retain`: retention trims successes to their summaries and
+        // holds every kind to its cap (at most every 15 minutes; `tman clean` forces it)
+        Retention.Sweep(retain, force: containersNow);
         return new SweepReport(reaped, pruned, removed);
     }
 

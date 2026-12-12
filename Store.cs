@@ -771,7 +771,7 @@ public static class Store
         foreach (var f in Directory.EnumerateFiles(RunsDir, "*.json").ToList())
         {
             if (moved >= batch || System.Diagnostics.Stopwatch.GetElapsedTime(since) >= ArchiveBudget) break;
-            try { if (ArchiveOne(Path.GetFileNameWithoutExtension(f))) moved++; }
+            try { if (ArchiveOne(Path.GetFileNameWithoutExtension(f), compact: true)) moved++; }
             // a full disk or a refused write ends this sweep's batch, not the command it runs ahead of:
             // what was not moved stays live, which is correct, only slower
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { break; }
@@ -809,7 +809,8 @@ public static class Store
     /// <see cref="Prune"/> ages it by without opening it. False when there was nothing to move: a record
     /// that is gone, unreadable, from another schema, or not <see cref="Archivable"/>.
     /// </summary>
-    static bool ArchiveOne(string id)
+    /// <param name="compact">[retention] the sweep's move: a success past retain-success is compacted to its summary instead.</param>
+    static bool ArchiveOne(string id, bool compact = false)
     {
         var live = PathFor(id);
         string text;
@@ -820,12 +821,28 @@ public static class Store
         catch (JsonException) { return false; }
         // unreadable and off-schema records stay where Prune ages them out, as before
         if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;
+        // [retention] the summary and the copy are optional writes: on a volume short of room the
+        // record stays live, which is correct, only slower
+        if (!Staged.HasRoom(RunsDir, 2L * text.Length + 4096, "archiving finished records")) return false;
 
         Directory.CreateDirectory(ArchiveDir);
         var archived = ArchivePathFor(id);
         // the same record already archived, its line already in the index: a move a crash cut short
         // after the copy, now finished. A second line would be a duplicate every reader has to skip
-        if (!SameArchivedCopy(archived, text)) AppendToIndex(r);
+        var alreadyArchived = SameArchivedCopy(archived, text);
+        // [retention] a success already past retain-success keeps only its summary: it is compacted, not
+        // moved. The summary is fsynced first, so a crash before the delete leaves the record live with
+        // its line written, and the next pass deletes it (index compaction drops the second line). One
+        // already archived finishes its move instead, and the archive's own pass trims it
+        if (compact && !alreadyArchived && Retention.CompactsInsteadOfMoving(r))
+        {
+            AppendToIndex(r);
+            Retention.AfterCompactionSummaryForTest?.Invoke(id);
+            if (Delete(live)) Retention.CountCompacted(text.Length);
+            Delete(KillRequestPathFor(id));
+            return true;
+        }
+        if (!alreadyArchived) AppendToIndex(r);
         var tmp = $"{archived}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         using (var copy = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
         {
