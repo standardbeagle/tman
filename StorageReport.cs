@@ -97,7 +97,7 @@ public static class StorageReport
 
     /// <summary>A window as people write it in `.tman.kdl`: 7d, 24h, 15m.</summary>
     public static string Short(TimeSpan d) =>
-        d.TotalDays >= 1 && d.Ticks % TimeSpan.TicksPerDay == 0 ? $"{(long)d.TotalDays}d"
+        d.TotalDays >= 2 && d.Ticks % TimeSpan.TicksPerDay == 0 ? $"{(long)d.TotalDays}d"
         : d.TotalHours >= 1 && d.Ticks % TimeSpan.TicksPerHour == 0 ? $"{(long)d.TotalHours}h"
         : d.TotalMinutes >= 1 && d.Ticks % TimeSpan.TicksPerMinute == 0 ? $"{(long)d.TotalMinutes}m"
         : Canon.Duration(d);

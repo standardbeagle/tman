@@ -59,6 +59,8 @@ public sealed record RetentionPolicy
 public sealed class PruneReport
 {
     public const string ArchivedRecords = "archived records";
+    /// <summary>Finished records compacted out of the live directory by the archive's move.</summary>
+    public const string LiveRecords = "live records";
     public const string RunSummaries = "run summaries";
     public const string TempFiles = "temp files";
     public const string KillRequests = "kill requests";
@@ -118,6 +120,47 @@ public static class Retention
     /// <summary>Everything the passes of this process freed, for `tman clean` to report.</summary>
     public static readonly PruneReport ThisProcess = new();
 
+    /// <summary>Test seam: called between a compacted success's summary landing and its live record's delete.</summary>
+    internal static Action<string>? AfterCompactionSummaryForTest;
+
+    /// <summary>Test seam: the policy the archive's move compacts by, in place of `.tman.kdl`'s.</summary>
+    internal static RetentionPolicy? PolicyForTest;
+
+    static RetentionPolicy? _configured;
+
+    /// <summary>The policy of this process's `.tman.kdl`, read once.</summary>
+    static RetentionPolicy Configured
+    {
+        get
+        {
+            if (PolicyForTest is { } p) return p;
+            if (_configured is { } c) return c;
+            TimeSpan retain;
+            try { retain = Config.EffectiveCaps(null, new Caps(), Config.Load()).Retain ?? Reaper.DefaultRetain; }
+            catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { retain = Reaper.DefaultRetain; }
+            return _configured = RetentionPolicy.FromConfig(retain);
+        }
+    }
+
+    /// <summary>
+    /// True when the archive's move (<c>Store.ArchiveOne</c>) should compact <paramref name="r"/> instead
+    /// of moving it: a success already older than <see cref="RetentionPolicy.RetainSuccess"/>, whose full
+    /// record would only be deleted by the next pass. This is the upgrade migration's compaction step:
+    /// build3's backlog of finished successes becomes summary lines without a copy each.
+    /// </summary>
+    internal static bool CompactsInsteadOfMoving(RunRecord r) =>
+        Passed(r.State, r.ExitCode) && DateTime.UtcNow - r.HeartbeatUtc > Configured.RetainSuccess;
+
+    /// <summary>Counts a success the archive's move compacted, for `tman clean`.</summary>
+    internal static void CountCompacted(long bytes)
+    {
+        lock (ThisProcess)
+        {
+            ThisProcess.Compacted++;
+            ThisProcess.Add(PruneReport.LiveRecords, 1, bytes);
+        }
+    }
+
     /// <summary>Test seam: called after the index's compacted copy is staged, before it replaces the index.</summary>
     internal static Action? DuringIndexCompactionForTest;
 
@@ -158,7 +201,7 @@ public static class Retention
             report.Evicted += files;
         });
         Step("recording the prune", () => WriteStamp(report, System.Diagnostics.Stopwatch.GetElapsedTime(started), compacted));
-        ThisProcess.AddAll(report);
+        lock (ThisProcess) ThisProcess.AddAll(report);
         return report;
     }
 
@@ -438,7 +481,7 @@ public static class Retention
     /// lock, which every appender holds; an index that changed size while it was read is not replaced.
     /// Run only when due: the index is over its cap, or its oldest line is past the window by a seventh of
     /// it (a day of a 7-day window), so a busy host rewrites it about once a day, not every pass;
-    /// <paramref name="force"/> drops the slack. True when the index was rewritten.
+    /// <paramref name="force"/> always reads it, and rewrites it when anything is to go. True when the index was rewritten.
     /// </summary>
     internal static bool CompactIndex(RetentionPolicy p, DateTime at, PruneReport report, bool force)
     {
@@ -448,8 +491,9 @@ public static class Retention
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
         if (length <= 0) return false;
 
-        var slack = force ? TimeSpan.Zero : TimeSpan.FromTicks(Math.Max(TimeSpan.FromHours(1).Ticks, p.RetainSummary.Ticks / 7));
-        if (length <= p.IndexCapBytes && !OldestLinePast(path, at - p.RetainSummary - slack)) return false;
+        // forced (`tman clean`), it always looks: duplicates and torn lines are not visible from the first line
+        var slack = TimeSpan.FromTicks(Math.Max(TimeSpan.FromHours(1).Ticks, p.RetainSummary.Ticks / 7));
+        if (!force && length <= p.IndexCapBytes && !OldestLinePast(path, at - p.RetainSummary - slack)) return false;
 
         var inArchive = Directory.Exists(ArchiveDir)
             ? Directory.EnumerateFiles(ArchiveDir, "*.json").Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.Ordinal)

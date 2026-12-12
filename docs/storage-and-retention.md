@@ -289,7 +289,11 @@ Where the design above left a choice open, or was wrong for this part, this is w
   `retain-summary`, then the oldest lines over 16 MB. It never drops a line whose full record is
   still in `done/`. It rewrites the index only when it is over its cap or its oldest line is past
   the window by a seventh of the window (a day of 7 d). A busy host therefore rewrites it about once
-  a day, not every pass. If the index changed size while it was read, it is not replaced.
+  a day, not every pass. `tman clean` always reads it and rewrites it if anything is to go. If the
+  index changed size while it was read, it is not replaced.
+- **Order in the sweep.** Retention runs after `Store.Prune`, which owns the `retain` age-out of the
+  live and archived records. Retention trims successes to their summaries and holds each kind to its
+  cap.
 - **Windows in `.tman.kdl`.** `retain-success` and `retain-summary` are new keys beside `retain`.
   Durations take `d`. A success is never kept longer than `retain`, and a summary never shorter
   than it: both are clamped.
@@ -310,6 +314,13 @@ Where the design above left a choice open, or was wrong for this part, this is w
 - **Space.** A volume whose free space cannot be read is not treated as full: an unknown is not a
   refusal, and every guarded write is staged anyway. Deletes are never gated, so a full disk still
   gets what is due removed. A skipped or failed rewrite is said once per process on stderr.
+- **Migration compaction.** It happens in the sweep's move (`Store.ArchiveFinished` →
+  `ArchiveOne(compact: true)`), not in the move at a run's own save, whose heartbeat is fresh. The
+  summary line is appended and fsynced, and then the live record is deleted. A crash between the two
+  leaves the record live with its line written: the next sweep appends a second line for the id and
+  deletes the record, and index compaction drops the duplicate (the last line wins until then). The
+  archive's move also checks space first (twice the record plus 4 KB). A short volume leaves the
+  record live and is said once.
 - **`tman storage`** has a `count` column rather than `files`, because summaries are lines. It adds
   `ceiling overrides`, `other` (stamps, host readings, config) and a `free:` line for the store's
   volume. The JSON form (schema 1) has `kinds[]` (`kind`, `label`, `files`, `bytes`, `capBytes`,

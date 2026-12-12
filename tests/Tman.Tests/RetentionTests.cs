@@ -25,6 +25,8 @@ public class RetentionTests : IDisposable
         Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
         Store.EnsureDirs();
         Staged.ResetSaidForTest();
+        // the archive's move compacts by the policy; a developer's .tman.kdl above the temp dir must not steer it
+        Retention.PolicyForTest = RetentionPolicy.Default;
     }
 
     public void Dispose()
@@ -32,6 +34,8 @@ public class RetentionTests : IDisposable
         Staged.VolumeForTest = null;
         Staged.BeforeRenameForTest = null;
         Retention.DuringIndexCompactionForTest = null;
+        Retention.AfterCompactionSummaryForTest = null;
+        Retention.PolicyForTest = null;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _home.Dispose();
         _proj.Dispose();
@@ -141,6 +145,86 @@ public class RetentionTests : IDisposable
         File.WriteAllText(path, "{ not json" + new string(' ', 500));
         File.SetLastWriteTimeUtc(path, at);
         return path;
+    }
+
+    // ── the upgrade migration's compaction ───────────────────────────────────────────────────
+
+    /// <summary>A finished record left in the live directory, as a store from before the archive has them.</summary>
+    string Live(string id, RunState state, int? exit, DateTime ended)
+    {
+        var r = new RunRecord
+        {
+            Id = id, Command = "sh", Args = ["-c", new string('x', 1500)], State = state, ExitCode = exit,
+            Group = "g", StartedUtc = ended.AddMinutes(-1), HeartbeatUtc = ended,
+        };
+        var path = Path.Combine(Runs, id + ".json");
+        File.WriteAllText(path, JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+        return path;
+    }
+
+    string[] IndexIds() => File.ReadAllLines(Index).Select(l => JsonNode.Parse(l)!["Id"]!.GetValue<string>()).ToArray();
+
+    [Fact]
+    public void TheMigration_CompactsAnOldSuccessToItsSummary_AndMovesEverythingElse_LosingNoRun()
+    {
+        Live("oldpass00001", RunState.Exited, 0, _now.AddHours(-3));
+        Live("newpass00001", RunState.Exited, 0, _now.AddMinutes(-10));
+        Live("oldfail00001", RunState.Exited, 1, _now.AddHours(-3));
+        var compactedBefore = Retention.ThisProcess.Compacted;
+
+        Assert.Equal(3, Store.ArchiveFinished());
+
+        Assert.Empty(Directory.EnumerateFiles(Runs, "*.json"));
+        // compacted, not moved: the summary is all that is kept of a success past retain-success
+        Assert.Equal(new[] { "newpass00001", "oldfail00001" }, Archived());
+        Assert.Equal(new[] { "newpass00001", "oldfail00001", "oldpass00001" }, IndexIds().Order().ToArray());
+        Assert.True(Retention.ThisProcess.Compacted > compactedBefore);
+        // and every run still answers from history
+        Assert.Equal(new[] { "newpass00001", "oldfail00001", "oldpass00001" },
+            Store.LoadHistory().Select(r => r.Id).Order().ToArray());
+        Assert.Empty(TempsUnder(_home.Path));
+    }
+
+    [Fact]
+    public void AMigrationKilledBetweenTheSummaryAndTheDelete_LosesNothing_AndTheNextPassesLeaveNoDuplicate()
+    {
+        var path = Live("oldpass00002", RunState.Exited, 0, _now.AddHours(-3));
+        Retention.AfterCompactionSummaryForTest = _ => throw new IOException("killed");
+
+        Assert.Equal(0, Store.ArchiveFinished());
+
+        // the summary is written and the record is still live: in both places, never in neither
+        Assert.True(File.Exists(path));
+        Assert.Equal(new[] { "oldpass00002" }, IndexIds());
+        Assert.Equal(new[] { "oldpass00002" }, Store.LoadHistory().Select(r => r.Id).ToArray());
+
+        Retention.AfterCompactionSummaryForTest = null;
+        Assert.Equal(1, Store.ArchiveFinished());
+
+        Assert.False(File.Exists(path));
+        Assert.Equal(new[] { "oldpass00002", "oldpass00002" }, IndexIds());
+        Assert.Equal(new[] { "oldpass00002" }, Store.LoadHistory().Select(r => r.Id).ToArray());
+
+        // the index compaction takes the duplicate
+        Assert.True(Retention.CompactIndex(RetentionPolicy.Default, _now, new PruneReport(), force: true));
+        Assert.Equal(new[] { "oldpass00002" }, IndexIds());
+        Assert.Equal(new[] { "oldpass00002" }, Store.LoadHistory().Select(r => r.Id).ToArray());
+        Assert.Empty(TempsUnder(_home.Path));
+    }
+
+    [Fact]
+    public void OnAFullVolume_TheMigrationLeavesRecordsLive_AndWritesNothing()
+    {
+        var path = Live("oldpass00003", RunState.Exited, 0, _now.AddHours(-3));
+        Staged.VolumeForTest = _ => (1024L * 1024, 100L * 1024 * 1024 * 1024);
+
+        var (err, moved) = CaptureErr(() => Store.ArchiveFinished());
+
+        Assert.Equal(0, moved);
+        Assert.True(File.Exists(path));
+        Assert.False(File.Exists(Index));
+        Assert.Contains("skipped archiving finished records", err);
+        Assert.Empty(TempsUnder(_home.Path));
     }
 
     // ── the summary index ────────────────────────────────────────────────────────────────────
