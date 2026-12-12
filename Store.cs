@@ -336,6 +336,21 @@ public static class Store
 
     static string RunsDir => Path.Combine(Root, "runs");
 
+    /// <summary>
+    /// Where a run's record goes once nothing live can need it (<see cref="Archivable"/>): `runs/done`.
+    /// The live directory is what every queued run re-reads on every wake of its admission loop, and
+    /// finished records used to sit in it for the whole retention window: build3's store held 4,306
+    /// records (26 MB), nearly all finished, and each of about 28 waiters held 51-81 MB of RSS from
+    /// parsing them, against ~25 MB on a small store, with the host's swap full (2026-12-12).
+    ///
+    /// A subdirectory of <see cref="RunsDir"/>, not a second root: it is on the same filesystem, so a
+    /// record moves into it by one rename(2), never a copy across devices; every enumeration of the
+    /// store is <c>*.json</c> in the top directory only (an older tman's admission, prune and peer
+    /// read, the lock sweep, `tman watch`), so all of them stop paying for history without a change;
+    /// and the event-file watchers are not recursive, so a move wakes nothing it did not wake before.
+    /// </summary>
+    static string ArchiveDir => Path.Combine(RunsDir, "done");
+
     public const int TagLength = 6;
 
     /// <summary>
@@ -395,6 +410,15 @@ public static class Store
 
     static string PathFor(string id) => Path.Combine(RunsDir, id + ".json");
 
+    static string ArchivePathFor(string id) => Path.Combine(ArchiveDir, id + ".json");
+
+    /// <summary>
+    /// The archive's index: one <see cref="RunSummary"/> line per archived run, appended under the archive
+    /// lock before the record moves. History is read from here (<see cref="LoadHistory"/>), never by
+    /// opening every archived record.
+    /// </summary>
+    internal static string IndexPath => Path.Combine(ArchiveDir, "index.jsonl");
+
     /// <summary>
     /// True when a record file for <paramref name="id"/> is on disk, readable or not. The id may come
     /// from a container label anyone could have written, so only a plain token is looked up.
@@ -402,7 +426,7 @@ public static class Store
     public static bool RecordExists(string id)
     {
         if (id.Length == 0 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return false;
-        try { return File.Exists(PathFor(id)); }
+        try { return File.Exists(PathFor(id)) || File.Exists(ArchivePathFor(id)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
@@ -491,6 +515,10 @@ public static class Store
                 // heartbeat save of a live run is not finished and so wakes nobody.
                 if (r is { Queue: { } queue, State: not (RunState.Running or RunState.Queued) })
                     TouchQueue(Admission.QueueKey(queue));
+                // landed live first, archived second: a crash in between leaves the finished
+                // record live, where the next sweep moves it, and never a live copy older than
+                // the archived one (live wins a duplicate, so that would read back as running)
+                if (Archivable(r)) ArchiveSaved(r.Id);
                 return;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException
@@ -511,7 +539,8 @@ public static class Store
     static bool OnlyTheDestinationIsLeftToBlame(string tmp) =>
         File.Exists(tmp) && Directory.Exists(RunsDir);
 
-    public static RunRecord? Load(string id) => ReadFile(PathFor(id));
+    /// <summary>The record for <paramref name="id"/>, live or archived; the live copy wins a duplicate.</summary>
+    public static RunRecord? Load(string id) => ReadFile(PathFor(id)) ?? ReadFile(ArchivePathFor(id));
 
     /// <summary>The record in the store file at <paramref name="path"/>, or null when it cannot be read.</summary>
     internal static RunRecord? LoadPath(string path) => ReadFile(path);
@@ -561,7 +590,14 @@ public static class Store
 
     internal static string RecordPathFor(string id) => PathFor(id);
 
-    public static List<RunRecord> LoadAll()
+    /// <summary>
+    /// The records in the live directory: every run that is queued or under way, plus the few finished
+    /// ones not yet archived — a run whose containers are still owed a sweep, one an older tman wrote,
+    /// one saved a moment ago. Callers still filter on <see cref="RunRecord.IsFinished"/>. This is the
+    /// read for anything that runs per admission attempt, per reap or per booking: admission, capacity,
+    /// the reaper, confinement, containers, hold transfer. It never opens the archive.
+    /// </summary>
+    public static List<RunRecord> LoadLive()
     {
         EnsureDirs();
         var list = new List<RunRecord>();
@@ -571,6 +607,218 @@ public static class Store
             if (r is not null) list.Add(r);
         }
         return list;
+    }
+
+    /// <summary>
+    /// Every whole record, live and archived. It parses every record in the retention window, so no
+    /// command path uses it: a path that repeats while a run waits reads <see cref="LoadLive"/>, and a
+    /// history report reads the index (<see cref="LoadHistory"/>). Kept for tests and for a caller that
+    /// truly needs every field of every record. A record in both places — a move a crash cut short, or an older tman
+    /// that saved it live again — is read once, the live copy winning.
+    /// </summary>
+    public static List<RunRecord> LoadAll() => LoadAll(_ => true);
+
+    /// <summary>
+    /// <see cref="LoadAll()"/>, keeping only what <paramref name="where"/> accepts as it reads, so a caller
+    /// after a handful of past runs does not hold the whole archive in memory at once.
+    /// </summary>
+    public static List<RunRecord> LoadAll(Func<RunRecord, bool> where)
+    {
+        var list = new List<RunRecord>();
+        var live = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var r in LoadLive())
+        {
+            live.Add(r.Id);
+            if (where(r)) list.Add(r);
+        }
+        foreach (var f in ArchiveFiles())
+        {
+            if (live.Contains(Path.GetFileNameWithoutExtension(f))) continue;
+            if (ReadFile(f) is { } r && where(r)) list.Add(r);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// History through the index: the live records, then a summary-as-record
+    /// (<see cref="RunSummary.ToRecord"/>) for each archived run no live record shadows, kept as
+    /// <paramref name="where"/> accepts them while the index streams. What `tman list --all`, `tman status`
+    /// and a cost read from past runs use; a caller that needs one whole record loads it by id.
+    /// An index line repeated (a move a crash cut short, then made again) is read once, the last winning.
+    /// </summary>
+    public static List<RunRecord> LoadHistory(Func<RunRecord, bool>? where = null)
+    {
+        where ??= _ => true;
+        var live = LoadLive();
+        var shadowed = live.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var archived = new Dictionary<string, RunRecord>(StringComparer.Ordinal);
+        foreach (var line in IndexLines())
+        {
+            if (RunSummary.FromLine(line) is not { } s || shadowed.Contains(s.Id)) continue;
+            var r = s.ToRecord();
+            if (where(r)) archived[s.Id] = r;
+            else archived.Remove(s.Id);
+        }
+        return [.. live.Where(where), .. archived.Values];
+    }
+
+    static IEnumerable<string> IndexLines()
+    {
+        StreamReader reader;
+        try { reader = new StreamReader(OpenForRead(IndexPath)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { yield break; }
+        using (reader)
+        {
+            while (true)
+            {
+                string? line;
+                try { line = reader.ReadLine(); }
+                catch (IOException) { yield break; }
+                if (line is null) yield break;
+                yield return line;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Appends <paramref name="r"/>'s summary to the index, fsynced, so a record never reaches the archive
+    /// without its line. A torn last line a crash left is closed first, so it costs only itself.
+    /// </summary>
+    static void AppendToIndex(RunRecord r)
+    {
+        using var index = new FileStream(IndexPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        var torn = false;
+        if (index.Length > 0)
+        {
+            index.Seek(-1, SeekOrigin.End);
+            torn = index.ReadByte() != '\n';
+        }
+        index.Seek(0, SeekOrigin.End);
+        index.Write(System.Text.Encoding.UTF8.GetBytes((torn ? "\n" : "") + RunSummary.From(r).ToLine() + "\n"));
+        index.Flush(flushToDisk: true);
+    }
+
+    static IEnumerable<string> ArchiveFiles()
+    {
+        try { return Directory.EnumerateFiles(ArchiveDir, "*.json").ToList(); }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (IOException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>
+    /// True when nothing live can still need <paramref name="r"/>: it has ended, and its containers are
+    /// not owed a sweep (<see cref="Containers.Unswept"/> — the sweep and a nested run's outer run find
+    /// those among live records).
+    /// </summary>
+    internal static bool Archivable(RunRecord r) => r.IsFinished && !Containers.Unswept(r);
+
+    /// <summary>The most finished records one process moves to the archive in one sweep.</summary>
+    internal const int ArchiveBatch = 500;
+
+    /// <summary>The most time one sweep spends moving records, whatever is left: a tman call must not stall on it.</summary>
+    internal static readonly TimeSpan ArchiveBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>The store-wide lock records are moved to the archive under. Claimed transiently, never waited on long.</summary>
+    static string ArchiveLockPath => Path.Combine(RunsDir, "archive.lock");
+
+    /// <summary>A test seam: called between the archive copy landing and the live record's removal.</summary>
+    internal static Action<string>? AfterArchiveCopyForTest;
+
+    /// <summary>
+    /// Moves up to <paramref name="batch"/> finished records left in the live directory into the
+    /// archive: the one-time migration of a store from before the archive, and from then on whatever an
+    /// older tman (a rollout runs both) or an interrupted move left there. Every command's sweep runs it
+    /// (<see cref="Reaper.Sweep"/>), so it is bounded — by count and by <see cref="ArchiveBudget"/> — and
+    /// cheap when there is nothing to move: one listing of the live directory. Under the archive lock;
+    /// a tman that finds it held leaves the work to the holder rather than waiting. Returns how many moved.
+    /// </summary>
+    public static int ArchiveFinished(int batch = ArchiveBatch)
+    {
+        EnsureDirs();
+        FileStream? held;
+        // a store this process cannot write still answers `tman list`: the move is housekeeping
+        try { held = TryClaimLock(ArchiveLockPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+        if (held is null) return 0;
+        using var _ = held;
+        var since = System.Diagnostics.Stopwatch.GetTimestamp();
+        var moved = 0;
+        foreach (var f in Directory.EnumerateFiles(RunsDir, "*.json").ToList())
+        {
+            if (moved >= batch || System.Diagnostics.Stopwatch.GetElapsedTime(since) >= ArchiveBudget) break;
+            try { if (ArchiveOne(Path.GetFileNameWithoutExtension(f))) moved++; }
+            // a full disk or a refused write ends this sweep's batch, not the command it runs ahead of:
+            // what was not moved stays live, which is correct, only slower
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { break; }
+        }
+        return moved;
+    }
+
+    /// <summary>
+    /// The archive step of a save that ended a run. Tries the archive lock briefly; a lock held by a
+    /// migration leaves the record live, where that migration or the next sweep moves it.
+    /// </summary>
+    static void ArchiveSaved(string id)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                using var held = TryClaimLock(ArchiveLockPath);
+                if (held is not null) { ArchiveOne(id); return; }
+                Thread.Sleep(10);
+            }
+        }
+        // the record is saved, which is what the caller asked for; an archive that cannot be
+        // written now leaves it live, and the next sweep's move says nothing different
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// Moves one live record into the archive, under the archive lock. Crash-safe by order: its summary
+    /// is appended to the index (<see cref="IndexPath"/>), then the archive copy is written whole and fsynced, and only then does the live name go — by renaming the
+    /// live file over that copy, not by deleting it, so a newer finished version another writer put
+    /// there in between is what lands, never lost to a delete. A crash between the two leaves the record
+    /// in both places, never in neither, and every reader takes the live copy (<see cref="LoadAll()"/>).
+    /// The archive's file keeps the record's heartbeat as its write time, which is what
+    /// <see cref="Prune"/> ages it by without opening it. False when there was nothing to move: a record
+    /// that is gone, unreadable, from another schema, or not <see cref="Archivable"/>.
+    /// </summary>
+    static bool ArchiveOne(string id)
+    {
+        var live = PathFor(id);
+        string text;
+        try { text = ReadShared(live); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        RunRecord? r;
+        try { r = JsonSerializer.Deserialize(text, RunRecordJsonContext.Default.RunRecord); }
+        catch (JsonException) { return false; }
+        // unreadable and off-schema records stay where Prune ages them out, as before
+        if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;
+
+        Directory.CreateDirectory(ArchiveDir);
+        AppendToIndex(r);
+        var archived = ArchivePathFor(id);
+        var tmp = $"{archived}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+        using (var copy = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            copy.Write(System.Text.Encoding.UTF8.GetBytes(text));
+            copy.Flush(flushToDisk: true);
+        }
+        StoreRename.Replace(tmp, archived);
+        AfterArchiveCopyForTest?.Invoke(id);
+        try { StoreRename.Replace(live, archived); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        // a kill request for a run that has ended is moot
+        Delete(KillRequestPathFor(id));
+        if (r.HeartbeatUtc > DateTime.UnixEpoch && r.HeartbeatUtc <= DateTime.UtcNow)
+        {
+            try { File.SetLastWriteTimeUtc(archived, r.HeartbeatUtc); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return true;
     }
 
     /// <summary>
@@ -595,6 +843,7 @@ public static class Store
     public static void Remove(string id)
     {
         Delete(PathFor(id));
+        Delete(ArchivePathFor(id));
         Delete(KillRequestPathFor(id));
     }
 
@@ -639,6 +888,13 @@ public static class Store
         // a kill request outlives its record by at most the retention window, like a temp file
         foreach (var f in Directory.EnumerateFiles(RunsDir, "*.tmp").Concat(Directory.EnumerateFiles(RunsDir, "*.kill")))
             if (File.GetLastWriteTimeUtc(f) < cutoff && Delete(f)) removed++;
+        // the archive by write time alone, which is the record's heartbeat (ArchiveOne): the same
+        // retention as a live record's, and no archived record is opened to apply it. A held-for-an-
+        // outer-run record is never archived (its containers are unswept), so `keep` has nothing here.
+        if (Directory.Exists(ArchiveDir))
+            foreach (var f in Directory.EnumerateFiles(ArchiveDir))
+                if ((f.EndsWith(".json", StringComparison.Ordinal) || f.EndsWith(".tmp", StringComparison.Ordinal))
+                    && File.GetLastWriteTimeUtc(f) < cutoff && Delete(f)) removed++;
         return removed + SweepLocks(cutoff, LiveBucketStems(live));
     }
 
@@ -654,7 +910,7 @@ public static class Store
     internal static int PruneLocks(TimeSpan retain, bool spareLiveRuns = true)
     {
         EnsureDirs();
-        var live = spareLiveRuns ? LoadAll().Where(r => !r.IsFinished) : [];
+        var live = spareLiveRuns ? LoadLive().Where(r => !r.IsFinished) : [];
         return SweepLocks(DateTime.UtcNow - retain, LiveBucketStems(live));
     }
 

@@ -158,8 +158,9 @@ public static class Admission
             var pm = Math.Max(predicted.MemMb, aliasMemMb ?? 0);
             return new AdmissionCost(pc > 0 ? pc : queue.DefaultCores, pm > 0 ? pm : queue.DefaultMemMb);
         }
-        var history = Store.LoadAll()
-            .Where(r => r.Group == record.Group && r.Id != record.Id && r.IsFinished)
+        // history, read once per run before it queues, from the archive's index and filtered as it is
+        // read: never every archived record, and never the archive held in memory whole
+        var history = Store.LoadHistory(r => r.Group == record.Group && r.Id != record.Id && r.IsFinished)
             .OrderByDescending(r => r.StartedUtc)
             .Take(HistoryDepth)
             .ToList();
@@ -374,7 +375,7 @@ public static class Admission
             { EndQueued(record, $"queue timeout waiting for queue '{queue.Name}'", timedOutAfter: elapsed); return false; }
             // a caller that reports the line (`tman hold --wait --json`) is told where the run stands
             // after every attempt that did not admit it; it decides what is worth saying
-            if (waiting is not null && attempt == AdmitOutcome.NoRoom) waiting(Position(record, Store.LoadAll()), judged!);
+            if (waiting is not null && attempt == AdmitOutcome.NoRoom) waiting(Position(record, Store.LoadLive()), judged!);
 
             if (!said)
             {
@@ -415,7 +416,7 @@ public static class Admission
             else if (Stopwatch.GetElapsedTime(lastReport) >= QueueReportInterval)
             {
                 Console.Error.WriteLine(
-                    $"tman: still queued for '{queue.Name}': position {Position(record, Store.LoadAll())}, waited {Canon.Duration(elapsed)}" +
+                    $"tman: still queued for '{queue.Name}': position {Position(record, Store.LoadLive())}, waited {Canon.Duration(elapsed)}" +
                     (reservation is not null ? $"; {DescribeReservation(reservation, record, queue.Name, DateTime.UtcNow)}" : "") +
                     (record.WaitingForOutside is { } still ? $"; {DescribeOutside(still)}" : ""));
                 lastReport = Stopwatch.GetTimestamp();
@@ -433,7 +434,7 @@ public static class Admission
             var remaining = queue.Timeout - elapsed;
             if (attempt == AdmitOutcome.GateBusy)
             {
-                // the gate is held across Reaper.ReapOrphans and Store.LoadAll — two reads of the
+                // the gate is held across Reaper.ReapOrphans and Store.LoadLive — two reads of the
                 // whole run store, tens of milliseconds with thousands of records — so a waiter
                 // woken by one release can lose the gate to another that was woken by the same
                 // event. It must retry the gate, paced, rather than park the backstop: no further
@@ -503,7 +504,9 @@ public static class Admission
         if (held is null) return AdmitOutcome.GateBusy;
         Reaper.ReapOrphans(quiet: true);
 
-        var all = Store.LoadAll();
+        // live records only: this runs on every wake of every waiter, and finished runs are in the
+        // archive (Store.ArchiveDir) where it never looks
+        var all = Store.LoadLive();
         var admitted = AdmittedRuns(queue.Name, all);
         // the budget admission judges by is the queue's cut to what this surface may book now: the
         // user's reserve and the peer surface's bookings come off the machine (see Capacity). The

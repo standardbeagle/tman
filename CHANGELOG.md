@@ -8,6 +8,17 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A queued run no longer parses every finished run on every wake.** Finished records move from
+  `~/.tman/runs` to `~/.tman/runs/done` (a compact summary of each in `runs/done/index.jsonl`), and
+  admission, the reaper, capacity, confinement, containers and hold transfer read the live directory
+  alone (`Store.LoadLive`). `tman list --all`, `tman status` and a cost read from past runs read the
+  index (`Store.LoadHistory`). build3's store held 4,321 records, six of them live, and about 28
+  waiters held 51-81 MB of RSS each from parsing them with swap full (2026-12-12). The move is
+  crash-safe (archive copy fsynced before the live name goes; a duplicate reads as its live copy),
+  bounded to 500 records or 2 s per command, and runs beside older tman binaries during a rollout.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added

@@ -83,7 +83,7 @@ public sealed partial class Confinement : IDisposable
         int[]? cpus = null;
         if (caps.LimitCpus is { } count)
         {
-            var claimed = Store.LoadAll()
+            var claimed = Store.LoadLive()
                 .Where(r => !r.IsFinished && r.Id != record.Id && r.Cpus is not null)
                 .Select(r => r.Cpus!);
             cpus = ChooseCpus(AllowedCpus(), count, claimed);
