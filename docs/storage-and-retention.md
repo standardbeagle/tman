@@ -321,6 +321,11 @@ Where the design above left a choice open, or was wrong for this part, this is w
   deletes the record, and index compaction drops the duplicate (the last line wins until then). The
   archive's move also checks space first (twice the record plus 4 KB). A short volume leaves the
   record live and is said once.
+- **Never the real store from a test.** Inside a test host, retention (the pass and the
+  migration's compaction) refuses a store that TMAN_HOME does not name. On 2026-12-12 a testhost that
+  reached the store after a test had unset TMAN_HOME again ran the pass against build3's live
+  `~/.tman`, which deleted 306 archived success records (their summary lines kept). The suite's
+  throwaway default (`NeverTheRealStore`) is the first lock; this is the second.
 - **`tman storage`** has a `count` column rather than `files`, because summaries are lines. It adds
   `ceiling overrides`, `other` (stamps, host readings, config) and a `free:` line for the store's
   volume. The JSON form (schema 1) has `kinds[]` (`kind`, `label`, `files`, `bytes`, `capBytes`,
