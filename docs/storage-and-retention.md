@@ -318,7 +318,9 @@ Where the design above left a choice open, or was wrong for this part, this is w
   `ArchiveOne(compact: true)`), not in the move at a run's own save, whose heartbeat is fresh. The
   summary line is appended and fsynced, and then the live record is deleted. A crash between the two
   leaves the record live with its line written: the next sweep appends a second line for the id and
-  deletes the record, and index compaction drops the duplicate (the last line wins until then). The
+  deletes the record, and index compaction drops the duplicate (the last line wins until then). A record
+  already archived with the same bytes (a move cut short after the copy) is not compacted: it finishes
+  its move without a second index line (the archive's rule), and the archive's own pass trims it. The
   archive's move also checks space first (twice the record plus 4 KB). A short volume leaves the
   record live and is said once.
 - **Never the real store from a test.** Inside a test host, retention (the pass and the

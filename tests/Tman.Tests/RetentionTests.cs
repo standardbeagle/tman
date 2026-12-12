@@ -227,6 +227,28 @@ public class RetentionTests : IDisposable
     }
 
     [Fact]
+    public void AnOldSuccessACutShortMoveLeftInBothPlaces_FinishesItsMove_ThenTheArchivePassTrimsIt()
+    {
+        var path = Live("bothplace02", RunState.Exited, 0, _now.AddHours(-3));
+        Directory.CreateDirectory(Done);
+        File.Copy(path, Path.Combine(Done, "bothplace02.json"));
+        File.WriteAllText(Index, IndexLine("bothplace02", RunState.Exited, 0, "g", _now.AddHours(-3)) + "\n");
+
+        Assert.Equal(1, Store.ArchiveFinished());
+
+        // moved, not compacted, and not indexed twice
+        Assert.False(File.Exists(path));
+        Assert.Equal(new[] { "bothplace02" }, Archived());
+        Assert.Equal(new[] { "bothplace02" }, IndexIds());
+
+        Sweep();
+
+        Assert.Empty(Archived());
+        Assert.Equal(new[] { "bothplace02" }, IndexIds());
+        Assert.Equal(new[] { "bothplace02" }, Store.LoadHistory().Select(r => r.Id).ToArray());
+    }
+
+    [Fact]
     public void OnAFullVolume_TheMigrationLeavesRecordsLive_AndWritesNothing()
     {
         var path = Live("oldpass00003", RunState.Exited, 0, _now.AddHours(-3));
