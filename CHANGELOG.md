@@ -8,6 +8,19 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- **A queued run no longer decides its own admission; one pass admits the whole line.** A waiter used
+  to reap and read the run store on every queue event and every ten-second backstop to judge its own
+  place: on build3 (2026-12-12) ~28 queued runs held 51-81 MB each, and every release woke all of them
+  to read it again. Reading live records only (below) makes each read smaller; this removes them. Now a
+  run makes one pass as it joins (admitting itself, or anyone else who fits, in line order), then waits
+  reading only its own record; a later pass is started by one elected waiter as a short-lived
+  `tman _arbitrate <queue>` process, and only when something changed or the last pass is over 5 s old.
+  The admission rule, queue order, reservations, the starvation bound, the queue-timeout, `tman kill`,
+  SIGTERM, exit codes and the stderr lines are unchanged. A waiter started by an older tman still
+  admits itself; no pass writes it.
+
 ### Fixed
 
 - **A queued run no longer parses every finished run on every wake.** Finished records move from

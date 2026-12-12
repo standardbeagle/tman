@@ -1,0 +1,466 @@
+using System.Diagnostics;
+
+namespace Tman;
+
+/// <summary>
+/// Admission for a whole queue's line, made by one process at a time — the arbiter — and written into
+/// each admitted waiter's record, so a waiting run does nothing but wait.
+/// <para>
+/// WHY. Every waiter used to admit itself: on each wake (any admission event, or its ten-second
+/// backstop) it took the queue's gate, reaped orphans and read the whole run store, and judged its
+/// own place. On build3 (2026-12-12; 31 cores, 28 GB, 8 GB swap full) about 28 queued runs sat at
+/// 51-81 MB RSS each, every one a store of ~4,300 records deserialized into its heap, and every
+/// release woke all 28 to read the store again — 28 reads to admit one run, on a host whose memory
+/// was the very thing the line was waiting for. A waiter's cost was proportional to the store, and
+/// the line's to the store times its length.
+/// </para>
+/// <para>
+/// THE SHAPE, and why this one. A queued run stays the process its caller started — `tman run`'s pid
+/// is what fleet-run's lifeline signals and what `tman kill` and the sweep identify the waiter by, so
+/// the waiter cannot hand itself to another process (re-exec keeps the pid on POSIX but not on
+/// Windows, and buys nothing the lean wait below does not). What changes is who decides. A pass —
+/// <see cref="Pass"/>, under the queue's gate — reads the store once and walks the line in order,
+/// admitting every waiter that fits by the unchanged rule (<see cref="Admission.Admits"/>), and
+/// leaves each one it did not admit a note of where it stands (<see cref="WaitNote"/>): its position,
+/// the budget it was judged by, whose reservation it is behind. A waiter reads only its own record
+/// to learn either. A pass is run:
+/// <list type="bullet">
+/// <item>by a run as it joins, in its own process: it has read the store for its cost already, and
+/// a run that fits at once starts with no extra process;</item>
+/// <item>after that, for an event or the backstop, by ONE waiter elected by a lock
+/// (<see cref="ElectionPath"/>), which starts a short-lived `tman _arbitrate` process for it and
+/// waits for it to exit, so the store is never read into a waiting run's heap. A wake that some pass
+/// already covered (<see cref="Due"/>) starts nothing.</item>
+/// </list>
+/// No daemon: whichever tman is waiting is the arbiter's host, and when nothing waits there is nothing
+/// to admit. An arbiter that dies mid-pass leaves the gate to the kernel and the line to the next
+/// wake, as a waiter that died mid-attempt always did.
+/// </para>
+/// <para>
+/// THE WRITE RULE. A waiter's record now has two writers, the waiter and the arbiter, so while it is
+/// queued both write it only under the queue's gate, and the waiter re-reads it first
+/// (<see cref="Adopt"/>): the arbiter writes admission and the note, the waiter its heartbeat and its
+/// end. A waiter an older tman started admits itself and carries no <see cref="RunRecord.Arbitrated"/>;
+/// the arbiter keeps its place in line and never writes it, so a mixed fleet during an upgrade never
+/// has two processes deciding one run.
+/// </para>
+/// </summary>
+public static class Arbiter
+{
+    /// <summary>The hidden command a waiter starts a pass with: `tman _arbitrate &lt;queue&gt;`.</summary>
+    internal const string Command = "_arbitrate";
+
+    /// <summary>The `_arbitrate` exit for a gate another pass held throughout; the waiter retries.</summary>
+    const int ExitGateBusy = 3;
+
+    /// <summary>
+    /// How old the last pass may be before a waiter's wake runs another even though no event came: the
+    /// backstop for what the store cannot announce — the starvation bound passing, a reservation
+    /// lapsing, outside load falling, a runner killed by SIGKILL. Below the waiters' ten-second
+    /// backstop so that one of them, whichever wakes first, finds it due.
+    /// </summary>
+    internal static TimeSpan PassEvery = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long a pass waits for the gate. A holder holds it for one reap and one store read.</summary>
+    static readonly TimeSpan PassGateWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How long a waiter waits for the gate to write its own record. Short: an end must not be held
+    /// for long by a stuck holder (a queue-timeout is honoured to within about this), and a heartbeat
+    /// that loses simply waits for the next report.
+    /// </summary>
+    static readonly TimeSpan OwnWriteGateWait = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>How long a waiter waits for its arbiter process before abandoning it to finish alone.</summary>
+    static readonly TimeSpan PassBound = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Passes one wake may start: one for the event, and one for an event that landed during it (its
+    /// own admission touch among them). Anything later is the next wake's.
+    /// </summary>
+    const int RoundsPerWake = 3;
+
+    static readonly TimeSpan GateRetryPace = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// The argv a pass process is started with, or null to run the pass in this process. Settable so a
+    /// test can stand in a host; production never changes it.
+    /// </summary>
+    internal static Func<string[]?> PassHost = DefaultPassHost;
+
+    public enum Outcome { Done, GateBusy, NoDefinition, Failed }
+
+    /// <summary>
+    /// Where a waiter stands, as the last pass saw it. Written by the arbiter into a waiter's record so
+    /// the waiter can say where it stands without reading anyone else's.
+    /// </summary>
+    public sealed record WaitNote
+    {
+        /// <summary>1 + the live waiters ahead of it (<see cref="Admission.Position"/>).</summary>
+        public int? Position { get; set; }
+        /// <summary>The cores the pass judged by: the queue's, cut to what the surface may book.</summary>
+        public double? BudgetCores { get; set; }
+        /// <summary>The memory the pass judged by, as <see cref="BudgetCores"/>.</summary>
+        public long? BudgetMemMb { get; set; }
+        /// <summary>The id of the run holding the queue's reservation, if one does.</summary>
+        public string? ReservationHolder { get; set; }
+        /// <summary>That reservation in the line's words, from this waiter's side.</summary>
+        public string? Reservation { get; set; }
+        /// <summary>What the waiter says as it starts, when its admission needs saying (an exclusive run past the starvation bound).</summary>
+        public string? Admitted { get; set; }
+
+        /// <summary><paramref name="queue"/> with the budget this pass judged by.</summary>
+        internal NamedQueue Judged(NamedQueue queue) =>
+            queue with { Cores = BudgetCores ?? queue.Cores, MemMb = BudgetMemMb ?? queue.MemMb };
+    }
+
+    static string Stem(string gate) => RunKey.LockStem(gate);
+
+    /// <summary>The lock that elects the one waiter that starts a pass. Its holder only waits.</summary>
+    static string ElectionPath(string gate) => Store.MarkerPath(Stem(gate) + "-arbiter.lock");
+
+    /// <summary>What the last pass saw of the queue's event file and machine config when it began.</summary>
+    static string ArbitratedPath(string gate) => Store.MarkerPath(Stem(gate) + "-gate.arb");
+
+    /// <summary>
+    /// What can change a queue's admissions, as one string: its event file (every admission, release
+    /// and departure touches it) and the machine config's size and time (an edit can raise a budget).
+    /// </summary>
+    static string Stamp(string gate)
+    {
+        string evt;
+        try
+        {
+            using var reader = new StreamReader(Store.OpenForRead(Store.QueueEventPath(gate)));
+            evt = reader.ReadToEnd();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { evt = ""; }
+        var config = new FileInfo(Config.MachineConfigPath);
+        return config.Exists ? $"{evt}|{config.LastWriteTimeUtc.Ticks}:{config.Length}" : $"{evt}|-";
+    }
+
+    /// <summary>
+    /// True when a pass is owed: something changed since the last pass began, or it is older than
+    /// <see cref="PassEvery"/>. Two small reads, so a wake that some pass already covered costs nothing.
+    /// </summary>
+    static bool Due(string gate)
+    {
+        var path = ArbitratedPath(gate);
+        string seen;
+        try
+        {
+            using var reader = new StreamReader(Store.OpenForRead(path));
+            seen = reader.ReadToEnd();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        if (seen != Stamp(gate)) return true;
+        DateTime at;
+        try { at = File.GetLastWriteTimeUtc(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        return DateTime.UtcNow - at >= PassEvery;
+    }
+
+    static void MarkArbitrated(string gate, string stamp)
+    {
+        var path = ArbitratedPath(gate);
+        try
+        {
+            var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+            File.WriteAllText(tmp, stamp);
+            StoreRename.Replace(tmp, path);
+        }
+        // a stamp that cannot be written only makes the next wake pass again
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// A waiter's wake: runs a pass for <paramref name="queue"/> when one is owed and no other waiter
+    /// is already running one. Returns when this wake's passes are done — never having read the store
+    /// itself unless no tman executable can be started for it (<see cref="PassHost"/>).
+    /// </summary>
+    /// <param name="force">Pass even when none is owed: a waiter's last look before its queue-timeout.</param>
+    internal static async Task Request(string queue, CancellationToken ct, bool force = false)
+    {
+        var gate = Admission.QueueKey(queue);
+        for (var round = 0; round < RoundsPerWake && !ct.IsCancellationRequested; round++)
+        {
+            if (!force && !Due(gate)) return;
+            Outcome outcome;
+            using (var elected = Store.TryClaimLock(ElectionPath(gate)))
+            {
+                // another waiter is passing for the line; an event that lands during its pass is its
+                // to cover, since it checks again before it lets go
+                if (elected is null) return;
+                if (!force && !Due(gate)) return;
+                force = false;
+                outcome = await RunPass(queue, ct);
+            }
+            if (outcome == Outcome.GateBusy)
+            {
+                try { await Task.Delay(GateRetryPace, ct); }
+                catch (OperationCanceledException) { return; }
+            }
+            else if (outcome != Outcome.Done) return;
+        }
+    }
+
+    static string? s_saidFailure;
+
+    static async Task<Outcome> RunPass(string queue, CancellationToken ct)
+    {
+        if (PassHost() is not { } host) return Pass(queue, live: null, PassGateWait);
+        var psi = new ProcessStartInfo
+        {
+            FileName = host[0],
+            UseShellExecute = false,
+            // its own pipes, never the waiter's: a pass that held the caller's stdout would keep an
+            // ssh session (fleet-run's lifeline) open past the waiter, and Caller reads those ends
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var a in host.Skip(1)) psi.ArgumentList.Add(a);
+        psi.ArgumentList.Add(Command);
+        psi.ArgumentList.Add(queue);
+        Process proc;
+        try { proc = Process.Start(psi)!; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+        {
+            Say($"tman: cannot start an admission pass for queue '{queue}' ({e.Message}); waiting for the next wake");
+            return Outcome.Failed;
+        }
+        using (proc)
+        {
+            proc.StandardInput.Close();
+            var output = proc.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            var errors = proc.StandardError.ReadToEndAsync(CancellationToken.None);
+            using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bound.CancelAfter(PassBound);
+            try
+            {
+                await proc.WaitForExitAsync(bound.Token);
+                await Task.WhenAll(output, errors);
+            }
+            // cancelled (Ctrl+C): the pass finishes on its own, and the waiter goes to end itself.
+            // Out of time: a pass stuck on a hung store is abandoned, and the next wake starts another
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    try { proc.Kill(entireProcessTree: true); }
+                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                }
+                return Outcome.Failed;
+            }
+            switch (proc.ExitCode)
+            {
+                case 0: return Outcome.Done;
+                case ExitGateBusy: return Outcome.GateBusy;
+                // the executable at this path no longer knows `_arbitrate`: a rollback replaced it while
+                // this run waited. No older tman admits an arbitrated waiter, so the pass is made here,
+                // heap and all, rather than leaving the line to its queue-timeouts
+                case Runner.ExitNotFound: return Pass(queue, live: null, PassGateWait);
+                default:
+                    // said once per distinct failure: a store the pass cannot write is the waiter's
+                    // problem too, but a line per wake would bury the run's own output
+                    var why = (await errors).Trim();
+                    Say($"tman: the admission pass for queue '{queue}' failed (exit {proc.ExitCode})" +
+                        (why.Length > 0 ? $": {why.ReplaceLineEndings(" ")}" : ""));
+                    return Outcome.Failed;
+            }
+        }
+
+        static void Say(string line)
+        {
+            if (line == s_saidFailure) return;
+            s_saidFailure = line;
+            Console.Error.WriteLine(line);
+        }
+    }
+
+    /// <summary>
+    /// This executable, when it can be started as tman: the published apphost, or the JIT host running
+    /// tman's own dll as its entry point (`dotnet tman.dll`, as the suite's out-of-process tests run
+    /// it). Anything else — the test host this suite runs in — passes in process.
+    /// </summary>
+    static string[]? DefaultPassHost()
+    {
+        var path = Environment.ProcessPath;
+        if (Hook.IsProvenTmanExecutable(path)) return [path!];
+        if (path is null || System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name != "tman") return null;
+        var dll = Path.Combine(AppContext.BaseDirectory, "tman.dll");
+        return File.Exists(dll) ? [path, dll] : null;
+    }
+
+    /// <summary>`tman _arbitrate &lt;queue&gt;`: one pass, started by a waiter (<see cref="Request"/>).</summary>
+    internal static int Cmd(string[] argv)
+    {
+        if (argv.Length != 1) throw new FormatException($"usage: tman {Command} <queue>");
+        // the waiter it was started for may be in a terminal's foreground group: its Ctrl+C is that
+        // run's to answer, and a pass cut short by it would leave the line to the next backstop
+        Console.CancelKeyPress += (_, e) => e.Cancel = true;
+        return Pass(argv[0], live: null, PassGateWait) == Outcome.GateBusy ? ExitGateBusy : 0;
+    }
+
+    /// <summary>
+    /// One pass over <paramref name="queueName"/>'s line under its gate: every waiter that fits is
+    /// admitted, in line order, and every other is told where it stands. <paramref name="live"/> is the
+    /// definition to judge by — a joining run's own reading — or null for the machine config's
+    /// (<see cref="LiveQueue.ForArbiter"/>).
+    /// </summary>
+    internal static Outcome Pass(string queueName, LiveQueue? live, TimeSpan gateWait)
+    {
+        Interlocked.Increment(ref Admission.AttemptsForTest);
+        var gate = Admission.QueueKey(queueName);
+        using var held = Admission.ClaimGate(gate, gateWait);
+        if (held is null) return Outcome.GateBusy;
+        // read before the store: a change that lands after this read is one this pass may miss, and
+        // its stamp then differs from what is marked below, so the next wake passes again
+        var stamp = Stamp(gate);
+        live ??= LiveQueue.ForArbiter(queueName);
+        if (live is null)
+        {
+            MarkArbitrated(gate, stamp);
+            return Outcome.NoDefinition;
+        }
+        LiveQueue.RememberGood(queueName);
+        Reaper.ReapOrphans(quiet: true);
+
+        // live records only (Store.LoadLive): a pass runs on queue events for as long as anyone waits,
+        // and finished runs are in the archive, where it never looks
+        var all = Store.LoadLive();
+        var queue = live.Queue;
+        var admitted = Admission.AdmittedRuns(queueName, all);
+        // the budget admission judges by is the queue's cut to what this surface may book now: the
+        // user's reserve and the peer surface's bookings come off the machine (see Capacity)
+        var surface = live.Surface();
+        var now = DateTime.UtcNow;
+        // a surface that shares its machine says what its host is doing, for the peer that cannot see it
+        if (surface.Physical is not null) HostLoad.Publish(all, now);
+        var effective = Capacity.Effective(queue, surface);
+        // measured once, against what was admitted when the pass began: a run this pass admits has
+        // not started, so the host does not show its load yet, and it is booked by its cost instead
+        var outside = Admission.OutsideLoad(admitted, surface);
+
+        // the holder's reservation is stamped when it begins, under the gate, so the lapse is measured
+        // from the moment it started draining the queue, not from a wait behind an earlier reserver.
+        // Only an arbitrated waiter's: an older tman's waiter stamps its own
+        var changed = new HashSet<RunRecord>();
+        if (Admission.ReservationHolder(queueName, all, now) is { Arbitrated: true, ReservedUtc: null } holder)
+        {
+            holder.ReservedUtc = now;
+            changed.Add(holder);
+        }
+
+        var line = all
+            .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
+                        && r.Queue == queueName && Reaper.RunnerAlive(r))
+            .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
+            .ToList();
+        var any = false;
+        foreach (var w in line)
+        {
+            // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
+            if (!w.Arbitrated || Store.ReadKillRequest(w.Id) is not null) continue;
+            var cost = Admission.CostOf(w);
+            if (Admission.Admits(w, effective, cost, w.Exclusive, all, admitted, outside))
+            {
+                var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
+                w.AdmittedUtc = now;
+                // the wait is stamped in the same save that admits the run, so every door that claims
+                // an admission — a run, a hold — records it in the write that books the cost
+                w.QueuedSeconds = (now - w.QueuedUtc!.Value).TotalSeconds;
+                w.WaitingForOutside = null;
+                w.HeartbeatUtc = now;
+                w.Waiting = new WaitNote
+                {
+                    BudgetCores = effective.Cores,
+                    BudgetMemMb = effective.MemMb,
+                    Admitted = beside.Count == 0 ? null :
+                        $"tman: exclusive run waited past the starvation bound ({Canon.Duration(Admission.StarvationBound)}) in queue " +
+                        $"'{queueName}'; starting beside {beside.Count} admitted run(s) that did not end: " +
+                        string.Join(", ", beside.Select(r => $"{r.Name ?? Path.GetFileName(r.Command)} ({r.Id})")),
+                };
+                Store.Save(w);
+                changed.Remove(w);
+                // the rest of the line is judged beside it, as the next waiter's attempt used to be
+                admitted.Add(w);
+                any = true;
+                continue;
+            }
+
+            // said only when outside load is the whole reason: the same run would start on a quiet host
+            var blocked = admitted.Count == 0 && outside is not null && Admission.Admits(w, effective, cost, w.Exclusive, all, admitted, null)
+                ? outside : null;
+            var reservation = Admission.ReservationOf(effective, all, admitted, outside, now);
+            var note = new WaitNote
+            {
+                Position = Admission.Position(w, all),
+                BudgetCores = effective.Cores,
+                BudgetMemMb = effective.MemMb,
+                ReservationHolder = reservation?.Holder.Id,
+                Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
+            };
+            if (blocked == w.WaitingForOutside && note == w.Waiting && !changed.Contains(w)) continue;
+            w.WaitingForOutside = blocked;
+            w.Waiting = note;
+            w.HeartbeatUtc = now;
+            Store.Save(w);
+            changed.Remove(w);
+        }
+        foreach (var r in changed) Store.Save(r);
+        // an admission changes the admitted set, which can free a gap or a turn for another waiter,
+        // and it is what wakes the waiter that was admitted
+        if (any) Store.TouchQueue(gate);
+        MarkArbitrated(gate, stamp);
+        return Outcome.Done;
+    }
+
+    /// <summary>
+    /// Copies what the arbiter writes from <paramref name="mine"/>'s record on disk into the copy its
+    /// waiter holds, which is the one the run goes on to save. False when the record cannot be read.
+    /// </summary>
+    internal static bool Adopt(RunRecord mine)
+    {
+        if (Store.Load(mine.Id) is not { } disk) return false;
+        mine.AdmittedUtc = disk.AdmittedUtc;
+        mine.QueuedSeconds = disk.QueuedSeconds;
+        mine.WaitingForOutside = disk.WaitingForOutside;
+        mine.ReservedUtc = disk.ReservedUtc;
+        mine.Waiting = disk.Waiting;
+        if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
+        return true;
+    }
+
+    /// <summary>
+    /// Saves a waiter's own record under its queue's gate, after adopting what the arbiter wrote, so
+    /// the two writers never lose each other's fields. <paramref name="mustLand"/>: a write that ends
+    /// the run goes in even when the gate stays busy — an exit cannot wait on a hung store, and a
+    /// finished record is finished whatever it overwrote. Otherwise a busy gate skips the write.
+    /// </summary>
+    internal static void SaveOwn(RunRecord mine, Action<RunRecord> change, bool mustLand)
+    {
+        using var held = Admission.ClaimGate(Admission.QueueKey(mine.Queue!), OwnWriteGateWait);
+        if (held is null && !mustLand) return;
+        Adopt(mine);
+        change(mine);
+        Store.Save(mine);
+    }
+
+    /// <summary>
+    /// Gives a waiting run's garbage back to the host. A joining run read the store for its cost and
+    /// its first pass, and the GC keeps a heap it grew for the next burst; a waiter's next burst may be
+    /// an hour away, so it compacts and decommits instead (<see cref="GCCollectionMode.Aggressive"/>).
+    /// After that a waiter allocates only its own record's reads, and is trimmed again once those add
+    /// up to <see cref="TrimAfterBytes"/>.
+    /// </summary>
+    internal static void Trim(ref long allocatedAtTrim, bool force = false)
+    {
+        var allocated = GC.GetTotalAllocatedBytes();
+        if (!force && allocated - allocatedAtTrim < TrimAfterBytes) return;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        allocatedAtTrim = GC.GetTotalAllocatedBytes();
+    }
+
+    const long TrimAfterBytes = 4 * 1024 * 1024;
+}
