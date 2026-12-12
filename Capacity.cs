@@ -57,6 +57,19 @@ public static class Capacity
     public const string OnLabel = "on", OnPeer = "peer";
 
     /// <summary>
+    /// True when <paramref name="r"/>'s work runs on the peer surface (<c>on=peer</c>): it books this
+    /// surface's queue, but its load is in the PEER's host figures, never in this host's. So it explains
+    /// none of this host's load (<see cref="Admission.UnattributedLoad"/>, <see cref="HostLoad.Publish"/>)
+    /// and the peer, which measures it as its own unbooked load, does not charge it again as one of this
+    /// surface's bookings (<see cref="ReadPeerStore"/>). Each of the three counted it a second time or
+    /// hid as much real load: a 6-core Windows CI job held in WSL took 6 cores of the WSL VM's own
+    /// unbooked load out of what WSL charged, and was charged twice on the Windows side — once as
+    /// Windows host load, once as a WSL booking (2026-12-12, checking the beagle-ab over-admission).
+    /// </summary>
+    internal static bool RunsOnPeer(RunRecord r) =>
+        r.Labels is not null && r.Labels.TryGetValue(OnLabel, out var on) && on == OnPeer;
+
+    /// <summary>
     /// What this surface's live admitted runs labelled <c>on=peer</c> booked; settable for tests. Production
     /// reads this surface's store, only when the peer has outside load to take it from.
     /// </summary>
@@ -67,7 +80,7 @@ public static class Capacity
         foreach (var r in Store.LoadLive())
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
-            if (r.Labels is null || !r.Labels.TryGetValue(OnLabel, out var on) || on != OnPeer) continue;
+            if (!RunsOnPeer(r)) continue;
             cores += r.AdmittedCores ?? 0;
             mem += r.AdmittedMemMb ?? 0;
         }
@@ -255,6 +268,8 @@ public static class Capacity
             }
             if (r.AdmittedUtc is null) continue;
             if (!r.Hold && now - r.HeartbeatUtc > PeerStale) continue;
+            // work the peer booked to run here is in this host's own measure already (RunsOnPeer)
+            if (RunsOnPeer(r)) continue;
             cores += r.AdmittedCores ?? 0;
             mem += r.AdmittedMemMb ?? 0;
         }

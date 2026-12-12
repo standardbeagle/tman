@@ -31,6 +31,16 @@ below 1.0, behavior changes land in minor releases.
   waiters held 51-81 MB of RSS each from parsing them with swap full (2026-12-12). The move is
   crash-safe (archive copy fsynced before the live name goes; a duplicate reads as its live copy),
   bounded to 500 records or 2 s per command, and runs beside older tman binaries during a rollout.
+- **Holds are admitted within the queue's budget.** A hold past the starvation bound was admitted
+  whatever it cost as long as only holds were admitted, so each one let the next in: beagle-ab's default
+  queue, 6 cores effective, reached 22 cores booked. A hold now starts past the bound only on an
+  otherwise empty queue, and drains nothing while it waits (work that fits passes it). A `--running`
+  hold is still never refused and books what it holds; while it, or anything, has the queue over budget,
+  nothing else is admitted, starving or exclusive included. A finite or exclusive run past the bound
+  still starts beside holds and services it cannot drain — once, not as a stack.
+- **Work booked for the peer surface (`on=peer`) is counted where it runs.** It no longer explains
+  this host's own load (it hid as much real outside load from admission and from the published host
+  reading), and the peer no longer charges it as a booking on top of measuring it as its own host load.
 - **Upgrading build3: its store is already partly migrated.** On 2026-12-12 a test run of this change on
   build3 reached the runner's real `~/.tman` (a test class put `TMAN_HOME` back to unset while work was
   still running) and moved finished records into `runs/done`; a retention pass then deleted 306
