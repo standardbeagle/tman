@@ -64,7 +64,7 @@ public static class Capacity
     {
         double cores = 0;
         long mem = 0;
-        foreach (var r in Store.LoadAll())
+        foreach (var r in Store.LoadLive())
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
             if (r.Labels is null || !r.Labels.TryGetValue(OnLabel, out var on) || on != OnPeer) continue;

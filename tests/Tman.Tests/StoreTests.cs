@@ -136,7 +136,9 @@ public class StoreTests : IDisposable
     [Fact]
     public void Prune_RemovesRecordsFromAnotherSchema()
     {
-        var r = NewRecord("future", RunState.Exited);
+        // saved running so it stays in the live directory (a finished one goes to the archive as it is
+        // saved); what this tman reads of it is only that its schema is another's
+        var r = NewRecord("future", RunState.Running);
         r.HeartbeatUtc = DateTime.UtcNow - TimeSpan.FromHours(48);
         Store.Save(r);
         var path = System.IO.Path.Combine(_home.Path, "runs", "future.json");

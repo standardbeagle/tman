@@ -66,7 +66,10 @@ public class ContainerRunTests : IDisposable
     string Label => File.ReadAllText(Path.Combine(_docker.Path, "label"));
 
     List<JsonElement> Records() =>
+        // live and archived: a swept run's record is moved to runs/done as it ends
         Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.json")
+            .Concat(Directory.Exists(Path.Combine(_home.Path, "runs", "done"))
+                ? Directory.GetFiles(Path.Combine(_home.Path, "runs", "done"), "*.json") : [])
             .Select(f => JsonDocument.Parse(File.ReadAllText(f)).RootElement.Clone())
             .ToList();
 

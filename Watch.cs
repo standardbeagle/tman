@@ -163,7 +163,11 @@ public static class Watch
                 {
                     var s = seen[gone];
                     seen.Remove(gone);
-                    if (s.Record is { } r && s.Phase is not ("ended" or "") && Wanted(r)) events.Add(("removed", r));
+                    if (s.Record is not { } r || s.Phase is "ended" or "" || !Wanted(r)) continue;
+                    // a run that ended is moved to the archive (Store.ArchiveDir) as it ends, often before
+                    // this pass saw its finished save: its end is read from there, not reported as removed
+                    if (Store.Load(r.Id) is { IsFinished: true } ended) events.Add((EventFor(ended, "ended"), ended));
+                    else events.Add(("removed", r));
                 }
 
                 // the line moves without its waiters' files changing, so every waiter's place is re-read

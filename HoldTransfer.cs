@@ -126,7 +126,7 @@ public static class HoldTransfer
 
         // no sweep first: one that found the old owner gone would give the booking back, and the
         // caller may be handing it on exactly because that owner is going
-        var live = Store.LoadAll().Where(r => !r.IsFinished).ToList();
+        var live = Store.LoadLive().Where(r => !r.IsFinished).ToList();
         var targets = new List<RunRecord>();
         var failed = 0;
         if (ids.Count == 0)

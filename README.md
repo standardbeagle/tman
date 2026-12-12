@@ -960,7 +960,16 @@ same sweep before it does anything else:
 - kills orphans (a live child whose runner died, e.g. after a machine suspend); a record whose
   child had already gone is marked `killed: child exit status unknown`, never as a clean exit. A
   run whose runner is still alive is left alone: the runner is the one writer of its record
-- deletes kill requests (`<id>.kill`, see `tman kill` below) once they pass the same window
+- moves finished records out of `~/.tman/runs` into `~/.tman/runs/done`, with a one-line summary
+  of each appended to `runs/done/index.jsonl`; a run's own end moves its record as it is saved. What
+  repeats while a run waits (admission, reaping, booking) reads `runs/*.json` alone, so history no
+  longer costs every queued run memory; `tman list --all` and `tman status` read the index. A
+  record in both places (a move a crash cut short) is read once, the live copy winning. Each sweep
+  moves at most 500 records or spends 2 s, so the first commands after an upgrade carry the old
+  store over in batches; an older tman still running writes finished records where it always did,
+  and the next sweep moves them. See [docs/storage-and-retention.md](docs/storage-and-retention.md)
+- deletes kill requests (`<id>.kill`, see `tman kill` below) once they pass the same window, or
+  when their run's record is archived
 - deletes finished records older than `retain` (default 24h), along with unreadable or
   off-schema record files that nothing else would ever revisit
 - removes the docker containers a finished run's fixtures labelled `tman.run=<id>`, as

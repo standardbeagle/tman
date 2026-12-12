@@ -111,7 +111,8 @@ public static class Containers
         {
             if (!run.IsFinished) return true;
             if (run.ParentId is not { Length: > 0 } parent) return false;
-            if (!byId.TryGetValue(parent, out var above)) return Store.RecordExists(parent);
+            // the records given are the live ones; a parent that has ended is in the archive
+            if (!byId.TryGetValue(parent, out var above) && (above = Store.Load(parent)) is null) return Store.RecordExists(parent);
             run = above;
         }
         return false;
@@ -121,7 +122,7 @@ public static class Containers
     static bool HadAChild(RunRecord r) => r.Pid != 0 && !r.Hold;
 
     /// <summary>An ended run whose containers have not yet been looked for.</summary>
-    static bool Unswept(RunRecord r) => r.IsFinished && !r.ContainersSwept && HadAChild(r);
+    internal static bool Unswept(RunRecord r) => r.IsFinished && !r.ContainersSwept && HadAChild(r);
 
     /// <summary>
     /// True when <paramref name="r"/> has ended, nothing above it is still going, and its containers
@@ -152,7 +153,8 @@ public static class Containers
         foreach (var c in found)
         {
             if (string.IsNullOrWhiteSpace(c.RunId)) continue;
-            if (byId.TryGetValue(c.RunId, out var run))
+            // a run that has ended and been swept is in the archive, not among the live records given
+            if (byId.TryGetValue(c.RunId, out var run) || (Store.Issued(c.RunId) && (run = Store.Load(c.RunId)) is not null))
             {
                 if (!ChainLive(run, byId)) doomed.Add(c);
             }
@@ -207,7 +209,8 @@ public static class Containers
         try
         {
             if (!HadAChild(record)) return;
-            var records = Store.LoadAll();
+            // an unswept record is never archived (Store.Archivable), so the live records hold it
+            var records = Store.LoadLive();
             var own = records.FirstOrDefault(r => r.Id == record.Id);
             // another tman's sweep got here first, and has said what it removed
             if (own is null || !Unswept(own)) return;

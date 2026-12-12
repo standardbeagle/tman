@@ -19,12 +19,16 @@ public static class Reaper
     /// </param>
     public static SweepReport Sweep(TimeSpan retain, bool quiet = false, bool containersNow = false)
     {
+        // first, so every read below is of live records only: the one-time move of a store from
+        // before the archive, and after it whatever an older tman left finished in the live directory
+        Store.ArchiveFinished();
         var reaped = ReapOrphans(quiet);
         History.Sweep();
         // the temp dirs of runs whose tman died before it could remove them
         PrivateTmp.Sweep();
-        // after the reap: a run whose runner died is finished by it, and its containers go in this same sweep
-        var records = Store.LoadAll();
+        // after the reap: a run whose runner died is finished by it, and its containers go in this same sweep.
+        // Live records: a run whose containers are owed is never archived (Store.Archivable)
+        var records = Store.LoadLive();
         IReadOnlyList<LabelledContainer> removed;
         try { removed = Containers.Sweep(records, containersNow, quiet); }
         // a store that cannot take the swept mark is reported by whatever writes it next; the
@@ -38,7 +42,7 @@ public static class Reaper
     public static List<RunRecord> ReapOrphans(bool quiet = false)
     {
         var reaped = new List<RunRecord>();
-        foreach (var r in Store.LoadAll())
+        foreach (var r in Store.LoadLive())
         {
             if (r.IsFinished) continue;
             // a live runner owns its record, outcome included: it saves the copy it holds every
@@ -167,7 +171,7 @@ public static class Reaper
     public static List<RunRecord> LiveRuns()
     {
         var live = new List<RunRecord>();
-        foreach (var r in Store.LoadAll())
+        foreach (var r in Store.LoadLive())
         {
             var alive = r.State switch
             {
@@ -190,11 +194,13 @@ public static class Reaper
     /// most recent, so a name reused across runs resolves to the one the user means.
     /// </summary>
     public static RunRecord? Resolve(string nameOrId) =>
-        Store.LoadAll()
-            .Where(r => r.Matches(nameOrId))
+        Store.LoadHistory(r => r.Matches(nameOrId))
             .OrderByDescending(r => !r.IsFinished)
             .ThenByDescending(r => r.StartedUtc)
-            .FirstOrDefault();
+            .FirstOrDefault() is { } found
+            // found through the archive's index: the whole record while retention still has it
+            ? Store.Load(found.Id) ?? found
+            : null;
 
     /// <summary>Live run holding a dedup/slot bucket. See <see cref="RunKey"/>.</summary>
     public static RunRecord? FindLiveInGroup(string group) =>

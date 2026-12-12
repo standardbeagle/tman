@@ -1,0 +1,222 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Tman;
+
+/// <summary>
+/// One finished run as the archive's index keeps it (<c>runs/done/index.jsonl</c>, see
+/// docs/storage-and-retention.md): what ran, where, how it ended, how long and how much — the
+/// fields `tman list --all`, `tman status` and a cost read from past runs use, and nothing else.
+/// About a sixth of a full record, so history is read by streaming this file, never by opening the
+/// record of every run in the retention window.
+/// <para>
+/// The command line is cut to <see cref="MaxCommandChars"/>: fleet-run embeds its whole wrapper
+/// script in Args (a mean of 961 bytes on build3, 24 KB at most, 2026-12-12), and copying that into
+/// every line would make the summary nearly as heavy as the record. <see cref="CommandHash"/> names
+/// the full line, so runs of the same command still group.
+/// </para>
+/// </summary>
+public sealed class RunSummary
+{
+    /// <summary>Longest command path, and longest argument text, a summary keeps.</summary>
+    public const int MaxCommandChars = 160;
+
+    public required string Id { get; set; }
+    public string? Name { get; set; }
+    public string? Alias { get; set; }
+    public SortedDictionary<string, string>? Labels { get; set; }
+    public string? Group { get; set; }
+    public string? Queue { get; set; }
+    public string? ProjectRoot { get; set; }
+    public string? Cwd { get; set; }
+    public string? ParentId { get; set; }
+    public required string Command { get; set; }
+    public required string[] Args { get; set; }
+    /// <summary>The first 16 hex digits of the SHA-256 of the full, uncut command line.</summary>
+    public string CommandHash { get; set; } = "";
+    public RunState State { get; set; }
+    public int? ExitCode { get; set; }
+    public string? KillReason { get; set; }
+    public bool Hold { get; set; }
+    public bool Service { get; set; }
+    public int Pid { get; set; }
+    public DateTime StartedUtc { get; set; }
+    public DateTime HeartbeatUtc { get; set; }
+    public double? WallSeconds { get; set; }
+    public double CpuSeconds { get; set; }
+    public double PeakCores { get; set; }
+    public long PeakMemMb { get; set; }
+    public double? AdmittedCores { get; set; }
+    public long? AdmittedMemMb { get; set; }
+    public double? QueuedSeconds { get; set; }
+    public string[]? RemovedContainers { get; set; }
+    // the rest of what `tman list --json` reports of a finished run (JsonReport.WriteRun), so a run read
+    // back from the index reports as it did from its record, the cut command line aside
+    public string? AgentSession { get; set; }
+    public int RunnerPid { get; set; }
+    public bool KillRequested { get; set; }
+    public string? CulledBy { get; set; }
+    public string? Ceiling { get; set; }
+    public DateTime? QueuedUtc { get; set; }
+    public DateTime? AdmittedUtc { get; set; }
+    public int? AdmittedSlots { get; set; }
+    public bool Exclusive { get; set; }
+    public bool Reserve { get; set; }
+    public DateTime? ReservedUtc { get; set; }
+    public bool Detached { get; set; }
+    public bool Released { get; set; }
+    public int? OwnerPid { get; set; }
+    public DateTime? OwnerStartUtc { get; set; }
+    public long? OwnerStartTicks { get; set; }
+    public int? TransferredFromPid { get; set; }
+    public DateTime? TransferredUtc { get; set; }
+    public bool QueueTimedOut { get; set; }
+    public History.Prediction? Prediction { get; set; }
+    public double? CpuLimitCores { get; set; }
+    public string? CpuLimitedBy { get; set; }
+    public long? ThrottledPeriods { get; set; }
+    public double? ThrottledSeconds { get; set; }
+
+    public static RunSummary From(RunRecord r)
+    {
+        var full = r.Command + "\0" + string.Join("\0", r.Args);
+        var argText = string.Join(' ', r.Args);
+        return new RunSummary
+        {
+            Id = r.Id,
+            Name = r.Name,
+            Alias = r.Alias,
+            Labels = r.Labels,
+            Group = r.Group,
+            Queue = r.Queue,
+            ProjectRoot = r.ProjectRoot,
+            Cwd = r.Cwd,
+            ParentId = r.ParentId,
+            Command = Cut(r.Command),
+            // whole args are kept when they are short, so a summary of an ordinary run reads as its record does
+            Args = argText.Length <= MaxCommandChars ? r.Args : [Cut(argText)],
+            CommandHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(full)))[..16],
+            State = r.State,
+            ExitCode = r.ExitCode,
+            KillReason = r.KillReason is { Length: > 400 } k ? k[..400] + "…" : r.KillReason,
+            Hold = r.Hold,
+            Service = r.Service,
+            Pid = r.Pid,
+            StartedUtc = r.StartedUtc,
+            HeartbeatUtc = r.HeartbeatUtc,
+            WallSeconds = r.WallSeconds,
+            CpuSeconds = r.CpuSeconds,
+            PeakCores = r.PeakCores,
+            PeakMemMb = r.PeakMemMb,
+            AdmittedCores = r.AdmittedCores,
+            AdmittedMemMb = r.AdmittedMemMb,
+            QueuedSeconds = r.QueuedSeconds,
+            RemovedContainers = r.RemovedContainers,
+            AgentSession = r.AgentSession,
+            RunnerPid = r.RunnerPid,
+            KillRequested = r.KillRequested,
+            CulledBy = r.CulledBy,
+            Ceiling = r.Ceiling,
+            QueuedUtc = r.QueuedUtc,
+            AdmittedUtc = r.AdmittedUtc,
+            AdmittedSlots = r.AdmittedSlots,
+            Exclusive = r.Exclusive,
+            Reserve = r.Reserve,
+            ReservedUtc = r.ReservedUtc,
+            Detached = r.Detached,
+            Released = r.Released,
+            OwnerPid = r.OwnerPid,
+            OwnerStartUtc = r.OwnerStartUtc,
+            OwnerStartTicks = r.OwnerStartTicks,
+            TransferredFromPid = r.TransferredFromPid,
+            TransferredUtc = r.TransferredUtc,
+            QueueTimedOut = r.QueueTimedOut,
+            Prediction = r.Prediction,
+            CpuLimitCores = r.CpuLimitCores,
+            CpuLimitedBy = r.CpuLimitedBy,
+            ThrottledPeriods = r.ThrottledPeriods,
+            ThrottledSeconds = r.ThrottledSeconds,
+        };
+    }
+
+    static string Cut(string s) => s.Length <= MaxCommandChars ? s : s[..MaxCommandChars] + "…";
+
+    /// <summary>
+    /// The summary as a record, for the readers that take records (`list`, `status`, cost history). It
+    /// is not a record to save: what the summary dropped reads as defaults.
+    /// </summary>
+    public RunRecord ToRecord() => new()
+    {
+        Id = Id,
+        Name = Name,
+        Alias = Alias,
+        Labels = Labels,
+        Group = Group,
+        Queue = Queue,
+        ProjectRoot = ProjectRoot,
+        Cwd = Cwd,
+        ParentId = ParentId,
+        Command = Command,
+        Args = Args,
+        State = State,
+        ExitCode = ExitCode,
+        KillReason = KillReason,
+        Hold = Hold,
+        Service = Service,
+        Pid = Pid,
+        StartedUtc = StartedUtc,
+        HeartbeatUtc = HeartbeatUtc,
+        WallSeconds = WallSeconds,
+        CpuSeconds = CpuSeconds,
+        PeakCores = PeakCores,
+        PeakMemMb = PeakMemMb,
+        AdmittedCores = AdmittedCores,
+        AdmittedMemMb = AdmittedMemMb,
+        QueuedSeconds = QueuedSeconds,
+        RemovedContainers = RemovedContainers,
+        AgentSession = AgentSession,
+        RunnerPid = RunnerPid,
+        KillRequested = KillRequested,
+        CulledBy = CulledBy,
+        Ceiling = Ceiling,
+        QueuedUtc = QueuedUtc,
+        AdmittedUtc = AdmittedUtc,
+        AdmittedSlots = AdmittedSlots,
+        Exclusive = Exclusive,
+        Reserve = Reserve,
+        ReservedUtc = ReservedUtc,
+        Detached = Detached,
+        Released = Released,
+        OwnerPid = OwnerPid,
+        OwnerStartUtc = OwnerStartUtc,
+        OwnerStartTicks = OwnerStartTicks,
+        TransferredFromPid = TransferredFromPid,
+        TransferredUtc = TransferredUtc,
+        QueueTimedOut = QueueTimedOut,
+        Prediction = Prediction,
+        CpuLimitCores = CpuLimitCores,
+        CpuLimitedBy = CpuLimitedBy,
+        ThrottledPeriods = ThrottledPeriods,
+        ThrottledSeconds = ThrottledSeconds,
+        // nothing is owed for a run that reached the archive (Store.Archivable)
+        ContainersSwept = true,
+    };
+
+    public string ToLine() => JsonSerializer.Serialize(this, RunSummaryJsonContext.Default.RunSummary);
+
+    /// <summary>The summary on one index line; null for a line that does not parse — a torn last line a crash left.</summary>
+    public static RunSummary? FromLine(string line)
+    {
+        if (line.Length == 0) return null;
+        try { return JsonSerializer.Deserialize(line, RunSummaryJsonContext.Default.RunSummary); }
+        catch (JsonException) { return null; }
+    }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = false, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
+// unset fields are left out: a summary line is the run's figures, not every field's default. A finished
+// state is never 0 (Running), so State is always written
+[JsonSerializable(typeof(RunSummary))]
+internal partial class RunSummaryJsonContext : JsonSerializerContext;

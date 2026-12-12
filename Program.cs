@@ -412,7 +412,8 @@ public static partial class Program
         var args = ReadReportArgs("list", argv, ["--all", "--json"], positionals: 0);
         Reaper.Sweep(Retention(), quiet: true);
         var all = args.Switches.Contains("--all");
-        var records = Store.LoadAll();
+        // finished runs are history, read from the archive only when they are asked for
+        var records = all ? Store.LoadHistory() : Store.LoadLive();
         var runs = records
             .Where(r => (all || !r.IsFinished) && Labels.Match(r.Labels, args.Filter))
             .OrderByDescending(r => r.StartedUtc)
@@ -581,7 +582,7 @@ public static partial class Program
             // and when the queue's reservation changes hands: a hold behind one waits on it, not on room
             Action<int?, NamedQueue>? waiting = !json ? null : (position, budget) =>
             {
-                var all = Store.LoadAll();
+                var all = Store.LoadLive();
                 var holder = Admission.ReservationHolder(budget.Name, all)?.Id;
                 if (position == lastPosition && holder == lastHolder && lastBudget is { } b
                     && b.Cores == budget.Cores && b.MemMb == budget.MemMb && b.Slots == budget.Slots) return;
@@ -613,7 +614,7 @@ public static partial class Program
                     record.Released = true;
                     Store.Save(record);
                 }
-                if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadAll(), rev: null));
+                if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadLive(), rev: null));
                 return Runner.ExitCodeFor(record);
             }
             if (OwnerGone())
@@ -623,7 +624,7 @@ public static partial class Program
                 record.KillReason = $"owner pid {owner!.Value.Pid} exited";
                 record.HeartbeatUtc = DateTime.UtcNow;
                 Store.Save(record);
-                if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadAll(), rev: null));
+                if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadLive(), rev: null));
                 return wait ? Runner.ExitKilled : 0;
             }
 
@@ -644,7 +645,7 @@ public static partial class Program
                 Store.Save(record);
                 Console.Error.WriteLine(
                     $"tman: holding {held} in queue '{join.Queue.Name}' for pid {w.Pid}; `tman release {record.Id}` gives it back");
-                Console.WriteLine(json ? JsonReport.Event("admitted", record, Store.LoadAll(), rev: null) : record.Id);
+                Console.WriteLine(json ? JsonReport.Event("admitted", record, Store.LoadLive(), rev: null) : record.Id);
                 return 0;
             }
 
@@ -809,7 +810,7 @@ public static partial class Program
         IReadOnlyList<NamedQueue> queues = args.Positionals is [var name] ? [Config.Queue(name)] : Config.MachineQueues();
 
         Reaper.Sweep(Retention(), quiet: true);
-        var all = Store.LoadAll();
+        var all = Store.LoadLive();
         var now = DateTime.UtcNow;
         var surface = Capacity.Current();
         // A surface that shares its machine publishes its host's load here too, not only at an admission:
@@ -975,7 +976,7 @@ public static partial class Program
 
         if (target is null)
         {
-            var counts = Store.LoadAll().GroupBy(r => r.State).ToDictionary(g => g.Key, g => g.Count());
+            var counts = Store.LoadHistory().GroupBy(r => r.State).ToDictionary(g => g.Key, g => g.Count());
             Console.WriteLine($"live: {live.Count}");
             var admitted = live.Where(r => r.AdmittedUtc is not null);
             Console.WriteLine(Admission.UnattributedLoad(admitted) is { } outside
@@ -1025,7 +1026,7 @@ public static partial class Program
         Row("cwd", r.Cwd);
         Row("bucket", r.Group);
         Row("queue", r.Queue is null ? null
-            : Admission.Position(r, Store.LoadAll()) is { } position ? $"{r.Queue} (position {position})" : r.Queue);
+            : Admission.Position(r, Store.LoadLive()) is { } position ? $"{r.Queue} (position {position})" : r.Queue);
         Row("admitted", r.AdmittedUtc is null ? null
             : $"{r.AdmittedCores:0.#} cores, {Canon.Mem(r.AdmittedMemMb ?? 0)}" +
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
@@ -1044,7 +1045,7 @@ public static partial class Program
         Row("containers", string.Join("; ", new[]
         {
             r.RemovedContainers is { Length: > 0 } names ? "removed " + string.Join(", ", names) : null,
-            Containers.Pending(r, Store.LoadAll()),
+            Containers.Pending(r, Store.LoadLive()),
         }.OfType<string>()));
     }
 
