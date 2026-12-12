@@ -8,6 +8,22 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-12
+
+### Added
+
+- **Everything tman keeps is windowed and capped, and `tman storage` says what and why.** A passing
+  run's archived record goes after `retain-success` (1h) and its summary line after `retain-summary`
+  (7d); a failure keeps its full record for `retain` (24h). The archive (64 MB), the summary index
+  (16 MB), history (16 MB), `ceiling-overrides.jsonl` (1 MB) and each project's run logs (256 MB; a
+  passing log is cut to a 256 KB tail when its run ends) are capped, evicting the least valuable first.
+  Leftover `*.tmp` files and kill requests with no live record go after 1h. Every rewrite is staged
+  (temp file, fsync, verify, rename) and skipped on a nearly full volume; deletes are never gated. The
+  pass runs from the sweep at most every 15 minutes and `tman clean` forces it. `tman storage [--json]`
+  shows each kind's count, size, cap and policy, the volume's free space and the last prune.
+  `retain-success` and `retain-summary` are new `.tman.kdl` keys, and durations accept `d`. Inside a
+  test host, retention refuses a store `TMAN_HOME` does not name.
+
 ### Changed
 
 - **A queued run no longer decides its own admission; one pass admits the whole line.** A waiter used
@@ -1141,7 +1157,8 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/standardbeagle/tman/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/standardbeagle/tman/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/standardbeagle/tman/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/standardbeagle/tman/compare/v0.12.0...v0.12.1
