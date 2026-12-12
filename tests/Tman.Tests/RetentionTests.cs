@@ -88,6 +88,20 @@ public class RetentionTests : IDisposable
         return (err.ToString(), result);
     }
 
+    [Fact]
+    public void InATestHost_RetentionRefusesAStoreTmanHomeDoesNotName()
+    {
+        // the suite runs in a test host, and its store is named: the pass is allowed here
+        Assert.True(Retention.UnderTestHost);
+        Assert.True(Retention.MayTouchTheStore());
+        // the same host with TMAN_HOME unset would fall back to the real ~/.tman: refused
+        Assert.True(Retention.RefusesTheStore(null, underTestHost: true));
+        Assert.True(Retention.RefusesTheStore("", underTestHost: true));
+        Assert.False(Retention.RefusesTheStore(_home.Path, underTestHost: true));
+        // the shipped binary prunes its real store, which is its job
+        Assert.False(Retention.RefusesTheStore(null, underTestHost: false));
+    }
+
     // ── successes vs failures ────────────────────────────────────────────────────────────────
 
     [Fact]

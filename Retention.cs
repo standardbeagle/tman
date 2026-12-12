@@ -149,7 +149,26 @@ public static class Retention
     /// build3's backlog of finished successes becomes summary lines without a copy each.
     /// </summary>
     internal static bool CompactsInsteadOfMoving(RunRecord r) =>
-        Passed(r.State, r.ExitCode) && DateTime.UtcNow - r.HeartbeatUtc > Configured.RetainSuccess;
+        MayTouchTheStore() && Passed(r.State, r.ExitCode) && DateTime.UtcNow - r.HeartbeatUtc > Configured.RetainSuccess;
+
+    /// <summary>
+    /// False inside a test host whose TMAN_HOME is not set: there <see cref="Store.Root"/> falls back to the
+    /// real <c>~/.tman</c> of whoever runs the suite, and a test that reached the store after its class put
+    /// TMAN_HOME back to unset ran this pass against build3's live store (2026-12-12: 306 archived records
+    /// deleted). The suite sets a throwaway default (NeverTheRealStore); this is the second lock on the
+    /// same door, owned by the code that deletes. The shipped binary is never a test host.
+    /// </summary>
+    internal static bool MayTouchTheStore() =>
+        !RefusesTheStore(Environment.GetEnvironmentVariable("TMAN_HOME"), UnderTestHost);
+
+    internal static bool RefusesTheStore(string? tmanHome, bool underTestHost) =>
+        underTestHost && string.IsNullOrEmpty(tmanHome);
+
+    internal static readonly bool UnderTestHost =
+        System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name is { } entry
+        && (entry.Equals("testhost", StringComparison.OrdinalIgnoreCase)
+            || entry.StartsWith("testhost.", StringComparison.OrdinalIgnoreCase)
+            || entry.Contains("xunit", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Counts a success the archive's move compacted, for `tman clean`.</summary>
     internal static void CountCompacted(long bytes)
@@ -175,6 +194,7 @@ public static class Retention
     {
         var at = now ?? DateTime.UtcNow;
         var report = new PruneReport { At = at, Forced = force };
+        if (!MayTouchTheStore()) return report;
         if (!force && !Due(at)) return report;
         if (!ClaimPass(at)) return report;
         var p = policy ?? RetentionPolicy.FromConfig(retain);
