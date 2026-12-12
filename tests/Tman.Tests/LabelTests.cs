@@ -23,7 +23,8 @@ public class LabelTests : IDisposable
     /// <summary>The one record the store holds, read as tman wrote it rather than through its type.</summary>
     JsonElement OnlyRecord()
     {
-        var file = Assert.Single(Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.json"));
+        // live or archived: a finished run's record moves to runs/done as it ends
+        var file = Assert.Single(Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.json", SearchOption.AllDirectories));
         return JsonDocument.Parse(File.ReadAllText(file)).RootElement.Clone();
     }
 
@@ -90,7 +91,7 @@ public class LabelTests : IDisposable
         // refused for the label, not for a flag a tman without labels never heard of
         Assert.DoesNotContain("unknown flag", result.Err);
         Assert.Empty(Directory.Exists(Path.Combine(_home.Path, "runs"))
-            ? Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.json")
+            ? Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.json", SearchOption.AllDirectories)
             : []);
     }
 }
