@@ -45,7 +45,15 @@ through a summary, never by opening every record.
 4. **Writes are staged.** Each write goes to a temp file, is verified, then renamed into place. A
    failed write is rolled back, leaves no temp file behind, and is said on stderr once. Free space is
    checked before a write that is optional (archive, summaries, logs). A run's own live record is not
-   optional: it is saved or the run refuses to start (`Store.Unwritable`, exit 74).
+   optional: it is saved or the run refuses to start (`Store.Unwritable`, exit 74). A save whose
+   rename is refused because another process holds the record open (on Windows, any reader that does
+   not share delete) is waited out with backoff, for up to `Store.SaveBudget` (10 s). A live run's
+   heartbeat waits `Store.HeartbeatBudget` (2 s) and then defers to the next heartbeat (`Store.SaveLive`):
+   the command keeps running, and the run ends as unrecorded only when its record stays held for
+   `Runner.DefaultHeldRecordGrace` (1 min) in a row. A store that cannot take the temp file is
+   refused at once, as before. **Anything outside tman that reads the store must open with
+   FILE_SHARE_DELETE** (`FileShare.ReadWrite | FileShare.Delete`), or read `tman list --json` instead;
+   PowerShell's `Get-Content` does not share delete.
 5. **Migrations are crash-safe and bounded.** A crash can leave a duplicate but can never lose
    anything. One process moves at most a batch, so no single tman call stalls on a migration.
 6. **Leftovers are reaped.** This covers temp files from killed writers, stale locks, dead runs'

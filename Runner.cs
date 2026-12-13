@@ -39,6 +39,25 @@ public static class Runner
     const int MonitorTickMs = 1000;
 
     /// <summary>
+    /// How long a live run's record may stay held by another process, heartbeat after heartbeat,
+    /// before the run is ended as one tman can no longer record. A held record is a transient on
+    /// Windows (a reader without FILE_SHARE_DELETE, a scanner); a minute of it in a row is not, and a
+    /// run whose record stops moving for that long is one other tmans see frozen.
+    /// </summary>
+    internal static readonly TimeSpan DefaultHeldRecordGrace = TimeSpan.FromMinutes(1);
+
+    static readonly AsyncLocal<TimeSpan?> s_heldRecordGraceForTest = new();
+
+    /// <summary>A test's own grace, for its async flow only (see <see cref="Store.RenameForTest"/>).</summary>
+    internal static TimeSpan? HeldRecordGraceForTest
+    {
+        get => s_heldRecordGraceForTest.Value;
+        set => s_heldRecordGraceForTest.Value = value;
+    }
+
+    static TimeSpan HeldRecordGrace => s_heldRecordGraceForTest.Value ?? DefaultHeldRecordGrace;
+
+    /// <summary>
     /// How long output may keep flowing once the root has exited. What the root wrote is already in
     /// the pipe and drains at once; this only runs out when something else still holds the pipe open.
     /// </summary>
@@ -265,6 +284,8 @@ public static class Runner
         var treeDiag = "unknown";
         var memPressure = new MemPressure();
         KnownError? unrecorded = null;
+        long? heldSince = null;
+        var saidHeld = false;
 
         try
         {
@@ -385,12 +406,42 @@ public static class Runner
                 }
 
                 if (killReason is not null) break;
-                try { Store.Save(record); }
+                // a heartbeat another process holds off is a heartbeat late, not a run unrecorded: the
+                // record is on disk from the start save and every earlier tick. The command keeps
+                // running and the next tick saves again; only a record held for HeldRecordGrace in a
+                // row, or a store that refuses the write outright, ends the run
+                Exception? refusal;
+                try { refusal = Store.SaveLive(record); }
                 catch (KnownError e)
                 {
                     unrecorded = e;
                     killReason = "tman can no longer record this run";
                     break;
+                }
+                if (refusal is not null)
+                {
+                    heldSince ??= now;
+                    var heldFor = clock.GetElapsedTime(heldSince.Value, clock.GetTimestamp());
+                    if (heldFor >= HeldRecordGrace)
+                    {
+                        unrecorded = Store.Unwritable(refusal);
+                        killReason = "tman can no longer record this run";
+                        break;
+                    }
+                    if (!saidHeld)
+                    {
+                        Console.Error.WriteLine(
+                            $"tman: this run's record is held by another process ({refusal.Message}); " +
+                            $"the run continues and tman saves it again next heartbeat (gives up after {Canon.Duration(HeldRecordGrace)})");
+                        saidHeld = true;
+                    }
+                }
+                else if (heldSince is { } since)
+                {
+                    Console.Error.WriteLine(
+                        $"tman: this run's record is saved again after {Canon.Duration(clock.GetElapsedTime(since, clock.GetTimestamp()))}");
+                    heldSince = null;
+                    saidHeld = false;
                 }
             }
         }

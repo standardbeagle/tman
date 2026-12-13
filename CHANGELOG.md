@@ -8,6 +8,20 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A record another process holds open no longer kills a running command.** On beagle-ab-win
+  (2026-12-13) an elevated `tman run --name build` was killed 3.7 minutes in, exit 74, with "tman can
+  no longer record this run ... being used by another process": a script on that box reads every live
+  record once a minute with PowerShell's `Get-Content`, which opens without FILE_SHARE_DELETE, and on
+  Windows that refuses even the POSIX-semantics rename a save uses. The save waited about one second.
+  Now a live run's heartbeat that finds its record held waits up to 2 s, then says so once on stderr,
+  keeps the command running and saves again on the next heartbeat; only a record held for a minute in a
+  row ends the run as before. A queued run's heartbeat does the same. Saves that must land (the start,
+  admission, the final outcome) wait up to 10 s with backoff instead of about 1 s, then refuse as
+  before (exit 74). A save that does not land deletes its temp file; the killed build left its
+  `<id>.json.<pid>-<tid>.tmp` in `runs/`.
+
 ## [0.16.0] - 2026-12-13
 
 ### Fixed
