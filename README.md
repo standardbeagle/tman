@@ -679,6 +679,13 @@ different pictures would otherwise oversubscribe it. A surface writes its readin
 when that store exists: it never creates the path (a WSL distro whose `/mnt/c` is not mounted has an empty
 `/mnt/c`, and a created `Users/<me>/.tman` there hid the missing mount).
 
+**Alone means alone on the machine.** A run larger than a surface's budget is admitted alone, so a suite
+bigger than the budget can start at all. On a `physical-host` machine that holds only while the other surface
+is idle too: while the peer has work booked (its own admissions, or work it booked to run here, `on=peer`) a
+run must fit the budget that is left, and the starvation bound does not let it past the peer's work either; it
+starts when it fits or when both sides are idle. An unreadable peer does not count as busy, because this
+surface already keeps to its `share`.
+
 Coordination is by reading, not by a shared lock (no file lock is honoured by both a Linux and a
 Windows kernel across drvfs/9p): two surfaces admitting in the same instant can each miss the other's
 newest admission, so the machine can be oversubscribed by one admission per surface until the next
