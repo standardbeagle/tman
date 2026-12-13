@@ -382,6 +382,107 @@ public class OutsideLoadTests : IDisposable
         Assert.Equal(new Admission.AdmissionCost(4, 2000), Capacity.OwnPeerWork());
     }
 
+    // ---- one pool for the machine: work the peer booked to run HERE is this surface's own ----
+
+    void PeerRecord(RunRecord r) =>
+        File.WriteAllText(Path.Combine(_peer.Path, "runs", r.Id + ".json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+
+    [Fact]
+    public void The_peers_booking_of_work_that_runs_here_is_read_as_this_surfaces_own()
+    {
+        var now = DateTime.UtcNow;
+        PeerRecord(Booked("local0000001", 2, 1024, false, now));
+        PeerRecord(Booked("peerhold0001", 6, 4096, true, now));
+        PeerRecord(Booked("peerhold0002", 1, 512, true, now));
+        var peer = Capacity.ReadPeer(_peer.Path);
+        Assert.True(peer.Reachable, peer.Error);
+        Assert.Equal(new Admission.AdmissionCost(7, 4608), peer.Here);
+    }
+
+    [Fact]
+    public void Work_the_peer_booked_to_run_here_comes_off_this_surfaces_budget()
+    {
+        // beagle-ab, 2026-12-12: the WSL side held a Windows CI job (on=peer); the Windows surface, which
+        // measures none of its own load, judged its budget as if the job were not there
+        var now = DateTime.UtcNow;
+        PeerLoad("linux", 0, 0, 0, 0, now);
+        PeerRecord(Booked("peerhold0001", 1.5, 2048, true, now));
+        var cores = Math.Min(Host.Cores, 4);
+        var mem = Math.Min(Host.MemMb, 16 * 1024);
+        var surface = Capacity.Compute(null, new PhysicalHost("box", cores, mem, 0.5, _peer.Path));
+        Assert.Equal(Math.Max(0, cores - 1.5), surface.Cores!.Value, precision: 6);
+        Assert.Equal(Math.Max(0, mem - 2048), surface.MemMb);
+    }
+
+    [Fact]
+    public void Work_the_peer_booked_to_run_here_is_carried_in_the_reading_it_wrote_here()
+    {
+        // Windows cannot read the WSL store from every session; WSL's copy of its reading says what it booked for Windows
+        var unreadable = Path.Combine(_peer.Path, "not-there");
+        HostLoad.Write(_home.Path, new HostLoad.Reading(DateTime.UtcNow, "linux", 3, 4096, 3, 4096, ForPeerCores: 6, ForPeerMemMb: 8192), HostLoad.PeerFileName);
+        var surface = Capacity.Compute(null, Box(unreadable, cores: 16));
+        Assert.True(surface.Peer!.Reachable);
+        Assert.Equal(new Admission.AdmissionCost(6, 8192), surface.Peer.Here);
+    }
+
+    [Fact]
+    public void This_surfaces_outside_load_is_not_charged_again_for_work_the_peer_booked_here()
+    {
+        Admission.MeasureHost = () => new Host.Usage(7, 8192);
+        var surface = new Capacity.Surface(null, Box(_peer.Path), new Capacity.PeerReading(_peer.Path, true, 0, 0, null, null,
+            Here: new Admission.AdmissionCost(6, 4096)), 6, 8192);
+        Assert.Equal(new Admission.AdmissionCost(1, 4096), Admission.OutsideLoad([], surface));
+    }
+
+    [Fact]
+    public void A_peer_that_cannot_read_this_surface_leaves_this_surface_its_share()
+    {
+        // the peer admits up to its own share whatever this side booked; this side keeps to the rest
+        var cores = Math.Min(Host.Cores, 4);
+        PeerLoad("linux", 0, 0, 0, 0, DateTime.UtcNow);
+        var sees = Capacity.Compute(null, new PhysicalHost("box", cores, Host.MemMb, 0.5, _peer.Path));
+        Assert.Equal(cores, sees.Cores!.Value, precision: 6);
+        HostLoad.Write(_peer.Path, new HostLoad.Reading(DateTime.UtcNow, "linux", 0, 0, 0, 0, SeesPeer: false));
+        var blind = Capacity.Compute(null, new PhysicalHost("box", cores, Host.MemMb, 0.5, _peer.Path));
+        Assert.Equal(cores * 0.5, blind.Cores!.Value, precision: 6);
+    }
+
+    [Fact]
+    public void Publish_says_what_it_booked_for_the_peer_and_whether_it_saw_the_peer()
+    {
+        HostLoad.Measure = () => new Host.Usage(7, 9000);
+        var now = DateTime.UtcNow;
+        HostLoad.Publish([Booked("local0000001", 1, 1000, false, now), Booked("peerhold0001", 6, 4000, true, now)], now, seesPeer: false);
+        var read = HostLoad.Read(_home.Path)!;
+        Assert.Equal(6, read.ForPeerCores, precision: 6);
+        Assert.Equal(4000, read.ForPeerMemMb);
+        Assert.False(read.SeesPeer);
+    }
+
+    [Fact]
+    public void A_reading_an_older_tman_wrote_says_nothing_of_work_for_the_peer_or_of_sight()
+    {
+        File.WriteAllText(Path.Combine(_peer.Path, HostLoad.FileName),
+            """{"At":"2026-12-12T00:00:00Z","Os":"windows","HostCores":3,"HostMemMb":100,"BookedCores":1,"BookedMemMb":50}""");
+        var read = HostLoad.Read(_peer.Path)!;
+        Assert.Equal(0, read.ForPeerCores);
+        Assert.Null(read.SeesPeer);
+    }
+
+    [Fact]
+    public void Publishing_never_creates_a_peer_store_that_is_not_there()
+    {
+        // beagle-ab, 2026-12-12: /mnt/c was not mounted, and the copy made /mnt/c/Users/andyb/.tman on the Linux side
+        HostLoad.Measure = () => new Host.Usage(4, 2048);
+        var missing = Path.Combine(_peer.Path, "mnt", "c", ".tman");
+        var prev = HostLoad.PeerStore;
+        HostLoad.PeerStore = () => missing;
+        try { HostLoad.Publish([], DateTime.UtcNow); }
+        finally { HostLoad.PeerStore = prev; }
+        Assert.False(Directory.Exists(missing));
+        Assert.False(Directory.Exists(Path.Combine(_peer.Path, "mnt")));
+    }
+
     [Fact]
     public void A_stale_reading_the_peer_wrote_here_leaves_the_peer_unreadable()
     {

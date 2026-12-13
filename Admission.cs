@@ -261,7 +261,16 @@ public static class Admission
     /// accounts for, beyond the user's reserve. Null where the host cannot be measured.
     /// </summary>
     internal static AdmissionCost? OutsideLoad(List<RunRecord> admitted, Capacity.Surface surface) =>
-        Capacity.BeyondReserve(UnattributedLoad(admitted), surface);
+        Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted), surface), surface);
+
+    /// <summary>
+    /// Unattributed load less the work the peer booked to run here (<see cref="Capacity.PeerReading.Here"/>):
+    /// the surface's budget already has that booking off, so its load must not be charged a second time.
+    /// </summary>
+    internal static AdmissionCost? ExceptPeerWorkHere(AdmissionCost? unattributed, Capacity.Surface surface) =>
+        unattributed is { } u && surface.Peer is { Reachable: true, Here: { } h } && (h.Cores > 0 || h.MemMb > 0)
+            ? new AdmissionCost(Math.Max(0, u.Cores - h.Cores), Math.Max(0, u.MemMb - h.MemMb))
+            : unattributed;
 
     /// <summary>
     /// Outside load a lone run is not held back for: an idle host's background, which never reaches

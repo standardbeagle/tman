@@ -309,6 +309,9 @@ public static class QueueReport
             // the peer's unbooked load as charged here; null when its published reading is absent or stale
             if (peer.Outside is { } outside) Cost(w, "outside", outside);
             else w.WriteNull("outside");
+            // what the peer booked for work that runs on this surface (on=peer), charged here as this surface's own
+            if (peer.Here is { } here) Cost(w, "here", here);
+            else w.WriteNull("here");
             JsonReport.Time(w, "loadAt", peer.Load?.At);
             // what the peer measured of its host: "fresh" is charged, "stale" and "missing" cap this side at its share
             var now = DateTime.UtcNow;
@@ -321,6 +324,9 @@ public static class QueueReport
                 w.WriteNumber("hostMemMb", m.HostMemMb);
                 w.WriteNumber("bookedCores", Math.Round(m.BookedCores, 2));
                 w.WriteNumber("bookedMemMb", m.BookedMemMb);
+                w.WriteNumber("forPeerCores", Math.Round(m.ForPeerCores, 2));
+                w.WriteNumber("forPeerMemMb", m.ForPeerMemMb);
+                if (m.SeesPeer is { } sees) w.WriteBoolean("seesPeer", sees); else w.WriteNull("seesPeer");
                 JsonReport.Time(w, "at", m.At);
                 w.WriteNumber("ageSeconds", Math.Round((now - m.At).TotalSeconds));
                 w.WriteEndObject();

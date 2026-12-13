@@ -821,7 +821,7 @@ public static partial class Program
         // a Windows surface where nothing admits (its CI jobs are booked from the WSL side) otherwise never
         // published, and the WSL peer charged the Windows host's own load as none (beagle-ab and build1,
         // 2026-12-05). A periodic `tman queue` on such a surface keeps the reading fresh.
-        if (surface.Physical is not null) HostLoad.Publish(all, now);
+        if (surface.Physical is not null) HostLoad.Publish(all, now, surface.Peer?.Reachable ?? false);
         var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now, slots, surface)).ToList();
         if (args.Switches.Contains("--json"))
             Console.WriteLine(QueueReport.Json(snapshots, args.Filter, now, surface));

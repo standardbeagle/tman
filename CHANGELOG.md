@@ -8,6 +8,20 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **One pool for a machine's two surfaces: work the peer booked to run here comes off this surface's budget.**
+  A hold labelled `on=peer` (the WSL side's hold for a Windows CI job, an E2E reservation) was skipped by the
+  side it runs on, and Windows, which measures none of its own load for admission, booked its budget as if the
+  work did not exist (beagle-ab, 2026-12-12). The side the work runs on now reads it from the peer's store, or
+  from `forPeerCores`/`forPeerMemMb` in the peer's reading, takes it off its budget, and takes it off its own
+  unattributed load so it is charged once. `tman queue --json` reports it as `host.physical.peer.here`.
+- **A surface whose peer cannot read it keeps to its share.** Readings carry `seesPeer`; when the peer says it
+  could not read this surface's bookings, this surface books no more than its `share`, as the blind peer does.
+- **The peer's copy of a reading is never written into a peer store that does not exist.** WSL wrote
+  `/mnt/c/Users/<me>/.tman/peer-load.json` into an unmounted `/mnt/c`, creating a Linux directory that looked like
+  the Windows store and hid the missing mount.
+
 ## [0.15.0] - 2026-12-12
 
 ### Added
