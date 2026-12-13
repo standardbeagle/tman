@@ -444,7 +444,10 @@ public static class Arbiter
         if (held is null && !mustLand) return;
         Adopt(mine);
         change(mine);
-        Store.Save(mine);
+        // a waiter's heartbeat that another process holds off is saved with the next report; only a
+        // write that must land (leaving the line) waits the whole save budget and refuses after it
+        if (mustLand) Store.Save(mine);
+        else Store.SaveLive(mine);
     }
 
     /// <summary>

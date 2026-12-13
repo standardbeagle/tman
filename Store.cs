@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -471,28 +472,54 @@ public static class Store
     internal static string HoldOwnerLockPath => Path.Combine(RunsDir, "hold-owner.lock");
 
     /// <summary>
-    /// How many times a rename refused by another writer replacing the same record is re-attempted
-    /// before it is reported. The swap being waited on takes microseconds, but on Windows a virus
-    /// scanner opening the freshly written file holds it the same way for tens of milliseconds, and
-    /// under load (several agents, each with queued runs polling the store) the old 70ms bound ran
-    /// out. The escalating pause (capped at 50ms) now adds up to about one second.
+    /// How long a save that must land waits out a destination another process holds before it is
+    /// reported as <see cref="Unwritable"/>. The swap being waited on takes microseconds, but on Windows
+    /// anything that opens the record without sharing delete holds the rename off for as long as it has
+    /// it open: a virus scanner opening the fresh file, or a script reading the store with Get-Content
+    /// (which shares read and write, not delete). About one second was the bound through 0.16.0, and on
+    /// beagle-ab-win (2026-12-13) a reader held a live build's record longer than that, and the build was
+    /// killed 3.7 minutes in as one tman "can no longer record". Ten seconds is long enough for a reader
+    /// to finish on a loaded machine and short enough that a store that is really gone is still
+    /// reported, not waited on.
     /// </summary>
-    const int RenameAttempts = 30;
+    internal static readonly TimeSpan SaveBudget = TimeSpan.FromSeconds(10);
 
-    static int RenamePauseMs(int attempt) => Math.Min(attempt * 2, 50);
+    /// <summary>
+    /// How long one heartbeat of a live run waits for a held destination before it gives up for this
+    /// tick (<see cref="SaveLive"/>). The next tick saves a newer copy anyway, so waiting longer here
+    /// only delays the caps the runner checks between heartbeats.
+    /// </summary>
+    internal static readonly TimeSpan HeartbeatBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>The pause before the next rename: 4 ms doubling to a 250 ms ceiling.</summary>
+    static int RenamePauseMs(int attempt) => Math.Min(2 << Math.Min(attempt, 10), 250);
+
+    /// <summary>
+    /// The rename a save uses. A test replaces it for its own async flow only, so a test that refuses
+    /// renames reaches its own runner and never a test running beside it.
+    /// </summary>
+    static readonly AsyncLocal<Action<string, string>?> s_renameForTest = new();
+
+    internal static Action<string, string>? RenameForTest
+    {
+        get => s_renameForTest.Value;
+        set => s_renameForTest.Value = value;
+    }
+
+    static Action<string, string> Rename => s_renameForTest.Value ?? StoreRename.Replace;
 
     /// <summary>
     /// Writes a record whole. A reader sees the previous record or this one and never a half-written
     /// file, because the record is built under a per-writer temp name and put in place by a rename.
     ///
     /// THE INVARIANT: <em>a save either lands the record or throws, and a rename refused because
-    /// another writer is replacing the same destination at that instant is not a fault.</em> POSIX
-    /// rename(2) does not report that case at all; Windows MoveFileEx(MOVEFILE_REPLACE_EXISTING)
-    /// fails with a sharing violation while the destination is held, which is how a runner and
-    /// another command's housekeeping sweep threw out of the middle of a live run on win-x64 while
-    /// every POSIX target passed. That one case is waited out. It is bounded, and what has not
-    /// settled by the end of the bound is thrown, never swallowed — a save that reported success
-    /// without placing the record would leave the run's state silently behind.
+    /// another process holds the destination at that instant is not a fault.</em> POSIX rename(2)
+    /// does not report that case at all; on Windows a rename onto a file someone has open without
+    /// sharing delete fails with a sharing violation, which is how a runner threw out of the middle of
+    /// a live run on win-x64 while every POSIX target passed. That one case is waited out, for up to
+    /// <see cref="SaveBudget"/>. What has not settled by then is thrown, never swallowed — a save that
+    /// reported success without placing the record would leave the run's state silently behind. A
+    /// save that can afford to wait for the next one says so with <see cref="SaveLive"/> instead.
     ///
     /// The rename is <see cref="StoreRename.Replace"/>: on Windows a POSIX-semantics rename, which
     /// replaces the record even while another tman is reading it (MoveFileEx refuses that outright,
@@ -500,44 +527,83 @@ public static class Store
     /// without it, File.Move(overwrite: true), which is rename(2) on POSIX.
     /// </summary>
     public static void Save(RunRecord r) =>
-        Save(r, StoreRename.Replace);
+        Save(r, Rename);
 
     /// <summary>
-    /// Save with the rename injected. The one case this has to get right — another writer replacing
-    /// the same destination at that instant — is a thing rename(2) never reports and MoveFileEx
-    /// always might, so on any POSIX host it can only be driven from here.
+    /// Save with the rename (and the wait) injected. The one case this has to get right — another
+    /// process holding the destination at that instant — is a thing rename(2) never reports and
+    /// Windows always might, so on any POSIX host it can only be driven from here.
     /// </summary>
-    internal static void Save(RunRecord r, Action<string, string> rename) => Writing(() =>
+    internal static void Save(RunRecord r, Action<string, string> rename, TimeSpan? budget = null) =>
+        Place(r, rename, budget ?? SaveBudget, mayDefer: false);
+
+    /// <summary>
+    /// The save of a live run's heartbeat: the record of a run that is already started and already
+    /// recorded, which the next heartbeat saves again. A destination another process still holds
+    /// after <see cref="HeartbeatBudget"/> is returned, not thrown — the record on disk is a heartbeat
+    /// behind, which is no fault, and the caller keeps its command running and tries again next time.
+    /// Every other fault (a store that cannot take the temp file, a home that has gone) is thrown as
+    /// <see cref="Unwritable"/>, exactly as <see cref="Save(RunRecord)"/> throws it. Null when the
+    /// record landed.
+    /// </summary>
+    public static Exception? SaveLive(RunRecord r) => SaveLive(r, Rename, HeartbeatBudget);
+
+    internal static Exception? SaveLive(RunRecord r, Action<string, string> rename, TimeSpan budget) =>
+        Place(r, rename, budget, mayDefer: true);
+
+    static Exception? Place(RunRecord r, Action<string, string> rename, TimeSpan budget, bool mayDefer) => Writing(() =>
     {
         EnsureDirs();
         // one record has two writers — its own runner, and the housekeeping sweep any other tman
         // command runs — so the temp name is per writer: on a shared one, whichever renames second
         // finds the file already gone and throws in the middle of a run
         var tmp = $"{PathFor(r.Id)}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
-        for (var attempt = 1; ; attempt++)
+        var placed = false;
+        try
         {
-            try
+            File.WriteAllText(tmp, JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+            var waited = Stopwatch.StartNew();
+            for (var attempt = 1; ; attempt++)
             {
-                rename(tmp, PathFor(r.Id));
-                // a finished queue member releases its admission: that, and an admission granted
-                // (touched by whoever admits the run), is what wakes a queue's waiters. A periodic
-                // heartbeat save of a live run is not finished and so wakes nobody.
-                if (r is { Queue: { } queue, State: not (RunState.Running or RunState.Queued) })
-                    TouchQueue(Admission.QueueKey(queue));
-                // landed live first, archived second: a crash in between leaves the finished
-                // record live, where the next sweep moves it, and never a live copy older than
-                // the archived one (live wins a duplicate, so that would read back as running)
-                if (Archivable(r)) ArchiveSaved(r.Id);
-                return;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException
-                                      && attempt < RenameAttempts
-                                      && OnlyTheDestinationIsLeftToBlame(tmp))
-            {
-                Thread.Sleep(RenamePauseMs(attempt));
+                try
+                {
+                    rename(tmp, PathFor(r.Id));
+                    placed = true;
+                    break;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException
+                                          && OnlyTheDestinationIsLeftToBlame(tmp))
+                {
+                    var pause = RenamePauseMs(attempt);
+                    if (waited.Elapsed + TimeSpan.FromMilliseconds(pause) > budget)
+                    {
+                        if (mayDefer) return e;
+                        throw;
+                    }
+                    Thread.Sleep(pause);
+                }
             }
         }
+        // a save that did not land takes its temp file with it: the next save writes a fresh one, and
+        // one left behind is a leftover nothing else owns (beagle-ab-win kept the killed build's)
+        finally
+        {
+            if (!placed)
+            {
+                try { File.Delete(tmp); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        // a finished queue member releases its admission: that, and an admission granted
+        // (touched by whoever admits the run), is what wakes a queue's waiters. A periodic
+        // heartbeat save of a live run is not finished and so wakes nobody.
+        if (r is { Queue: { } queue, State: not (RunState.Running or RunState.Queued) })
+            TouchQueue(Admission.QueueKey(queue));
+        // landed live first, archived second: a crash in between leaves the finished
+        // record live, where the next sweep moves it, and never a live copy older than
+        // the archived one (live wins a duplicate, so that would read back as running)
+        if (Archivable(r)) ArchiveSaved(r.Id);
+        return (Exception?)null;
     });
 
     /// <summary>

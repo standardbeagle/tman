@@ -201,19 +201,113 @@ public class StoreTests : IDisposable
     {
         var r = NewRecord("contended002");
         var renames = 0;
+        var budget = TimeSpan.FromMilliseconds(300);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
 
         var e = Assert.Throws<KnownError>(() => Store.Save(r, (_, _) =>
         {
             renames++;
             throw TheDestinationIsHeldByAnotherWriter();
-        }));
+        }, budget));
         Assert.IsAssignableFrom<IOException>(e.InnerException);
 
         // bounded on both sides: a transient that is never waited out is the win-x64 defect, and a
-        // wait with no end is a run that hangs instead of reporting a fault it cannot recover from
+        // wait with no end is a run that hangs instead of reporting a fault it cannot recover from.
+        // The lower bound is what the budget buys; the upper bound is on attempts, not on time
+        Assert.True(waited.Elapsed >= budget - TimeSpan.FromMilliseconds(260), $"gave up after {waited.Elapsed}");
         Assert.InRange(renames, 2, 64);
         Assert.Null(Store.Load("contended002"));
+        AssertNoTempFileLeft();
     }
+
+    // 0.15.0 waited about one second, and on beagle-ab-win (2026-12-13) a reader held a live build's
+    // record longer than that: the build was killed 3.7 min in. A save that must land now waits seconds.
+    [Fact]
+    public void ASaveThatMustLand_WaitsSecondsForAHeldRecord_NotOneSecond()
+    {
+        Assert.True(Store.SaveBudget >= TimeSpan.FromSeconds(5), $"save budget {Store.SaveBudget}");
+        Assert.True(Store.HeartbeatBudget >= TimeSpan.FromSeconds(1), $"heartbeat budget {Store.HeartbeatBudget}");
+        Assert.True(Store.HeartbeatBudget < Store.SaveBudget);
+    }
+
+    [Fact]
+    public void AHeldRecordThatIsReleasedWithinTheBudget_Lands()
+    {
+        var r = NewRecord("contended004");
+        var released = DateTime.UtcNow.AddMilliseconds(1500);
+        var renames = 0;
+
+        // held for 1.5 s: past the whole retry budget of 0.15.0, well inside this one
+        Store.Save(r, (from, to) =>
+        {
+            renames++;
+            if (DateTime.UtcNow < released) throw TheDestinationIsHeldByAnotherWriter();
+            File.Move(from, to, overwrite: true);
+        });
+
+        Assert.True(renames > 1);
+        Assert.NotNull(Store.Load("contended004"));
+        AssertNoTempFileLeft();
+    }
+
+    [Fact]
+    public void AHeartbeatSaveOfAHeldRecord_ReturnsTheRefusalInsteadOfThrowing_AndLeavesNoTempFile()
+    {
+        Store.Save(NewRecord("contended005"));
+        var next = NewRecord("contended005");
+        next.Name = "second";
+
+        var held = Store.SaveLive(next, (_, _) => throw TheDestinationIsHeldByAnotherWriter(), TimeSpan.FromMilliseconds(100));
+
+        Assert.IsAssignableFrom<IOException>(held);
+        // the record on disk is a heartbeat behind, never half-written and never gone
+        Assert.Equal("name-contended005", Store.Load("contended005")!.Name);
+        AssertNoTempFileLeft();
+
+        Assert.Null(Store.SaveLive(next, (from, to) => File.Move(from, to, overwrite: true), TimeSpan.FromMilliseconds(100)));
+        Assert.Equal("second", Store.Load("contended005")!.Name);
+    }
+
+    [Fact]
+    public void AHeartbeatSaveIntoAStoreThatCannotTakeTheRecord_StillThrows()
+    {
+        var r = NewRecord("contended006");
+
+        // only a held destination is deferred; a temp record that is gone is a fault at once
+        var e = Assert.Throws<KnownError>(() => Store.SaveLive(r, (from, _) =>
+        {
+            File.Delete(from);
+            throw new FileNotFoundException("gone", from);
+        }, TimeSpan.FromSeconds(5)));
+        Assert.IsType<FileNotFoundException>(e.InnerException);
+    }
+
+    // The real thing, not an injected refusal: a reader that shares read and write but not delete is
+    // what PowerShell's Get-Content opens with, and on Windows it refuses even a POSIX-semantics rename.
+    [WindowsFact("a reader without FILE_SHARE_DELETE blocks a rename only on Windows")]
+    public void ASaveOfARecordAReaderHoldsWithoutSharingDelete_WaitsForTheReader()
+    {
+        Store.Save(NewRecord("heldbyps01"));
+        var next = NewRecord("heldbyps01");
+        next.Name = "second";
+        var path = Store.RecordPathFor("heldbyps01");
+
+        using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            Assert.IsAssignableFrom<IOException>(Store.SaveLive(next, StoreRename.Replace, TimeSpan.FromMilliseconds(200)));
+            AssertNoTempFileLeft();
+        }
+
+        var reading = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var release = Task.Run(async () => { await Task.Delay(1500); reading.Dispose(); });
+        Store.Save(next);
+        release.Wait(TimeSpan.FromSeconds(10));
+        Assert.Equal("second", Store.Load("heldbyps01")!.Name);
+        AssertNoTempFileLeft();
+    }
+
+    void AssertNoTempFileLeft() =>
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_home.Path, "runs"), "*.tmp"));
 
     [Fact]
     public void ASaveWhoseTempRecordIsGone_ReportsItAtOnceRatherThanWaitingOnIt()
