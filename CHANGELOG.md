@@ -8,6 +8,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run larger than the budget is admitted alone only when both surfaces of a machine are idle.** The lone-run
+  rule, and a run past the starvation bound, ignored the other surface: on beagle-ab2 (2026-12-13) a Windows E2E
+  step of 4 cores was admitted alone while the WSL side held a 4-core CI job, 8 cores on a machine with 6 to give.
+  While the peer has work booked (`NamedQueue.PeerBusy`, from `Capacity.PeerBusy`) a run must fit what is left.
+
 ## [0.16.1] - 2026-12-13
 
 ### Fixed

@@ -43,6 +43,14 @@ public sealed record NamedQueue(
     public int DefaultSlots => Slots is null ? 0 : 1;
 
     /// <summary>
+    /// True when the other surface of this machine has work booked (its own admissions, or work it booked to run
+    /// here). Never declared: <see cref="Capacity.Effective"/> sets it on the budget a pass judges by. While it is
+    /// true the lone-run rule does not apply — a run larger than this surface's budget is admitted only when BOTH
+    /// surfaces are idle, since "nothing else is admitted" on one side says nothing about the other.
+    /// </summary>
+    public bool PeerBusy { get; init; }
+
+    /// <summary>
     /// Long, because a named queue exists to serialize heavy work across projects and its line can
     /// legitimately be hours deep; bounded, because an unbounded wait hides a queue that is wedged.
     /// </summary>

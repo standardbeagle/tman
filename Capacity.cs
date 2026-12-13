@@ -195,8 +195,18 @@ public static class Capacity
     /// </summary>
     public static NamedQueue Effective(NamedQueue queue, Surface surface) =>
         surface.Limits
-            ? queue with { Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value) }
+            ? queue with { Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value),
+                           PeerBusy = PeerBusy(surface) }
             : queue;
+
+    /// <summary>
+    /// Whether the other surface of this machine has work booked: its own admissions, or work it booked to run on
+    /// this surface (on=peer). An unreadable peer is not counted busy: this surface already keeps to its share
+    /// then, and waiting on what it cannot see would hold a large run back for as long as the peer stays unread.
+    /// </summary>
+    public static bool PeerBusy(Surface surface) =>
+        surface.Peer is { Reachable: true } p
+        && (p.Cores > 0 || p.MemMb > 0 || p.Here is { } h && (h.Cores > 0 || h.MemMb > 0));
 
     /// <summary>
     /// Unattributed load as admission books it: the user's own processes eat the reserve first, and

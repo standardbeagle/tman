@@ -219,8 +219,9 @@ public static class Admission
         // still takes its slot, so the lone-run rule below must not wave it through
         if (!SlotsFit(cost, slots, queue)) return false;
         // a lone run is admitted even when it alone exceeds the budget, or a suite larger than the
-        // declared budget could never start; the budget is a bound on what runs *beside* it
-        if (cores == 0 && memMb == 0) return true;
+        // declared budget could never start; the budget is a bound on what runs *beside* it. Lone means
+        // on the machine: while the other surface has work booked the run must fit (Capacity.PeerBusy)
+        if (cores == 0 && memMb == 0 && !queue.PeerBusy) return true;
         return cores + cost.Cores <= queue.Cores && memMb + cost.MemMb <= queue.MemMb;
     }
 
@@ -288,6 +289,8 @@ public static class Admission
         if (!SlotsFit(cost, 0, queue)) return false;
         var cores = outside.Cores < OutsideNoiseFloor.Cores ? 0 : outside.Cores;
         var memMb = outside.MemMb < OutsideNoiseFloor.MemMb ? 0 : outside.MemMb;
+        // judged as the whole budget only when the machine is idle on both sides (Fits)
+        if (queue.PeerBusy) return cores + cost.Cores <= queue.Cores && memMb + cost.MemMb <= queue.MemMb;
         return cores + Math.Min(cost.Cores, queue.Cores) <= queue.Cores
             && memMb + Math.Min(cost.MemMb, queue.MemMb) <= queue.MemMb;
     }
@@ -663,7 +666,10 @@ public static class Admission
         // A hold still starts past the bound on an otherwise empty queue (outside load alone can
         // last for hours), and a finite or exclusive run still starts beside holds it cannot drain
         // (build1 2026-10-14): that is one admission past the budget, which then holds the rest.
-        if (exclusive || (starving && onlyUndrainable && (!candidate.Hold || admitted.Count == 0)))
+        // Starvation does not pass the other surface's work either: the bound is for a run waiting on this
+        // surface's own undrainable bookings, and the peer's end on their own (a CI job, an E2E run). A run
+        // larger than what the machine has left waits for both sides to be idle (Capacity.PeerBusy).
+        if (exclusive || (starving && onlyUndrainable && (!candidate.Hold || admitted.Count == 0) && !queue.PeerBusy))
             return !(overBudget && admitted.Count > 0) && SlotsFit(cost, costs.Sum(c => c.Slots), queue);
         return FitsNow(cost);
     }
@@ -772,7 +778,7 @@ public static class Admission
         bool FitsBeside()
         {
             if (remaining.Count == 0)
-                return outside is { } o ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue);
+                return outside is { } o ? FitsBesideOutside(need, o, queue) : Fits(need, [], queue);
             var costs = remaining.Select(ChargeOf).ToList();
             if (outside is { } load) costs.Add(load);
             return Fits(need, costs, queue);
