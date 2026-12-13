@@ -663,6 +663,22 @@ admitted runs and the WSL VM for its own admission; it publishes its host load f
 yet charge its own unattributed load. `tman queue --json` adds `peer.outside` (what is charged, or
 null) and `peer.loadAt`.
 
+**Work booked for the other side is that side's own.** A hold labelled `on=peer` (`--label on=peer`) books
+this surface's queue for work that runs on the PEER: the WSL side's hold for a Windows GitHub Actions job,
+whose NetworkService worker Windows' tman cannot own, or an E2E run's reservation. The surface that books it
+counts it among its admissions and takes it off what it charges as the peer's unattributed load (the work is
+in the peer's host figures); the peer reads it from the store (or from `forPeerCores` / `forPeerMemMb` in the
+reading the booking side wrote into its store) and takes it off its OWN budget, as its own booking. Before
+0.16 the peer skipped it, so a Windows surface — which measures none of its own load for admission — judged
+its budget as if the CI job or the E2E run did not exist. `tman queue --json` reports it as `peer.here`.
+
+**A surface that cannot read its peer says so.** Each reading carries `seesPeer`: whether that surface read
+the other's bookings for the pass. A surface whose peer says `seesPeer: false` keeps to its `share`, because
+the blind side admits up to its own share whatever this side booked; two sides judging the machine by two
+different pictures would otherwise oversubscribe it. A surface writes its reading into the peer's store only
+when that store exists: it never creates the path (a WSL distro whose `/mnt/c` is not mounted has an empty
+`/mnt/c`, and a created `Users/<me>/.tman` there hid the missing mount).
+
 Coordination is by reading, not by a shared lock (no file lock is honoured by both a Linux and a
 Windows kernel across drvfs/9p): two surfaces admitting in the same instant can each miss the other's
 newest admission, so the machine can be oversubscribed by one admission per surface until the next

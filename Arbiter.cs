@@ -336,7 +336,7 @@ public static class Arbiter
         var surface = live.Surface();
         var now = DateTime.UtcNow;
         // a surface that shares its machine says what its host is doing, for the peer that cannot see it
-        if (surface.Physical is not null) HostLoad.Publish(all, now);
+        if (surface.Physical is not null) HostLoad.Publish(all, now, surface.Peer?.Reachable ?? false);
         var effective = Capacity.Effective(queue, surface);
         // measured once, against what was admitted when the pass began: a run this pass admits has
         // not started, so the host does not show its load yet, and it is booked by its cost instead

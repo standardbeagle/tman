@@ -96,8 +96,13 @@ public static class Capacity
     /// The peer's load that none of its runs booked, beyond its share of the user's reserve, as this
     /// surface charges it; null when its reading is absent or stale — unknown, and charged nothing.
     /// </param>
+    /// <param name="Here">
+    /// What the peer booked for work that runs on THIS surface (its records labelled <c>on=peer</c>: the WSL
+    /// broker's hold for a Windows CI job, bt-e2e's reservation for a Windows E2E run). It is this surface's
+    /// work, booked ahead of its load, so it comes off this surface's budget as its own bookings do.
+    /// </param>
     public sealed record PeerReading(string Store, bool Reachable, double Cores, long MemMb, long? VmMemMb, string? Error,
-        HostLoad.Reading? Load = null, Admission.AdmissionCost? Outside = null);
+        HostLoad.Reading? Load = null, Admission.AdmissionCost? Outside = null, Admission.AdmissionCost? Here = null);
 
     /// <summary>
     /// This surface's own use as the peer's host figures contain it — in WSL, the VM: busy cores, and
@@ -147,16 +152,27 @@ public static class Capacity
             if (outside is { } o && (o.Cores > 0 || o.MemMb > 0) && OwnPeerWork() is { } w && (w.Cores > 0 || w.MemMb > 0))
                 outside = new Admission.AdmissionCost(Math.Max(0, o.Cores - w.Cores), Math.Max(0, o.MemMb - w.MemMb));
             peer = peer with { Outside = outside };
+            // Work the peer booked that runs HERE (on=peer). The peer charges it to itself and takes it off
+            // what it charges as this host's outside load; this surface must book it as its own, or both
+            // sides admit into the same cores: on 2026-12-12 beagle-ab's WSL side held a 6-core Windows CI job
+            // and a 12-core E2E reservation for Windows, and the Windows surface, which measures none of its
+            // own load, judged its budget as if neither existed.
+            var here = peer.Here ?? new Admission.AdmissionCost(0, 0);
             // on Windows the WSL VM's resident memory, if larger, stands for everything the WSL side
             // holds, booked or not, so its unbooked memory is inside it already
             var peerMem = Math.Max(peer.MemMb + (outside?.MemMb ?? 0), peer.VmMemMb ?? 0);
-            cores = usableCores - peer.Cores - (outside?.Cores ?? 0);
-            mem = usableMem - peerMem;
+            cores = usableCores - peer.Cores - (outside?.Cores ?? 0) - here.Cores;
+            mem = usableMem - peerMem - here.MemMb;
             // A peer whose reading is absent or stale may be running anything its bookings do not show:
             // on 2026-12-05 the Windows sides of beagle-ab and build1 ran CI and a spinning wsl.exe at
             // 100% with no fresh reading, and WSL booked as if they were idle. Unknown is not zero: this
             // surface then books no more than its share.
-            if (outside is null)
+            // A peer that says it cannot read THIS surface admits up to its own share whatever this side has
+            // booked, so this side keeps to the rest: two surfaces that each judge the whole machine by a
+            // different picture oversubscribe it (a Windows session that cannot open \\wsl.localhost beside a
+            // WSL distro whose /mnt/c is not mounted: beagle-ab, 2026-12-12).
+            var peerBlind = peer.Load is { SeesPeer: false } blind && (DateTime.UtcNow - blind.At).Duration() <= HostLoad.Fresh;
+            if (outside is null || peerBlind)
             {
                 cores = Math.Min(cores, usableCores * physical.Share);
                 mem = Math.Min(mem, (long)(usableMem * physical.Share));
@@ -224,7 +240,8 @@ public static class Capacity
         if (HostLoad.Read(Store.Root, HostLoad.PeerFileName) is { } own && (DateTime.UtcNow - own.At).Duration() <= HostLoad.Fresh)
             return new PeerReading(store, true, own.BookedCores, own.BookedMemMb,
                 OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null,
-                $"{failed.Error}; read the peer's own reading from {HostLoad.PeerFileName} instead", Load: own);
+                $"{failed.Error}; read the peer's own reading from {HostLoad.PeerFileName} instead", Load: own,
+                Here: new Admission.AdmissionCost(own.ForPeerCores, own.ForPeerMemMb));
         return failed;
     }
 
@@ -232,8 +249,8 @@ public static class Capacity
     {
         var runs = Path.Combine(store, "runs");
         if (!Directory.Exists(runs)) return new PeerReading(store, false, 0, 0, null, $"{runs} does not exist");
-        double cores = 0;
-        long mem = 0;
+        double cores = 0, hereCores = 0;
+        long mem = 0, hereMem = 0;
         var now = DateTime.UtcNow;
         // A finished record never books again, and the peer keeps them for days: beagle-ab's Windows
         // store held 446, which took 4.5s to open one by one through WSL's /mnt/c — every read
@@ -268,14 +285,19 @@ public static class Capacity
             }
             if (r.AdmittedUtc is null) continue;
             if (!r.Hold && now - r.HeartbeatUtc > PeerStale) continue;
-            // work the peer booked to run here is in this host's own measure already (RunsOnPeer)
-            if (RunsOnPeer(r)) continue;
+            // work the peer booked to run here: not the peer's load but this surface's own (Here)
+            if (RunsOnPeer(r))
+            {
+                hereCores += r.AdmittedCores ?? 0;
+                hereMem += r.AdmittedMemMb ?? 0;
+                continue;
+            }
             cores += r.AdmittedCores ?? 0;
             mem += r.AdmittedMemMb ?? 0;
         }
         if (learned.Count > 0 || known.Count > present.Count) FinishedPeerRuns.Save(store, known, learned, present);
         return new PeerReading(store, true, cores, mem, OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null, null,
-            Load: HostLoad.Read(store));
+            Load: HostLoad.Read(store), Here: new Admission.AdmissionCost(hereCores, hereMem));
     }
 
     /// <summary>

@@ -28,7 +28,13 @@ public static class HostLoad
     /// <param name="HostMemMb">Memory in use on that host.</param>
     /// <param name="BookedCores">What this surface's live admitted runs account for: measured cores, else booked.</param>
     /// <param name="BookedMemMb">Their booked memory.</param>
-    public sealed record Reading(DateTime At, string Os, double HostCores, long HostMemMb, double BookedCores, long BookedMemMb);
+    /// <param name="ForPeerCores">What this surface's live admitted runs labelled <c>on=peer</c> booked: work that runs on
+    /// the PEER, which the peer books as its own (<see cref="Capacity.PeerReading.Here"/>). Zero from an older tman.</param>
+    /// <param name="ForPeerMemMb">Their booked memory.</param>
+    /// <param name="SeesPeer">Whether this surface could read the peer's bookings when it measured; false makes the peer keep
+    /// to its share, since this side may then admit its own share whatever the peer booked. Null from an older tman.</param>
+    public sealed record Reading(DateTime At, string Os, double HostCores, long HostMemMb, double BookedCores, long BookedMemMb,
+        double ForPeerCores = 0, long ForPeerMemMb = 0, bool? SeesPeer = null);
 
     /// <summary>How old a published reading may be and still say what the peer's host is doing now.</summary>
     internal static readonly TimeSpan Fresh = TimeSpan.FromMinutes(2);
@@ -43,21 +49,29 @@ public static class HostLoad
     /// not booked and counts as load like any other the peer cannot otherwise see. Best effort: a
     /// store that cannot be written costs the peer its reading, which it then treats as unknown.
     /// </summary>
-    public static void Publish(IEnumerable<RunRecord> all, DateTime now)
+    /// <param name="seesPeer">Whether this surface read the peer's bookings for the same pass (published as <see cref="Reading.SeesPeer"/>).</param>
+    public static void Publish(IEnumerable<RunRecord> all, DateTime now, bool? seesPeer = null)
     {
         if (Measure() is not { } host) return;
-        double cores = 0;
-        long mem = 0;
+        double cores = 0, forPeerCores = 0;
+        long mem = 0, forPeerMem = 0;
         foreach (var r in all)
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
-            // booked here, running on the peer: the peer's host figures hold it, not this host's
-            if (Capacity.RunsOnPeer(r)) continue;
+            // booked here, running on the peer: the peer's host figures hold it, not this host's, and the
+            // peer books it as its own from ForPeer*
+            if (Capacity.RunsOnPeer(r))
+            {
+                forPeerCores += r.AdmittedCores ?? 0;
+                forPeerMem += r.AdmittedMemMb ?? 0;
+                continue;
+            }
             cores += r.CurrentCores ?? r.AdmittedCores ?? 0;
             // memory as admission charges it: the larger of its booking and what it holds now
             mem += Admission.ChargeOf(r).MemMb;
         }
-        var reading = new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem);
+        var reading = new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem,
+            forPeerCores, forPeerMem, seesPeer);
         Write(Store.Root, reading);
         // A copy in the peer's own store, for a peer that cannot read this store: Windows reaches a WSL
         // store only through \\wsl.localhost, which a Windows logon session other than the one that
@@ -65,8 +79,11 @@ public static class HostLoad
         // records too slowly for the peer timeout where it did (build1, 2026-12-06). WSL writes /mnt/c
         // freely. Best effort, bounded: a peer store this side cannot write is the peer's problem to
         // report, never a delay here.
+        // Only into a peer store that exists: a WSL distro whose /mnt/c is not mounted has an empty /mnt/c, and
+        // creating the path there made a Linux directory that looked like the Windows store and hid the missing
+        // mount (beagle-ab, 2026-12-12). The peer then has no copy of this reading and says so in its report.
         if (PeerStore() is { } peer)
-            _ = Task.Run(() => Write(peer, reading, PeerFileName)).Wait(TimeSpan.FromSeconds(1));
+            _ = Task.Run(() => { if (Directory.Exists(peer)) Write(peer, reading, PeerFileName, create: false); }).Wait(TimeSpan.FromSeconds(1));
     }
 
     /// <summary>The peer's reading as the peer wrote it into this surface's own store.</summary>
@@ -79,13 +96,13 @@ public static class HostLoad
         catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException) { return null; }
     };
 
-    internal static void Write(string store, Reading reading, string fileName = FileName)
+    internal static void Write(string store, Reading reading, string fileName = FileName, bool create = true)
     {
         var path = Path.Combine(store, fileName);
         var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         try
         {
-            Directory.CreateDirectory(store);
+            if (create) Directory.CreateDirectory(store);
             File.WriteAllText(tmp, JsonSerializer.Serialize(reading, HostLoadJsonContext.Default.Reading));
             // rename over it: the peer never reads half a reading
             StoreRename.Replace(tmp, path);
