@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-13
+
 ### Fixed
 
 - **A record another process holds open no longer kills a running command.** On beagle-ab-win
@@ -1187,7 +1189,8 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/standardbeagle/tman/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/standardbeagle/tman/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/standardbeagle/tman/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/standardbeagle/tman/compare/v0.13.0...v0.14.0
