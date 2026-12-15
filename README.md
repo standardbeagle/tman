@@ -1005,8 +1005,8 @@ scheduler {
 }
 ```
 
-in `~/.tman/tman.kdl`. A tman older than this refuses a file with a `scheduler` block, so upgrade every tman that
-reads it first.
+in `~/.tman/tman.kdl`. tman 0.17.0 and older refuse a file with a block they do not know, so upgrade every tman that
+reads the file first. Later versions ignore such a block and say so.
 
 ## Housekeeping
 
