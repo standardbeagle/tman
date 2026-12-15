@@ -84,6 +84,9 @@ public class RunSamplerTests : IDisposable
         var r = Run(wall: 100);
         (r.CpuStallSeconds, r.ThrottledSeconds) = (1, 30);
         Assert.False(RunSampler.Clean(r).Cpu);
+        // a quota somebody else set, on a run that shows little CPU stall for it
+        var quota = Sampled(60, t => Own(300, cpu: 0.02 * t) with { ThrottledShare = 0.4 });
+        Assert.Equal((true, false, 40.0), (quota.MemClean, quota.CpuClean, quota.CpuThrottledPct));
     }
 
     [Fact]
@@ -122,7 +125,24 @@ public class RunSamplerTests : IDisposable
         Assert.Equal((130, 600), (need, cache));
         Assert.Equal(60, RunSampler.ParseStatusKb(["VmRSS:\t     999 kB", "RssAnon:\t      10 kB", "RssFile:\t     400 kB", "RssShmem:\t      20 kB", "VmSwap:\t      30 kB"]));
         Assert.Equal(1077.852637, RunSampler.ParseSome("some avg10=0.84 avg60=0.41 avg300=0.29 total=1077852637\nfull avg10=0.84 total=956358447\n")!.Value, 6);
+        Assert.Equal(0.25, RunSampler.ParseThrottled(["usage_usec 5", "nr_periods 200", "nr_throttled 50", "throttled_usec 9"]));
+        Assert.Equal(0, RunSampler.ParseThrottled(["nr_periods 0", "nr_throttled 0"]));
+        Assert.True(RunSampler.ParseGenerational("0x0007\n"));
+        Assert.False(RunSampler.ParseGenerational("0x0000\n"));
+        Assert.Null(RunSampler.ParseThrottled(["usage_usec 5"]));
         Assert.Null(RunSampler.ParseSome("full avg10=0 total=1\n"));
+    }
+
+    [Fact]
+    public void TheSummary_KeepsWhatAReplayOfTheQueueNeeds()
+    {
+        var r = Run(wall: 5);
+        (r.State, r.Hold, r.HeldRunning) = (RunState.Exited, true, true);
+        r.Waiting = new Arbiter.WaitNote { BudgetCores = 7.5, BudgetMemMb = 9000, Position = 3 };
+        var back = RunSummary.FromLine(RunSummary.From(r).ToLine())!.ToRecord();
+        Assert.True(back.HeldRunning);
+        Assert.Equal((7.5, 9000L), (back.Waiting!.BudgetCores, back.Waiting.BudgetMemMb));
+        Assert.Null(RunSummary.From(Run()).ToRecord().Waiting);
     }
 
     // ---- through a real run ----

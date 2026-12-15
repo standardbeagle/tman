@@ -986,14 +986,15 @@ had room to show it. `tman list --json` reports this as `needs`, and it is kept 
 | Field | Meaning |
 | --- | --- |
 | `memNeedMb` | most memory the kernel could not drop: private, shared, swapped out, unreclaimable kernel. Windows: commit |
-| `activeCacheMb` | median file cache in active use |
+| `activeCacheMb` | median file cache in active use; `null` without a cgroup, and on a kernel with multi-generation LRU, which keeps no such list |
 | `memPeakMb` | the kernel's own peak for the run's cgroup, cache included |
 | `memGrowthMbPerMin` | the fastest `memNeedMb` grew, smoothed over 15 s |
 | `memLimitMb` | the tightest memory limit on the run's own cgroup |
 | `memStallSeconds`, `cpuStallSeconds` | time some task waited on memory, or for a CPU (Linux PSI) |
+| `cpuThrottledPct` | share of CPU quota periods the run's own cgroup was held back in |
 | `conditionsFrom` | `cgroup`: the stall is the run's own. `host`: the run has no cgroup, so it is the whole machine's |
 | `memClean` | stalled on memory under 1% of its time, and never over 95% of its limit |
-| `cpuClean` | waited for a CPU under 10% of its time, and throttled by a quota under 10% |
+| `cpuClean` | waited for a CPU under 10% of its time, and held back by a quota in under 10% of periods |
 
 A figure that cannot be measured is `null`, and so is the verdict that needs it: Windows has no stall figure, and macOS
 has none of these. **Nothing acts on them yet.** Switch them off with

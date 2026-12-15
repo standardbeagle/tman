@@ -75,6 +75,7 @@ public static class History
         public double? MemGrowthMbPerMin { get; set; }
         public double? MemStallSeconds { get; set; }
         public double? CpuStallSeconds { get; set; }
+        public double? CpuThrottledPct { get; set; }
         public long? MemLimitMb { get; set; }
         public string? ConditionsFrom { get; set; }
         public bool? MemClean { get; set; }
@@ -192,6 +193,7 @@ public static class History
             MemGrowthMbPerMin = r.MemGrowthMbPerMin,
             MemStallSeconds = r.MemStallSeconds,
             CpuStallSeconds = r.CpuStallSeconds,
+            CpuThrottledPct = r.CpuThrottledPct,
             MemLimitMb = r.MemLimitMb,
             ConditionsFrom = r.ConditionsFrom,
             MemClean = r.MemClean,

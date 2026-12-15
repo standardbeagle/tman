@@ -162,6 +162,7 @@ public static class JsonReport
         Number(w, "memLimitMb", r.MemLimitMb);
         Number(w, "memStallSeconds", r.MemStallSeconds);
         Number(w, "cpuStallSeconds", r.CpuStallSeconds);
+        Number(w, "cpuThrottledPct", r.CpuThrottledPct);
         String(w, "conditionsFrom", r.ConditionsFrom);
         if (r.MemClean is { } mem) w.WriteBoolean("memClean", mem); else w.WriteNull("memClean");
         if (r.CpuClean is { } cpu) w.WriteBoolean("cpuClean", cpu); else w.WriteNull("cpuClean");
