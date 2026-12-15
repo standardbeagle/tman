@@ -84,6 +84,9 @@ public static class Sizing
         try
         {
             var (runs, path) = History.SizedBy(key);
+            // two runs of one work that end together each read, move and write its state: without the lock the later
+            // write would undo a cut just given back
+            using var held = Lock();
             var s = Load(path);
             Advance(s, asked, size, needed, r.MemClean == true, Need(runs) ?? asked, now);
             Save(path, s);
@@ -113,6 +116,17 @@ public static class Sizing
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
         // new, lost or unreadable: the asked figure, and the clean runs already kept count towards the first cut
         return new State { Runs = CleanRuns };
+    }
+
+    /// <summary>One lock for every size: held for one small read and write. After 2 s the state is moved on without it.</summary>
+    static FileStream? Lock()
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            try { return new FileStream(Path.Combine(History.Dir, "sizes.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) { Thread.Sleep(10); }
+        }
+        return null;
     }
 
     static void Save(string path, State s)

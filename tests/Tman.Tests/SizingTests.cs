@@ -98,6 +98,26 @@ public sealed class SizingTests : IDisposable
     }
 
     [Fact]
+    public void RunsThatEndTogetherDoNotUndoACutGivenBack()
+    {
+        Switch("on");
+        for (var i = 0; i < 8; i++) Run(2000);
+        var runs = Enumerable.Range(0, 24).Select(i =>
+        {
+            var r = NewRun();
+            Sizing.Apply(r, Asked, null);
+            (r.MemNeedMb, r.MemClean) = (i == 12 ? 6500 : 2000, true);   // one of them nearly fills its size
+            return r;
+        }).ToList();
+        Assert.All(runs, r => Assert.Equal(6592, r.SizedMemMb));
+        Parallel.ForEach(runs, new ParallelOptions { MaxDegreeOfParallelism = 12 },
+            r => Sizing.Ran(History.KeyFor(r.Labels, r.Group), r, DateTime.UtcNow));
+        var state = Sizing.Load(Directory.GetFiles(History.Dir, "*.size").Single());
+        Assert.Equal(0.1, state.Step);
+        Assert.True(state.RestUntilUtc > DateTime.UtcNow.AddDays(6));
+    }
+
+    [Fact]
     public void ALostStateBooksTheAskedFigureAgain()
     {
         Switch("on");
