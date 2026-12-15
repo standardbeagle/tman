@@ -328,6 +328,22 @@ public class ReservationTests : IDisposable
         Assert.True(await Claim(Small("unknown")));
     }
 
+    [UnixTheory("writes records this process's runner owns")]
+    [InlineData(9, false)]     // a median of 10 minutes: one to go
+    [InlineData(12, false)]    // past it: its p90, 15 minutes, is the estimate, three to go
+    [InlineData(20, true)]     // past that too: nobody knows when it ends, so it holds nobody back
+    public async Task ARunPastItsHistory_NoLongerKeepsARunThatFitsWaiting(int minutesIn, bool passes)
+    {
+        var running = Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        running.AdmittedUtc = DateTime.UtcNow - TimeSpan.FromMinutes(minutesIn);
+        Store.Save(running);
+        Wait("largewait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1));
+        Assert.Equal(passes, await Claim(Small("suite", p90: TimeSpan.FromMinutes(5))));
+        // a waiter that drains the queue is passed only on a prediction, and there is none for it
+        Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+        if (passes) Assert.False(await Claim(Small("later", p90: TimeSpan.FromMinutes(5))), "a run passed a starving waiter with no known start");
+    }
+
     [UnixFact("writes records this process's runner owns")]
     public async Task Backfill_PastAStarvingWaiter_IsAllowed_WhenTheRunEndsFirst()
     {

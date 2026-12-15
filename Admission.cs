@@ -815,9 +815,20 @@ public static class Admission
         return now + TimeSpan.FromSeconds(p.WallSeconds) <= eta;
     }
 
-    /// <summary>When an admitted run is predicted to end: its admission plus its median duration; null when unknown.</summary>
-    internal static DateTime? PredictedEnd(RunRecord r) =>
-        r.AdmittedUtc is { } at && r.Prediction is { MedianWallSeconds: > 0 } p ? at + TimeSpan.FromSeconds(p.MedianWallSeconds) : null;
+    /// <summary>
+    /// When an admitted run is predicted to end: its admission plus its median duration, or, once that has passed, plus its
+    /// p90; null when unknown. A run past its p90 has outrun its history, so its end is unknown too: taken as "any moment",
+    /// it kept every later run that fitted waiting until it ended, however long that was (build3, 2026-12-15: 3.9 GB and 19
+    /// cores idle behind a 6 minute build in its tenth minute).
+    /// </summary>
+    internal static DateTime? PredictedEnd(RunRecord r, DateTime now)
+    {
+        if (r.AdmittedUtc is not { } at || r.Prediction is not { MedianWallSeconds: > 0 } p) return null;
+        var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds);
+        if (median > now) return median;
+        var late = at + TimeSpan.FromSeconds(p.WallSeconds);
+        return late > now ? late : null;
+    }
 
     /// <summary>
     /// When a waiter costing <paramref name="need"/> could start: now if it fits, else the predicted end of
@@ -844,7 +855,7 @@ public static class Admission
         fits = FitsBeside();
         if (fits) return now;
         var finite = admitted.Where(r => !Undrainable(r))
-            .Select(r => (Run: r, End: PredictedEnd(r)))
+            .Select(r => (Run: r, End: PredictedEnd(r, now)))
             .OrderBy(e => e.End ?? DateTime.MaxValue).ThenBy(e => e.Run.Id, StringComparer.Ordinal)
             .ToList();
         var last = now;
