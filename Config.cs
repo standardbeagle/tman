@@ -316,11 +316,16 @@ public static class Config
     public enum Switch { Off, Observe, On }
 
     /// <summary>`scheduler { samples "observe" }`: one switch per part, each observing until someone turns it on.</summary>
+    /// <param name="Sizes">Memory booked from what the same work needed before (<see cref="Sizing"/>); observing, each run's record says what it would have booked.</param>
     /// <param name="Samples">What each run needed and the conditions it ran under (<see cref="RunSampler"/>). Nothing acts on them, so <c>on</c> is the same as <c>observe</c>.</param>
-    public sealed record Switches(Switch Samples = Switch.Observe);
+    public sealed record Switches(Switch Samples = Switch.Observe, Switch Sizes = Switch.Observe);
 
     /// <summary>Whether runs on this machine are sampled: unless the machine config says `samples "off"`.</summary>
     public static bool MachineSamples() => (LoadMachine().Scheduler ?? new Switches()).Samples != Switch.Off;
+
+    /// <summary>Whether runs book what their history says they need. Nothing to learn from without samples.</summary>
+    public static Switch MachineSizes() =>
+        LoadMachine().Scheduler is { } s ? (s.Samples == Switch.Off ? Switch.Off : s.Sizes) : new Switches().Sizes;
 
     static Switches ReadSwitches(KdlNode n, string where)
     {
@@ -341,7 +346,8 @@ public static class Config
             switches = child.Name switch
             {
                 "samples" => switches with { Samples = Read() },
-                _ => throw new FormatException($"{where}: unknown setting \"{child.Name}\" (expected samples)"),
+                "sizes" => switches with { Sizes = Read() },
+                _ => throw new FormatException($"{where}: unknown setting \"{child.Name}\" (expected samples or sizes)"),
             };
         }
         return switches;

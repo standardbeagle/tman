@@ -1008,6 +1008,23 @@ scheduler {
 in `~/.tman/tman.kdl`. A tman older than this refuses a file with a `scheduler` block, so upgrade every tman that
 reads it first.
 
+## Sizes
+
+`scheduler { sizes "observe" }` works out what each run should book in memory from what the same command needed
+before, under any run name. `observe` (the default) books what was asked and keeps the size beside it in the run's
+summary (`AskedMemMb`, `SizedMemMb`), so it can be held against what the run then needed. `on` books the size. `off`
+does neither. It needs `samples`.
+
+- Nothing changes before 5 memory-clean runs. Then the size falls by a fifth, and by another after 5 more clean runs.
+- It stops at 1.15 × the highest need among the kept runs, plus the file cache in use, at most 1 GB. Where the kernel
+  does not say how much cache is in use, it assumes 512 MB and says so.
+- One run that comes within 5% of its size takes the last cut back at once. The size then rests for 7 days, and the
+  next cut is half as deep.
+- With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
+  what a run uses outside its own processes, such as a database in a container, which its history does not show.
+
+Cores are not sized.
+
 ## Housekeeping
 
 There is no daemon and no cron entry. Every `tman` command — including `tman list` — performs the

@@ -21,6 +21,13 @@ below 1.0, behavior changes land in minor releases.
   The choice is now made under the queue's gate, which every admission holds. Exit 0: it never started and never
   will. Exit 3: it no longer waits, and was left alone. Exit 1: the queue was busy, and nothing was done.
 
+- **tman works out what a run should book in memory, and by default only records it.** Once the same command has 5
+  memory-clean runs, its size falls a fifth at a time, 5 clean runs apart, to 1.15 times the highest need plus a
+  cache allowance. One run within 5% of its size takes the last cut back at once; the size rests for 7 days and
+  the next step is half as deep. `scheduler { sizes "observe" }` is the default: the asked figure is booked, and
+  each run's summary has `AskedMemMb` and `SizedMemMb` beside what it needed. `"on"` books the size, and makes
+  `--mem` a starting figure instead of a floor. A `mem` in `.tman.kdl` stays a floor. Cores are not sized.
+
 ## [0.17.0] - 2026-12-13
 
 ### Fixed

@@ -135,6 +135,9 @@ public sealed class RunRecord
     public bool? MemClean { get; set; }
     /// <summary>Its CPU and duration say what the work takes: hardly any waiting for a CPU, and not held to a quota.</summary>
     public bool? CpuClean { get; set; }
+    /// <summary>What was asked for the run in memory, and what its history says it needs (<see cref="Sizing"/>), in MB; null when it was not sized.</summary>
+    public long? AskedMemMb { get; set; }
+    public long? SizedMemMb { get; set; }
     /// <summary>memory.events <c>high</c> events of the run's own cgroup since it started; null where unread.</summary>
     public long? MemHighEvents { get; set; }
     /// <summary>
