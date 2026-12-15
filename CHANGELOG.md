@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-15
+
 ### Fixed
 
 - **A run whose own hold already books it no longer books twice.** A supervisor can book a step with `tman hold` and then run the
@@ -1266,6 +1268,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.18.3]: https://github.com/standardbeagle/tman/compare/v0.18.2...v0.18.3
 [0.18.2]: https://github.com/standardbeagle/tman/compare/v0.18.1...v0.18.2
 [0.18.1]: https://github.com/standardbeagle/tman/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/standardbeagle/tman/compare/v0.17.0...v0.18.0
