@@ -270,6 +270,9 @@ public static partial class Program
     {
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot
         var nested = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not null;
+        // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork)
+        var sameWork = !nested && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
+        var booked = nested || sameWork is not null;
         // the machine's ceiling, before anything waits: a run it lowers queues as the run it will be.
         // A nested run is inside its parent's scope already, which the ceiling bounded at the top
         string? ceilingApplied = null, ceilingAdvice = null;
@@ -360,6 +363,7 @@ public static partial class Program
         Interrupt.Listen(onCancel);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
+        if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
@@ -368,12 +372,12 @@ public static partial class Program
         {
             // bucket first, then queue: a run held up in its own project must not sit on a slot of
             // a queue other projects are waiting for
-            if (!nested && caps.MaxParallel is { } maxPar && maxPar > 0)
+            if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0)
             {
                 slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
                 if (slotFile is null) return Runner.ExitCodeFor(record);
             }
-            if (!nested && queue is not null)
+            if (!booked && queue is not null)
             {
                 record.Service = queue.Service;
                 var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
@@ -385,7 +389,7 @@ public static partial class Program
 
             // the same reasoning as the slot: a nested run is the parent's work, and the parent is
             // already capturing it — a second log would carry the same output under another name
-            using var log = logDir is null || nested ? null : RunLog.Open(logDir, name, alias, command);
+            using var log = logDir is null || booked ? null : RunLog.Open(logDir, name, alias, command);
             return await Runner.Supervise(record, interrupt.Token, log: log);
         }
         finally

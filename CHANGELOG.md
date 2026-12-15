@@ -8,6 +8,16 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-15
+
+### Fixed
+
+- **A run whose own hold already books it no longer books twice.** A supervisor can book a step with `tman hold` and then run the
+  step's command, whose `tman run` does not carry the hold's run id (it has to queue for something the hold cannot wait on).
+  That run queued for memory its own hold had taken, and neither could move. A run whose `task`, `step` and `run` labels are
+  all non-empty and equal to those of a live, admitted hold in the same queue is now that hold's nested work (listed under it,
+  books nothing, takes no per-directory slot). A hold that is released or still queued is not a booking: the run books for itself.
+
 ## [0.18.2] - 2026-12-15
 
 ### Added
@@ -1258,6 +1268,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.18.3]: https://github.com/standardbeagle/tman/compare/v0.18.2...v0.18.3
 [0.18.2]: https://github.com/standardbeagle/tman/compare/v0.18.1...v0.18.2
 [0.18.1]: https://github.com/standardbeagle/tman/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/standardbeagle/tman/compare/v0.17.0...v0.18.0
