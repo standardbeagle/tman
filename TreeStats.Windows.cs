@@ -26,7 +26,7 @@ public static partial class TreeStats
         }
 
         if (!TryMeasureWindows(rootPid, out var root)) return false;
-        long cpuTicks = root.CpuTicks, io = root.IoBytes, rss = root.RssBytes;
+        long cpuTicks = root.CpuTicks, io = root.IoBytes, rss = root.RssBytes, commit = root.CommitBytes;
         var procs = 1;
         var walk = new Stack<(int Pid, DateTime Started)>();
         walk.Push((rootPid, root.Started));
@@ -40,15 +40,24 @@ public static partial class TreeStats
                 cpuTicks += m.CpuTicks;
                 io += m.IoBytes;
                 rss += m.RssBytes;
+                commit += m.CommitBytes;
                 procs++;
                 walk.Push((child, m.Started));
             }
         }
+        s_lastCommit = (rootPid, commit);
         sample = new TreeSample(cpuTicks / TimeSpanTicksPerJiffy, io, rss / (1024 * 1024), procs, "");
         return true;
     }
 
-    readonly record struct WindowsMeasure(DateTime Started, long CpuTicks, long IoBytes, long RssBytes);
+    /// <summary>The commit found by the latest walk: the tick that samples cpu has just made one, and a second would double its cost.</summary>
+    static (int Root, long Bytes)? s_lastCommit;
+
+    /// <summary>Private committed memory of the tree as the last sample of <paramref name="root"/> saw it, in MB; null before one.</summary>
+    internal static long? WindowsTreeCommitMb(int root) =>
+        s_lastCommit is { } c && c.Root == root ? c.Bytes / (1024 * 1024) : null;
+
+    readonly record struct WindowsMeasure(DateTime Started, long CpuTicks, long IoBytes, long RssBytes, long CommitBytes);
 
     /// <summary>
     /// One process's counters, or false when it is gone, exits under the read, or belongs to
@@ -66,7 +75,8 @@ public static partial class TreeStats
                 p.StartTime.ToUniversalTime(),
                 p.TotalProcessorTime.Ticks,
                 (long)(io.ReadTransferCount + io.WriteTransferCount),
-                p.WorkingSet64);
+                p.WorkingSet64,
+                p.PrivateMemorySize64);
             return true;
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { return false; }

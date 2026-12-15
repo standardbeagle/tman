@@ -8,6 +8,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **Each run records what it needed and the conditions it ran under.** Its highest memory without file cache
+  (`memNeedMb`), its median active cache, the kernel's own peak, how fast it grew, its limit, and the time it waited on
+  memory and for a CPU, with a verdict on each: `memClean`, `cpuClean`. They are in the record, the run's summary, its
+  history sample, and `needs` in `tman list --json`. Nothing is sized, admitted or ended by them yet. Linux and
+  Windows; Windows measures commit and no stall. `scheduler { samples "off" }` in `~/.tman/tman.kdl` turns them off; an
+  older tman refuses a file that has the block.
+
 ## [0.17.0] - 2026-12-13
 
 ### Fixed

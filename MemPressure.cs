@@ -51,7 +51,7 @@ sealed class MemPressure
     }
 
     /// <summary>The cgroup directory of <paramref name="pid"/> when it differs from tman's own; else null.</summary>
-    static string? OwnCgroupOf(int pid)
+    internal static string? OwnCgroupOf(int pid)
     {
         var mine = V2Path(File.ReadAllLines("/proc/self/cgroup"));
         var its = V2Path(File.ReadAllLines($"/proc/{pid}/cgroup"));

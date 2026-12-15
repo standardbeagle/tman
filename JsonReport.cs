@@ -139,10 +139,32 @@ public static class JsonReport
         Number(w, "currentMemMb", r.CurrentMemMb);
         w.WriteNumber("cpuSeconds", r.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
+        Needs(w, r);
         CpuLimit(w, r);
         WaitingForOutside(w, r);
         QueueReport.Predicted(w, r);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// <c>needs</c>: what the run needed and the conditions it ran under (<see cref="RunSampler"/>), or null when nothing
+    /// was sampled. A figure that could not be measured here is null, and the two verdicts come once the run has ended.
+    /// </summary>
+    internal static void Needs(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.MemNeedMb is null && r.ConditionsFrom is null) { w.WriteNull("needs"); return; }
+        w.WriteStartObject("needs");
+        Number(w, "memNeedMb", r.MemNeedMb);
+        Number(w, "activeCacheMb", r.ActiveCacheMb);
+        Number(w, "memPeakMb", r.MemPeakMb);
+        Number(w, "memGrowthMbPerMin", r.MemGrowthMbPerMin);
+        Number(w, "memLimitMb", r.MemLimitMb);
+        Number(w, "memStallSeconds", r.MemStallSeconds);
+        Number(w, "cpuStallSeconds", r.CpuStallSeconds);
+        String(w, "conditionsFrom", r.ConditionsFrom);
+        if (r.MemClean is { } mem) w.WriteBoolean("memClean", mem); else w.WriteNull("memClean");
+        if (r.CpuClean is { } cpu) w.WriteBoolean("cpuClean", cpu); else w.WriteNull("cpuClean");
         w.WriteEndObject();
     }
 

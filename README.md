@@ -977,6 +977,36 @@ scales cores, time and (only upward) memory. A docs-only change keeps factor 1 a
 and duration by 0.3. The other features are recorded for a later fit. The factor stays a ratio a
 person can check by hand.
 
+### What a run needed
+
+A run's resident peak is a poor size: it counts file cache, which fills whatever memory there is, and a crowded
+machine makes any run look slower. So each run is also sampled once a second for what it needed, and for whether it
+had room to show it. `tman list --json` reports this as `needs`, and it is kept in the run's history sample:
+
+| Field | Meaning |
+| --- | --- |
+| `memNeedMb` | most memory the kernel could not drop: private, shared, swapped out, unreclaimable kernel. Windows: commit |
+| `activeCacheMb` | median file cache in active use |
+| `memPeakMb` | the kernel's own peak for the run's cgroup, cache included |
+| `memGrowthMbPerMin` | the fastest `memNeedMb` grew, smoothed over 15 s |
+| `memLimitMb` | the tightest memory limit on the run's own cgroup |
+| `memStallSeconds`, `cpuStallSeconds` | time some task waited on memory, or for a CPU (Linux PSI) |
+| `conditionsFrom` | `cgroup`: the stall is the run's own. `host`: the run has no cgroup, so it is the whole machine's |
+| `memClean` | stalled on memory under 1% of its time, and never over 95% of its limit |
+| `cpuClean` | waited for a CPU under 10% of its time, and throttled by a quota under 10% |
+
+A figure that cannot be measured is `null`, and so is the verdict that needs it: Windows has no stall figure, and macOS
+has none of these. **Nothing acts on them yet.** Switch them off with
+
+```kdl
+scheduler {
+    samples "off"    // off | observe (the default) | on (the same as observe)
+}
+```
+
+in `~/.tman/tman.kdl`. A tman older than this refuses a file with a `scheduler` block, so upgrade every tman that
+reads it first.
+
 ## Housekeeping
 
 There is no daemon and no cron entry. Every `tman` command — including `tman list` — performs the

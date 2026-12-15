@@ -78,6 +78,16 @@ public sealed class RunSummary
     public string? CpuLimitedBy { get; set; }
     public long? ThrottledPeriods { get; set; }
     public double? ThrottledSeconds { get; set; }
+    public long? MemNeedMb { get; set; }
+    public long? ActiveCacheMb { get; set; }
+    public long? MemPeakMb { get; set; }
+    public double? MemGrowthMbPerMin { get; set; }
+    public double? MemStallSeconds { get; set; }
+    public double? CpuStallSeconds { get; set; }
+    public long? MemLimitMb { get; set; }
+    public string? ConditionsFrom { get; set; }
+    public bool? MemClean { get; set; }
+    public bool? CpuClean { get; set; }
 
     public static RunSummary From(RunRecord r)
     {
@@ -138,6 +148,16 @@ public sealed class RunSummary
             CpuLimitedBy = r.CpuLimitedBy,
             ThrottledPeriods = r.ThrottledPeriods,
             ThrottledSeconds = r.ThrottledSeconds,
+            MemNeedMb = r.MemNeedMb,
+            ActiveCacheMb = r.ActiveCacheMb,
+            MemPeakMb = r.MemPeakMb,
+            MemGrowthMbPerMin = r.MemGrowthMbPerMin,
+            MemStallSeconds = r.MemStallSeconds,
+            CpuStallSeconds = r.CpuStallSeconds,
+            MemLimitMb = r.MemLimitMb,
+            ConditionsFrom = r.ConditionsFrom,
+            MemClean = r.MemClean,
+            CpuClean = r.CpuClean,
         };
     }
 
@@ -200,6 +220,16 @@ public sealed class RunSummary
         CpuLimitedBy = CpuLimitedBy,
         ThrottledPeriods = ThrottledPeriods,
         ThrottledSeconds = ThrottledSeconds,
+        MemNeedMb = MemNeedMb,
+        ActiveCacheMb = ActiveCacheMb,
+        MemPeakMb = MemPeakMb,
+        MemGrowthMbPerMin = MemGrowthMbPerMin,
+        MemStallSeconds = MemStallSeconds,
+        CpuStallSeconds = CpuStallSeconds,
+        MemLimitMb = MemLimitMb,
+        ConditionsFrom = ConditionsFrom,
+        MemClean = MemClean,
+        CpuClean = CpuClean,
         // nothing is owed for a run that reached the archive (Store.Archivable)
         ContainersSwept = true,
     };

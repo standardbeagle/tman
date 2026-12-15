@@ -68,6 +68,17 @@ public static class History
         public int? Tests { get; set; }
         public bool Docs { get; set; }
         public int? ExitCode { get; set; }
+        /// <summary>What it needed and the conditions it ran under, as <see cref="RunRecord"/> has them. Kept, and used by nothing yet.</summary>
+        public long? MemNeedMb { get; set; }
+        public long? ActiveCacheMb { get; set; }
+        public long? MemPeakMb { get; set; }
+        public double? MemGrowthMbPerMin { get; set; }
+        public double? MemStallSeconds { get; set; }
+        public double? CpuStallSeconds { get; set; }
+        public long? MemLimitMb { get; set; }
+        public string? ConditionsFrom { get; set; }
+        public bool? MemClean { get; set; }
+        public bool? CpuClean { get; set; }
     }
 
     /// <summary>A run's predicted cost and where it came from.</summary>
@@ -175,6 +186,16 @@ public static class History
             Tests = IntLabel(r.Labels, ChangeTests),
             Docs = r.Labels is not null && r.Labels.TryGetValue(ChangeDocs, out var d) && d == "1",
             ExitCode = r.ExitCode,
+            MemNeedMb = r.MemNeedMb,
+            ActiveCacheMb = r.ActiveCacheMb,
+            MemPeakMb = r.MemPeakMb,
+            MemGrowthMbPerMin = r.MemGrowthMbPerMin,
+            MemStallSeconds = r.MemStallSeconds,
+            CpuStallSeconds = r.CpuStallSeconds,
+            MemLimitMb = r.MemLimitMb,
+            ConditionsFrom = r.ConditionsFrom,
+            MemClean = r.MemClean,
+            CpuClean = r.CpuClean,
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
