@@ -8,6 +8,14 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run whose own hold already books it no longer books twice.** A supervisor can book a step with `tman hold` and then run the
+  step's command, whose `tman run` does not carry the hold's run id (it has to queue for something the hold cannot wait on).
+  That run queued for memory its own hold had taken, and neither could move. A run whose `task`, `step` and `run` labels are
+  all non-empty and equal to those of a live, admitted hold in the same queue is now that hold's nested work (listed under it,
+  books nothing, takes no per-directory slot). A hold that is released or still queued is not a booking: the run books for itself.
+
 ## [0.18.2] - 2026-12-15
 
 ### Added

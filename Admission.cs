@@ -299,6 +299,25 @@ public static class Admission
     public static List<RunRecord> AdmittedRuns(string queue, IEnumerable<RunRecord> all) =>
         all.Where(r => r.Queue == queue && r.AdmittedUtc is not null && !r.IsFinished).ToList();
 
+    /// <summary>The labels that name one execution of one step of one task, as a supervisor files its hold and its
+    /// children: all three, each non-empty, name the same work.</summary>
+    static readonly string[] WorkLabels = ["task", "step", "run"];
+
+    /// <summary>
+    /// The live admitted hold in <paramref name="queue"/> that this work's own booking is, or null: a hold whose
+    /// <c>task</c>, <c>step</c> and <c>run</c> labels all equal <paramref name="labels"/>'s, each non-empty. A supervisor
+    /// that books a step with a hold and then runs the step's command, which starts its own `tman run` without the
+    /// hold's run id (so that it queues, for instance, behind a lock the hold cannot wait on), would otherwise book the
+    /// same work twice, the second behind memory its own hold took. A hold that has ended, or is only queued, is not
+    /// that booking: the run books for itself.
+    /// </summary>
+    public static RunRecord? HoldOfSameWork(string queue, IReadOnlyDictionary<string, string>? labels, IEnumerable<RunRecord> all)
+    {
+        if (labels is null || WorkLabels.Any(k => !labels.TryGetValue(k, out var v) || v.Length == 0)) return null;
+        return AdmittedRuns(queue, all).FirstOrDefault(h => h.Hold && h.Labels is { } held
+            && WorkLabels.All(k => held.TryGetValue(k, out var v) && v == labels[k]));
+    }
+
     /// <summary>True when <paramref name="queue"/> has a live admitted exclusive run holding it.</summary>
     public static bool ExclusiveHeld(string queue, IEnumerable<RunRecord> all) =>
         AdmittedRuns(queue, all).Any(r => r.Exclusive && Reaper.RunnerAlive(r));
