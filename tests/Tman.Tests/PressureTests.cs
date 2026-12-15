@@ -1,0 +1,403 @@
+using System.Text.Json;
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>When a side counts as struggling, what closes and how it opens again, and what an admission pass does about it.</summary>
+[Collection("cwd")]
+public class PressureTests : IDisposable
+{
+    static readonly DateTime T0 = new(2026, 12, 15, 12, 0, 0, DateTimeKind.Utc);
+    readonly TempDir _home = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+    readonly TimeSpan _prevBound = Admission.StarvationBound;
+    readonly Func<string?> _prevPeer = HostLoad.PeerStore;
+
+    public PressureTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 8\n    mem 8g\n}\n");
+        Store.EnsureDirs();
+    }
+
+    public void Dispose()
+    {
+        Admission.StarvationBound = _prevBound;
+        HostLoad.PeerStore = _prevPeer;
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
+        _home.Dispose();
+    }
+
+    /// <summary>A side at constant rates, sampled every five seconds, that has long known what is usual for it.</summary>
+    sealed class Side
+    {
+        public readonly Usual Switches = new(), PageReads = new();
+        public readonly PressureJudge Judge;
+        PressureSample _at = new(1000, 0, 0, 0, 0, 0, 0);
+
+        public Side(int cpus, bool knows = true)
+        {
+            if (knows) for (var i = 0; i < Usual.Enough; i++) { Switches.Add(2000); PageReads.Add(100); }
+            Judge = new PressureJudge(cpus, Switches, PageReads);
+        }
+
+        public Side Run(double seconds, double stall = 0, double reclaimed = 0, double? reads = null, double queue = 1, double switches = 2000, double busy = 1)
+        {
+            for (double t = 0; t < seconds; t += 5)
+            {
+                _at = new(_at.AtSeconds + 5, _at.MemStallSeconds + 5 * stall, _at.Reclaimed + 5 * reclaimed,
+                    reads is { } r ? (_at.PageReads ?? 0) + 5 * r : null, queue, _at.Switches + 5 * busy * switches, _at.BusyCpuSeconds + 5 * busy);
+                Judge.Add(_at);
+            }
+            return this;
+        }
+    }
+
+    // ---- the judge ----
+
+    [Fact]
+    public void WaitingOnMemory_WhileTheSideReclaims_IsTrouble_OnceItLasts()
+    {
+        Assert.True(new Side(32).Run(60, stall: 0.2, reclaimed: 5000).Judge.Memory);
+        Assert.False(new Side(32).Run(60).Run(5, stall: 0.5, reclaimed: 5000).Run(20).Judge.Memory);
+        // one run held at its own limit stalls, and nothing on the side is reclaimed
+        Assert.False(new Side(32).Run(120, stall: 0.5).Judge.Memory);
+        // reclaim without waiting is a full page cache doing its job
+        Assert.False(new Side(32).Run(120, stall: 0.008, reclaimed: 10_000).Judge.Memory);
+    }
+
+    [Fact]
+    public void Trouble_EndsOnlyAfterAMinuteUnderAThirdOfItsEntryLevel()
+    {
+        var s = new Side(32).Run(60, stall: 0.2, reclaimed: 5000).Run(180, stall: 0.05, reclaimed: 5000);
+        Assert.True(s.Judge.Memory);
+        Assert.True(s.Run(50, stall: 0.01).Judge.Memory);
+        Assert.False(s.Run(40, stall: 0.01).Judge.Memory);
+    }
+
+    [Fact]
+    public void ACrowdedCpu_IsTroubleOnlyWhenItSwitchesFarMoreThanUsual_OnThisSidesOwnCpuCount()
+    {
+        Assert.False(new Side(12).Run(120, queue: 60, switches: 2000, busy: 12).Judge.Cpu);
+        Assert.False(new Side(32).Run(120, queue: 2, switches: 20_000, busy: 2).Judge.Cpu);
+        Assert.True(new Side(12).Run(60, queue: 60, switches: 9000, busy: 12).Judge.Cpu);
+        // the same 60 threads on 32 CPUs
+        Assert.False(new Side(32).Run(60, queue: 60, switches: 9000, busy: 32).Judge.Cpu);
+    }
+
+    [Fact]
+    public void WindowsPageReads_AreComparedWithWhatIsUsualThere_AndNothingIsJudgedBeforeThatIsKnown()
+    {
+        Assert.True(new Side(8).Run(60, reads: 900).Judge.Memory);
+        Assert.False(new Side(8).Run(60, reads: 300).Judge.Memory);
+        Assert.False(new Side(8, knows: false).Run(60, reads: 5000, queue: 60, switches: 90_000, busy: 8).Judge.Memory);
+        Assert.False(new Side(8, knows: false).Run(60, queue: 60, switches: 90_000, busy: 8).Judge.Cpu);
+    }
+
+    [Fact]
+    public void WhatIsUsual_IsNotLearnedFromTrouble()
+    {
+        var s = new Side(8).Run(60, reads: 900);
+        var before = s.PageReads.Counts.Values.Sum();
+        s.Run(300, reads: 900);
+        Assert.Equal(before, s.PageReads.Counts.Values.Sum());
+        Assert.InRange(s.PageReads.At(0.99)!.Value, 90, 1000);
+    }
+
+    // ---- the gate ----
+
+    static RunRecord Started(DateTime at) => new() { Id = Guid.NewGuid().ToString("N"), Command = "x", Args = [], AdmittedUtc = at };
+
+    [Fact]
+    public void AGate_ReopensOneThenTwoThenFour_AndStartsAgainWhenTroubleReturns()
+    {
+        var (g, runs, cost) = (new Gate(), new List<RunRecord>(), new Admission.AdmissionCost(4, 4096));
+        int Starts(DateTime now) { var n = 0; while (n < 20 && g.Admits(cost, runs, now)) { runs.Add(Started(now)); n++; } return n; }
+
+        Assert.Equal(20, Starts(T0));
+        g.See("memory", false, T0);
+        Assert.Equal(0, Starts(T0.AddSeconds(1)));
+        var started = new List<int>();
+        for (var t = 60; t < 180; t += 5) { g.See(null, false, T0.AddSeconds(t)); started.Add(Starts(T0.AddSeconds(t))); if (g.State == Gate.Phase.Open) break; }
+        Assert.Equal([1, 2, 4, 20], started.Where(n => n > 0));
+        Assert.Equal(90, (started.Count - 1) * 5);
+
+        g.See("memory", false, T0.AddSeconds(200));
+        g.See(null, false, T0.AddSeconds(260));
+        Assert.Equal(1, Starts(T0.AddSeconds(261)));
+        g.See("memory", false, T0.AddSeconds(270));
+        Assert.Equal(0, Starts(T0.AddSeconds(271)));
+        g.See(null, false, T0.AddSeconds(340));
+        Assert.Equal(1, Starts(T0.AddSeconds(341)));
+    }
+
+    [Fact]
+    public void ClosedForTheCpu_OneSmallJobIsTriedEveryTenMinutes_AndNeverForMemory()
+    {
+        foreach (var cpu in new[] { true, false })
+        {
+            var (g, runs) = (new Gate(), new List<RunRecord>());
+            var (small, large) = (new Admission.AdmissionCost(1, 512), new Admission.AdmissionCost(4, 512));
+            var tries = new List<int>();
+            for (var t = 0; t < 1500; t += 5)
+            {
+                var now = T0.AddSeconds(t);
+                g.See("busy", cpu, now);
+                Assert.False(g.Admits(large, runs, now));
+                if (g.Admits(small, runs, now)) { tries.Add(t); runs.Add(Started(now)); }
+            }
+            Assert.Equal(cpu ? [600, 1200] : [], tries);
+        }
+    }
+
+    // ---- the decision ----
+
+    static readonly Config.Switches On = new(Pressure: Config.Switch.On, Floor: Config.Switch.On);
+
+    static PressureState Decided(Side side, Config.Switches switches, HostPressure? peer = null, long expected = 100, long limit = 1000)
+    {
+        var s = new PressureState();
+        var floor = new Lasting(Gate.Step);
+        for (var i = 0; i < 3; i++) Watcher.Decide(s, side.Judge, peer, expected, limit, 5000, floor, 1000 + 5 * i, switches, T0.AddSeconds(5 * i));
+        return s;
+    }
+
+    [Fact]
+    public void MemoryTroubleStaysOnItsSide_UnlessItIsWindows_AndCpuTroubleIsShared()
+    {
+        Gate.Phase Seen(bool memory, bool cpu, bool windows) => Decided(new Side(8), On, new HostPressure(T0, memory, cpu, windows)).Pressure.State;
+        Assert.Equal(Gate.Phase.Open, Seen(memory: true, cpu: false, windows: false));
+        Assert.Equal(Gate.Phase.Closed, Seen(memory: true, cpu: false, windows: true));
+        Assert.Equal(Gate.Phase.Closed, Seen(memory: false, cpu: true, windows: false));
+        Assert.Equal(Gate.Phase.Open, Seen(memory: false, cpu: false, windows: true));
+    }
+
+    [Fact]
+    public void TheFloor_ClosesOnWhatIsExpected_NotOnBookings_AndAMissingReadingClosesNothing()
+    {
+        Assert.Equal(Gate.Phase.Open, Decided(new Side(8), On, expected: 900).Floor.State);
+        Assert.Equal(Gate.Phase.Closed, Decided(new Side(8), On, expected: 1001).Floor.State);
+        var s = new PressureState();
+        Watcher.Decide(s, new Side(8).Judge, null, null, 1000, 5000, new Lasting(Gate.Step), 1000, On, T0);
+        Assert.Equal(Gate.Phase.Open, s.Floor.State);
+        Assert.Equal(5000, s.BookedMb);
+    }
+
+    [Fact]
+    public void WhatIsExpected_IsUsePlusAMinuteOfGrowth_AndABookingOnlyWhileARunIsNew()
+    {
+        RunRecord Run(double admittedAgo, long booked, long need, double growth, bool hold = false) => new()
+        {
+            Id = Guid.NewGuid().ToString("N"), Command = "x", Args = [], State = RunState.Running, AdmittedUtc = T0.AddSeconds(-admittedAgo),
+            AdmittedMemMb = booked, MemNeedNowMb = need, MemGrowthNowMbPerMin = growth, Hold = hold,
+        };
+        Assert.Equal(1000, Watcher.Expected(1000, [Run(600, 8000, 500, 0), Run(600, 12_000, 0, 0, hold: true)], T0));
+        Assert.Equal(1300, Watcher.Expected(1000, [Run(600, 8000, 500, 300), Run(600, 8000, 500, -900)], T0));
+        Assert.Equal(1000 + 7500, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0));
+    }
+
+    [Fact]
+    public void SwitchedOff_AGateOpensAtOnce()
+    {
+        var s = Decided(new Side(8), On, expected: 2000);
+        Assert.Single(s.Holds);
+        Watcher.Decide(s, new Side(8).Judge, null, 2000, 1000, 0, new Lasting(Gate.Step), 2000, On with { Floor = Config.Switch.Off }, T0.AddSeconds(60));
+        Assert.Equal(Gate.Phase.Open, s.Floor.State);
+        Assert.NotNull(s.Holds.Single().ToUtc);
+    }
+
+    [Fact]
+    public void Observing_WakesNobody_AndLeavesAdmissionsCpuSampleAlone()
+    {
+        var floor = new Lasting(Gate.Step);
+        foreach (var on in new[] { Config.Switch.Observe, Config.Switch.On })
+        {
+            var (s, woke) = (new PressureState(), false);
+            for (var t = 0; t < 300; t += 5)
+                woke |= Watcher.Decide(s, new Side(8).Judge, new HostPressure(T0, false, t < 60, false), 100, 1000, 0, floor, t, new Config.Switches(Pressure: on), T0.AddSeconds(t));
+            Assert.Equal(on == Config.Switch.On, woke);
+            Assert.Equal(Gate.Phase.Open, s.Pressure.State);
+        }
+        var before = Environment.GetEnvironmentVariable(Host.LoadEnvVar);
+        Environment.SetEnvironmentVariable(Host.LoadEnvVar, null);
+        try
+        {
+            Assert.Equal(!OperatingSystem.IsMacOS(), Host.MemoryInUseMb() > 0);
+            Assert.False(File.Exists(Path.Combine(_home.Path, "host-cpu")));
+        }
+        finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, before); }
+    }
+
+    // ---- an admission pass ----
+
+    static void Shut(bool enforced, DateTime? at = null)
+    {
+        var now = at ?? DateTime.UtcNow;
+        var s = new PressureState { AtUtc = now, Memory = true };
+        s.Pressure.Enforced = enforced;
+        s.Pressure.See("jobs here are waiting on memory", false, now);
+        PressureState.Write(s);
+    }
+
+    static RunRecord Waiter(string id, double secondsAgo, long memMb = 256, bool running = false, bool reserve = false)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Name = id, Command = "/bin/sh", Args = [], State = RunState.Queued, Queue = "q", AdmittedCores = 1, AdmittedMemMb = memMb,
+            QueuedUtc = DateTime.UtcNow.AddSeconds(-secondsAgo), HeartbeatUtc = DateTime.UtcNow, Arbitrated = true, Hold = running, HeldRunning = running,
+            Reserve = reserve, RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Store.Save(r);
+        return r;
+    }
+
+    static bool Admitted(string id) => Store.Load(id)!.AdmittedUtc is not null;
+    static void Pass() => Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromSeconds(5)));
+
+    [Fact]
+    public void WhileAGateIsShut_NothingNewStarts_AndTheWaiterAndTheReportSayWhy()
+    {
+        Shut(enforced: true);
+        Waiter("newwork00001", 5);
+        Waiter("running00001", 4, running: true);
+        Pass();
+        Assert.False(Admitted("newwork00001"));
+        Assert.Contains("waiting on memory", Store.Load("newwork00001")!.Waiting!.Gate);
+        Assert.True(Admitted("running00001"));
+
+        var now = DateTime.UtcNow;
+        var snapshot = QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, 256, now);
+        Assert.False(snapshot.AdmitsProbe);
+        using var doc = JsonDocument.Parse(QueueReport.Json([snapshot], new Dictionary<string, string>(), now));
+        Assert.Equal("closed", doc.RootElement.GetProperty("host").GetProperty("pressure").GetProperty("pressureGate").GetProperty("state").GetString());
+        Assert.Contains("nothing new starts here now", QueueReport.Text([snapshot], new Dictionary<string, string>(), now));
+
+        // a watcher that went away closes nothing
+        Shut(enforced: true, at: now.AddMinutes(-2));
+        Pass();
+        Assert.True(Admitted("newwork00001"));
+    }
+
+    [Fact]
+    public void Observing_ChangesNothing_AndLogsWhoWouldHaveWaited()
+    {
+        Shut(enforced: false);
+        Waiter("newwork00001", 5);
+        Pass();
+        Assert.True(Admitted("newwork00001"));
+        var line = File.ReadAllLines(Path.Combine(_home.Path, Watcher.LogName)).Single();
+        Assert.Contains("would have waited", line);
+        Assert.Contains("newwork00001", line);
+    }
+
+    [Fact]
+    public void AnObservingWatcher_ChangesNoAdmission()
+    {
+        // one line, judged with nobody watching and then with every state an observing watcher can leave behind
+        string Judge(Action<PressureState>? seen)
+        {
+            foreach (var f in Directory.EnumerateFiles(Path.Combine(_home.Path, "runs"))) File.Delete(f);
+            File.Delete(Path.Combine(_home.Path, PressureState.FileName));
+            if (seen is not null)
+            {
+                var s = new PressureState { AtUtc = DateTime.UtcNow };
+                seen(s);
+                Assert.All(s.Gates, g => Assert.False(g.Enforced));
+                PressureState.Write(s);
+            }
+            // past both bounds, inside them, and new; some fit and some do not
+            Waiter("large0000001", 1200, memMb: 6000);
+            Waiter("large0000002", 700, memMb: 6000);
+            Waiter("medium000001", 400, memMb: 1500);
+            Waiter("reserver0001", 200, memMb: 1500, reserve: true);
+            Waiter("small0000001", 20);
+            Waiter("running00001", 10, running: true);
+            Pass();
+            var now = DateTime.UtcNow;
+            var all = Store.LoadLive();
+            return string.Join(" ", all.OrderBy(r => r.Id, StringComparer.Ordinal).Select(r => $"{r.Id}:{r.AdmittedUtc is not null}:{r.Waiting?.Position}:{r.Waiting?.ReservationHolder}:{r.Waiting?.Gate}"))
+                + $" probe:{QueueReport.Take(Config.Queue("q"), all, 1, 256, now).AdmitsProbe}";
+        }
+        var alone = Judge(null);
+        Assert.Contains("True", alone);
+        Assert.Contains("False", alone);
+        var longAgo = DateTime.UtcNow.AddMinutes(-30);
+        Assert.Equal(alone, Judge(_ => { }));
+        Assert.Equal(alone, Judge(s => { s.Memory = true; s.Pressure.See("memory", false, longAgo); s.Floor.See("floor", false, longAgo); }));
+        Assert.Equal(alone, Judge(s => { s.Pressure.See("memory", false, longAgo); s.Pressure.See(null, false, DateTime.UtcNow); }));
+    }
+
+    [Fact]
+    public void TimeAGateHeldTheLine_DoesNotStarveAWaiter()
+    {
+        Admission.StarvationBound = TimeSpan.FromMinutes(5);
+        var r = Waiter("newwork00001", 360);
+        var now = DateTime.UtcNow;
+        Assert.True(Admission.InLine(r, now) >= Admission.StarvationBound);
+        PressureState.Write(new PressureState { AtUtc = now, Holds = [new(now.AddMinutes(-4), now.AddMinutes(-1))] });
+        Assert.Equal(3, Admission.InLine(r, now).TotalMinutes, 1);
+    }
+
+    // ---- between the two sides, and the config ----
+
+    [Fact]
+    public void ThePeersPressure_StandsUntilItIsStale_ThoughAnotherWriterDropsIt()
+    {
+        HostLoad.PeerStore = () => Path.Combine(_home.Path, "no-such-peer");
+        var now = DateTime.UtcNow;
+        var theirs = new HostPressure(now, true, false, true);
+        HostLoad.Write(Store.Root, new HostLoad.Reading(now, "windows", 4, 8000, 0, 0, Pressure: theirs), HostLoad.PeerFileName);
+        Assert.Equal(theirs, HostLoad.PeerPressure(now));
+        HostLoad.Write(Store.Root, new HostLoad.Reading(now, "windows", 4, 8000, 0, 0), HostLoad.PeerFileName);
+        Assert.Equal(theirs, HostLoad.PeerPressure(now.AddSeconds(10)));
+        Assert.Null(HostLoad.PeerPressure(now.AddMinutes(5)));
+    }
+
+    [Fact]
+    public void BothGates_ObserveUnlessTheMachineSaysOtherwise()
+    {
+        Assert.Equal(new Config.Switches(), Config.MachineSwitches());
+        Assert.Equal(Config.Switch.Observe, Config.MachineSwitches().Pressure);
+        Assert.Equal(Config.Switch.Observe, Config.MachineSwitches().Floor);
+        _home.WriteFile("tman.kdl", "scheduler {\n    pressure \"on\"\n    floor \"off\"\n}\n");
+        Assert.Equal((Config.Switch.On, Config.Switch.Off), (Config.MachineSwitches().Pressure, Config.MachineSwitches().Floor));
+    }
+
+    [LinuxFact("reads /proc")]
+    public async Task ARealWatcher_JudgesARealMachine()
+    {
+        var before = Environment.GetEnvironmentVariable(Host.LoadEnvVar);
+        Environment.SetEnvironmentVariable(Host.LoadEnvVar, null);
+        try
+        {
+            if (PressureSource.Take() is null) return; // a kernel without PSI has no watcher, which is the rule
+            // admission averages outside load over the time since its own last sample: a watcher must not take one
+            Assert.NotNull(Host.MeasureUsage());
+            var sample = Path.Combine(_home.Path, "host-cpu");
+            var taken = File.ReadAllText(sample);
+            var touched = Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.evt").Length;
+            using (Watcher.Offer())
+            using (Watcher.Offer())
+            {
+                var since = DateTime.UtcNow;
+                while (PressureState.Current(DateTime.UtcNow) is null)
+                {
+                    Assert.True(DateTime.UtcNow - since < TimeSpan.FromSeconds(60), "no judgement within a minute");
+                    await Task.Delay(500);
+                }
+                await Task.Delay(2 * Watcher.Every);
+            }
+            var s = PressureState.Read()!;
+            Assert.NotNull(s.Reading!.MemStallPct);
+            Assert.Equal(taken, File.ReadAllText(sample));
+            Assert.Equal(touched, Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.evt").Length);
+            Assert.True(s.LimitMb > 0);
+        }
+        finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, before); }
+    }
+}

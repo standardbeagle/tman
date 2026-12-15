@@ -44,6 +44,8 @@ internal sealed class RunSampler
     const double SmoothSeconds = 15;
     /// <summary>Below this, growth over a single tick is the sampler's noise.</summary>
     const double MinElapsedSeconds = 0.1;
+    /// <summary>How often a run asks whether the machine is struggling: as often as that is judged.</summary>
+    const double AskEverySeconds = 5;
 
     readonly Func<int, Look?> _look;
     // a histogram of active cache in 16 MB steps: the median of a run of any length in bounded memory
@@ -51,9 +53,13 @@ internal sealed class RunSampler
     const long CacheStepMb = 16;
     int _cacheCount;
     Look? _first, _last;
+    readonly Func<bool> _struggling;
     double _lastAt, _growth;
 
-    public RunSampler(Func<int, Look?>? look = null) => _look = look ?? new Reader().Take;
+    public RunSampler(Func<int, Look?>? look = null, Func<bool>? struggling = null) =>
+        (_look, _struggling) = (look ?? new Reader().Take, struggling ?? (() => PressureState.Current(Clock.UtcNow) is { } s && (s.Memory || s.Cpu)));
+
+    double _begun = double.NaN, _asked;
 
     /// <summary>The sampler for a new run, or null where the machine config turns samples off.</summary>
     public static RunSampler? ForRun()
@@ -66,6 +72,13 @@ internal sealed class RunSampler
     /// <summary>Takes one sample, <paramref name="atSeconds"/> into the run on its monotonic clock.</summary>
     public void Tick(RunRecord r, double atSeconds)
     {
+        // whoever caused it: a reader of this sample can tell a run on a struggling machine from one on a calm one
+        if (double.IsNaN(_begun)) _begun = _asked = atSeconds;
+        else if (atSeconds - _asked >= AskEverySeconds)
+        {
+            if (_struggling()) r.PressureSeconds = Math.Round((r.PressureSeconds ?? 0) + atSeconds - _asked, 1);
+            _asked = atSeconds;
+        }
         if (_look(r.Pid) is not { } now) return;
         // a child that has not yet reached its own cgroup is read from the host; the figures of one place are
         // never subtracted from the other's
@@ -77,10 +90,12 @@ internal sealed class RunSampler
         if (now.NeedMb is { } need)
         {
             r.MemNeedMb = Math.Max(r.MemNeedMb ?? 0, need);
+            r.MemNeedNowMb = need;
             if (_last?.NeedMb is { } before && atSeconds - _lastAt is var dt && dt >= MinElapsedSeconds)
             {
                 var weight = 1 - Math.Exp(-dt / SmoothSeconds);
                 _growth += weight * ((need - before) / dt - _growth);
+                r.MemGrowthNowMbPerMin = Math.Round(_growth * 60, 1);
                 r.MemGrowthMbPerMin = Math.Round(Math.Max(r.MemGrowthMbPerMin ?? 0, _growth * 60), 1);
             }
         }
@@ -113,6 +128,7 @@ internal sealed class RunSampler
                 if ((seen += n) * 2 >= _cacheCount) { r.ActiveCacheMb = step * CacheStepMb; break; }
         }
         (r.MemClean, r.CpuClean) = Clean(r);
+        (r.MemNeedNowMb, r.MemGrowthNowMbPerMin) = (null, null);
     }
 
     /// <summary>

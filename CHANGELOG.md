@@ -8,6 +8,17 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **tman notices when a machine is struggling, and can stop starting work on it.** While any tman runs there, one of them
+  watches: jobs waiting on memory while the machine reclaims it, far more thread switching than usual under a long
+  run queue, or (the floor) memory in use that would not fit a minute from now. Full swap, busy CPUs and large
+  bookings are not reasons. It only observes by default, and logs to `~/.tman/pressure.jsonl` what it would have kept
+  waiting; `scheduler { pressure "on" }` and `scheduler { floor "on" }` make it act, and `off` turns either off. When
+  the trouble is over, work starts again one job, then two, then four, 30 s apart. Nothing is paused or ended. WSL and
+  Windows tell each other: CPU trouble and a Windows memory shortage close both sides, a WSL shortage only its own.
+  `tman queue --json` reports it as `host.pressure`. Linux and Windows; macOS has no measure of it.
+
 ## [0.18.1] - 2026-12-15
 
 ### Added

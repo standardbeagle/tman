@@ -1,0 +1,424 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace Tman;
+
+/// <summary>
+/// One reason admission may be closed, and how it opens again: not all at once, since the whole line would start together
+/// and bring the trouble back, but one job, then two, then four, <see cref="Step"/> apart, and only then freely.
+/// </summary>
+public sealed class Gate
+{
+    public enum Phase { Open, Closed, Reopening }
+
+    /// <summary>The time between one step of reopening and the next.</summary>
+    public static readonly TimeSpan Step = TimeSpan.FromSeconds(30);
+    /// <summary>How long a gate closed for the CPU waits before it tries one small job, so it cannot stay closed for nothing.</summary>
+    public static readonly TimeSpan TryAfter = TimeSpan.FromMinutes(10);
+    /// <summary>The most a job tried that way may be booked at.</summary>
+    internal static readonly Admission.AdmissionCost Small = new(1, 1024);
+
+    public Phase State { get; set; }
+    /// <summary>Whether a pass acts on it; false while its switch only observes.</summary>
+    public bool Enforced { get; set; }
+    public string? Why { get; set; }
+    /// <summary>It is closed for the CPU alone, where a job may be tried.</summary>
+    public bool MayTry { get; set; }
+    /// <summary>When it last closed from open; null while open.</summary>
+    public DateTime? SinceUtc { get; set; }
+    /// <summary>When the present step, or the latest try, began: admissions are counted from here.</summary>
+    public DateTime? StepUtc { get; set; }
+    /// <summary>Jobs the present step of reopening admits.</summary>
+    public int Allow { get; set; }
+
+    /// <summary>Moves the gate on; true when it closed, opened or took a step. <paramref name="why"/> is null when nothing is wrong.</summary>
+    public bool See(string? why, bool mayTry, DateTime now)
+    {
+        if (why is not null)
+        {
+            (Why, MayTry) = (why, mayTry);
+            if (State == Phase.Closed)
+            {
+                if (mayTry && now - StepUtc >= TryAfter) StepUtc = now;
+                return false;
+            }
+            (State, StepUtc, Allow) = (Phase.Closed, now, 0);
+            SinceUtc ??= now;
+            return true;
+        }
+        if (State == Phase.Open || State == Phase.Reopening && now - StepUtc < Step) return false;
+        (State, Allow) = State == Phase.Closed ? (Phase.Reopening, 1) : Allow < 4 ? (Phase.Reopening, Allow * 2) : (Phase.Open, 0);
+        StepUtc = now;
+        if (State == Phase.Open) (Why, SinceUtc, StepUtc) = (null, null, null);
+        return true;
+    }
+
+    /// <summary>Whether a run costing <paramref name="cost"/> may start now, given what has started since the present step began.</summary>
+    internal bool Admits(Admission.AdmissionCost cost, IEnumerable<RunRecord> all, DateTime now)
+    {
+        if (State == Phase.Open) return true;
+        // a hold of work already running took no turn: it was there whether it was admitted or not
+        var started = all.Count(r => r.AdmittedUtc >= StepUtc && !r.HeldRunning);
+        if (State == Phase.Reopening) return started < Allow;
+        // closed this long ago or longer, and See has just moved the step: one small job, to see whether it still hurts
+        return MayTry && SinceUtc is { } since && now - since >= TryAfter && started == 0
+            && cost.Cores <= Small.Cores && cost.MemMb <= Small.MemMb;
+    }
+
+    internal string Describe() => State == Phase.Reopening ? $"admitting again slowly, {Allow} more every {Canon.Duration(Step)}, after {Why}" : Why ?? "";
+}
+
+/// <summary>
+/// What the watcher last judged of this side (<c>pressure.json</c> in its store). One process writes it; everyone else
+/// believes it only while it is <see cref="Fresh"/>, so a watcher that dies closes nothing.
+/// </summary>
+public sealed class PressureState
+{
+    /// <summary>A stretch in which an enforced gate was not open; still going while <see cref="ToUtc"/> is null.</summary>
+    public sealed record Span(DateTime FromUtc, DateTime? ToUtc);
+
+    public DateTime AtUtc { get; set; }
+    /// <summary>This side waits on memory, or is switching instead of working (<see cref="PressureJudge"/>).</summary>
+    public bool Memory { get; set; }
+    public bool Cpu { get; set; }
+    /// <summary>Closed for pressure, here or where it is shared with the other side of this computer.</summary>
+    public Gate Pressure { get; set; } = new();
+    /// <summary>Closed because memory in use, a minute from now, would not fit.</summary>
+    public Gate Floor { get; set; } = new();
+    public PressureReading? Reading { get; set; }
+    /// <summary>Memory in use with a minute of every run's growth added, and what it may reach; MB.</summary>
+    public long? ExpectedMb { get; set; }
+    public long? LimitMb { get; set; }
+    /// <summary>What every admission books, beside <see cref="LimitMb"/>. A reading only: bookings above the limit close nothing.</summary>
+    public long? BookedMb { get; set; }
+    public List<Span> Holds { get; set; } = [];
+
+    public const string FileName = "pressure.json";
+    static string FilePath => Path.Combine(Store.Root, FileName);
+
+    /// <summary>The watcher writes every few seconds; another takes over within ten.</summary>
+    public static readonly TimeSpan Fresh = TimeSpan.FromSeconds(30);
+
+    public bool IsFresh(DateTime now) => (now - AtUtc).Duration() <= Fresh;
+
+    internal static PressureState? Read() => Json.Read(FilePath, PressureJson.Default.PressureState);
+
+    /// <summary>The state while it is to be believed; null when there is none, or nobody is watching.</summary>
+    public static PressureState? Current(DateTime now) => Read() is { } s && s.IsFresh(now) ? s : null;
+
+    internal static void Write(PressureState s)
+    {
+        Json.Write(FilePath, s, PressureJson.Default.PressureState);
+        s_lately = default;
+    }
+
+    static (string Path, long At, PressureState? State) s_lately;
+
+    /// <summary>
+    /// The state as it was at most a quarter of a second ago. One pass asks how long each waiter has been in line once for
+    /// every other waiter, with the queue's gate held; it reads the file once for all of them.
+    /// </summary>
+    internal static PressureState? Lately()
+    {
+        var (path, at, state) = s_lately;
+        if (path == FilePath && System.Diagnostics.Stopwatch.GetElapsedTime(at) < TimeSpan.FromMilliseconds(250)) return state;
+        state = Read();
+        s_lately = (FilePath, System.Diagnostics.Stopwatch.GetTimestamp(), state);
+        return state;
+    }
+
+    [JsonIgnore] public IEnumerable<Gate> Gates => [Pressure, Floor];
+
+    /// <summary>The enforced gate that keeps a run costing <paramref name="cost"/> out now; null when none does.</summary>
+    internal Gate? Refusing(Admission.AdmissionCost cost, IReadOnlyCollection<RunRecord> all, DateTime now, bool enforced = true) =>
+        Gates.FirstOrDefault(g => g.Enforced == enforced && !g.Admits(cost, all, now));
+
+    /// <summary>
+    /// How much of the time since <paramref name="from"/> a gate held the line. A waiter's starvation clock leaves it
+    /// out: the line did not pass it over, and a whole line that "starved" together would drain the queue one by one.
+    /// </summary>
+    public TimeSpan HeldSince(DateTime from, DateTime now)
+    {
+        var held = TimeSpan.Zero;
+        foreach (var span in Holds)
+        {
+            var to = span.ToUtc ?? (IsFresh(now) ? now : AtUtc);
+            if (to > now) to = now;
+            var start = span.FromUtc > from ? span.FromUtc : from;
+            if (to > start) held += to - start;
+        }
+        return held;
+    }
+}
+
+/// <summary>What is usual on this side (<c>pressure-usual.json</c>), which outlives every watcher.</summary>
+public sealed class UsualHere
+{
+    public Usual Switches { get; set; } = new();
+    public Usual PageReads { get; set; } = new();
+
+    static string FilePath => Path.Combine(Store.Root, "pressure-usual.json");
+    internal static UsualHere Load() => Json.Read(FilePath, PressureJson.Default.UsualHere) ?? new();
+    internal void Save() => Json.Write(FilePath, this, PressureJson.Default.UsualHere);
+}
+
+/// <summary>A small JSON file one process writes and others read: replaced whole, and absent when it cannot be read.</summary>
+static class Json
+{
+    internal static T? Read<T>(string path, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type) where T : class
+    {
+        try
+        {
+            using var reader = new StreamReader(Store.OpenForRead(path));
+            return JsonSerializer.Deserialize(reader.ReadToEnd(), type);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    internal static void Write<T>(string path, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)
+    {
+        var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(value, type));
+            StoreRename.Replace(tmp, path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(tmp); } catch (Exception d) when (d is IOException or UnauthorizedAccessException) { }
+        }
+    }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    UseStringEnumConverter = true)]
+[JsonSerializable(typeof(PressureState))]
+[JsonSerializable(typeof(UsualHere))]
+internal partial class PressureJson : JsonSerializerContext;
+
+/// <summary>
+/// Watches one side of one computer for trouble, so that nothing new is started into it. There is no daemon: every `tman
+/// run`, while it waits and while it runs, and every `tman watch` offers to be the watcher; one holds a lock, and the
+/// kernel hands it on when that one dies. It samples every <see cref="Every"/> and writes <see cref="PressureState"/>, which
+/// each admission pass reads. It ends nothing, pauses nothing, and changes no booking or size.
+/// <para>
+/// WHOSE TROUBLE. Memory is split between Windows and WSL, so a WSL distro short of memory closes only itself. Windows short
+/// of memory closes both sides, because the distro's memory comes out of the same machine. The CPU is shared, so trouble
+/// there closes both, whichever side saw it. Each side publishes what it sees in <see cref="HostLoad"/>.
+/// </para>
+/// <para>
+/// THE FLOOR needs no stall to have happened: it closes when the memory in use, with a minute of every run's present
+/// growth added, would pass what the side may reach. A run admitted less than a minute ago counts at its booking if
+/// that is more, as it has not had time to take it. Everything else counts at what it uses, bookings included: a hold
+/// that books 12 GB for a job using 2 is 2.
+/// </para>
+/// </summary>
+public sealed class Watcher : IDisposable
+{
+    internal static readonly TimeSpan Every = TimeSpan.FromSeconds(5);
+    static readonly TimeSpan ConfigEvery = TimeSpan.FromSeconds(15), SaveUsualEvery = TimeSpan.FromMinutes(5);
+    /// <summary>How far ahead the floor looks, and how long a new run is counted at its booking.</summary>
+    internal static readonly TimeSpan Ahead = TimeSpan.FromSeconds(60);
+    /// <summary>The share of a side's memory its use may reach when no larger user reserve is declared.</summary>
+    internal const double LimitShare = 0.95;
+    const int SpansKept = 64;
+
+    public const string LogName = "pressure.jsonl";
+    public const long LogCapBytes = 1024 * 1024;
+    static string LogPath => Path.Combine(Store.Root, LogName);
+    static string LockPath => Store.MarkerPath("pressure-watcher.lock");
+
+    readonly CancellationTokenSource _stop = new();
+    readonly Task _loop;
+
+    Watcher() => _loop = Task.Run(Loop);
+
+    /// <summary>Offers this process as the watcher while it lives. Null where there is nothing to watch, or it is switched off.</summary>
+    public static Watcher? Offer()
+    {
+        // a nested run ends with the run that started it, which has offered already
+        if (Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is { Length: > 0 }) return null;
+        try { if (!Wanted(Config.MachineSwitches())) return null; }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
+        return PressureSource.Take() is null ? null : new Watcher();
+    }
+
+    static bool Wanted(Config.Switches s) => s.Pressure != Config.Switch.Off || s.Floor != Config.Switch.Off;
+
+    public void Dispose()
+    {
+        _stop.Cancel();
+        // a step stuck on a hung store must not hold up the exit of the run this process is for
+        try { if (_loop.Wait(TimeSpan.FromSeconds(2))) _stop.Dispose(); }
+        catch (AggregateException) { }
+    }
+
+    async Task Loop()
+    {
+        FileStream? held = null;
+        var switches = new Config.Switches();
+        var usual = new UsualHere();
+        var state = new PressureState();
+        PressureJudge? judge = null;
+        var lasting = new Lasting(Gate.Step);
+        long readConfig = 0, savedUsual = 0;
+        var said = false;
+        try
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                try
+                {
+                    if (readConfig == 0 || System.Diagnostics.Stopwatch.GetElapsedTime(readConfig) >= ConfigEvery)
+                    {
+                        // an edit half written keeps the last whole one
+                        try { switches = Config.MachineSwitches(); } catch (FormatException) { }
+                        readConfig = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                    if (held is null && Wanted(switches) && (held = Store.TryClaimLock(LockPath)) is not null)
+                    {
+                        usual = UsualHere.Load();
+                        judge = new PressureJudge(Host.MachineCpus, usual.Switches, usual.PageReads);
+                        state = PressureState.Read() ?? new PressureState();
+                        // what nobody has watched for a while is judged afresh, not believed
+                        if (!state.IsFresh(Clock.UtcNow)) state = new PressureState { Holds = Close(state.Holds, state.AtUtc) };
+                        judge.Resume(state.Memory, state.Cpu);
+                        lasting.Resume(state.Floor.State == Gate.Phase.Closed);
+                        savedUsual = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                    if (held is not null && !Wanted(switches))
+                    {
+                        PressureState.Write(new PressureState { AtUtc = Clock.UtcNow, Holds = Close(state.Holds, Clock.UtcNow) });
+                        Wake();
+                        held.Dispose();
+                        held = null;
+                    }
+                    if (held is not null && PressureSource.Take() is { } sample && judge!.Add(sample))
+                    {
+                        var now = Clock.UtcNow;
+                        var (expected, limit, booked) = MemoryAhead(Store.LoadLive(), now);
+                        var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        PressureState.Write(state);
+                        HostLoad.PublishPressure(state);
+                        if (opened) Wake();
+                        if (System.Diagnostics.Stopwatch.GetElapsedTime(savedUsual) >= SaveUsualEvery)
+                        {
+                            usual.Save();
+                            savedUsual = System.Diagnostics.Stopwatch.GetTimestamp();
+                        }
+                    }
+                }
+                // the run this process supervises matters more than watching the machine for it
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError or FormatException or InvalidOperationException)
+                {
+                    if (!said) Console.Error.WriteLine($"tman: cannot watch this machine's pressure now ({e.Message}); trying again");
+                    said = true;
+                }
+                try { await Task.Delay(Every, _stop.Token); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+        finally
+        {
+            if (held is not null) usual.Save();
+            held?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// One judgement, over plain values: moves both gates and logs what changed. True when a gate let more in than before,
+    /// which the waiting line has to be told.
+    /// </summary>
+    internal static bool Decide(PressureState s, PressureJudge judge, HostPressure? peer, long? expectedMb, long? limitMb, long bookedMb,
+        Lasting floor, double atSeconds, Config.Switches switches, DateTime now)
+    {
+        (s.AtUtc, s.Memory, s.Cpu, s.Reading) = (now, judge.Memory, judge.Cpu, judge.Last);
+        (s.ExpectedMb, s.LimitMb, s.BookedMb) = (expectedMb, limitMb, bookedMb);
+        s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
+        s.Floor.Enforced = switches.Floor == Config.Switch.On;
+
+        var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
+        var cpu = s.Cpu ? "this machine is switching between threads more than it works" : peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
+        var over = floor.See(atSeconds, expectedMb > limitMb, !(expectedMb >= 0.95 * limitMb));
+
+        var opened = false;
+        void Move(Gate g, string name, string? why, bool mayTry, Config.Switch on)
+        {
+            if (on == Config.Switch.Off) { if (g.State != Gate.Phase.Open) { Reset(g); opened = true; } return; }
+            var tried = g.StepUtc;
+            var since = g.SinceUtc;
+            // a gate that only observes lets nobody in, so it wakes nobody either
+            if (!g.See(why, mayTry, now)) { opened |= g.Enforced && g.State == Gate.Phase.Closed && g.StepUtc != tried; return; }
+            opened |= g.Enforced && g.State != Gate.Phase.Closed;
+            var what = g.State switch { Gate.Phase.Closed => "closed", Gate.Phase.Reopening => $"reopening {g.Allow}", _ => "open" };
+            Log(name, what, g.Why ?? $"after {Canon.Duration(now - (since ?? now))}", g.Enforced, s, now);
+        }
+        Move(s.Pressure, "pressure", memory ?? cpu, memory is null, switches.Pressure);
+        Move(s.Floor, "floor", over ? "memory in use and still growing would not fit in a minute" : null, false, switches.Floor);
+
+        var holding = s.Gates.Any(g => g.Enforced && g.State != Gate.Phase.Open);
+        if (holding && s.Holds is not [.., { ToUtc: null }])
+        {
+            s.Holds.Add(new PressureState.Span(now, null));
+            if (s.Holds.Count > SpansKept) s.Holds.RemoveAt(0);
+        }
+        else if (!holding) s.Holds = Close(s.Holds, now);
+        return opened;
+    }
+
+    static void Reset(Gate g) => (g.State, g.Why, g.SinceUtc, g.StepUtc, g.Allow) = (Gate.Phase.Open, null, null, null, 0);
+
+    static List<PressureState.Span> Close(List<PressureState.Span> holds, DateTime now) =>
+        [.. holds.Select(h => h.ToUtc is null ? h with { ToUtc = now } : h)];
+
+    static (long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
+    {
+        var reserve = Config.MachineUserReserve()?.MemMb ?? 0;
+        var limit = Math.Min((long)(Host.MemMb * LimitShare), Host.MemMb - reserve);
+        return (Host.MemoryInUseMb() is { } used ? Expected(used, all, now) : null, limit,
+            all.Where(r => r.AdmittedUtc is not null && !r.IsFinished && !Capacity.RunsOnPeer(r)).Sum(r => r.AdmittedMemMb ?? 0));
+    }
+
+    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth, or at their booking when they have just begun.</summary>
+    internal static long Expected(long usedMb, IEnumerable<RunRecord> all, DateTime now)
+    {
+        double ahead = 0;
+        foreach (var r in all)
+        {
+            if (r.AdmittedUtc is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
+            var growth = Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Ahead.TotalMinutes;
+            var toCome = now - admitted < Ahead ? (r.AdmittedMemMb ?? 0) - (r.MemNeedNowMb ?? 0) : 0;
+            ahead += Math.Max(growth, toCome);
+        }
+        return usedMb + (long)ahead;
+    }
+
+    /// <summary>A waiter parks on its queue's event file, so a gate that lets more in is announced there.</summary>
+    static void Wake()
+    {
+        try { foreach (var q in Config.MachineQueues()) Store.TouchQueue(Admission.QueueKey(q.Name)); }
+        catch (FormatException) { }
+    }
+
+    /// <summary>
+    /// One line per change in <c>pressure.jsonl</c>, cut to its newest half past <see cref="LogCapBytes"/>. A pass adds a line
+    /// for each run a gate that only observes would have kept waiting (<see cref="Arbiter.Pass"/>).
+    /// </summary>
+    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null)
+    {
+        var line = new JsonObject
+        {
+            ["at"] = now.ToString("o", CultureInfo.InvariantCulture), ["gate"] = gate, ["event"] = what, ["enforced"] = enforced, ["why"] = why,
+            ["reading"] = s.Reading?.Describe(), ["expectedMb"] = s.ExpectedMb, ["limitMb"] = s.LimitMb, ["bookedMb"] = s.BookedMb,
+        };
+        if (run is not null) (line["run"], line["name"]) = (run.Id, run.Name);
+        try
+        {
+            File.AppendAllText(LogPath, line.ToJsonString() + "\n");
+            if (run is null) Retention.CapAppendLogHeld(LogPath, LogCapBytes);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}

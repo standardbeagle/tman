@@ -73,6 +73,8 @@ public static class QueueReport
         var admits = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside);
         // the reservation, judged as admission judges it: the effective budget, beside outside load
         var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
+        // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
+        admits &= PressureState.Current(now)?.Refusing(probe, all, now) is null;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation);
     }
@@ -88,6 +90,7 @@ public static class QueueReport
             if (surface?.Reserve is { } reserve) Cost(w, "userReserve", reserve.Cores, reserve.MemMb);
             else w.WriteNull("userReserve");
             Physical(w, surface);
+            Pressure(w, now);
             w.WriteEndObject();
             w.WriteStartArray("queues");
             foreach (var q in queues)
@@ -170,7 +173,7 @@ public static class QueueReport
                     w.WriteNumber("memMb", r.AdmittedMemMb ?? 0);
                     w.WriteNumber("slots", r.AdmittedSlots ?? 0);
                     Kind(w, r);
-                    w.WriteBoolean("starving", now - r.QueuedUtc!.Value >= Admission.StarvationBound);
+                    w.WriteBoolean("starving", Admission.InLine(r, now) >= Admission.StarvationBound);
                     w.WriteBoolean("reserve", r.Reserve);
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
@@ -188,6 +191,7 @@ public static class QueueReport
     public static string Text(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now)
     {
         var sb = new StringBuilder();
+        if (PressureState.Current(now) is { } pressure && GateLines(pressure) is { Length: > 0 } gates) sb.AppendLine(gates);
         foreach (var q in queues)
         {
             if (sb.Length > 0) sb.AppendLine();
@@ -290,6 +294,37 @@ public static class QueueReport
     {
         if (r.Prediction is { } p)
             sb.AppendLine($"  {"",-4}predicted {Describe(p.Cores, p.MemMb)}, booked {Describe(Admission.CostOf(r))}: {p.Why}");
+    }
+
+    /// <summary>A line for each gate that is not open; empty when both are.</summary>
+    internal static string GateLines(PressureState s) => string.Join(Environment.NewLine,
+        s.Gates.Where(g => g.State != Gate.Phase.Open)
+            .Select(g => (g.Enforced ? "nothing new starts here now: " : "would start nothing new here now (observing only): ") + g.Describe()));
+
+    /// <summary>
+    /// <c>host.pressure</c>: what the watcher last judged of this side, or null when nobody is watching (no tman is
+    /// running, it is switched off, or this platform has no measure of it).
+    /// </summary>
+    internal static void Pressure(Utf8JsonWriter w, DateTime now)
+    {
+        if (PressureState.Current(now) is not { } s) { w.WriteNull("pressure"); return; }
+        w.WriteStartObject("pressure");
+        JsonReport.Time(w, "at", s.AtUtc);
+        w.WriteBoolean("memory", s.Memory);
+        w.WriteBoolean("cpu", s.Cpu);
+        JsonReport.Number(w, "memExpectedMb", s.ExpectedMb);
+        JsonReport.Number(w, "memLimitMb", s.LimitMb);
+        JsonReport.Number(w, "memBookedMb", s.BookedMb);
+        foreach (var (name, g) in new[] { ("pressureGate", s.Pressure), ("floorGate", s.Floor) })
+        {
+            w.WriteStartObject(name);
+            w.WriteString("state", g.State.ToString().ToLowerInvariant());
+            w.WriteBoolean("enforced", g.Enforced);
+            JsonReport.String(w, "why", g.Why);
+            JsonReport.Time(w, "since", g.SinceUtc);
+            w.WriteEndObject();
+        }
+        w.WriteEndObject();
     }
 
     /// <summary>The physical host this surface shares, and what the peer surface was found to book; null when none is declared.</summary>

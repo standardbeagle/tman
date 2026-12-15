@@ -361,6 +361,8 @@ public static partial class Program
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
+        // while it waits and while it runs, this process may be the one that watches the machine
+        using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
         try
         {
@@ -436,6 +438,7 @@ public static partial class Program
                 $"{StateLabel(r, records),-12}{Canon.Duration(now - r.StartedUtc),-8}" +
                 $"{Canon.Mem(r.PeakMemMb),-9}{Canon.CommandLine(r.Command, r.Args)}");
         }
+        if (PressureState.Current(now) is { } pressure && QueueReport.GateLines(pressure) is { Length: > 0 } gates) Console.WriteLine(gates);
         // a queue draining for a reservation says so under the list: its waiters are not stuck, they
         // are held behind the reserver until the runs it waits on end
         foreach (var queue in runs.Where(r => r.Queue is not null && Admission.Position(r, records) is not null)

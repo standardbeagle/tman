@@ -115,6 +115,11 @@ public sealed class RunRecord
     public bool MemThrottledNow { get; set; }
     /// <summary>Most memory the run held that the kernel could not drop, in MB: no file cache (<see cref="RunSampler"/>). On Windows, its tree's highest commit. Null when not measured, as for every field below.</summary>
     public long? MemNeedMb { get; set; }
+    /// <summary>What it needs now, and how fast that grows, while it runs: what the memory floor reads (<see cref="Watcher"/>).</summary>
+    public long? MemNeedNowMb { get; set; }
+    public double? MemGrowthNowMbPerMin { get; set; }
+    /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
+    public double? PressureSeconds { get; set; }
     /// <summary>Median file cache in active use, in MB. Null on a kernel that keeps no active list (MGLRU).</summary>
     public long? ActiveCacheMb { get; set; }
     /// <summary>The kernel's own peak for the run's cgroup, in MB. It includes file cache, so it is no size; it shows what sampling once a second missed.</summary>
