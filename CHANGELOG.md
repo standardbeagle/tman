@@ -8,6 +8,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run that outlasts its history no longer holds up every run that would fit.** A run may pass a larger one ahead of it unless it
+  would delay it, judged by when the admitted runs are predicted to end. One past its usual duration was taken to end "any moment"
+  for as long as it went on, so nothing was let through. Its long estimate (p90) is used next, and past that its end counts as
+  unknown, as it does for a run with no history. A larger run still lets others past for 15 minutes at most (`backfill-until`).
+
 ## [0.18.3] - 2026-12-15
 
 ### Fixed
