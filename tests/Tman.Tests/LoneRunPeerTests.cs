@@ -85,6 +85,28 @@ public class LoneRunPeerTests : IDisposable
     }
 
     [Fact]
+    public void A_waiters_age_is_judged_by_the_clock_so_recorded_times_can_be_replayed()
+    {
+        var source = Clock.Source;
+        try
+        {
+            var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var run = Waiter("runreplay001", Big);
+            run.QueuedUtc = start;
+            // a hold it cannot outwait is admitted: only starvation lets a run start beside it
+            var hold = Waiter("holdreplay01", Small, hold: true);
+            hold.State = RunState.Running;
+            hold.AdmittedUtc = start;
+            bool Admits() => Admission.Admits(run, Two, Big, false, [run, hold], [hold], null);
+            Clock.Source = () => start + Admission.StarvationBound - TimeSpan.FromSeconds(1);
+            Assert.False(Admits());
+            Clock.Source = () => start + Admission.StarvationBound;
+            Assert.True(Admits());
+        }
+        finally { Clock.Source = source; }
+    }
+
+    [Fact]
     public void The_other_surface_is_busy_when_it_books_work_of_its_own_or_work_that_runs_here()
     {
         Assert.False(Capacity.PeerBusy(Surface(reachable: true)));

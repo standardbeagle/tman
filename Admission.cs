@@ -341,7 +341,7 @@ public static class Admission
         // arbiter (see Arbiter) judges every pass by the file as it is
         var live = new LiveQueue(queue);
         record.Queue = queue.Name;
-        record.QueuedUtc = DateTime.UtcNow;
+        record.QueuedUtc = Clock.UtcNow;
         record.AdmittedCores = cost.Cores;
         record.AdmittedMemMb = cost.MemMb;
         record.AdmittedSlots = cost.Slots > 0 ? cost.Slots : null;
@@ -359,7 +359,7 @@ public static class Admission
         long allocatedAtTrim = 0;
 
         record.State = RunState.Queued;
-        record.StartedUtc = record.HeartbeatUtc = DateTime.UtcNow;
+        record.StartedUtc = record.HeartbeatUtc = Clock.UtcNow;
         Store.Save(record);
 
         // the watcher is armed once, before the first pass, and kept for the whole wait. A release
@@ -452,7 +452,7 @@ public static class Admission
             if (key != saidReservation && record.Waiting?.Reservation is { } reservation)
                 Console.Error.WriteLine("tman: " + reservation);
             saidReservation = key;
-            if (record.Reserve && !saidLapsed && record.ReservedUtc is { } reservedAt && DateTime.UtcNow - reservedAt >= MaxReservationWait)
+            if (record.Reserve && !saidLapsed && record.ReservedUtc is { } reservedAt && Clock.UtcNow - reservedAt >= MaxReservationWait)
             {
                 Console.Error.WriteLine(
                     $"tman: reservation in '{queue.Name}' lapsed after {Canon.Duration(MaxReservationWait)} without starting; " +
@@ -477,7 +477,7 @@ public static class Admission
                 lastReport = Stopwatch.GetTimestamp();
                 // the heartbeat rides the report, and a queued heartbeat is not an admission event,
                 // so it wakes nobody: waiting costs nothing while the line does not move
-                Arbiter.SaveOwn(record, own => own.HeartbeatUtc = DateTime.UtcNow, mustLand: false);
+                Arbiter.SaveOwn(record, own => own.HeartbeatUtc = Clock.UtcNow, mustLand: false);
             }
 
             // the first trim gives back what joining read; later ones what the waits allocate
@@ -512,7 +512,7 @@ public static class Admission
                 own.State = RunState.Killed;
                 own.KillReason = reason;
             }
-            own.HeartbeatUtc = DateTime.UtcNow;
+            own.HeartbeatUtc = Clock.UtcNow;
         }, mustLand: true);
         return admitted;
     }
@@ -579,7 +579,7 @@ public static class Admission
         // them to make room would hold a run that reserves the queue, and everyone behind it, forever
         var onlyUndrainable = admitted.All(Undrainable);
         var starving = Starving(candidate);
-        var now = DateTime.UtcNow;
+        var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run
         // past the starvation bound — except a reserver whose reservation lapsed, which drains nothing
@@ -708,7 +708,7 @@ public static class Admission
 
     /// <summary>True when <paramref name="run"/> has waited in line past <see cref="StarvationBound"/>.</summary>
     static bool Starving(RunRecord run) =>
-        run.QueuedUtc is { } at && DateTime.UtcNow - at >= StarvationBound;
+        run.QueuedUtc is { } at && Clock.UtcNow - at >= StarvationBound;
 
     /// <summary>
     /// True when waiting <paramref name="waiter"/> starts once no finite run is admitted, beside any
@@ -725,7 +725,7 @@ public static class Admission
     /// </summary>
     public static RunRecord? ReservationHolder(string queue, IEnumerable<RunRecord> all, DateTime? now = null)
     {
-        var at = now ?? DateTime.UtcNow;
+        var at = now ?? Clock.UtcNow;
         return all
             .Where(o => o is { State: RunState.Queued, AdmittedUtc: null, Reserve: true, QueuedUtc: not null }
                         && o.Queue == queue && !LapsedReserver(o, at) && Reaper.RunnerAlive(o))
@@ -889,7 +889,7 @@ public static class Admission
         Func<FileStream?> tryClaim, Action<TimeSpan> waiting)
     {
         record.State = RunState.Queued;
-        record.StartedUtc = record.HeartbeatUtc = DateTime.UtcNow;
+        record.StartedUtc = record.HeartbeatUtc = Clock.UtcNow;
         Store.Save(record);
         var since = Stopwatch.GetTimestamp();
         while (true)
@@ -909,7 +909,7 @@ public static class Admission
 
             try { await Task.Delay(PollInterval, ct); }
             catch (OperationCanceledException) { continue; }
-            record.HeartbeatUtc = DateTime.UtcNow;
+            record.HeartbeatUtc = Clock.UtcNow;
             Store.Save(record);
         }
     }
@@ -924,7 +924,7 @@ public static class Admission
             record.State = RunState.Killed;
             record.KillReason = reason;
         }
-        record.HeartbeatUtc = DateTime.UtcNow;
+        record.HeartbeatUtc = Clock.UtcNow;
         // the save is a finished record, so Store.Save touches the queue event: a waiter leaving
         // the line frees a place for whoever was behind it
         Store.Save(record);

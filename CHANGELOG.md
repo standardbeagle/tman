@@ -16,6 +16,10 @@ below 1.0, behavior changes land in minor releases.
   history sample, and `needs` in `tman list --json`. Nothing is sized, admitted or ended by them yet. Linux and
   Windows; Windows measures commit and no stall. `scheduler { samples "off" }` in `~/.tman/tman.kdl` turns them off; an
   older tman refuses a file that has the block.
+- **`tman kill <id> --queued` ends a run only if it has not been admitted.** A caller that moves a waiting run
+  to another machine read "queued", then killed it; a run admitted in between was killed after it had started.
+  The choice is now made under the queue's gate, which every admission holds. Exit 0: it never started and never
+  will. Exit 3: it no longer waits, and was left alone. Exit 1: the queue was busy, and nothing was done.
 
 ## [0.17.0] - 2026-12-13
 
