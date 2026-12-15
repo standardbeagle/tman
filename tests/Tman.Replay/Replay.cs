@@ -1,0 +1,197 @@
+using Tman;
+
+namespace Tman.Replay;
+
+/// <summary>One machine's recorded line: its queue's budget, and the runs and holds that joined it.</summary>
+public sealed record Line(string Name, double Cores, long MemMb, IReadOnlyList<RunRecord> Runs);
+
+/// <summary>What one run waited, as recorded and as replayed.</summary>
+public sealed record Wait(RunRecord Run, TimeSpan Recorded, TimeSpan Replayed, DateTime StartedUtc);
+
+/// <summary>
+/// Replays a recorded line through the admission rules tman runs (<see cref="Admission.Admits"/>, the reservation,
+/// the starvation bound, backfill) on a fake clock, so a change of bookings or rules can be judged on recorded work
+/// before it is tried on a machine.
+/// <para>
+/// What it keeps from the record: who joined, when, what each booked, how long each ran, and what its history
+/// predicted. What it decides itself: every admission. A pass runs on every arrival and end, when a waiter reaches the
+/// starvation bound, and every <see cref="PassEvery"/> while anyone waits, as the arbiter's backstop does.
+/// </para>
+/// <para>
+/// One agent's jobs follow one another. When a job was submitted after another of the same chain had ended, it is
+/// replayed the same gap after that one's replayed end; otherwise a replay that starts jobs sooner or later would
+/// pile up work nobody would have submitted.
+/// </para>
+/// <para>
+/// What it does not know: load tman did not start, what the other side of a shared machine was doing, and how much
+/// slower a job runs beside more work. Durations are the recorded ones.
+/// </para>
+/// </summary>
+public static class Simulator
+{
+    public static readonly TimeSpan PassEvery = TimeSpan.FromSeconds(30);
+    /// <summary>How long past the last recorded moment a replay goes on; what still waits then is left out of the waits.</summary>
+    public static readonly TimeSpan Horizon = TimeSpan.FromHours(12);
+
+    /// <summary>The label that says whose job it is, most specific first: an agent's session, a workflow's task.</summary>
+    static readonly string[] ChainLabels = ["session", "btproc", "task"];
+
+    enum Kind { End, Arrive, Pass }
+
+    sealed class Item
+    {
+        public required RunRecord Recorded { get; init; }
+        public required RunRecord Live { get; init; }
+        public required TimeSpan Ran { get; init; }
+        /// <summary>Admitted before the replay's window: running when it opens.</summary>
+        public required bool Before { get; init; }
+        /// <summary>Booked as work already under way: it took no place in line.</summary>
+        public required bool AtOnce { get; init; }
+        public List<(Item Next, TimeSpan Gap)> Followers { get; } = [];
+    }
+
+    /// <param name="size">What to book a run instead of what was recorded; null keeps the record's.</param>
+    /// <param name="from">
+    /// Replay what joined from then on. What was already admitted stays admitted until it ended, as recorded:
+    /// a week-old service's hold is not in the window, and the window is not like it was without it.
+    /// </param>
+    public static List<Wait> Run(Line line, Func<RunRecord, (double Cores, long MemMb)>? size = null, DateTime from = default)
+    {
+        var queue = new NamedQueue("q", line.Cores, line.MemMb, TimeSpan.FromDays(1), 1, 1024);
+        var items = line.Runs.Where(r => Replayable(r) && EndOf(r) > from).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
+            .Select(r => ItemOf(r, size, from)).ToList();
+        var first = Chain(items);
+
+        var events = new PriorityQueue<(Kind Kind, Item? Item), (DateTime At, int Order, int Seq)>();
+        var seq = 0;
+        void At(DateTime at, Kind kind, Item? item) => events.Enqueue((kind, item), (at, (int)kind, seq++));
+        // a hold may wait for room that never comes, beside services that never end
+        var horizon = items.Count == 0 ? default
+            : items.Max(i => i.Recorded.IsFinished ? i.Recorded.HeartbeatUtc : i.Recorded.AdmittedUtc!.Value) + Horizon;
+        foreach (var i in first) At(i.Before ? i.Recorded.AdmittedUtc!.Value : i.Recorded.QueuedUtc!.Value, Kind.Arrive, i);
+
+        var live = new List<RunRecord>();
+        var byId = items.ToDictionary(i => i.Live.Id);
+        var waits = new List<Wait>();
+        var source = Clock.Source;
+        DateTime now = default, passDue = DateTime.MinValue;
+        Clock.Source = () => now;
+        try
+        {
+            while (events.TryDequeue(out var e, out var key) && key.At <= horizon)
+            {
+                now = key.At;
+                switch (e.Kind)
+                {
+                    case Kind.End:
+                        live.Remove(e.Item!.Live);
+                        foreach (var (next, gap) in e.Item.Followers) At(now + gap, Kind.Arrive, next);
+                        break;
+                    case Kind.Arrive:
+                        e.Item!.Live.QueuedUtc = e.Item.Live.StartedUtc = now;
+                        live.Add(e.Item.Live);
+                        if (e.Item.Before)
+                        {
+                            e.Item.Live.AdmittedUtc = now;
+                            e.Item.Live.State = RunState.Running;
+                            At(now + e.Item.Ran, Kind.End, e.Item);
+                        }
+                        if (!e.Item.AtOnce) At(now + Admission.StarvationBound, Kind.Pass, null);
+                        break;
+                }
+                // everything that happens at one moment is seen by one pass
+                if (events.TryPeek(out _, out var upcoming) && upcoming.At == now) continue;
+
+                foreach (var r in Pass(queue, live, now))
+                {
+                    var item = byId[r.Id];
+                    At(now + item.Ran, Kind.End, item);
+                    if (!item.AtOnce && item.Recorded.QueuedUtc >= from)
+                        waits.Add(new Wait(item.Recorded, item.Recorded.AdmittedUtc!.Value - item.Recorded.QueuedUtc!.Value,
+                            now - r.QueuedUtc!.Value, now));
+                }
+                if (passDue <= now && live.Any(r => r.AdmittedUtc is null))
+                {
+                    passDue = now + PassEvery;
+                    At(passDue, Kind.Pass, null);
+                }
+            }
+        }
+        finally { Clock.Source = source; }
+        return waits;
+    }
+
+    /// <summary>One pass over the line, as <see cref="Arbiter"/> walks it: in order, each judged beside those before it.</summary>
+    static List<RunRecord> Pass(NamedQueue queue, List<RunRecord> live, DateTime now)
+    {
+        var started = new List<RunRecord>();
+        var admitted = Admission.AdmittedRuns(queue.Name, live);
+        if (Admission.ReservationHolder(queue.Name, live, now) is { ReservedUtc: null } holder) holder.ReservedUtc = now;
+        foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
+        {
+            if (!Admission.Admits(w, queue, Admission.CostOf(w), w.Exclusive, live, admitted, null)) continue;
+            w.AdmittedUtc = now;
+            w.State = RunState.Running;
+            admitted.Add(w);
+            started.Add(w);
+        }
+        return started;
+    }
+
+    /// <summary>Joined a line and was admitted: what a replay needs to know of a run. A nested run books nothing.</summary>
+    static bool Replayable(RunRecord r) =>
+        r is { QueuedUtc: not null, AdmittedUtc: not null, ParentId: null } && EndOf(r) >= r.AdmittedUtc;
+
+    /// <summary>When it ended; a run that had not ended when the records were read is taken to run on.</summary>
+    static DateTime EndOf(RunRecord r) => r.IsFinished ? r.HeartbeatUtc : DateTime.MaxValue;
+
+    static Item ItemOf(RunRecord r, Func<RunRecord, (double Cores, long MemMb)>? size, DateTime from)
+    {
+        var before = r.AdmittedUtc <= from;
+        var (cores, mem) = size?.Invoke(r) ?? (r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0);
+        // a summary does not say whether a hold was of work already running; one admitted in its first second was
+        var running = r.Hold && (r.HeldRunning || (r.Detached && r.AdmittedUtc - r.QueuedUtc < TimeSpan.FromSeconds(1)));
+        return new Item
+        {
+            Recorded = r,
+            Before = before,
+            AtOnce = running || before,
+            Ran = r.IsFinished ? r.HeartbeatUtc - r.AdmittedUtc!.Value : TimeSpan.FromDays(365),
+            Live = new RunRecord
+            {
+                Id = r.Id, Command = r.Command, Args = [], Queue = "q", State = RunState.Queued, Group = r.Group,
+                Labels = r.Labels, Hold = r.Hold, HeldRunning = running, Service = r.Service, Exclusive = r.Exclusive,
+                Reserve = r.Reserve, Prediction = r.Prediction, AdmittedCores = cores, AdmittedMemMb = mem,
+                // alive to the rules that ask
+                RunnerPid = Environment.ProcessId,
+            },
+        };
+    }
+
+    /// <summary>Links each job to the one of its chain it followed; returns those that followed none.</summary>
+    static List<Item> Chain(List<Item> items)
+    {
+        var first = new List<Item>();
+        var ended = new Dictionary<string, List<Item>>(StringComparer.Ordinal);
+        foreach (var i in items)
+        {
+            var r = i.Recorded;
+            var label = ChainLabels.FirstOrDefault(l => r.Labels is not null && r.Labels.ContainsKey(l));
+            if (i.AtOnce || label is null) { first.Add(i); continue; }
+            var chain = label + "=" + r.Labels![label];
+            if (!ended.TryGetValue(chain, out var before)) ended[chain] = before = [];
+            var previous = before.Where(b => EndOf(b.Recorded) <= r.QueuedUtc).MaxBy(b => b.Recorded.HeartbeatUtc);
+            if (previous is null) first.Add(i);
+            else previous.Followers.Add((i, r.QueuedUtc!.Value - previous.Recorded.HeartbeatUtc));
+            before.Add(i);
+        }
+        return first;
+    }
+
+    /// <summary>Nearest-rank percentile of some waits, in seconds; 0 for none.</summary>
+    public static double Percentile(IEnumerable<TimeSpan> waits, double p)
+    {
+        var s = waits.Select(w => w.TotalSeconds).Order().ToList();
+        return s.Count == 0 ? 0 : s[Math.Clamp((int)Math.Ceiling(p * s.Count) - 1, 0, s.Count - 1)];
+    }
+}

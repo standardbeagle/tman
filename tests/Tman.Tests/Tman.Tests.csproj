@@ -14,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Tman.Replay\Replay.cs" Link="Replay.cs" />
     <ProjectReference Include="..\..\tman.csproj" />
   </ItemGroup>
 

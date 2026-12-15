@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="Tman.Tests" />
+    <InternalsVisibleTo Include="Tman.Replay" />
   </ItemGroup>
 
   <!--
