@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-15
+
 ### Added
 
 - **tman notices when a machine is struggling, and can stop starting work on it.** While any tman runs there, one of them
@@ -1256,6 +1258,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.18.2]: https://github.com/standardbeagle/tman/compare/v0.18.1...v0.18.2
 [0.18.1]: https://github.com/standardbeagle/tman/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/standardbeagle/tman/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/standardbeagle/tman/compare/v0.16.1...v0.17.0
