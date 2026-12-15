@@ -8,12 +8,27 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-15
+
 ### Added
 
+- **Each run records what it needed and the conditions it ran under.** Its highest memory without file cache
+  (`memNeedMb`), its median active cache, the kernel's own peak, how fast it grew, its limit, and the time it waited on
+  memory and for a CPU, with a verdict on each: `memClean`, `cpuClean`. They are in the record, the run's summary, its
+  history sample, and `needs` in `tman list --json`. Nothing is sized, admitted or ended by them yet. Linux and
+  Windows; Windows measures commit and no stall. `scheduler { samples "off" }` in `~/.tman/tman.kdl` turns them off;
+  tman 0.17.0 and older refuse a file that has the block.
 - **`tman kill <id> --queued` ends a run only if it has not been admitted.** A caller that moves a waiting run
   to another machine read "queued", then killed it; a run admitted in between was killed after it had started.
   The choice is now made under the queue's gate, which every admission holds. Exit 0: it never started and never
   will. Exit 3: it no longer waits, and was left alone. Exit 1: the queue was busy, and nothing was done.
+
+### Changed
+
+- **A block of `~/.tman/tman.kdl` this tman does not know is ignored with a warning, not refused.** Every tman on a
+  machine reads that file, so one setting for a newer tman stopped all runs of every older one. From this version
+  on, the file can gain a setting before every tman is upgraded; 0.17.0 and older still refuse it. Settings tman
+  knows are read strictly as before, and so is a project's `.tman.kdl`.
 
 ## [0.17.0] - 2026-12-13
 
@@ -1206,6 +1221,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.18.0]: https://github.com/standardbeagle/tman/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/standardbeagle/tman/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/standardbeagle/tman/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/standardbeagle/tman/compare/v0.15.0...v0.16.0

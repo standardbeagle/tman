@@ -113,6 +113,28 @@ public sealed class RunRecord
     /// reads as running while reclaim stalls it. Admission charges it what it holds (<see cref="Admission.ChargeOf"/>).
     /// </summary>
     public bool MemThrottledNow { get; set; }
+    /// <summary>Most memory the run held that the kernel could not drop, in MB: no file cache (<see cref="RunSampler"/>). On Windows, its tree's highest commit. Null when not measured, as for every field below.</summary>
+    public long? MemNeedMb { get; set; }
+    /// <summary>Median file cache in active use, in MB. Null on a kernel that keeps no active list (MGLRU).</summary>
+    public long? ActiveCacheMb { get; set; }
+    /// <summary>The kernel's own peak for the run's cgroup, in MB. It includes file cache, so it is no size; it shows what sampling once a second missed.</summary>
+    public long? MemPeakMb { get; set; }
+    /// <summary>The fastest its memory need grew, smoothed over 15 s, in MB a minute. What it held at its first sample is not growth.</summary>
+    public double? MemGrowthMbPerMin { get; set; }
+    /// <summary>Time some task waited on memory, in seconds: the run's own, or the whole machine's (<see cref="ConditionsFrom"/>).</summary>
+    public double? MemStallSeconds { get; set; }
+    /// <summary>Time some task waited for a CPU, in seconds, read the same way.</summary>
+    public double? CpuStallSeconds { get; set; }
+    /// <summary>Of the CPU quota periods its own cgroup was active in, the percentage it was held back in; whoever set the quota.</summary>
+    public double? CpuThrottledPct { get; set; }
+    /// <summary>The tightest memory.high or memory.max on the run's own cgroup, in MB.</summary>
+    public long? MemLimitMb { get; set; }
+    /// <summary>Whose stall it is: <c>cgroup</c> (the run's own) or <c>host</c> (everything on this side).</summary>
+    public string? ConditionsFrom { get; set; }
+    /// <summary>Its memory figures say what the work needs: hardly any memory stall, and never near its limit.</summary>
+    public bool? MemClean { get; set; }
+    /// <summary>Its CPU and duration say what the work takes: hardly any waiting for a CPU, and not held to a quota.</summary>
+    public bool? CpuClean { get; set; }
     /// <summary>memory.events <c>high</c> events of the run's own cgroup since it started; null where unread.</summary>
     public long? MemHighEvents { get; set; }
     /// <summary>

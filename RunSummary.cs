@@ -40,6 +40,11 @@ public sealed class RunSummary
     public int? ExitCode { get; set; }
     public string? KillReason { get; set; }
     public bool Hold { get; set; }
+    /// <summary>A hold of work already running took no place in line, which a replay of the queue has to know.</summary>
+    public bool HeldRunning { get; set; }
+    /// <summary>The budget the run was last judged by (<see cref="Arbiter.WaitNote"/>): on a shared machine it moves with the other side's load.</summary>
+    public double? JudgedBudgetCores { get; set; }
+    public long? JudgedBudgetMemMb { get; set; }
     public bool Service { get; set; }
     public int Pid { get; set; }
     public DateTime StartedUtc { get; set; }
@@ -78,6 +83,17 @@ public sealed class RunSummary
     public string? CpuLimitedBy { get; set; }
     public long? ThrottledPeriods { get; set; }
     public double? ThrottledSeconds { get; set; }
+    public long? MemNeedMb { get; set; }
+    public long? ActiveCacheMb { get; set; }
+    public long? MemPeakMb { get; set; }
+    public double? MemGrowthMbPerMin { get; set; }
+    public double? MemStallSeconds { get; set; }
+    public double? CpuStallSeconds { get; set; }
+    public double? CpuThrottledPct { get; set; }
+    public long? MemLimitMb { get; set; }
+    public string? ConditionsFrom { get; set; }
+    public bool? MemClean { get; set; }
+    public bool? CpuClean { get; set; }
 
     public static RunSummary From(RunRecord r)
     {
@@ -102,6 +118,9 @@ public sealed class RunSummary
             ExitCode = r.ExitCode,
             KillReason = r.KillReason is { Length: > 400 } k ? k[..400] + "…" : r.KillReason,
             Hold = r.Hold,
+            HeldRunning = r.HeldRunning,
+            JudgedBudgetCores = r.Waiting?.BudgetCores,
+            JudgedBudgetMemMb = r.Waiting?.BudgetMemMb,
             Service = r.Service,
             Pid = r.Pid,
             StartedUtc = r.StartedUtc,
@@ -138,6 +157,17 @@ public sealed class RunSummary
             CpuLimitedBy = r.CpuLimitedBy,
             ThrottledPeriods = r.ThrottledPeriods,
             ThrottledSeconds = r.ThrottledSeconds,
+            MemNeedMb = r.MemNeedMb,
+            ActiveCacheMb = r.ActiveCacheMb,
+            MemPeakMb = r.MemPeakMb,
+            MemGrowthMbPerMin = r.MemGrowthMbPerMin,
+            MemStallSeconds = r.MemStallSeconds,
+            CpuStallSeconds = r.CpuStallSeconds,
+            CpuThrottledPct = r.CpuThrottledPct,
+            MemLimitMb = r.MemLimitMb,
+            ConditionsFrom = r.ConditionsFrom,
+            MemClean = r.MemClean,
+            CpuClean = r.CpuClean,
         };
     }
 
@@ -164,6 +194,9 @@ public sealed class RunSummary
         ExitCode = ExitCode,
         KillReason = KillReason,
         Hold = Hold,
+        HeldRunning = HeldRunning,
+        Waiting = JudgedBudgetCores is null && JudgedBudgetMemMb is null ? null
+            : new Arbiter.WaitNote { BudgetCores = JudgedBudgetCores, BudgetMemMb = JudgedBudgetMemMb },
         Service = Service,
         Pid = Pid,
         StartedUtc = StartedUtc,
@@ -200,6 +233,17 @@ public sealed class RunSummary
         CpuLimitedBy = CpuLimitedBy,
         ThrottledPeriods = ThrottledPeriods,
         ThrottledSeconds = ThrottledSeconds,
+        MemNeedMb = MemNeedMb,
+        ActiveCacheMb = ActiveCacheMb,
+        MemPeakMb = MemPeakMb,
+        MemGrowthMbPerMin = MemGrowthMbPerMin,
+        MemStallSeconds = MemStallSeconds,
+        CpuStallSeconds = CpuStallSeconds,
+        CpuThrottledPct = CpuThrottledPct,
+        MemLimitMb = MemLimitMb,
+        ConditionsFrom = ConditionsFrom,
+        MemClean = MemClean,
+        CpuClean = CpuClean,
         // nothing is owed for a run that reached the archive (Store.Archivable)
         ContainersSwept = true,
     };

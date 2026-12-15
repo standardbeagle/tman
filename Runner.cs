@@ -283,6 +283,7 @@ public static class Runner
         var sampleFailures = 0;
         var treeDiag = "unknown";
         var memPressure = new MemPressure();
+        var samples = RunSampler.ForRun();
         KnownError? unrecorded = null;
         long? heldSince = null;
         var saidHeld = false;
@@ -350,6 +351,7 @@ public static class Runner
                     record.ThrottledNow = throttle.Now;
                     if (throttle.Now && throttle.OwnCgroup) progressed = true;
                 }
+                samples?.Tick(record, record.WallSeconds ?? 0);
                 if (memPressure.Sample(record.Pid) is { } held)
                 {
                     record.MemHighEvents = held.HighEvents;
@@ -503,6 +505,7 @@ public static class Runner
 
             record.HeartbeatUtc = Utc();
             record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
+            samples?.Finish(record);
             record.ThrottledNow = false;
             record.MemThrottledNow = false;
             if (killReason is not null && killRequested)

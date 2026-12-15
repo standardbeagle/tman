@@ -241,6 +241,7 @@ public static class Config
         UserReserve? reserve = null;
         PhysicalHost? physical = null;
         RunCeiling? ceiling = null;
+        Switches? scheduler = null;
         List<KdlNode> nodes;
         try { nodes = Kdl.Parse(text); }
         catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
@@ -296,16 +297,69 @@ public static class Config
                     if (ceiling is not null) throw new FormatException($"{path}: run-ceiling is declared twice");
                     ceiling = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
                     break;
+                case "scheduler":
+                    if (scheduler is not null) throw new FormatException($"{path}: scheduler is declared twice");
+                    scheduler = ReadSwitches(n, $"{path}, scheduler");
+                    break;
                 default:
-                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue, user-reserve, physical-host, run-ceiling or cgroup)");
+                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, scheduler or cgroup");
+                    break;
             }
         }
-        return new MachineConfig(queues, cgroup, reserve, physical, ceiling);
+        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler);
+    }
+
+    static readonly HashSet<string> s_ignored = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Says, once per process, that a setting of the machine config means nothing to this tman, and goes on. The
+    /// file is shared by every tman on the machine, and refusing it made a newer tman's setting stop every
+    /// older one: no run could start until all were upgraded. A setting tman does know is still read whole or
+    /// refused, and so is a project's `.tman.kdl`, where a skipped line is a bound its author believes in.
+    /// </summary>
+    static void Ignore(string where, string name, string known)
+    {
+        lock (s_ignored)
+            if (!s_ignored.Add($"{where}|{name}")) return;
+        Console.Error.WriteLine($"tman: {where}: ignoring \"{name}\", which this tman does not know (it knows {known}); a newer tman's setting, or a misspelt one");
     }
 
     internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
-        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null);
+        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null);
+
+    /// <summary>How far one part of the scheduler goes on this machine.</summary>
+    public enum Switch { Off, Observe, On }
+
+    /// <summary>`scheduler { samples "observe" }`: one switch per part, each observing until someone turns it on.</summary>
+    /// <param name="Samples">What each run needed and the conditions it ran under (<see cref="RunSampler"/>). Nothing acts on them, so <c>on</c> is the same as <c>observe</c>.</param>
+    public sealed record Switches(Switch Samples = Switch.Observe);
+
+    /// <summary>Whether runs on this machine are sampled: unless the machine config says `samples "off"`.</summary>
+    public static bool MachineSamples() => (LoadMachine().Scheduler ?? new Switches()).Samples != Switch.Off;
+
+    static Switches ReadSwitches(KdlNode n, string where)
+    {
+        if (n.Args.Count > 0) throw new FormatException($"{where}: takes a block, as in scheduler {{ samples \"observe\" }}");
+        var switches = new Switches();
+        var seen = new HashSet<string>();
+        foreach (var child in n.Children)
+        {
+            if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
+            // another part of the scheduler, which a newer tman has
+            if (child.Name is not "samples") { Ignore(where, child.Name, "samples"); continue; }
+            var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;
+            Switch Read() => value switch
+            {
+                "off" => Switch.Off,
+                "observe" => Switch.Observe,
+                "on" => Switch.On,
+                _ => throw new FormatException($"{where}: bad {child.Name} \"{value}\": expected off, observe or on"),
+            };
+            switches = switches with { Samples = Read() };
+        }
+        return switches;
+    }
 
     /// <summary>The machine's user reserve, or null when the machine config declares none.</summary>
     public static UserReserve? MachineUserReserve() => LoadMachine().Reserve;

@@ -1,0 +1,260 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+
+namespace Tman;
+
+/// <summary>
+/// What a run needed and the conditions it ran under, sampled once a second by its own tman. A run's resident peak
+/// answers neither: it counts file cache, which fills whatever it is given, and a crowded machine makes any run look
+/// slower and sometimes larger than it is. Nothing decides by these figures yet. They are kept in the run's record,
+/// its summary and its history sample, for sizing and for replaying past queues.
+/// <para>
+/// MEMORY NEED is what the kernel could not simply drop: anonymous and shared memory, what of it was swapped out, and
+/// kernel memory that cannot be reclaimed. On Windows it is the tree's commit. macOS offers neither, and is not measured.
+/// </para>
+/// <para>
+/// WHERE IT IS READ. From the run's own cgroup when it has one (<c>cgroup</c>): the figures are then the run's alone.
+/// Otherwise memory is added up over its process tree, and the stall is the whole machine's (<c>host</c>). A quiet
+/// machine proves the run was not held up; a busy one proves only that it may have been, so it is not called clean.
+/// </para>
+/// </summary>
+internal sealed class RunSampler
+{
+    /// <summary>One look at a run.</summary>
+    /// <param name="NeedMb">Memory that cannot be dropped, now.</param>
+    /// <param name="ActiveCacheMb">File cache in use, now; null where it cannot be told apart.</param>
+    /// <param name="KernelPeakMb">The kernel's own peak, cache included; null without a cgroup.</param>
+    /// <param name="MemStallSeconds">Cumulative time some task waited on memory; null where it is not measured.</param>
+    /// <param name="LimitMb">The tightest memory limit on the run's own cgroup; null for none.</param>
+    /// <param name="ThrottledShare">Of the quota periods the run's own cgroup was active in, the share it was held back in; null without a cgroup.</param>
+    /// <param name="From"><c>cgroup</c> or <c>host</c>; null when no stall is measured here.</param>
+    internal readonly record struct Look(long? NeedMb, long? ActiveCacheMb = null, long? KernelPeakMb = null,
+        double? MemStallSeconds = null, double? CpuStallSeconds = null, long? LimitMb = null, string? From = null, double? ThrottledShare = null);
+
+    /// <summary>A run that waited on memory for this share of its life or more was short of it.</summary>
+    public const double MemStallShare = 0.01;
+    /// <summary>A run that needed more than this share of its limit was shaped by the limit.</summary>
+    public const double LimitShare = 0.95;
+    /// <summary>A run that waited for a CPU for this share of its life or more ran slower than it could.</summary>
+    public const double CpuStallShare = 0.10;
+    /// <summary>A run its quota held back in more than this share of its periods shows the quota, not the work.</summary>
+    public const double HeldBackShare = 0.05;
+
+    /// <summary>The time constant of the smoothed growth: long enough that one allocation is not a trend.</summary>
+    const double SmoothSeconds = 15;
+    /// <summary>Below this, growth over a single tick is the sampler's noise.</summary>
+    const double MinElapsedSeconds = 0.1;
+
+    readonly Func<int, Look?> _look;
+    // a histogram of active cache in 16 MB steps: the median of a run of any length in bounded memory
+    readonly SortedDictionary<long, int> _cache = [];
+    const long CacheStepMb = 16;
+    int _cacheCount;
+    Look? _first, _last;
+    double _lastAt, _growth;
+
+    public RunSampler(Func<int, Look?>? look = null) => _look = look ?? new Reader().Take;
+
+    /// <summary>The sampler for a new run, or null where the machine config turns samples off.</summary>
+    public static RunSampler? ForRun()
+    {
+        try { return Config.MachineSamples() ? new RunSampler() : null; }
+        // a machine config that does not parse is reported by whatever needs it, never by a run already started
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Takes one sample, <paramref name="atSeconds"/> into the run on its monotonic clock.</summary>
+    public void Tick(RunRecord r, double atSeconds)
+    {
+        if (_look(r.Pid) is not { } now) return;
+        // a child that has not yet reached its own cgroup is read from the host; the figures of one place are
+        // never subtracted from the other's
+        if (_last is { } was && was.From != now.From)
+        {
+            _first = _last = null;
+            _growth = 0;
+        }
+        if (now.NeedMb is { } need)
+        {
+            r.MemNeedMb = Math.Max(r.MemNeedMb ?? 0, need);
+            if (_last?.NeedMb is { } before && atSeconds - _lastAt is var dt && dt >= MinElapsedSeconds)
+            {
+                var weight = 1 - Math.Exp(-dt / SmoothSeconds);
+                _growth += weight * ((need - before) / dt - _growth);
+                r.MemGrowthMbPerMin = Math.Round(Math.Max(r.MemGrowthMbPerMin ?? 0, _growth * 60), 1);
+            }
+        }
+        if (now.ActiveCacheMb is { } cache)
+        {
+            var step = cache / CacheStepMb;
+            _cache[step] = _cache.GetValueOrDefault(step) + 1;
+            _cacheCount++;
+        }
+        if (now.KernelPeakMb is { } peak) r.MemPeakMb = Math.Max(r.MemPeakMb ?? 0, peak);
+        if (now.LimitMb is { } limit) r.MemLimitMb = Math.Min(r.MemLimitMb ?? long.MaxValue, limit);
+        r.ConditionsFrom = now.From;
+        if (now.ThrottledShare is { } held) r.CpuThrottledPct = Math.Round(100 * held, 1);
+        // a run's own cgroup is new, so all it counts is the run's; the host's counters began long before it
+        _first ??= now.From == "cgroup" ? now with { MemStallSeconds = now.MemStallSeconds is null ? null : 0, CpuStallSeconds = now.CpuStallSeconds is null ? null : 0 } : now;
+        r.MemStallSeconds = Since(_first?.MemStallSeconds, now.MemStallSeconds);
+        r.CpuStallSeconds = Since(_first?.CpuStallSeconds, now.CpuStallSeconds);
+        (_last, _lastAt) = (now, atSeconds);
+
+        static double? Since(double? from, double? to) => from is { } a && to is { } b ? Math.Round(Math.Max(0, b - a), 2) : null;
+    }
+
+    /// <summary>Settles what needs the whole run: the median cache, and whether it ran in the clear.</summary>
+    public void Finish(RunRecord r)
+    {
+        if (_cacheCount > 0)
+        {
+            var seen = 0;
+            foreach (var (step, n) in _cache)
+                if ((seen += n) * 2 >= _cacheCount) { r.ActiveCacheMb = step * CacheStepMb; break; }
+        }
+        (r.MemClean, r.CpuClean) = Clean(r);
+    }
+
+    /// <summary>
+    /// Whether a run's memory, and its CPU and duration, say what the work takes rather than what it was given. Judged
+    /// apart, so a busy CPU does not stop memory being learned. Null where the stall was not measured: not known to be
+    /// clean, and not known to be otherwise.
+    /// </summary>
+    internal static (bool? Mem, bool? Cpu) Clean(RunRecord r)
+    {
+        if (r.WallSeconds is not { } wall || wall <= 0) return (null, null);
+        bool? mem = r.MemStallSeconds is { } m && r.MemNeedMb is { } need
+            ? m < MemStallShare * wall && !(need > LimitShare * (r.MemLimitMb ?? double.MaxValue)) : null;
+        bool? cpu = r.CpuStallSeconds is { } c
+            ? c < CpuStallShare * wall
+            // the stall alone misses part of it: a run held to 30% of a CPU waited 9 s of 12 and showed 3 (2026-12-15)
+            && (r.CpuThrottledPct ?? 0) <= 100 * HeldBackShare && (r.ThrottledSeconds ?? 0) <= HeldBackShare * wall : null;
+        return (mem, cpu);
+    }
+
+    /// <summary>Reads a run from the kernel.</summary>
+    sealed class Reader
+    {
+        string? _dir;
+
+        /// <summary>
+        /// This kernel ages pages by generation (MGLRU), not on an active and an inactive list, and reports next to
+        /// nothing as active whatever is in use: 2 of 59 MB on one runner, beside 362 of 885 on one without it
+        /// (2026-12-15). There the active cache is not known, which is not the same as none.
+        /// </summary>
+        static readonly bool s_generational = OperatingSystem.IsLinux() && Generational();
+
+        static bool Generational()
+        {
+            try { return ParseGenerational(File.ReadAllText("/sys/kernel/mm/lru_gen/enabled")); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+
+        public Look? Take(int pid)
+        {
+            if (pid <= 0) return null;
+            try
+            {
+                if (OperatingSystem.IsWindows()) return new Look(TreeStats.WindowsTreeCommitMb(pid));
+                if (!OperatingSystem.IsLinux()) return null;
+                _dir ??= MemPressure.OwnCgroupOf(pid);
+                return _dir is { } dir ? Cgroup(dir) : Tree(pid);
+            }
+            // the run ended under the read, or this kernel lacks the file
+            catch (Exception e) when (e is InvalidOperationException || ProcUtil.VerdictFor(e) is not null || e is IOException) { return null; }
+        }
+
+        static Look Cgroup(string dir)
+        {
+            string In(string file) => Path.Combine(dir, file);
+            var (need, cache) = ParseStat(File.ReadLines(In("memory.stat")));
+            return new Look(
+                need + (Bytes(In("memory.swap.current")) ?? 0) / Mb, s_generational ? null : cache, Bytes(In("memory.peak")) / Mb,
+                Stall(In("memory.pressure")), Stall(In("cpu.pressure")),
+                Min(Bytes(In("memory.high")), Bytes(In("memory.max"))) / Mb, "cgroup",
+                File.Exists(In("cpu.stat")) ? ParseThrottled(File.ReadLines(In("cpu.stat"))) : null);
+        }
+
+        static Look Tree(int root)
+        {
+            long kb = 0;
+            foreach (var pid in TreeStats.LinuxTreePids(root))
+            {
+                try { kb += ParseStatusKb(File.ReadLines($"/proc/{pid}/status")); }
+                catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { }
+            }
+            return new Look(kb / 1024, MemStallSeconds: Stall("/proc/pressure/memory"), CpuStallSeconds: Stall("/proc/pressure/cpu"), From: "host");
+        }
+
+        static long? Min(long? a, long? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
+
+        /// <summary>A cgroup file holding one number; null when it is absent or says <c>max</c>.</summary>
+        static long? Bytes(string path) =>
+            File.Exists(path) && long.TryParse(File.ReadAllText(path).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null;
+
+        static double? Stall(string path) => File.Exists(path) ? ParseSome(File.ReadAllText(path)) : null;
+    }
+
+    const long Mb = 1024 * 1024;
+
+    /// <summary>
+    /// memory.stat in MB: what cannot be dropped, and the active file cache. <c>shmem</c> is counted by the kernel as
+    /// file memory, though nothing on disk stands behind it.
+    /// </summary>
+    internal static (long NeedMb, long ActiveCacheMb) ParseStat(IEnumerable<string> lines)
+    {
+        long need = 0, cache = 0;
+        foreach (var line in lines)
+        {
+            var at = line.IndexOf(' ');
+            if (at < 0 || !long.TryParse(line.AsSpan(at + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var v)) continue;
+            switch (line[..at])
+            {
+                case "anon" or "shmem" or "kernel_stack" or "pagetables" or "percpu" or "sock" or "slab_unreclaimable": need += v; break;
+                case "active_file": cache = v; break;
+            }
+        }
+        return (need / Mb, cache / Mb);
+    }
+
+    /// <summary>/proc/&lt;pid&gt;/status: private, shared and swapped memory, in kB. Shared memory is counted in every process that maps it.</summary>
+    internal static long ParseStatusKb(IEnumerable<string> lines)
+    {
+        long kb = 0;
+        foreach (var line in lines)
+        {
+            if (!(line.StartsWith("RssAnon:", StringComparison.Ordinal) || line.StartsWith("RssShmem:", StringComparison.Ordinal)
+                  || line.StartsWith("VmSwap:", StringComparison.Ordinal))) continue;
+            var f = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (f.Length > 1 && long.TryParse(f[1], NumberStyles.None, CultureInfo.InvariantCulture, out var v)) kb += v;
+        }
+        return kb;
+    }
+
+    /// <summary>lru_gen/enabled is a bit mask in hex; its lowest bit is the switch.</summary>
+    internal static bool ParseGenerational(string body) =>
+        int.TryParse(body.Trim().Replace("0x", ""), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var mask) && (mask & 1) != 0;
+
+    /// <summary>cpu.stat: the share of quota periods that were throttled. 0 with no quota; null when the file does not say.</summary>
+    internal static double? ParseThrottled(IEnumerable<string> lines)
+    {
+        long? periods = null, throttled = null;
+        foreach (var line in lines)
+        {
+            if (line.Split(' ') is not [var name, var value] || !long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var v)) continue;
+            if (name == "nr_periods") periods = v;
+            else if (name == "nr_throttled") throttled = v;
+        }
+        return periods is { } p && throttled is { } t ? p > 0 ? (double)t / p : 0 : null;
+    }
+
+    /// <summary>A pressure file's <c>some</c> total, in seconds.</summary>
+    internal static double? ParseSome(string body)
+    {
+        foreach (var line in body.Split('\n'))
+            if (line.StartsWith("some ", StringComparison.Ordinal) && line.LastIndexOf("total=", StringComparison.Ordinal) is var at and >= 0
+                && long.TryParse(line.AsSpan(at + 6), NumberStyles.None, CultureInfo.InvariantCulture, out var micros))
+                return micros / 1e6;
+        return null;
+    }
+}
