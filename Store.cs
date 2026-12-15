@@ -19,6 +19,9 @@ public enum RunState
 
 public sealed class RunRecord
 {
+    /// <summary>A copy to plan with: changing it changes nothing recorded. What it refers to is shared.</summary>
+    internal RunRecord Copy() => (RunRecord)MemberwiseClone();
+
     /// <summary>
     /// Bumped whenever the on-disk shape changes incompatibly. Records from a newer tman are
     /// left alone rather than half-read; records from an older one are dropped by the reaper.

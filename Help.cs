@@ -323,6 +323,23 @@ public static class Help
               --json              {"schema":1,"key":...,"predicted":{cores,memMb,wallSeconds,
                                   cpuSeconds,runs,factor,source,key,why} or null}
             """),
+        new("offer",
+            ["tman offer [<queue>] [--cores N] [--mem M] [--slots N] [--label K=V]... [--json]"],
+            "when a run that joined this machine's queue now would start and finish",
+            """
+            Plays a copy of the queue forward, with the run at its end, by the rules that admit real runs.
+            Durations are drawn from what the same work took before, 50 times over: "likely" is the
+            middle of the answers and "late" the 85th percentile. Books nothing and promises nothing.
+            For a placer that asks several machines: the times are from now, never clock times.
+
+              --cores N, --mem M, --slots N   what the run would book (the queue's defaults)
+              --label K=V         a label the run would carry (repeatable); repo, size.family and
+                                  size.shape name the work its duration is taken from
+              --json              {"schema":1,"queue","fits","startSeconds":{likely,late},
+                                  "runSeconds","finishSeconds","runsKnown","booked":{coresBefore,
+                                  memBefore,coresAfter,memAfter}}; booked: shares of the queue when
+                                  the run starts; runsKnown 0: its duration is a guess
+            """),
         new("probe",
             ["tman probe --pid <pid> [--start-ticks <ticks>]"],
             """

@@ -8,6 +8,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`tman offer [--cores N] [--mem M] [--label K=V]... [--json]`** says when a run that joined this machine's queue now
+  would start and finish, as a likely and a late time from now. It plays a copy of the line forward by the admission
+  rules themselves, with durations drawn from each run's own history, so a placer can compare machines instead of
+  asking only whether one admits the run this second. It books nothing.
+
 ## [0.17.0] - 2026-12-13
 
 ### Fixed

@@ -129,6 +129,16 @@ public static class History
     static string FileOf(string key) =>
         Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
 
+    /// <summary>How long the kept runs of this work took, in seconds: the key's own, else the same command's under any run name.</summary>
+    internal static List<double> WallsOf(IReadOnlyDictionary<string, string>? labels, string? group)
+    {
+        if (!Directory.Exists(Dir)) return [];
+        var key = KeyFor(labels, group);
+        var runs = Read(FileOf(key));
+        if (runs.Count < MinRuns && PoolOf(key) is { } pool) runs = ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl");
+        return runs.Select(e => e.WallSeconds).Where(w => w > 0).ToList();
+    }
+
     static List<Entry> ReadGlob(string pattern, Func<Entry, bool>? keep = null) =>
         Directory.EnumerateFiles(Dir, pattern).SelectMany(Read).Where(keep ?? (_ => true))
             .OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();

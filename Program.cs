@@ -42,6 +42,7 @@ public static partial class Program
                 case "hold": return await CmdHold(rest);
                 case "queue": return CmdQueue(rest);
                 case "predict": return CmdPredict(rest);
+                case "offer": return CmdOffer(rest);
                 case "release": return await CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
                 // started by a waiting run, never by a person: one admission pass for a queue's line
@@ -796,9 +797,9 @@ public static partial class Program
         return 0;
     }
 
-    static int CmdQueue(string[] argv)
+    /// <summary>The --cores, --mem and --slots a report is asked about; null where not given.</summary>
+    static (double? Cores, long? MemMb, int? Slots) CostFlags(ReportArgs args)
     {
-        var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots"]);
         int? slots = args.Values.TryGetValue("--slots", out var sl) ? ParseSlotsFlag(sl) : null;
         double? cores = null;
         long? memMb = null;
@@ -810,6 +811,27 @@ public static partial class Program
         if (args.Values.TryGetValue("--mem", out var m))
             memMb = Caps.ParseMemMb(m) is { } mb and > 0 ? mb
                 : throw new FormatException($"bad --mem \"{m}\": expected megabytes, or a size such as 512m or 2g");
+        return (cores, memMb, slots);
+    }
+
+    /// <summary>`tman offer`: when a run that joined this machine's queue now would start and finish (<see cref="Offer"/>).</summary>
+    static int CmdOffer(string[] argv)
+    {
+        var args = ReadReportArgs("offer", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots"]);
+        var queue = Config.Queue(args.Positionals is [var name] ? name
+            : Config.MachineDefaultQueue() ?? throw new FormatException($"name a queue, or declare \"default\" in {Config.MachineConfigPath}"));
+        var (cores, memMb, slots) = CostFlags(args);
+        Reaper.Sweep(Retention(), quiet: true);
+        var answer = Offer.Take(queue, args.Filter.Count > 0 ? args.Filter : null,
+            new Admission.AdmissionCost(cores ?? queue.DefaultCores, memMb ?? queue.DefaultMemMb, slots ?? queue.DefaultSlots));
+        Console.WriteLine(args.Switches.Contains("--json") ? Offer.Json(queue.Name, answer) : Offer.Text(answer));
+        return 0;
+    }
+
+    static int CmdQueue(string[] argv)
+    {
+        var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots"]);
+        var (cores, memMb, slots) = CostFlags(args);
         // a queue named is read whole or refused, as a run naming it is
         IReadOnlyList<NamedQueue> queues = args.Positionals is [var name] ? [Config.Queue(name)] : Config.MachineQueues();
 

@@ -102,7 +102,7 @@ public static class Simulator
                 // everything that happens at one moment is seen by one pass
                 if (events.TryPeek(out _, out var upcoming) && upcoming.At == now) continue;
 
-                foreach (var r in Pass(queue, live, now))
+                foreach (var r in Offer.Pass(queue, live, null, now))
                 {
                     var item = byId[r.Id];
                     At(now + item.Ran, Kind.End, item);
@@ -119,23 +119,6 @@ public static class Simulator
         }
         finally { Clock.Source = source; }
         return waits;
-    }
-
-    /// <summary>One pass over the line, as <see cref="Arbiter"/> walks it: in order, each judged beside those before it.</summary>
-    static List<RunRecord> Pass(NamedQueue queue, List<RunRecord> live, DateTime now)
-    {
-        var started = new List<RunRecord>();
-        var admitted = Admission.AdmittedRuns(queue.Name, live);
-        if (Admission.ReservationHolder(queue.Name, live, now) is { ReservedUtc: null } holder) holder.ReservedUtc = now;
-        foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
-        {
-            if (!Admission.Admits(w, queue, Admission.CostOf(w), w.Exclusive, live, admitted, null)) continue;
-            w.AdmittedUtc = now;
-            w.State = RunState.Running;
-            admitted.Add(w);
-            started.Add(w);
-        }
-        return started;
     }
 
     /// <summary>Joined a line and was admitted: what a replay needs to know of a run. A nested run books nothing.</summary>
