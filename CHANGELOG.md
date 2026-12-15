@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-15
+
 ### Added
 
 - **`tman run --also-queue Q[=N]` and `tman hold --also-queue Q[=N]`: one run in several queues, all or none.** A run books slots in queues
@@ -1285,6 +1287,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.19.0]: https://github.com/standardbeagle/tman/compare/v0.18.4...v0.19.0
 [0.18.4]: https://github.com/standardbeagle/tman/compare/v0.18.3...v0.18.4
 [0.18.3]: https://github.com/standardbeagle/tman/compare/v0.18.2...v0.18.3
 [0.18.2]: https://github.com/standardbeagle/tman/compare/v0.18.1...v0.18.2
