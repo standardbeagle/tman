@@ -90,7 +90,7 @@ public static partial class Program
             RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
             queue: alias.NoQueue ? null : Join(alias.Queue ?? config.DefaultQueue, null, alias.Exclusive, alias.Service),
             expectedCores: alias.ExpectedCores ?? config.ExpectedCores, expectedMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb,
-            labels: Labels.ForNewRun(null), service: alias.Service);
+            projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: Labels.ForNewRun(null), service: alias.Service);
     }
 
     static async Task<int> CmdRun(string[] argv, string? _)
@@ -191,7 +191,7 @@ public static partial class Program
                     cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
-                labels: labels, service: alias.Service || service);
+                projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: labels, service: alias.Service || service);
         }
 
         if (cmdArgs.Count == 0) throw new FormatException("run requires a command");
@@ -203,7 +203,7 @@ public static partial class Program
                 RunKey.ScopeDir(config), config?.Dir,
                 queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
-                labels: labels, service: service);
+                projectMemMb: config?.ExpectedMemMb, labels: labels, service: service);
         }
     }
 
@@ -265,7 +265,7 @@ public static partial class Program
     internal static async Task<int> GatedRun(
         string command, string[] args, Caps caps, string? name, string? alias, bool replace,
         string scopeDir, string? logDir = null, string? cwd = null, QueueJoin? queue = null,
-        double? expectedCores = null, long? expectedMemMb = null, SortedDictionary<string, string>? labels = null,
+        double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
         bool service = false)
     {
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot
@@ -375,6 +375,7 @@ public static partial class Program
             {
                 record.Service = queue.Service;
                 var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
+                cost = Sizing.Apply(record, cost, projectMemMb);
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone()))
                     return Runner.ExitCodeFor(record);

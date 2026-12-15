@@ -95,6 +95,70 @@ public class ReservationTests : IDisposable
     Task<bool> Claim(RunRecord r, double cores = 1, long memMb = 512, bool reserve = false, bool exclusive = false) =>
         Admission.ClaimAdmission(r, _q, new Admission.AdmissionCost(cores, memMb), exclusive, null, null, default, reserve: reserve);
 
+    // ---- a head that does not fit (build runner, 2026-12-15: 25 cores and 6.5 GB free, eight runs waiting) ----
+
+    Admission.AdmissionCost CostOf(string id) => Admission.CostOf(Store.Load(id)!);
+
+    bool AdmitsNow(string id, NamedQueue? queue = null)
+    {
+        var all = Store.LoadLive();
+        return Admission.Admits(all.Single(r => r.Id == id), queue ?? _q, CostOf(id), false, all, Admission.AdmittedRuns("q", all), null);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void RunsThatFit_PassAHeadThatDoesNot_UntilItHasWaitedFifteenMinutes()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(15), Admission.BackfillUntil(_q));
+        Occupy("admitted0001", cores: 2, memMb: 5000);
+        foreach (var (minutes, passes) in new[] { (4, true), (6, true), (14, true), (16, false) })
+        {
+            Wait("head00000001", cores: 2, memMb: 6000, joinedAgo: TimeSpan.FromMinutes(minutes));
+            Wait("later0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+            Wait("reserver0001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+            Assert.False(AdmitsNow("head00000001"));
+            Assert.True(passes == AdmitsNow("later0000001"), $"a later run, head waiting {minutes} min");
+            Assert.True(passes == AdmitsNow("reserver0001"), $"a reserver, head waiting {minutes} min");
+        }
+        // and once there is room the head goes first, however long it waited
+        Clear("admitted0001");
+        Assert.True(AdmitsNow("head00000001"));
+        Assert.False(AdmitsNow("later0000001"));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void BackfillUntil_IsTheMachinesToSet_AndNeverUnderTheStarvationBound()
+    {
+        Occupy("admitted0001", cores: 2, memMb: 5000);
+        Wait("head00000001", cores: 2, memMb: 6000, joinedAgo: TimeSpan.FromMinutes(6));
+        Wait("later0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+        foreach (var (set, passes) in new[] { ("10m", true), ("5m", false), ("1s", false) })
+        {
+            _home.WriteFile("tman.kdl", $"scheduler {{\n    backfill-until \"{set}\"\n}}\nqueue \"q\" {{\n    cores 8\n    mem 8g\n}}\n");
+            Assert.True(passes == AdmitsNow("later0000001", Config.Queue("q")), set);
+        }
+        _home.WriteFile("tman.kdl", "scheduler {\n    backfill-until \"soon\"\n}\n");
+        Assert.Throws<FormatException>(() => Config.MachineSamples());
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void AReserverThatFits_BehindAHeadThatDoesNot_NamesIt_AndDoesNotSayAnyMoment()
+    {
+        Occupy("admitted0001", cores: 2, memMb: 5000, median: TimeSpan.FromMinutes(20));
+        Wait("head00000001", cores: 2, memMb: 6000, joinedAgo: TimeSpan.FromMinutes(16));
+        Wait("reserver0001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        var (all, now) = (Store.LoadLive(), DateTime.UtcNow);
+        var info = Admission.ReservationOf(_q, all, null, null, now)!;
+        Assert.Equal("reserver0001", info.Holder.Id);
+        Assert.Equal("head00000001", info.Behind?.Id);
+        Assert.InRange((info.Eta!.Value - now).TotalMinutes, 18, 21);
+        var says = Admission.DescribeReservation(info, info.Holder, "q", now);
+        Assert.Contains("waits behind head00000001", says);
+        Assert.DoesNotContain("any moment", says);
+        // with nobody ahead it is as it was
+        Clear("head00000001");
+        Assert.Null(Admission.ReservationOf(_q, Store.LoadLive(), null, null, now)!.Behind);
+    }
+
     // ---- a reservation drains the queue at once ----
 
     [UnixFact("writes records this process's runner owns")]

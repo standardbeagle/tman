@@ -218,6 +218,8 @@ public static class JsonReport
         Time(w, "queuedAt", info.Holder.QueuedUtc);
         Time(w, "reservedAt", info.Holder.ReservedUtc);
         Time(w, "lapsesAt", info.Holder.ReservedUtc + Admission.MaxReservationWait);
+        // the earlier waiter that keeps the holder back though it would fit; the eta is then that run's
+        String(w, "behind", info.Behind?.Id);
         w.WriteStartArray("waitingOn");
         foreach (var o in info.WaitingOn) w.WriteStringValue(o.Id);
         w.WriteEndArray();

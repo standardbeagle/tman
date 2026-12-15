@@ -99,15 +99,16 @@ public static class QueueReport
                 SlotCost(w, "defaultCost", q.Queue.DefaultCores, q.Queue.DefaultMemMb, q.Queue.DefaultSlots);
                 w.WriteNumber("timeoutSeconds", q.Queue.Timeout.TotalSeconds);
                 w.WriteNumber("starvationBoundSeconds", Admission.StarvationBound.TotalSeconds);
+                w.WriteNumber("backfillUntilSeconds", Admission.BackfillUntil(q.Queue).TotalSeconds);
                 w.WriteNumber("maxReservationWaitSeconds", Admission.MaxReservationWait.TotalSeconds);
                 SlotCost(w, "booked", q.Booked.Cores, q.Booked.MemMb, q.Booked.Slots);
                 if (q.Unattributed is { } u) Cost(w, "unattributed", u);
                 else w.WriteNull("unattributed");
                 SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
-                // draining: a reservation, or a waiter past the starvation bound, holds back later arrivals
+                // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
                 w.WriteBoolean("draining", q.Reservation is not null
-                    || q.Waiting.Any(r => now - r.QueuedUtc!.Value >= Admission.StarvationBound && !Admission.LapsedReserver(r, now)));
+                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && !r.Hold && !Admission.LapsedReserver(r, now)));
                 if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
                 else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
@@ -200,7 +201,8 @@ public static class QueueReport
             if (q.Reservation is { } res)
                 sb.AppendLine(
                     $"  draining for a reservation by {Admission.Who(res.Holder)}: " +
-                    (res.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
+                    (res.Behind is { } ahead ? $"it would fit now, and waits behind {Admission.Who(ahead)}"
+                        : res.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
                         : $"waiting on {string.Join(", ", res.WaitingOn.Select(Admission.Who))}") +
                     $"; {Admission.DescribeEta(res.Eta, now)}; later runs wait unless predicted to end first");
             var admitted = q.Admitted.Where(r => Labels.Match(r.Labels, filter)).ToList();

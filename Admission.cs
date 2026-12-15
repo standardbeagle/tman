@@ -582,11 +582,11 @@ public static class Admission
         var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run
-        // past the starvation bound — except a reserver whose reservation lapsed, which drains nothing
+        // that has waited past the queue's backfill-until — except a reserver whose reservation lapsed, which drains nothing
         // A hold past the bound drains nothing: it waits for room like any hold (below), and work its
         // admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers
         // would wait on itself
-        bool Drains(RunRecord o) => o.Id == holder?.Id || (Starving(o) && !o.Hold && !LapsedReserver(o, now));
+        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold && !LapsedReserver(o, now));
         if (exclusive)
         {
             // an exclusive run starts once no finite run is admitted, whatever holds and outside
@@ -711,6 +711,25 @@ public static class Admission
         run.QueuedUtc is { } at && Clock.UtcNow - at >= StarvationBound;
 
     /// <summary>
+    /// How long a waiting run that does not fit lets later runs that do start ahead of it, when the machine config does
+    /// not say (<c>scheduler { backfill-until "15m" }</c>): three times <see cref="StarvationBound"/>. The two bounds were
+    /// one, and on a busy machine most waiters are past five minutes, so one large run at the head held the whole
+    /// line while cores and memory stood free (2026-12-15: 25 cores and 6.5 GB free, eight runs waiting).
+    /// </summary>
+    internal static TimeSpan DefaultBackfillUntil => StarvationBound * 3;
+
+    /// <summary>The bound in force in <paramref name="queue"/>. Never under <see cref="StarvationBound"/>, which is what it was.</summary>
+    internal static TimeSpan BackfillUntil(NamedQueue queue) =>
+        (queue.BackfillUntil ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
+
+    /// <summary>
+    /// True when <paramref name="run"/> has waited so long that no later run starts ahead of it unless it would end first. An
+    /// exclusive run waits for the queue to empty, not for room, so passing it fills no gap: it keeps the starvation bound.
+    /// </summary>
+    internal static bool PastBackfill(RunRecord run, NamedQueue queue, DateTime now) =>
+        run.QueuedUtc is { } at && now - at >= (run.Exclusive ? StarvationBound : BackfillUntil(queue));
+
+    /// <summary>
     /// True when waiting <paramref name="waiter"/> starts once no finite run is admitted, beside any
     /// holds, whatever they book — so no hold can delay it.
     /// </summary>
@@ -807,7 +826,11 @@ public static class Admission
     }
 
     /// <summary>A queue's reservation as the reports say it: who holds it, the runs it waits on, and when it could start.</summary>
-    public sealed record ReservationInfo(RunRecord Holder, List<RunRecord> WaitingOn, DateTime? Eta);
+    /// <param name="Behind">
+    /// The run ahead of the holder in line that keeps it waiting though it would fit now; null when it waits for room. Its
+    /// <paramref name="Eta"/> is then that run's: the holder cannot start before it, and may start later.
+    /// </param>
+    public sealed record ReservationInfo(RunRecord Holder, List<RunRecord> WaitingOn, DateTime? Eta, RunRecord? Behind = null);
 
     /// <summary>
     /// The reservation in <paramref name="queue"/> (the budget as admission judges it), or null when no
@@ -817,7 +840,15 @@ public static class Admission
         AdmissionCost? outside, DateTime now)
     {
         if (ReservationHolder(queue.Name, all, now) is not { } holder) return null;
-        var eta = StartEta(CostOf(holder), admitted ?? AdmittedRuns(queue.Name, all), outside, queue, now, out var on, out _);
+        admitted ??= AdmittedRuns(queue.Name, all);
+        var eta = StartEta(CostOf(holder), admitted, outside, queue, now, out var on, out var fits);
+        // there is room for it and the rule still says no: somebody ahead in line is the reason, and "any moment" is not true
+        if (fits && eta <= now && !Admits(holder, queue, CostOf(holder), holder.Exclusive, all, admitted, outside)
+            && EarlierWaiters(holder, all).OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault() is { } ahead)
+        {
+            eta = StartEta(CostOf(ahead), admitted, outside, queue, now, out on, out _);
+            return new ReservationInfo(holder, on, eta, ahead);
+        }
         return new ReservationInfo(holder, on, eta);
     }
 
@@ -840,7 +871,8 @@ public static class Admission
     {
         if (info.Holder.Id != self.Id)
             return $"queued behind reservation by {Who(info.Holder)} (draining, {DescribeEta(info.Eta, now)})";
-        var on = info.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
+        var on = info.Behind is { } head ? $"it would fit now, and waits behind {Who(head)}, which needs {head.AdmittedCores ?? 0:0.#} cores, {Canon.Mem(head.AdmittedMemMb ?? 0)}"
+            : info.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
             : $"waiting on {info.WaitingOn.Count} admitted run(s): " +
               string.Join(", ", info.WaitingOn.Take(4).Select(Who)) + (info.WaitingOn.Count > 4 ? ", ..." : "");
         return $"holding the reservation in '{queue}': draining, no later run starts ahead unless it ends first; " +

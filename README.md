@@ -481,7 +481,15 @@ queue is the only limit they all share. A machine that declares no `default` que
 ### Reservations
 
 A queue fills gaps: a small run starts ahead of a larger waiting one when it fits, so on a busy host a
-large run can sit behind a stream of smaller ones that always fit, until it reaches the starvation bound.
+large run can sit behind a stream of smaller ones that always fit, until it has waited 15 minutes. From then on
+the queue drains for it. That time is the machine's to set, in `~/.tman/tman.kdl`:
+
+```kdl
+scheduler {
+    backfill-until "15m"   // the default; never less than the starvation bound, 5m
+}
+```
+
 `tman run --reserve` (or `tman hold --reserve`) makes a large run drain its queue at once:
 
 - **The reserver holds the queue's reservation from the moment it joins.** No later run is admitted
@@ -502,7 +510,7 @@ large run can sit behind a stream of smaller ones that always fit, until it reac
 ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
 duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
-the starvation bound — a run with no history, or behind admitted runs with none, waits. Past a plain
+`backfill-until` — a run with no history, or behind admitted runs with none, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
@@ -511,6 +519,9 @@ A blocked waiter says whose reservation it is behind, and the holder says what i
 tman: queued behind reservation by suite [agent-7] (9f2c41d0a1b2c3d4) (draining, ~12 min)
 tman: holding the reservation in 'default': draining, no later run starts ahead unless it ends first; waiting on 2 admitted run(s): build (a1...), test (b2...); ~12 min (lapses after 30m00s)
 ```
+
+A reservation does not pass an earlier run the queue already drains for. A holder that would fit but waits for such a
+run names it, and its estimate is then that run's (`reservation.behind` in the JSON).
 
 `tman list` shows the holder as `reserving #N` and prints a line per draining queue; `tman queue`
 names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining` and
@@ -1007,6 +1018,23 @@ scheduler {
 
 in `~/.tman/tman.kdl`. tman 0.17.0 and older refuse a file with a block they do not know, so upgrade every tman that
 reads the file first. Later versions ignore such a block and say so.
+
+## Sizes
+
+`scheduler { sizes "observe" }` works out what each run should book in memory from what the same command needed
+before, under any run name. `observe` (the default) books what was asked and keeps the size beside it in the run's
+summary (`AskedMemMb`, `SizedMemMb`), so it can be held against what the run then needed. `on` books the size. `off`
+does neither. It needs `samples`.
+
+- Nothing changes before 5 memory-clean runs. Then the size falls by a fifth, and by another after 5 more clean runs.
+- It stops at 1.15 × the highest need among the kept runs, plus the file cache in use, at most 1 GB. Where the kernel
+  does not say how much cache is in use, it assumes 512 MB and says so.
+- One run that comes within 5% of its size takes the last cut back at once. The size then rests for 7 days, and the
+  next cut is half as deep.
+- With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
+  what a run uses outside its own processes, such as a database in a container, which its history does not show.
+
+Cores are not sized.
 
 ## Housekeeping
 
