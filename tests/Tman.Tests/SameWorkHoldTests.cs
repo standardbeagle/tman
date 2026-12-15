@@ -33,7 +33,8 @@ public class SameWorkHoldTests : IDisposable
     }
 
     // The whole queue: a run that books for itself has to wait behind the hold.
-    static readonly NamedQueue Whole = new("q", Cores: 4, MemMb: 4096, TimeSpan.FromHours(1), 1, 1024);
+    // The queue's own timeout ends that wait: the caps' QueueTimeout is only for the name lock and the per-directory slot.
+    static readonly NamedQueue Whole = new("q", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024);
     static readonly Caps Brief = new() { QueueTimeout = TimeSpan.FromSeconds(2) };
 
     static SortedDictionary<string, string> Work(string run = "R1", bool step = true)
