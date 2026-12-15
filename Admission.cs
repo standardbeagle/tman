@@ -296,8 +296,76 @@ public static class Admission
     }
 
     /// <summary>The live records holding an admission in <paramref name="queue"/>.</summary>
-    public static List<RunRecord> AdmittedRuns(string queue, IEnumerable<RunRecord> all) =>
-        all.Where(r => r.Queue == queue && r.AdmittedUtc is not null && !r.IsFinished).ToList();
+    public static List<RunRecord> AdmittedRuns(string queue, IEnumerable<RunRecord> all)
+    {
+        var records = all as IReadOnlyCollection<RunRecord> ?? all.ToList();
+        var admitted = records.Where(r => r.Queue == queue && r.AdmittedUtc is not null && !r.IsFinished).ToList();
+        // a run of another queue that also books a slot here is admitted here too, for its slots alone: shown as a record of this queue
+        // that costs no cores or memory, so every rule that counts what is admitted counts it, and no rule has to know it is a copy
+        foreach (var r in records)
+            if (r.Queue != queue && r.AdmittedUtc is not null && !r.IsFinished && r.AlsoQueues?.FirstOrDefault(a => a.Name == queue) is { } a)
+                admitted.Add(ShadowIn(r, a, queue));
+        return admitted;
+    }
+
+    /// <summary>
+    /// <paramref name="r"/> as it counts in <paramref name="queue"/>, a queue it books besides its own: the same run, its slots there and
+    /// nothing else (never saved: it is a reading of the record, not a record).
+    /// </summary>
+    internal static RunRecord ShadowIn(RunRecord r, AlsoQueue booked, string queue)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize(
+            System.Text.Json.JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord), RunRecordJsonContext.Default.RunRecord)!;
+        copy.Queue = queue;
+        copy.AlsoQueues = null;
+        copy.AdmittedCores = 0;
+        copy.AdmittedMemMb = 0;
+        copy.AdmittedSlots = booked.Slots;
+        copy.CurrentCores = null;
+        copy.CurrentMemMb = null;
+        copy.PeakMemMb = 0;
+        copy.PeakCores = 0;
+        copy.Exclusive = false;
+        copy.Reserve = false;
+        return copy;
+    }
+
+    /// <summary>
+    /// The also-queue of <paramref name="run"/> that would not admit it now, or null when every one would (or it books none). Judged by the queue's
+    /// own rule (<see cref="Admits"/>), not by a copy of it: slots, an exclusive run that holds it, a run that reserves it, and the line of
+    /// its own waiters. A queue the machine no longer declares admits nothing.
+    /// </summary>
+    public static string? AlsoBlocker(RunRecord run, IEnumerable<RunRecord> all)
+    {
+        if (run.AlsoQueues is not { Count: > 0 } also) return null;
+        var records = all as List<RunRecord> ?? all.ToList();
+        var queues = Config.MachineQueues();
+        foreach (var a in also)
+        {
+            var queue = queues.FirstOrDefault(q => q.Name == a.Name);
+            if (queue is null) return a.Name;
+            // the run as a waiter of that queue: the same place in line, the slots it would take and no cores or memory
+            var here = new RunRecord
+            {
+                Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc,
+                AdmittedSlots = a.Slots, Hold = run.Hold, HeldRunning = run.HeldRunning,
+            };
+            var admittedHere = AdmittedRuns(a.Name, records).Where(r => r.Id != run.Id).ToList();
+            if (!Admits(here, queue, new AdmissionCost(0, 0, a.Slots), false, records, admittedHere, null)) return a.Name;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The queued runs that wait for another queue's slot though their own queue may have room: not at the head of their line, so
+    /// they hold back no one behind them (a run that waits only for a slot owns no cores or memory and reserves none).
+    /// </summary>
+    public static HashSet<string> BlockedByAlsoQueue(IEnumerable<RunRecord> all)
+    {
+        var records = all as IReadOnlyCollection<RunRecord> ?? all.ToList();
+        return records.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, AlsoQueues.Count: > 0 } && AlsoBlocker(r, records) is not null)
+                      .Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+    }
 
     /// <summary>The labels that name one execution of one step of one task, as a supervisor files its hold and its
     /// children: all three, each non-empty, name the same work.</summary>
@@ -352,7 +420,7 @@ public static class Admission
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
         double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?, NamedQueue>? waiting = null,
-        bool reserve = false, Func<string?>? callerGone = null)
+        bool reserve = false, Func<string?>? callerGone = null, IReadOnlyList<AlsoQueue>? alsoQueues = null)
     {
         // read before the record is saved: a config that changed between the caller's read and here
         // is one the caller judged by, and the follower picks up only what changes after it. The
@@ -369,6 +437,10 @@ public static class Admission
         record.Waiting = null;
 
         record.Reserve = reserve;
+        // Waiting in more than one queue: the other queues are saved with the record, which is saved as a newer schema until it is
+        // admitted in all of them, so an older tman never admits it on this queue alone (RunRecord.JointWaitingSchema).
+        var also = alsoQueues is { Count: > 0 } ? alsoQueues.Select(a => a.Name).ToList() : null;
+        record.AlsoQueues = alsoQueues is { Count: > 0 } ? [.. alsoQueues] : null;
         var gate = QueueKey(queue.Name);
         var said = false;
         var saidOutside = false;
@@ -387,7 +459,7 @@ public static class Admission
         // it, and the wait returns at once rather than sleeping the backstop. It watches the machine
         // config too: a raised budget is room as surely as a release is, and nothing else would tell
         // a waiter so before the backstop
-        using var wake = Store.WatchQueue(gate, Config.MachineConfigPath);
+        using var wake = Store.WatchQueue(gate, Config.MachineConfigPath, also?.Select(QueueKey));
         var since = Stopwatch.GetTimestamp();
         var joined = false;
         while (true)
@@ -408,8 +480,8 @@ public static class Admission
             // the joining run passes for the line itself, in this process: it has read the store for
             // its cost already, and a run that fits at once starts without another process. From then
             // on it only waits, and a pass it needs is run by whichever waiter the wake elects
-            if (!joined) joined = Arbiter.Pass(queue.Name, live, JoinGateWait) != Arbiter.Outcome.GateBusy;
-            else await Arbiter.Request(queue.Name, ct);
+            if (!joined) joined = Arbiter.Pass(queue.Name, live, JoinGateWait, also) != Arbiter.Outcome.GateBusy;
+            else await Arbiter.Request(queue.Name, ct, also: also);
             Arbiter.Adopt(record);
             if (record.AdmittedUtc is not null)
             {
@@ -426,7 +498,7 @@ public static class Admission
             {
                 // a last pass before giving up, whether or not one is owed: what admits a run at the end
                 // of its wait is often time alone (the starvation bound passing), which no event announces
-                await Arbiter.Request(queue.Name, ct, force: true);
+                await Arbiter.Request(queue.Name, ct, force: true, also: also);
                 Arbiter.Adopt(record);
                 if (record.AdmittedUtc is not null) continue;
             }
@@ -743,6 +815,12 @@ public static class Admission
     internal static TimeSpan InLine(RunRecord run, DateTime now)
     {
         if (run.QueuedUtc is not { } at) return TimeSpan.Zero;
+        // a run that also waits for another queue is in this line only from the moment that queue could take it
+        if (run is { AdmittedUtc: null, AlsoQueues.Count: > 0 })
+        {
+            if (run.AlsoFreeUtc is not { } free) return TimeSpan.Zero;
+            at = free;
+        }
         var waited = now - at;
         // the file is read only for a run that would be starving by the plain clock
         return waited >= StarvationBound && PressureState.Lately() is { } s ? waited - s.HeldSince(at, now) : waited;

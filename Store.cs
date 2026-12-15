@@ -25,6 +25,14 @@ public sealed class RunRecord
     /// </summary>
     public const int CurrentSchema = 2;
 
+    /// <summary>
+    /// What a run waiting in more than one queue is saved as, until it is admitted in all of them. A tman that predates
+    /// <see cref="AlsoQueues"/> reads only <see cref="CurrentSchema"/> and leaves anything else alone (<see cref="Store"/>'s
+    /// ReadFile), so it cannot admit such a waiter on its main queue alone, count it, reap it or show it. Admission saves it
+    /// as <see cref="CurrentSchema"/> again, with every booking in place, so what an older tman counts of a running run is right.
+    /// </summary>
+    public const int JointWaitingSchema = 3;
+
     public int Schema { get; set; } = CurrentSchema;
     public required string Id { get; set; }
     public string? Name { get; set; }
@@ -226,6 +234,54 @@ public sealed class RunRecord
     /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
     /// </summary>
     public int? AdmittedSlots { get; set; }
+    /// <summary>
+    /// The other queues this run holds a slot in, each for as long as it runs, taken together with its own queue's booking or not at all
+    /// (`--also-queue`). Null for a run in one queue. Kept in the record's <see cref="Labels"/> (<see cref="AlsoLabel"/>), not in a field of
+    /// its own: a tman that predates it rewrites a record it has read without the fields it does not know, and a label is one it keeps, so
+    /// the run goes on counting in the other queues whoever saves its record.
+    /// </summary>
+    [JsonIgnore]
+    public List<AlsoQueue>? AlsoQueues
+    {
+        get
+        {
+            // `<this run's id>:name=slots;name=slots`: a value written for another run (a label copied from it) is not this run's booking
+            if (Labels is null || !Labels.TryGetValue(AlsoLabel, out var text) || !text.StartsWith(Id + ":", StringComparison.Ordinal)) return null;
+            var list = new List<AlsoQueue>();
+            foreach (var part in text[(Id.Length + 1)..].Split(';'))
+            {
+                var at = part.LastIndexOf('=');
+                if (at <= 0 || !int.TryParse(part[(at + 1)..], out var slots) || slots <= 0) continue;
+                list.Add(new AlsoQueue { Name = part[..at], Slots = slots });
+            }
+            return list.Count == 0 ? null : list;
+        }
+        set
+        {
+            if (value is not { Count: > 0 })
+            {
+                Labels?.Remove(AlsoLabel);
+                return;
+            }
+            Labels ??= new SortedDictionary<string, string>(StringComparer.Ordinal);
+            Labels[AlsoLabel] = Id + ":" + string.Join(";", value.Select(a => $"{a.Name}={a.Slots}"));
+        }
+    }
+
+    /// <summary>
+    /// For a run that waits in several queues: when its other queues last became free for it (null while they are not). The clocks of its own
+    /// queue's line (<see cref="Admission.InLine"/>: starvation, backfill) start here, not at <see cref="QueuedUtc"/>: waiting for a slot
+    /// elsewhere is not waiting for room here, and must not make the run drain this queue the moment the slot comes free. Its place among
+    /// the waiters is still by <see cref="QueuedUtc"/>. Only a waiting record carries it, and an older tman never sees one.
+    /// </summary>
+    public DateTime? AlsoFreeUtc { get; set; }
+
+    /// <summary>The label that carries <see cref="AlsoQueues"/>.</summary>
+    public const string AlsoLabel = "tman.also-queues";
+
+    /// <summary>True while the run waits to be admitted in more than one queue: the one state saved as <see cref="JointWaitingSchema"/>.</summary>
+    [JsonIgnore]
+    public bool WaitsJointly => State == RunState.Queued && AdmittedUtc is null && AlsoQueues is { Count: > 0 };
 
     /// <summary>
     /// A hold's owner: the process whose life the hold lasts (`--pid`, or for `hold --wait` the
@@ -349,6 +405,13 @@ public sealed class RunRecord
         (nameOrId.Length >= MinIdPrefix && Id.StartsWith(nameOrId, StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>A queue a run books besides its own, and how many of its slots.</summary>
+public sealed class AlsoQueue
+{
+    public required string Name { get; set; }
+    public int Slots { get; set; } = 1;
+}
+
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(RunRecord))]
 internal partial class RunRecordJsonContext : JsonSerializerContext;
@@ -449,7 +512,7 @@ public static class Store
         Runner.ExitStoreUnwritable,
         cause);
 
-    static string PathFor(string id) => Path.Combine(RunsDir, id + ".json");
+    internal static string PathFor(string id) => Path.Combine(RunsDir, id + ".json");
 
     static string ArchivePathFor(string id) => Path.Combine(ArchiveDir, id + ".json");
 
@@ -584,6 +647,10 @@ public static class Store
     static Exception? Place(RunRecord r, Action<string, string> rename, TimeSpan budget, bool mayDefer) => Writing(() =>
     {
         EnsureDirs();
+        // THE schema rule, in the one place that writes a record whoever saves it (the arbiter, the run's own heartbeat, its end): a run waiting
+        // to be admitted in several queues is saved as a schema an older tman leaves alone, and every other state, admitted and ended
+        // included, as the one it reads (so it counts the run's own queue's booking right, and the archive takes a finished one)
+        r.Schema = r.WaitsJointly ? RunRecord.JointWaitingSchema : RunRecord.CurrentSchema;
         // one record has two writers — its own runner, and the housekeeping sweep any other tman
         // command runs — so the temp name is per writer: on a shared one, whichever renames second
         // finds the file already gone and throws in the middle of a run
@@ -628,7 +695,10 @@ public static class Store
         // (touched by whoever admits the run), is what wakes a queue's waiters. A periodic
         // heartbeat save of a live run is not finished and so wakes nobody.
         if (r is { Queue: { } queue, State: not (RunState.Running or RunState.Queued) })
+        {
             TouchQueue(Admission.QueueKey(queue));
+            foreach (var also in r.AlsoQueues ?? []) TouchQueue(Admission.QueueKey(also.Name));
+        }
         // landed live first, archived second: a crash in between leaves the finished
         // record live, where the next sweep moves it, and never a live copy older than
         // the archived one (live wins a duplicate, so that would read back as running)
@@ -926,7 +996,7 @@ public static class Store
         try { r = JsonSerializer.Deserialize(text, RunRecordJsonContext.Default.RunRecord); }
         catch (JsonException) { return false; }
         // unreadable and off-schema records stay where Prune ages them out, as before
-        if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;
+        if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;   // a waiter that never joined is not archived
         // [retention] the summary and the copy are optional writes: on a volume short of room the
         // record stays live, which is correct, only slower
         if (!Staged.HasRoom(RunsDir, 2L * text.Length + 4096, "archiving finished records")) return false;
@@ -986,7 +1056,7 @@ public static class Store
         try
         {
             var r = JsonSerializer.Deserialize(ReadShared(path), RunRecordJsonContext.Default.RunRecord);
-            return r?.Schema == RunRecord.CurrentSchema ? r : null;
+            return r?.Schema is RunRecord.CurrentSchema or RunRecord.JointWaitingSchema ? r : null;
         }
         catch (JsonException) { return null; }
         catch (IOException) { return null; }
@@ -1220,21 +1290,25 @@ public static class Store
     /// edit can raise a budget. It is watched by its directory and name, so a deploy that renames a
     /// new file over it (a rename, not a write) wakes the waiter as an in-place edit does.
     /// </summary>
-    public static QueueWake WatchQueue(string gate, string? alsoFile = null)
+    public static QueueWake WatchQueue(string gate, string? alsoFile = null, IEnumerable<string>? moreGates = null)
     {
-        FileSystemWatcher? events = null;
-        try
+        // a waiter for more than one queue is woken by an event of any of them
+        var eventWatchers = new List<FileSystemWatcher?>();
+        foreach (var g in new[] { gate }.Concat(moreGates ?? []))
         {
-            EnsureDirs();
-            events = new FileSystemWatcher(RunsDir, EventFileName(gate))
+            try
             {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
-                EnableRaisingEvents = true,
-            };
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            // no watcher available: still waits the backstop, which is not a poll
+                EnsureDirs();
+                eventWatchers.Add(new FileSystemWatcher(RunsDir, EventFileName(g))
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    EnableRaisingEvents = true,
+                });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // no watcher available: still waits the backstop, which is not a poll
+            }
         }
         FileSystemWatcher? file = null;
         if (alsoFile is not null && Path.GetDirectoryName(Path.GetFullPath(alsoFile)) is { } dir && Directory.Exists(dir))
@@ -1254,7 +1328,7 @@ public static class Store
                 // an edit is still read by the next attempt, at the latest the backstop's
             }
         }
-        return new QueueWake(events, file, alsoFile is null ? null : Path.GetFileName(alsoFile));
+        return new QueueWake(eventWatchers, file, alsoFile is null ? null : Path.GetFileName(alsoFile));
     }
 
     /// <summary>
@@ -1290,11 +1364,12 @@ public static class Store
         readonly SemaphoreSlim _changed = new(0);
         volatile bool _disposed;
 
-        internal QueueWake(FileSystemWatcher? events, FileSystemWatcher? file = null, string? fileName = null)
+        internal QueueWake(IReadOnlyList<FileSystemWatcher?> eventWatchers, FileSystemWatcher? file = null, string? fileName = null)
         {
-            _watchers = [events, file];
-            if (events is not null)
+            _watchers = [.. eventWatchers, file];
+            foreach (var events in eventWatchers)
             {
+                if (events is null) continue;
                 FileSystemEventHandler onChanged = (_, _) => Signal();
                 events.Changed += onChanged;
                 events.Created += onChanged;

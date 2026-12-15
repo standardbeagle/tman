@@ -45,8 +45,10 @@ public static class QueueReport
         var queue = Capacity.Effective(declared, surface);
         var admitted = Admission.AdmittedRuns(queue.Name, all).OrderBy(r => r.AdmittedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
         // the line's own order (Admission.Position): join time, then id; a waiter whose tman died holds no place
+        // a run that waits in another queue for a slot here is in this line as well, behind the waiters of this queue by its own join time
         var waiting = all
-            .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queue.Name
+            .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
+                        && (r.Queue == queue.Name || r.AlsoQueues?.Any(a => a.Name == queue.Name) == true)
                         && Reaper.RunnerAlive(r))
             .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();

@@ -8,6 +8,14 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`tman run --also-queue Q[=N]` and `tman hold --also-queue Q[=N]`: one run in several queues, all or none.** A run books slots in queues
+  that count them besides its own, admitted in all of them in one step or waiting holding none, so a resource that is counted but is not
+  cores or memory (a pool of databases, a card) no longer has to be taken by a lock a booked run holds while it waits. See the README,
+  "One run in several queues". An older tman on the same store leaves such a run alone while it waits and counts its own queue's booking
+  right once it is admitted.
+
 ## [0.18.4] - 2026-12-15
 
 ### Fixed
