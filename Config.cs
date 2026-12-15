@@ -50,6 +50,9 @@ public sealed record NamedQueue(
     /// </summary>
     public bool PeerBusy { get; init; }
 
+    /// <summary>The machine's `scheduler { backfill-until }`, or null when it does not say (<see cref="Admission.BackfillUntil"/>).</summary>
+    public TimeSpan? BackfillUntil { get; init; }
+
     /// <summary>
     /// Long, because a named queue exists to serialize heavy work across projects and its line can
     /// legitimately be hours deep; bounded, because an unbounded wait hides a queue that is wedged.
@@ -306,6 +309,8 @@ public static class Config
                     break;
             }
         }
+        if (scheduler?.BackfillUntil is { } until)
+            foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { BackfillUntil = until };
         return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler);
     }
 
@@ -333,7 +338,8 @@ public static class Config
 
     /// <summary>`scheduler { samples "observe" }`: one switch per part, each observing until someone turns it on.</summary>
     /// <param name="Samples">What each run needed and the conditions it ran under (<see cref="RunSampler"/>). Nothing acts on them, so <c>on</c> is the same as <c>observe</c>.</param>
-    public sealed record Switches(Switch Samples = Switch.Observe);
+    /// <param name="BackfillUntil">How long a waiting run that does not fit is passed by later runs that do.</param>
+    public sealed record Switches(Switch Samples = Switch.Observe, TimeSpan? BackfillUntil = null);
 
     /// <summary>Whether runs on this machine are sampled: unless the machine config says `samples "off"`.</summary>
     public static bool MachineSamples() => (LoadMachine().Scheduler ?? new Switches()).Samples != Switch.Off;
@@ -347,7 +353,7 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not "samples") { Ignore(where, child.Name, "samples"); continue; }
+            if (child.Name is not ("samples" or "backfill-until")) { Ignore(where, child.Name, "samples and backfill-until"); continue; }
             var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;
             Switch Read() => value switch
             {
@@ -356,6 +362,15 @@ public static class Config
                 "on" => Switch.On,
                 _ => throw new FormatException($"{where}: bad {child.Name} \"{value}\": expected off, observe or on"),
             };
+            if (child.Name == "backfill-until")
+            {
+                switches = switches with
+                {
+                    BackfillUntil = Caps.ParseDuration(value) is { } t && t > TimeSpan.Zero ? t
+                        : throw new FormatException($"{where}: bad backfill-until \"{value}\": expected a duration above 0 such as 15m"),
+                };
+                continue;
+            }
             switches = switches with { Samples = Read() };
         }
         return switches;

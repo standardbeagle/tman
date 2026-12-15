@@ -367,7 +367,7 @@ It never starts beside another admitted exclusive run, starving or not: that run
 holds the queue on purpose, so one exclusive run at a time runs in a queue.
 While it only waits it does not head the line: it waits for ordinary runs to drain, not for room,
 so a `tman hold` is admitted past it, and an ordinary run that fits is admitted past it until it
-reaches the starvation bound — from then on ordinary arrivals wait, so the host drains for it.
+has waited [`backfill-until`](#reservations) (15 min): from then on ordinary arrivals wait, so the host drains for it.
 
 A project can also put every run in a queue at once, from its `defaults`:
 
@@ -481,7 +481,15 @@ queue is the only limit they all share. A machine that declares no `default` que
 ### Reservations
 
 A queue fills gaps: a small run starts ahead of a larger waiting one when it fits, so on a busy host a
-large run can sit behind a stream of smaller ones that always fit, until it reaches the starvation bound.
+large run can sit behind a stream of smaller ones that always fit, until it has waited 15 minutes. From then on
+the queue drains for it. That time is the machine's to set, in `~/.tman/tman.kdl`:
+
+```kdl
+scheduler {
+    backfill-until "15m"   // the default; never less than the starvation bound, 5m
+}
+```
+
 `tman run --reserve` (or `tman hold --reserve`) makes a large run drain its queue at once:
 
 - **The reserver holds the queue's reservation from the moment it joins.** No later run is admitted
@@ -502,7 +510,7 @@ large run can sit behind a stream of smaller ones that always fit, until it reac
 ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
 duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
-the starvation bound — a run with no history, or behind admitted runs with none, waits. Past a plain
+`backfill-until` — a run with no history, or behind admitted runs with none, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
@@ -511,6 +519,9 @@ A blocked waiter says whose reservation it is behind, and the holder says what i
 tman: queued behind reservation by suite [agent-7] (9f2c41d0a1b2c3d4) (draining, ~12 min)
 tman: holding the reservation in 'default': draining, no later run starts ahead unless it ends first; waiting on 2 admitted run(s): build (a1...), test (b2...); ~12 min (lapses after 30m00s)
 ```
+
+A reservation does not pass an earlier run the queue already drains for. A holder that would fit but waits for such a
+run names it, and its estimate is then that run's (`reservation.behind` in the JSON).
 
 `tman list` shows the holder as `reserving #N` and prints a line per draining queue; `tman queue`
 names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining` and

@@ -8,6 +8,19 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- **A large run waiting for room no longer holds back runs that fit until it has waited 15 minutes; it was 5.** Past that
+  bound nobody later starts ahead of it unless its history says it ends first, reservations included. On a busy
+  machine most waiters pass 5 minutes, so one run at the head kept a whole line waiting beside free cores and memory.
+  After 15 minutes the line drains for it as before, so it still cannot starve. `scheduler { backfill-until "15m" }` in
+  `~/.tman/tman.kdl` sets it; `"5m"` is the old behaviour. `tman queue --json` reports `backfillUntilSeconds`.
+
+### Fixed
+
+- **A reservation that fits but waits behind an earlier run says so.** It read "any moment" for as long as that run
+  waited. It now names the run and gives that run's estimate; `reservation.behind` is its id in the JSON reports.
+
 ## [0.18.0] - 2026-12-15
 
 ### Added
