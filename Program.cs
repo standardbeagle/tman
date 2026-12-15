@@ -902,10 +902,13 @@ public static partial class Program
                 throw new FormatException("--reason needs the text to record with the kill");
             why = argv[++i];
         }
-        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a != "--everywhere");
+        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued"));
         if (unknown is not null) throw new FormatException($"unknown flag {unknown}");
         var everywhere = rest.Contains("--everywhere");
-        var targets = rest.Where(a => a != "--everywhere").ToList();
+        var queuedOnly = rest.Contains("--queued");
+        var targets = rest.Where(a => a is not ("--everywhere" or "--queued")).ToList();
+        if (queuedOnly && (targets.Count != 1 || targets[0] == "all"))
+            throw new FormatException("--queued takes one run by id or name: it answers whether that run was taken out of line");
         // the requester says why, and the killed run's record keeps it: a supervisor reading the
         // record learns who stopped its run without guessing from the exit code alone
         var killReason = why is null ? KilledViaKill : $"{KilledViaKill}: {why}";
@@ -940,6 +943,7 @@ public static partial class Program
             }
             else matches = live.Where(r => r.Matches(target)).ToList();
 
+            if (queuedOnly) return TakeOutOfLine(target, matches, killReason);
             foreach (var r in matches)
             {
                 // an id is deliberate, so it is honoured; the owner is named so it is never a surprise
@@ -959,6 +963,48 @@ public static partial class Program
         // a run that is still partly alive is not killed, and a script checking the exit must see that
         return failed == 0 ? 0 : 1;
     }
+
+    /// <summary>
+    /// `kill --queued`: ends one run only if it has not been admitted, for a caller that will start the same work
+    /// somewhere else and must never have two of it. Admission is written under the queue's gate, and so is this
+    /// decision: either the request is down before any pass can admit the run, or the run was admitted and is
+    /// left alone. Exit 0 says it never started and never will. Anything else says do not start it again.
+    /// </summary>
+    static int TakeOutOfLine(string target, List<RunRecord> matches, string reason)
+    {
+        if (matches.Count != 1)
+        {
+            Console.Error.WriteLine($"tman: {matches.Count} live runs match {target}; none was taken out of line");
+            return ExitNotQueued;
+        }
+        var r = matches[0];
+        if (r.Queue is { } queue)
+        {
+            using var gate = Admission.ClaimGate(Admission.QueueKey(queue), TimeSpan.FromSeconds(5));
+            if (gate is null)
+            {
+                Console.Error.WriteLine($"tman: queue '{queue}' is busy; {r.Id} was left as it is");
+                return 1;
+            }
+            if (Store.Load(r.Id) is not { State: RunState.Queued, AdmittedUtc: null })
+            {
+                Console.WriteLine($"tman: {r.Name ?? r.Id} is no longer waiting; left alone");
+                return ExitNotQueued;
+            }
+            // under the gate: every pass reads this before it admits the run
+            Store.RequestKill(r.Id, reason);
+        }
+        else
+        {
+            Console.WriteLine($"tman: {r.Name ?? r.Id} waits in no machine queue; left alone");
+            return ExitNotQueued;
+        }
+        Console.WriteLine($"tman: taking {r.Name ?? r.Id} out of line");
+        return Reaper.KillRun(r, reason) ? 0 : 1;
+    }
+
+    /// <summary>`kill --queued` on a run that is admitted, running or gone: nothing was done.</summary>
+    const int ExitNotQueued = 3;
 
     static int CmdClean(string[] argv)
     {

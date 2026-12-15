@@ -127,7 +127,7 @@ public static class Help
             """,
             ["ls"]),
         new("kill",
-            ["tman kill <id|name|id-prefix|all>... [--reason <text>]", "tman kill all --everywhere"],
+            ["tman kill <id|name|id-prefix|all>... [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
             "kill run(s)",
             """
             Kills each matching live run's process tree, queued runs included — a queued run ends
@@ -144,9 +144,13 @@ public static class Help
 
               --everywhere        with `all`: every live run on the machine. Needs a controlling
                                   terminal (/dev/tty); without one it refuses with exit 77
+              --queued            only if the run still waits in its machine queue. Decided under the
+                                  queue's gate, so exit 0 means it never started and never will, and
+                                  the same work may be started elsewhere
               --reason <text>     why, in the killed runs' records: who is stopping them and for what
 
-            exit: 0, or 1 when part of a run's tree could not be killed; 127 for an unknown flag;
+            exit: 0, or 1 when part of a run's tree could not be killed (with --queued: or the queue was
+            busy, and nothing was done); 3 for `--queued` on a run that no longer waits; 127 for an unknown flag;
             77 for `--everywhere` without a terminal.
             """),
         new("clean",

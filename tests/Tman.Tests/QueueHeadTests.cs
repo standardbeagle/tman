@@ -190,6 +190,38 @@ public sealed class QueueHeadTests : IDisposable
             "a run went past a starving head whose blocker is overdue");
     }
 
+    [UnixFact("writes records this process's runner owns")]
+    public async Task KillQueued_TakesOnlyAWaitingRun_AndNoPassAdmitsItAfterwards()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4\n    mem 4g\n}\n");
+        Occupy("occupy000001", cores: 4, memMb: 4 * 1024);
+        Wait("waiting00001", cost: (1, 1024), joinedAgo: TimeSpan.FromSeconds(1));
+        var waiter = Store.Load("waiting00001")!;
+        waiter.Arbitrated = true;
+        waiter.Pid = 0;   // a waiter has no child; the helper names this process
+        Store.Save(waiter);
+
+        // an admitted run is never touched, whatever its caller read a moment ago
+        Assert.Equal(3, await Program.Main(["kill", "occupy000001", "--queued"]));
+        Assert.Equal(RunState.Running, Store.Load("occupy000001")!.State);
+        Assert.Null(Store.ReadKillRequest("occupy000001"));
+        Assert.Equal(3, await Program.Main(["kill", "nosuchrun0001", "--queued"]));
+
+        // a pass holds the gate: the answer is "not done", never a guess
+        using (Admission.ClaimGate(Admission.QueueKey("q"), TimeSpan.Zero))
+        {
+            Assert.Equal(1, await Program.Main(["kill", "waiting00001", "--queued"]));
+            Assert.Null(Store.ReadKillRequest("waiting00001"));
+        }
+
+        Assert.Equal(0, await Program.Main(["kill", "waiting00001", "--queued", "--reason", "moved"]));
+        // the room it waited for comes free before its runner has read the request: it still never starts
+        Clear("occupy000001");
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromSeconds(2)));
+        Assert.Null(Store.Load("waiting00001")!.AdmittedUtc);
+        Assert.Equal(127, await Program.Main(["kill", "all", "--queued"]));
+    }
+
     // ---- helpers ----
 
     static async Task<RunRecord> Await(Func<RunRecord, bool> match, TimeSpan? within = null)
