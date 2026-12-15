@@ -120,6 +120,8 @@ public static class Watch
         bool Wanted(RunRecord r) =>
             (queueFilter is null || r.Queue == queueFilter) && Labels.Match(r.Labels, labels);
 
+        // a watch outlives any one run, so a machine that has one is watched between runs too
+        using var pressure = Watcher.Offer();
         try
         {
             var first = true;

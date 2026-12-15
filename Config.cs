@@ -339,11 +339,16 @@ public static class Config
     /// <summary>`scheduler { samples "observe" }`: one switch per part, each observing until someone turns it on.</summary>
     /// <param name="Sizes">Memory booked from what the same work needed before (<see cref="Sizing"/>); observing, each run's record says what it would have booked.</param>
     /// <param name="Samples">What each run needed and the conditions it ran under (<see cref="RunSampler"/>). Nothing acts on them, so <c>on</c> is the same as <c>observe</c>.</param>
+    /// <param name="Pressure">Nothing new starts while the machine is struggling (<see cref="Watcher"/>).</param>
+    /// <param name="Floor">Nor while its memory in use, a minute from now, would not fit.</param>
     /// <param name="BackfillUntil">How long a waiting run that does not fit is passed by later runs that do.</param>
-    public sealed record Switches(Switch Samples = Switch.Observe, Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null);
+    public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
+        Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null);
+
+    public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
     /// <summary>Whether runs on this machine are sampled: unless the machine config says `samples "off"`.</summary>
-    public static bool MachineSamples() => (LoadMachine().Scheduler ?? new Switches()).Samples != Switch.Off;
+    public static bool MachineSamples() => MachineSwitches().Samples != Switch.Off;
 
     /// <summary>Whether runs book what their history says they need. Nothing to learn from without samples.</summary>
     public static Switch MachineSizes() =>
@@ -358,7 +363,7 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not ("samples" or "sizes" or "backfill-until")) { Ignore(where, child.Name, "samples, sizes and backfill-until"); continue; }
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "backfill-until")) { Ignore(where, child.Name, "samples, pressure, floor, sizes and backfill-until"); continue; }
             var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;
             Switch Read() => value switch
             {
@@ -376,7 +381,13 @@ public static class Config
                 };
                 continue;
             }
-            switches = child.Name == "sizes" ? switches with { Sizes = Read() } : switches with { Samples = Read() };
+            switches = child.Name switch
+            {
+                "samples" => switches with { Samples = Read() },
+                "pressure" => switches with { Pressure = Read() },
+                "sizes" => switches with { Sizes = Read() },
+                _ => switches with { Floor = Read() },
+            };
         }
         return switches;
     }

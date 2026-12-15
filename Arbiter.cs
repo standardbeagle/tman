@@ -106,6 +106,8 @@ public static class Arbiter
         public string? ReservationHolder { get; set; }
         /// <summary>That reservation in the line's words, from this waiter's side.</summary>
         public string? Reservation { get; set; }
+        /// <summary>Why the machine's state keeps it waiting, whatever room there is (<see cref="Watcher"/>); null when it does not.</summary>
+        public string? Gate { get; set; }
         /// <summary>What the waiter says as it starts, when its admission needs saying (an exclusive run past the starvation bound).</summary>
         public string? Admitted { get; set; }
 
@@ -358,13 +360,19 @@ public static class Arbiter
             .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var any = false;
+        var pressure = PressureState.Current(now);
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
             if (!w.Arbitrated || Store.ReadKillRequest(w.Id) is not null) continue;
             var cost = Admission.CostOf(w);
-            if (Admission.Admits(w, effective, cost, w.Exclusive, all, admitted, outside))
+            // a hold of work already running is not new work: refusing it would only hide load that is there
+            var working = w is { Hold: true, HeldRunning: true };
+            var shut = working ? null : pressure?.Refusing(cost, all, now);
+            if (shut is null && Admission.Admits(w, effective, cost, w.Exclusive, all, admitted, outside))
             {
+                if (!working && pressure?.Refusing(cost, all, now, enforced: false) is { } would)
+                    Watcher.Log(would == pressure.Floor ? "floor" : "pressure", "would have waited", would.Describe(), false, pressure, now, w);
                 var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
                 w.AdmittedUtc = now;
                 // the wait is stamped in the same save that admits the run, so every door that claims
@@ -399,6 +407,7 @@ public static class Arbiter
                 BudgetCores = effective.Cores,
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
+                Gate = shut is null ? null : $"nothing new starts here now: {shut.Describe()}",
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
             };
             if (blocked == w.WaitingForOutside && note == w.Waiting && !changed.Contains(w)) continue;

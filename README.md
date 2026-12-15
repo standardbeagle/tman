@@ -616,6 +616,38 @@ The override is the escape hatch for a run that genuinely belongs on the machine
 variable `override-env` names set to `1`, it is held to nothing but its own caps, says so on stderr,
 and is appended to `~/.tman/ceiling-overrides.jsonl` (time, command, args, cwd, agent session).
 
+### A struggling machine
+
+A machine that waits on its own memory, or switches between threads more than it works, gets slower with every job
+added. While any tman runs on a machine, one of them judges it every 5 seconds, and nothing new is started into trouble:
+
+```kdl
+scheduler {
+    pressure "observe"   // off | observe (the default) | on
+    floor "observe"
+}
+```
+
+`observe` changes nothing and logs to `~/.tman/pressure.jsonl` each time it would have closed, and each run that
+would have waited. `on` holds admission.
+
+| Switch | Closes when | Opens after |
+| --- | --- | --- |
+| `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
+| `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second | the same |
+| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`) | 30 s under 95% of that limit |
+
+What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
+nothing. High CPU use, full swap and large bookings are never reasons. A job stalled at its own limit is its own affair.
+
+**Opening is gradual:** one job, then two, then four, 30 seconds apart; trouble that returns starts this again. Closed for
+the CPU, one small job (1 core, 1 GB) is tried every 10 minutes. Nothing is paused or ended, a hold of work already
+running is always admitted, and the time a line was held does not count toward a waiter's starvation bound. If the
+watching tman dies another takes over, and a judgement older than 30 seconds closes nothing.
+
+On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
+shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
+
 ### One machine, two surfaces (WSL and Windows)
 
 A WSL distro and the Windows install beside it are two tman stores on one set of hardware, and each

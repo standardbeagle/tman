@@ -76,6 +76,7 @@ public static class History
         public double? MemStallSeconds { get; set; }
         public double? CpuStallSeconds { get; set; }
         public double? CpuThrottledPct { get; set; }
+        public double? PressureSeconds { get; set; }
         public long? MemLimitMb { get; set; }
         public string? ConditionsFrom { get; set; }
         public bool? MemClean { get; set; }
@@ -205,6 +206,7 @@ public static class History
             MemStallSeconds = r.MemStallSeconds,
             CpuStallSeconds = r.CpuStallSeconds,
             CpuThrottledPct = r.CpuThrottledPct,
+            PressureSeconds = r.PressureSeconds,
             MemLimitMb = r.MemLimitMb,
             ConditionsFrom = r.ConditionsFrom,
             MemClean = r.MemClean,

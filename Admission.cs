@@ -355,6 +355,7 @@ public static class Admission
         var saidOutside = false;
         var saidLapsed = false;
         string? saidReservation = null;
+        string? saidGate = null;
         long lastReport = Stopwatch.GetTimestamp();
         long allocatedAtTrim = 0;
 
@@ -458,6 +459,12 @@ public static class Admission
                     $"tman: reservation in '{queue.Name}' lapsed after {Canon.Duration(MaxReservationWait)} without starting; " +
                     "waiting in normal order, so later runs that fit are admitted past it again");
                 saidLapsed = true;
+            }
+            // said when it starts and when it ends: an idle queue that admits nobody looks broken
+            if (record.Waiting?.Gate != saidGate)
+            {
+                saidGate = record.Waiting?.Gate;
+                Console.Error.WriteLine("tman: " + (saidGate ?? $"'{queue.Name}' admits as usual again"));
             }
             // said once when it starts: nothing tman admitted is in the way, the host is busy with
             // work tman did not start, and the run would otherwise look stuck behind an empty queue
@@ -708,7 +715,19 @@ public static class Admission
 
     /// <summary>True when <paramref name="run"/> has waited in line past <see cref="StarvationBound"/>.</summary>
     static bool Starving(RunRecord run) =>
-        run.QueuedUtc is { } at && Clock.UtcNow - at >= StarvationBound;
+        InLine(run, Clock.UtcNow) >= StarvationBound;
+
+    /// <summary>
+    /// How long <paramref name="run"/> has waited while the line could move: time a gate held it is left out
+    /// (<see cref="PressureState.HeldSince"/>). Zero for a run in no line.
+    /// </summary>
+    internal static TimeSpan InLine(RunRecord run, DateTime now)
+    {
+        if (run.QueuedUtc is not { } at) return TimeSpan.Zero;
+        var waited = now - at;
+        // the file is read only for a run that would be starving by the plain clock
+        return waited >= StarvationBound && PressureState.Lately() is { } s ? waited - s.HeldSince(at, now) : waited;
+    }
 
     /// <summary>
     /// How long a waiting run that does not fit lets later runs that do start ahead of it, when the machine config does
@@ -727,7 +746,7 @@ public static class Admission
     /// exclusive run waits for the queue to empty, not for room, so passing it fills no gap: it keeps the starvation bound.
     /// </summary>
     internal static bool PastBackfill(RunRecord run, NamedQueue queue, DateTime now) =>
-        run.QueuedUtc is { } at && now - at >= (run.Exclusive ? StarvationBound : BackfillUntil(queue));
+        InLine(run, now) >= (run.Exclusive ? StarvationBound : BackfillUntil(queue));
 
     /// <summary>
     /// True when waiting <paramref name="waiter"/> starts once no finite run is admitted, beside any
