@@ -138,7 +138,7 @@ public static class Capacity
         {
             // the peer's unbooked load beyond its part of the reserve: the user's own load on that
             // side eats the reserve there first, as this side's does here (BeyondReserve)
-            var unattributed = HostLoad.Unattributed(peer.Load, DateTime.UtcNow,
+            var unattributed = HostLoad.Unattributed(peer.Load, Clock.UtcNow,
                 peer.Load is { Os: "windows" } && !OperatingSystem.IsWindows() ? MeasureSelfAsGuest() : null);
             var peerShare = 1 - physical.Share;
             Admission.AdmissionCost? outside = unattributed is { } u
@@ -171,7 +171,7 @@ public static class Capacity
             // booked, so this side keeps to the rest: two surfaces that each judge the whole machine by a
             // different picture oversubscribe it (a Windows session that cannot open \\wsl.localhost beside a
             // WSL distro whose /mnt/c is not mounted: beagle-ab, 2026-12-12).
-            var peerBlind = peer.Load is { SeesPeer: false } blind && (DateTime.UtcNow - blind.At).Duration() <= HostLoad.Fresh;
+            var peerBlind = peer.Load is { SeesPeer: false } blind && (Clock.UtcNow - blind.At).Duration() <= HostLoad.Fresh;
             if (outside is null || peerBlind)
             {
                 cores = Math.Min(cores, usableCores * physical.Share);
@@ -247,7 +247,7 @@ public static class Capacity
         // The peer's store could not be read here, but the peer may have written its reading into this
         // store (HostLoad.PeerFileName). Fresh, it carries the peer's live bookings and its host's load,
         // which is what admission needs from the peer.
-        if (HostLoad.Read(Store.Root, HostLoad.PeerFileName) is { } own && (DateTime.UtcNow - own.At).Duration() <= HostLoad.Fresh)
+        if (HostLoad.Read(Store.Root, HostLoad.PeerFileName) is { } own && (Clock.UtcNow - own.At).Duration() <= HostLoad.Fresh)
             return new PeerReading(store, true, own.BookedCores, own.BookedMemMb,
                 OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null,
                 $"{failed.Error}; read the peer's own reading from {HostLoad.PeerFileName} instead", Load: own,
@@ -261,7 +261,7 @@ public static class Capacity
         if (!Directory.Exists(runs)) return new PeerReading(store, false, 0, 0, null, $"{runs} does not exist");
         double cores = 0, hereCores = 0;
         long mem = 0, hereMem = 0;
-        var now = DateTime.UtcNow;
+        var now = Clock.UtcNow;
         // A finished record never books again, and the peer keeps them for days: beagle-ab's Windows
         // store held 446, which took 4.5s to open one by one through WSL's /mnt/c — every read
         // overran PeerTimeout and the surface fell back to its share. Listing is cheap (37ms there);

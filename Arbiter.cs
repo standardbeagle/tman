@@ -334,7 +334,7 @@ public static class Arbiter
         // the budget admission judges by is the queue's cut to what this surface may book now: the
         // user's reserve and the peer surface's bookings come off the machine (see Capacity)
         var surface = live.Surface();
-        var now = DateTime.UtcNow;
+        var now = Clock.UtcNow;
         // a surface that shares its machine says what its host is doing, for the peer that cannot see it
         if (surface.Physical is not null) HostLoad.Publish(all, now, surface.Peer?.Reachable ?? false);
         var effective = Capacity.Effective(queue, surface);
