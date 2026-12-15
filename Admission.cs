@@ -722,9 +722,12 @@ public static class Admission
     internal static TimeSpan BackfillUntil(NamedQueue queue) =>
         (queue.BackfillUntil ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
 
-    /// <summary>True when <paramref name="run"/> has waited so long that no later run starts ahead of it unless it would end first.</summary>
+    /// <summary>
+    /// True when <paramref name="run"/> has waited so long that no later run starts ahead of it unless it would end first. An
+    /// exclusive run waits for the queue to empty, not for room, so passing it fills no gap: it keeps the starvation bound.
+    /// </summary>
     internal static bool PastBackfill(RunRecord run, NamedQueue queue, DateTime now) =>
-        run.QueuedUtc is { } at && now - at >= BackfillUntil(queue);
+        run.QueuedUtc is { } at && now - at >= (run.Exclusive ? StarvationBound : BackfillUntil(queue));
 
     /// <summary>
     /// True when waiting <paramref name="waiter"/> starts once no finite run is admitted, beside any

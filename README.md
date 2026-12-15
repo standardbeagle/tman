@@ -367,7 +367,7 @@ It never starts beside another admitted exclusive run, starving or not: that run
 holds the queue on purpose, so one exclusive run at a time runs in a queue.
 While it only waits it does not head the line: it waits for ordinary runs to drain, not for room,
 so a `tman hold` is admitted past it, and an ordinary run that fits is admitted past it until it
-has waited [`backfill-until`](#reservations) (15 min): from then on ordinary arrivals wait, so the host drains for it.
+reaches the starvation bound — from then on ordinary arrivals wait, so the host drains for it.
 
 A project can also put every run in a queue at once, from its `defaults`:
 
