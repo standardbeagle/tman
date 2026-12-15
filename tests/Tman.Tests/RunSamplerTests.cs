@@ -85,6 +85,8 @@ public class RunSamplerTests : IDisposable
         (r.CpuStallSeconds, r.ThrottledSeconds) = (1, 30);
         Assert.False(RunSampler.Clean(r).Cpu);
         // a quota somebody else set, on a run that shows little CPU stall for it
+        Assert.True(Sampled(60, _ => Own(300) with { ThrottledShare = 0.05 }).CpuClean);
+        Assert.False(Sampled(60, _ => Own(300) with { ThrottledShare = 0.06 }).CpuClean);
         var quota = Sampled(60, t => Own(300, cpu: 0.02 * t) with { ThrottledShare = 0.4 });
         Assert.Equal((true, false, 40.0), (quota.MemClean, quota.CpuClean, quota.CpuThrottledPct));
     }

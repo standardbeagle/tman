@@ -35,8 +35,10 @@ internal sealed class RunSampler
     public const double MemStallShare = 0.01;
     /// <summary>A run that needed more than this share of its limit was shaped by the limit.</summary>
     public const double LimitShare = 0.95;
-    /// <summary>A run that waited for a CPU, or was held to its quota, for this share of its life or more ran slower than it could.</summary>
+    /// <summary>A run that waited for a CPU for this share of its life or more ran slower than it could.</summary>
     public const double CpuStallShare = 0.10;
+    /// <summary>A run its quota held back in more than this share of its periods shows the quota, not the work.</summary>
+    public const double HeldBackShare = 0.05;
 
     /// <summary>The time constant of the smoothed growth: long enough that one allocation is not a trend.</summary>
     const double SmoothSeconds = 15;
@@ -126,7 +128,7 @@ internal sealed class RunSampler
         bool? cpu = r.CpuStallSeconds is { } c
             ? c < CpuStallShare * wall
             // the stall alone misses part of it: a run held to 30% of a CPU waited 9 s of 12 and showed 3 (2026-12-15)
-            && (r.CpuThrottledPct ?? 0) < 100 * CpuStallShare && (r.ThrottledSeconds ?? 0) < CpuStallShare * wall : null;
+            && (r.CpuThrottledPct ?? 0) <= 100 * HeldBackShare && (r.ThrottledSeconds ?? 0) <= HeldBackShare * wall : null;
         return (mem, cpu);
     }
 
