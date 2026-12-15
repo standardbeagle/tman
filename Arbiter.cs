@@ -110,6 +110,8 @@ public static class Arbiter
         public string? Gate { get; set; }
         /// <summary>What the waiter says as it starts, when its admission needs saying (an exclusive run past the starvation bound).</summary>
         public string? Admitted { get; set; }
+        /// <summary>The other queue that keeps it waiting, when its own queue has room for it and that one has not (`--also-queue`).</summary>
+        public string? AlsoQueue { get; set; }
 
         /// <summary><paramref name="queue"/> with the budget this pass judged by.</summary>
         internal NamedQueue Judged(NamedQueue queue) =>
@@ -117,6 +119,22 @@ public static class Arbiter
     }
 
     static string Stem(string gate) => RunKey.LockStem(gate);
+
+    /// <summary>
+    /// What a pass is for: a queue's own line (its gate), or, for waiters that also hold a slot elsewhere, that line together with the
+    /// other queues' gates, which are taken in one fixed order. The election, the stamp of what the last pass saw and the due test are
+    /// per such key, so a release in any of the queues makes the pass owed for the waiters that wait on all of them.
+    /// </summary>
+    internal static string PassKey(string queue, IReadOnlyList<string>? also)
+    {
+        var gate = Admission.QueueKey(queue);
+        return also is { Count: > 0 } ? gate + "+" + string.Join("+", also.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)) : gate;
+    }
+
+    /// <summary>The gates a pass for <paramref name="queue"/> and <paramref name="also"/> holds, in the one order every pass takes them.</summary>
+    internal static List<string> GatesOf(string queue, IReadOnlyList<string>? also) =>
+        new[] { Admission.QueueKey(queue) }.Concat((also ?? []).Select(Admission.QueueKey)).Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToList();
 
     /// <summary>The lock that elects the one waiter that starts a pass. Its holder only waits.</summary>
     static string ElectionPath(string gate) => Store.MarkerPath(Stem(gate) + "-arbiter.lock");
@@ -128,17 +146,20 @@ public static class Arbiter
     /// What can change a queue's admissions, as one string: its event file (every admission, release
     /// and departure touches it) and the machine config's size and time (an edit can raise a budget).
     /// </summary>
-    static string Stamp(string gate)
+    static string Stamp(string key)
     {
-        string evt;
-        try
+        var parts = new List<string>();
+        foreach (var gate in key.Split('+'))
         {
-            using var reader = new StreamReader(Store.OpenForRead(Store.QueueEventPath(gate)));
-            evt = reader.ReadToEnd();
+            try
+            {
+                using var reader = new StreamReader(Store.OpenForRead(Store.QueueEventPath(gate)));
+                parts.Add(reader.ReadToEnd());
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { parts.Add(""); }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { evt = ""; }
         var config = new FileInfo(Config.MachineConfigPath);
-        return config.Exists ? $"{evt}|{config.LastWriteTimeUtc.Ticks}:{config.Length}" : $"{evt}|-";
+        return config.Exists ? $"{string.Join(",", parts)}|{config.LastWriteTimeUtc.Ticks}:{config.Length}" : $"{string.Join(",", parts)}|-";
     }
 
     /// <summary>
@@ -181,9 +202,9 @@ public static class Arbiter
     /// itself unless no tman executable can be started for it (<see cref="PassHost"/>).
     /// </summary>
     /// <param name="force">Pass even when none is owed: a waiter's last look before its queue-timeout.</param>
-    internal static async Task Request(string queue, CancellationToken ct, bool force = false)
+    internal static async Task Request(string queue, CancellationToken ct, bool force = false, IReadOnlyList<string>? also = null)
     {
-        var gate = Admission.QueueKey(queue);
+        var gate = PassKey(queue, also);
         for (var round = 0; round < RoundsPerWake && !ct.IsCancellationRequested; round++)
         {
             if (!force && !Due(gate)) return;
@@ -195,7 +216,7 @@ public static class Arbiter
                 if (elected is null) return;
                 if (!force && !Due(gate)) return;
                 force = false;
-                outcome = await RunPass(queue, ct);
+                outcome = await RunPass(queue, also, ct);
             }
             if (outcome == Outcome.GateBusy)
             {
@@ -208,9 +229,9 @@ public static class Arbiter
 
     static string? s_saidFailure;
 
-    static async Task<Outcome> RunPass(string queue, CancellationToken ct)
+    static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
     {
-        if (PassHost() is not { } host) return Pass(queue, live: null, PassGateWait);
+        if (PassHost() is not { } host) return Pass(queue, live: null, PassGateWait, also);
         var psi = new ProcessStartInfo
         {
             FileName = host[0],
@@ -224,6 +245,7 @@ public static class Arbiter
         foreach (var a in host.Skip(1)) psi.ArgumentList.Add(a);
         psi.ArgumentList.Add(Command);
         psi.ArgumentList.Add(queue);
+        foreach (var other in also ?? []) psi.ArgumentList.Add(other);
         Process proc;
         try { proc = Process.Start(psi)!; }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
@@ -261,7 +283,7 @@ public static class Arbiter
                 // the executable at this path no longer knows `_arbitrate`: a rollback replaced it while
                 // this run waited. No older tman admits an arbitrated waiter, so the pass is made here,
                 // heap and all, rather than leaving the line to its queue-timeouts
-                case Runner.ExitNotFound: return Pass(queue, live: null, PassGateWait);
+                case Runner.ExitNotFound: return Pass(queue, live: null, PassGateWait, also);
                 default:
                     // said once per distinct failure: a store the pass cannot write is the waiter's
                     // problem too, but a line per wake would bury the run's own output
@@ -297,11 +319,11 @@ public static class Arbiter
     /// <summary>`tman _arbitrate &lt;queue&gt;`: one pass, started by a waiter (<see cref="Request"/>).</summary>
     internal static int Cmd(string[] argv)
     {
-        if (argv.Length != 1) throw new FormatException($"usage: tman {Command} <queue>");
+        if (argv.Length < 1) throw new FormatException($"usage: tman {Command} <queue> [<also-queue>...]");
         // the waiter it was started for may be in a terminal's foreground group: its Ctrl+C is that
         // run's to answer, and a pass cut short by it would leave the line to the next backstop
         Console.CancelKeyPress += (_, e) => e.Cancel = true;
-        return Pass(argv[0], live: null, PassGateWait) == Outcome.GateBusy ? ExitGateBusy : 0;
+        return Pass(argv[0], live: null, PassGateWait, argv.Length > 1 ? argv[1..] : null) == Outcome.GateBusy ? ExitGateBusy : 0;
     }
 
     /// <summary>
@@ -310,19 +332,40 @@ public static class Arbiter
     /// definition to judge by — a joining run's own reading — or null for the machine config's
     /// (<see cref="LiveQueue.ForArbiter"/>).
     /// </summary>
-    internal static Outcome Pass(string queueName, LiveQueue? live, TimeSpan gateWait)
+    internal static Outcome Pass(string queueName, LiveQueue? live, TimeSpan gateWait, IReadOnlyList<string>? also = null)
     {
         Interlocked.Increment(ref Admission.AttemptsForTest);
         var gate = Admission.QueueKey(queueName);
-        using var held = Admission.ClaimGate(gate, gateWait);
-        if (held is null) return Outcome.GateBusy;
+        var key = PassKey(queueName, also);
+        // The gates of every queue this pass is for, in one fixed order, each with a bounded wait; one not got in time gives back every
+        // gate already held and reports GateBusy. Nothing holds one queue while it waits for another beyond that bound, so two passes
+        // for A+B and B+A cannot wait on each other, and the stamp below is not marked: the pass stays owed, and the waiter's next wake
+        // (the retry pace, its event files, at the latest its backstop) tries again.
+        var held = new List<FileStream>();
+        try
+        {
+            foreach (var g in GatesOf(queueName, also))
+            {
+                if (Admission.ClaimGate(g, gateWait) is not { } got) return Outcome.GateBusy;
+                held.Add(got);
+            }
+            return PassHeld(queueName, live, also, gate, key);
+        }
+        finally
+        {
+            foreach (var h in held) h.Dispose();
+        }
+    }
+
+    static Outcome PassHeld(string queueName, LiveQueue? live, IReadOnlyList<string>? also, string gate, string key)
+    {
         // read before the store: a change that lands after this read is one this pass may miss, and
         // its stamp then differs from what is marked below, so the next wake passes again
-        var stamp = Stamp(gate);
+        var stamp = Stamp(key);
         live ??= LiveQueue.ForArbiter(queueName);
         if (live is null)
         {
-            MarkArbitrated(gate, stamp);
+            MarkArbitrated(key, stamp);
             return Outcome.NoDefinition;
         }
         LiveQueue.RememberGood(queueName);
@@ -360,21 +403,36 @@ public static class Arbiter
             .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var any = false;
+        var admittedJoint = new List<RunRecord>();
         var pressure = PressureState.Current(now);
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
             if (!w.Arbitrated || Store.ReadKillRequest(w.Id) is not null) continue;
+            // A waiter that also books another queue is admitted only by a pass that holds that queue's gate as well (this one's key
+            // names it); any other pass leaves it to that one, which its own waiter requests whenever either queue changes.
+            var joint = w.AlsoQueues is { Count: > 0 };
+            if (joint && !w.AlsoQueues!.All(a => also?.Contains(a.Name) == true)) continue;
+            // when its other queues last became free for it starts this queue's clocks for it (RunRecord.AlsoFreeUtc), cleared when they close again
+            var working0 = w is { Hold: true, HeldRunning: true };
+            var alsoBlock = joint && !working0 ? Admission.AlsoBlocker(w, all) : null;
+            if (joint && alsoBlock is null && w.AlsoFreeUtc is null) { w.AlsoFreeUtc = now; changed.Add(w); }
+            else if (joint && alsoBlock is not null && w.AlsoFreeUtc is not null) { w.AlsoFreeUtc = null; changed.Add(w); }
+            // the line as this waiter sees it: a run that waits only for another queue's slot is not ahead of it
+            var blockedIds = Admission.BlockedByAlsoQueue(all);
+            var seen = blockedIds.Count == 0 ? all : all.Where(o => o.Id == w.Id || !blockedIds.Contains(o.Id)).ToList();
             var cost = Admission.CostOf(w);
             // a hold of work already running is not new work: refusing it would only hide load that is there
             var working = w is { Hold: true, HeldRunning: true };
             var shut = working ? null : pressure?.Refusing(cost, all, now);
-            if (shut is null && Admission.Admits(w, effective, cost, w.Exclusive, all, admitted, outside))
+            if (shut is null && alsoBlock is null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside))
             {
                 if (!working && pressure?.Refusing(cost, all, now, enforced: false) is { } would)
                     Watcher.Log(would == pressure.Floor ? "floor" : "pressure", "would have waited", would.Describe(), false, pressure, now, w);
                 var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
                 w.AdmittedUtc = now;
+                // admitted in every queue it books, in this one write: from here an older tman reads it as it reads any run
+                if (joint) admittedJoint.Add(w);   // saved below as an ordinary run: the schema follows the state in Store.Save
                 // the wait is stamped in the same save that admits the run, so every door that claims
                 // an admission — a run, a hold — records it in the write that books the cost
                 w.QueuedSeconds = (now - w.QueuedUtc!.Value).TotalSeconds;
@@ -398,12 +456,13 @@ public static class Arbiter
             }
 
             // said only when outside load is the whole reason: the same run would start on a quiet host
-            var blocked = admitted.Count == 0 && outside is not null && Admission.Admits(w, effective, cost, w.Exclusive, all, admitted, null)
+            var blocked = admitted.Count == 0 && outside is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, null)
                 ? outside : null;
             var reservation = Admission.ReservationOf(effective, all, admitted, outside, now);
             var note = new WaitNote
             {
-                Position = Admission.Position(w, all),
+                Position = Admission.Position(w, seen),
+                AlsoQueue = alsoBlock,
                 BudgetCores = effective.Cores,
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
@@ -421,7 +480,8 @@ public static class Arbiter
         // an admission changes the admitted set, which can free a gap or a turn for another waiter,
         // and it is what wakes the waiter that was admitted
         if (any) Store.TouchQueue(gate);
-        MarkArbitrated(gate, stamp);
+        foreach (var also2 in admittedJoint.SelectMany(r => r.AlsoQueues!).Select(a => a.Name).Distinct(StringComparer.Ordinal)) Store.TouchQueue(Admission.QueueKey(also2));
+        MarkArbitrated(key, stamp);
         return Outcome.Done;
     }
 
@@ -435,6 +495,7 @@ public static class Arbiter
         mine.AdmittedUtc = disk.AdmittedUtc;
         mine.QueuedSeconds = disk.QueuedSeconds;
         mine.WaitingForOutside = disk.WaitingForOutside;
+        mine.AlsoFreeUtc = disk.AlsoFreeUtc;
         mine.ReservedUtc = disk.ReservedUtc;
         mine.Waiting = disk.Waiting;
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;

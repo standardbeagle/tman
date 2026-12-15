@@ -545,6 +545,32 @@ queue "default" {
 }
 ```
 
+### One run in several queues: all or none
+
+`tman run --also-queue pg` (and `tman hold --also-queue pg`; repeatable, `pg=2` for two slots, at most four) books slots in other queues
+besides the run's own, for as long as it runs: a resource that is counted but is not cores or memory, such as a pool of databases or a
+card. The queue is declared like any other (`queue "pg" { slots 2 }`) and must count slots.
+
+- **All or none.** The run is admitted in every queue it names in one step, or it waits holding nothing in any of them. A run that waits for
+  a slot of `pg` owns no cores or memory meanwhile, and is not the head of its own line: the runs behind it that fit go ahead.
+- **How.** A pass for a queue takes the gates of the queues involved in one fixed order (their names, sorted), each with a bounded
+  wait, and gives back every gate if one is not got in time; the admission is one save of the run's record. Slots are counted from the
+  records of admitted runs, so a crash leaves the whole admission or none of it, and a run whose runner is gone gives every slot back as it
+  gives back its own queue's booking. A waiter wakes on events of all its queues and, because a pass that could not take its gates marks
+  nothing done, the next wake finds it still owed (at the latest within the ten-second backstop).
+- **Nested runs.** A run started inside another (or the work a hold booked) shares what its parent holds: it takes the parent's slots of the
+  named queue. A slot the parent does not hold it books itself, and says so in one line naming the parent and what it keeps while the nested
+  run waits. It cannot wait for ever on the parent once every holder of such a slot was admitted in all its queues at once (a holder
+  never waits for cores or memory while it holds one); that argument does not cover a holder that took the slot by another means, a lock
+  file for instance, which is why such a mix should be short.
+- **Reports.** `tman ls` says which other queues a run books and which it waits for; `--json` carries `alsoQueues` and `waitingForQueue`;
+  `tman queue pg` lists the runs that hold its slots (for their slots only, no cores) and the runs waiting for them.
+- **An older tman on the same store.** While a run waits in several queues its record is saved as a schema an older tman leaves
+  alone: it neither admits it on its own queue alone, counts, reaps nor lists it. When admitted it is saved as every record is, and the other
+  queues it books are carried in the reserved label `tman.also-queues` (`<run id>:pg=1;...`), which an older tman keeps when it rewrites a
+  record; the value names the run it was written for, so a label copied onto another run counts for nothing. The name is refused from
+  `--label`, dropped from an inherited `TMAN_LABELS`, and not passed on to children.
+
 A booking takes one slot of a queue that counts them unless it says otherwise (`tman run --slots N`,
 `tman hold --slots N`; `--slots 0` takes none), and none of a queue that does not. A queue that
 declares only `slots` leaves cores and memory to the host and books nothing of them by default

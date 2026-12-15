@@ -51,6 +51,21 @@ public static class JsonReport
     /// The budget the waiter's last attempt judged by — the queue's, cut to what the surface may book,
     /// as `tman queue --json` says "budget" — written only when given (`hold --wait --json`).
     /// </param>
+    /// <summary>The other queues the run books a slot in (`--also-queue`), and the one it waits on now; empty for a run of one queue.</summary>
+    internal static void AlsoQueues(Utf8JsonWriter w, RunRecord r)
+    {
+        w.WriteStartArray("alsoQueues");
+        foreach (var a in r.AlsoQueues ?? [])
+        {
+            w.WriteStartObject();
+            w.WriteString("name", a.Name);
+            w.WriteNumber("slots", a.Slots);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        String(w, "waitingForQueue", r.Waiting?.AlsoQueue);
+    }
+
     internal static string Event(string evt, RunRecord r, IReadOnlyCollection<RunRecord> all, long? rev, NamedQueue? budget = null) =>
         Line(w =>
         {
@@ -124,6 +139,7 @@ public static class JsonReport
         Number(w, "admittedCores", r.AdmittedCores);
         Number(w, "admittedMemMb", r.AdmittedMemMb);
         Number(w, "admittedSlots", r.AdmittedSlots);
+        AlsoQueues(w, r);
         w.WriteBoolean("exclusive", r.Exclusive);
         w.WriteBoolean("reserve", r.Reserve);
         Time(w, "reservedAt", r.ReservedUtc);

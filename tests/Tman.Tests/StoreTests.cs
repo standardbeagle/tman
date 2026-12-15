@@ -143,7 +143,7 @@ public class StoreTests : IDisposable
         Store.Save(r);
         var path = System.IO.Path.Combine(_home.Path, "runs", "future.json");
         File.WriteAllText(path, File.ReadAllText(path).Replace(
-            $"\"Schema\":{RunRecord.CurrentSchema}", $"\"Schema\":{RunRecord.CurrentSchema + 1}"));
+            $"\"Schema\":{RunRecord.CurrentSchema}", $"\"Schema\":{RunRecord.JointWaitingSchema + 1}"));   // past the schemas this tman reads
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow - TimeSpan.FromHours(48));
 
         Assert.Null(Store.Load("future"));

@@ -146,6 +146,7 @@ public static class Reaper
         // the backstop. Covers `tman kill <id|name|all>` and both --replace sites, which all kill
         // through here.
         if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
+        foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
         if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) return false;
         if (RunnerAlive(r)) return true;
         r.EndOnKillRequest(reason);

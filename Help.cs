@@ -58,6 +58,9 @@ public static class Help
           --mem M             the run's expected memory, a floor the same way (4096, 2g)
           --slots N           slots the run takes of a queue that counts them (`slots N` in its
                               block); default 1 in such a queue, 0 elsewhere
+          --also-queue Q[=N]  also take N slots (default 1) of queue Q, which must count slots
+                              (repeatable, at most 4): the run is admitted in its own queue and
+                              in every one of these at once, or waits holding none of them
           --label K=V         file the run under scope K=V (repeatable); TMAN_LABELS="k=v,k=v" in
                               the environment does the same for every tman a shell starts, a flag
                               winning a key both name. The run hands the merged set to its
@@ -224,6 +227,7 @@ public static class Help
                                   cores-default; 0 in a queue that only counts slots)
               --mem M             memory the held work is expected to use (4096, 4g; default likewise)
               --slots N           slots it takes of a queue that counts them (default 1 there, else 0)
+              --also-queue Q[=N]  also takes N slots of queue Q, all or none (see `tman run --help`)
               --pid P             release when pid P exits; without it, hold until killed
               --running           the held work is already running (a CI job, a build a terminal
                                   started): admit the hold at once, past the cores and memory
