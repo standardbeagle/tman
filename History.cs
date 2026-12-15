@@ -141,6 +141,17 @@ public static class History
     static string FileOf(string key) =>
         Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
 
+    /// <summary>
+    /// The kept runs of the work a key names, under any run name: agents name each run their own way, and a size
+    /// takes the highest need of all of them. A bucket key's are its own. And where that work's size is kept.
+    /// </summary>
+    internal static (List<Entry> Runs, string SizePath) SizedBy(string key)
+    {
+        if (PoolOf(key) is not { } pool) return (Read(FileOf(key)), Path.ChangeExtension(FileOf(key), ".size"));
+        var stem = $"{Hash(pool)}-{Hash(ShapeOf(key)!)}";
+        return (Directory.Exists(Dir) ? ReadGlob(stem + "-*.jsonl") : [], Path.Combine(Dir, stem + ".size"));
+    }
+
     static List<Entry> ReadGlob(string pattern, Func<Entry, bool>? keep = null) =>
         Directory.EnumerateFiles(Dir, pattern).SelectMany(Read).Where(keep ?? (_ => true))
             .OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
@@ -200,7 +211,8 @@ public static class History
             CpuClean = r.CpuClean,
         };
         try { Append(entry); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        Sizing.Ran(key, r, DateTime.UtcNow);
     }
 
     internal static void Append(Entry entry)
@@ -394,6 +406,10 @@ public static class History
                 try { files[i].Delete(); removed++; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
+            // a size outlives the runs it was learned from only until it has been unused as long as they were
+            foreach (var size in Directory.EnumerateFiles(Dir, "*.size"))
+                if (at - File.GetLastWriteTimeUtc(size) >= KeyTtl)
+                    try { File.Delete(size); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             // a writer that died between its temp file and the rename
             foreach (var tmp in Directory.EnumerateFiles(Dir, "*.tmp"))
                 if (at - File.GetLastWriteTimeUtc(tmp) > TimeSpan.FromHours(1))

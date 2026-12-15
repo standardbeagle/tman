@@ -8,6 +8,17 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-15
+
+### Added
+
+- **tman works out what a run should book in memory, and by default only records it.** Once the same command has 5
+  memory-clean runs, its size falls a fifth at a time, 5 clean runs apart, to 1.15 times the highest need plus a
+  cache allowance. One run within 5% of its size takes the last cut back at once; the size rests for 7 days and
+  the next step is half as deep. `scheduler { sizes "observe" }` is the default: the asked figure is booked, and
+  each run's summary has `AskedMemMb` and `SizedMemMb` beside what it needed. `"on"` books the size, and makes
+  `--mem` a starting figure instead of a floor. A `mem` in `.tman.kdl` stays a floor. Cores are not sized.
+
 ### Changed
 
 - **A large run waiting for room no longer holds back runs that fit until it has waited 15 minutes; it was 5.** Past that
@@ -1234,6 +1245,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.18.1]: https://github.com/standardbeagle/tman/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/standardbeagle/tman/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/standardbeagle/tman/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/standardbeagle/tman/compare/v0.16.0...v0.16.1
