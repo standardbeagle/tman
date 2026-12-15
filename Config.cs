@@ -302,10 +302,26 @@ public static class Config
                     scheduler = ReadSwitches(n, $"{path}, scheduler");
                     break;
                 default:
-                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue, user-reserve, physical-host, run-ceiling, scheduler or cgroup)");
+                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, scheduler or cgroup");
+                    break;
             }
         }
         return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler);
+    }
+
+    static readonly HashSet<string> s_ignored = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Says, once per process, that a setting of the machine config means nothing to this tman, and goes on. The
+    /// file is shared by every tman on the machine, and refusing it made a newer tman's setting stop every
+    /// older one: no run could start until all were upgraded. A setting tman does know is still read whole or
+    /// refused, and so is a project's `.tman.kdl`, where a skipped line is a bound its author believes in.
+    /// </summary>
+    static void Ignore(string where, string name, string known)
+    {
+        lock (s_ignored)
+            if (!s_ignored.Add($"{where}|{name}")) return;
+        Console.Error.WriteLine($"tman: {where}: ignoring \"{name}\", which this tman does not know (it knows {known}); a newer tman's setting, or a misspelt one");
     }
 
     internal sealed record MachineConfig(
@@ -335,6 +351,8 @@ public static class Config
         foreach (var child in n.Children)
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
+            // another part of the scheduler, which a newer tman has
+            if (child.Name is not ("samples" or "sizes")) { Ignore(where, child.Name, "samples or sizes"); continue; }
             var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;
             Switch Read() => value switch
             {
@@ -343,12 +361,7 @@ public static class Config
                 "on" => Switch.On,
                 _ => throw new FormatException($"{where}: bad {child.Name} \"{value}\": expected off, observe or on"),
             };
-            switches = child.Name switch
-            {
-                "samples" => switches with { Samples = Read() },
-                "sizes" => switches with { Sizes = Read() },
-                _ => throw new FormatException($"{where}: unknown setting \"{child.Name}\" (expected samples or sizes)"),
-            };
+            switches = child.Name == "sizes" ? switches with { Sizes = Read() } : switches with { Samples = Read() };
         }
         return switches;
     }

@@ -57,13 +57,29 @@ public class NamedQueueConfigTests : IDisposable
     [InlineData("queue \"compile\" {\n    cores 1\n    mem \"abc\"\n}", "bad mem")]
     [InlineData("queue \"compile\" {\n    cores 1\n    mem 1g\n    stall \"1m\"\n}", "unknown setting \"stall\"")]
     [InlineData("queue \"compile\" {\n    cores 1\n    mem 1g\n}\nqueue \"compile\" {\n    cores 2\n    mem 1g\n}", "queue \"compile\" is declared twice")]
-    [InlineData("defaults {\n}", "unknown node \"defaults\"")]
     [InlineData("queue {\n    cores 1\n    mem 1g\n}", "queue takes exactly one name")]
     public void AQueueTmanCannotTrust_IsRefused(string? machineConfig, string expected)
     {
         if (machineConfig is not null) _home.WriteFile("tman.kdl", machineConfig);
         var ex = Assert.Throws<FormatException>(() => Config.Queue("compile"));
         Assert.Contains(expected, ex.Message);
+    }
+
+    [Fact]
+    public void ABlockThisTmanDoesNotKnow_IsSaidOnce_AndTheRestOfTheFileStands()
+    {
+        _home.WriteFile("tman.kdl", "from-a-newer-tman {\n    x 1\n}\nscheduler {\n    later \"on\"\n    samples \"off\"\n}\nqueue \"compile\" {\n    cores 2\n    mem 1g\n}\n");
+        var err = new StringWriter();
+        var before = Console.Error;
+        Console.SetError(err);
+        try
+        {
+            Assert.Equal(2, Config.Queue("compile").Cores);
+            Assert.False(Config.MachineSamples());
+        }
+        finally { Console.SetError(before); }
+        Assert.Single(err.ToString().Split("from-a-newer-tman")[1..]);
+        Assert.Single(err.ToString().Split("\"later\"")[1..]);
     }
 
     [Fact]

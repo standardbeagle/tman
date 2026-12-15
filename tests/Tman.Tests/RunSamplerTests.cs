@@ -186,7 +186,7 @@ public class RunSamplerTests : IDisposable
         Assert.True(Config.MachineSamples());
         _home.WriteFile("tman.kdl", "scheduler {\n    samples \"on\"\n}\n");
         Assert.True(Config.MachineSamples());
-        foreach (var bad in new[] { "samples \"yes\"", "samples", "sampels \"off\"", "samples \"on\"\n    samples \"off\"" })
+        foreach (var bad in new[] { "samples \"yes\"", "samples", "samples \"on\"\n    samples \"off\"" })
         {
             _home.WriteFile("tman.kdl", $"scheduler {{\n    {bad}\n}}\n");
             Assert.Throws<FormatException>(() => Config.MachineSamples());
