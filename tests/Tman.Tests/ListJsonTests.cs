@@ -63,6 +63,43 @@ public class ListJsonTests : IDisposable
         Assert.Equal("T1", run.GetProperty("labels").GetProperty("task").GetString());
     }
 
+    [UnixFact("runs sh through the built tman")]
+    public async Task AnUnNestedInnerRun_NamesItsWrapper_AndItsOwnChildrenDoNot()
+    {
+        // the wrapper starts its work un-nested (TMAN_RUN_ID removed) and names itself; the inner
+        // run's own child starts a third tman un-nested too, which must not inherit the name
+        var inner = "env -u TMAN_RUN_ID \"$TMAN_BIN\" \"$TMAN_DLL\" run --no-queue --name third -- true";
+        var ran = await TmanProcess.Run(_home.Path, _cwd.Path,
+            new Dictionary<string, string>
+            {
+                ["TMAN_WRAPPER_RUN"] = "wrapper00000001",
+                ["TMAN_BIN"] = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+                ["TMAN_DLL"] = typeof(Tman.Program).Assembly.Location,
+            },
+            "run", "--no-queue", "--name", "inner", "--", "sh", "-c", inner);
+        Assert.Equal(0, ran.Exit);
+
+        var runs = await Runs("--all");
+        var innerRun = Assert.Single(runs, r => Str(r, "name") == "inner");
+        Assert.Equal("wrapper00000001", Str(innerRun, "wrapperId"));
+        Assert.True(IsNull(innerRun, "parentId"));
+        var third = Assert.Single(runs, r => Str(r, "name") == "third");
+        Assert.True(IsNull(third, "wrapperId"));
+    }
+
+    [UnixFact("runs true through the built tman")]
+    public async Task ANestedRun_IgnoresAWrapperName()
+    {
+        var ran = await TmanProcess.Run(_home.Path, _cwd.Path,
+            new Dictionary<string, string> { ["TMAN_RUN_ID"] = "outer0000000001", ["TMAN_WRAPPER_RUN"] = "wrapper00000001" },
+            "run", "--no-queue", "--name", "nested", "--", "true");
+        Assert.Equal(0, ran.Exit);
+
+        var run = Assert.Single(await Runs("--all"));
+        Assert.Equal("outer0000000001", Str(run, "parentId"));
+        Assert.True(IsNull(run, "wrapperId"));
+    }
+
     [UnixFact("runs true through the built tman")]
     public async Task AnAliasRun_NamesItsAlias()
     {

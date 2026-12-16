@@ -8,6 +8,19 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`endReason` `cancelled`: a run that ended while still queued, before anything was started for it.** A waiter withdrawn by
+  `tman kill` or `--replace` (fleet-run moving it), interrupted, or whose caller or runner died while it waited ("runner died
+  while queued") used to end `killed`, and a reader counting failures counted it as one. Nothing ran, so nothing failed. The
+  exit status is unchanged (75 for a kill request, 130 otherwise), `killRequested` still says a kill request ended it, and a
+  queue-timeout stays `queue-timeout`. Additive under `"schema": 1`; `tman watch` reports it as `killed`, as before.
+- **`TMAN_WRAPPER_RUN` / `wrapperId`: a wrapper's un-nested inner run names the wrapper.** A wrapper that starts its work with
+  `env -u TMAN_RUN_ID` (so it queues for its own booking) left two unlinked records of one piece of work, counted twice by
+  anything that counts runs. `env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run ...` records the wrapper's id as
+  the inner run's `wrapperId` (`tman list --json`, `tman status`). Read only when `TMAN_RUN_ID` is unset, removed from every
+  run's child, and nothing about admission or booking changes.
+
 ## [0.22.1] - 2026-12-15
 
 ### Fixed

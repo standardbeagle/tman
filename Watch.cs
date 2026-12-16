@@ -272,7 +272,7 @@ public static class Watch
         {
             "waiting" => "waiting",
             "admitted" => "admitted",
-            _ => JsonReport.EndReason(r) is "killed" or "queue-timeout" ? "killed" : "exited",
+            _ => JsonReport.EndReason(r) is "killed" or "queue-timeout" or "cancelled" ? "killed" : "exited",
         };
     }
 

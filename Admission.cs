@@ -605,11 +605,7 @@ public static class Admission
             Console.Error.WriteLine($"tman: {reason}");
             if (killRequested) own.EndOnKillRequest(reason);
             else if (timedOutAfter is { } waited) own.EndOnQueueTimeout(reason, waited);
-            else
-            {
-                own.State = RunState.Killed;
-                own.KillReason = reason;
-            }
+            else own.EndCancelled(reason);
             own.HeartbeatUtc = Clock.UtcNow;
         }, mustLand: true);
         return admitted;
@@ -1116,11 +1112,7 @@ public static class Admission
         Console.Error.WriteLine($"tman: {reason}");
         if (killRequested) record.EndOnKillRequest(reason);
         else if (timedOutAfter is { } waited) record.EndOnQueueTimeout(reason, waited);
-        else
-        {
-            record.State = RunState.Killed;
-            record.KillReason = reason;
-        }
+        else record.EndCancelled(reason);
         record.HeartbeatUtc = Clock.UtcNow;
         // the save is a finished record, so Store.Save touches the queue event: a waiter leaving
         // the line frees a place for whoever was behind it

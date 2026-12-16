@@ -64,11 +64,7 @@ public static class Reaper
             {
                 // a waiter has no child: nothing to kill, only an outcome nobody else will write
                 if (Store.ReadKillRequest(r.Id) is { } requested) r.EndOnKillRequest(requested);
-                else
-                {
-                    r.State = RunState.Killed;
-                    r.KillReason = "runner died while queued";
-                }
+                else r.EndCancelled("runner died while queued");
                 r.HeartbeatUtc = DateTime.UtcNow;
                 Store.Save(r);
                 continue;

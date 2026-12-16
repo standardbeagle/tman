@@ -32,6 +32,7 @@ public sealed class RunSummary
     public string? ProjectRoot { get; set; }
     public string? Cwd { get; set; }
     public string? ParentId { get; set; }
+    public string? WrapperId { get; set; }
     public required string Command { get; set; }
     public required string[] Args { get; set; }
     /// <summary>The first 16 hex digits of the SHA-256 of the full, uncut command line.</summary>
@@ -62,6 +63,7 @@ public sealed class RunSummary
     public string? AgentSession { get; set; }
     public int RunnerPid { get; set; }
     public bool KillRequested { get; set; }
+    public bool Cancelled { get; set; }
     public string? CulledBy { get; set; }
     public string? Ceiling { get; set; }
     public DateTime? QueuedUtc { get; set; }
@@ -113,6 +115,7 @@ public sealed class RunSummary
             ProjectRoot = r.ProjectRoot,
             Cwd = r.Cwd,
             ParentId = r.ParentId,
+            WrapperId = r.WrapperId,
             Command = Cut(r.Command),
             // whole args are kept when they are short, so a summary of an ordinary run reads as its record does
             Args = argText.Length <= MaxCommandChars ? r.Args : [Cut(argText)],
@@ -139,6 +142,7 @@ public sealed class RunSummary
             AgentSession = r.AgentSession,
             RunnerPid = r.RunnerPid,
             KillRequested = r.KillRequested,
+            Cancelled = r.Cancelled,
             CulledBy = r.CulledBy,
             Ceiling = r.Ceiling,
             QueuedUtc = r.QueuedUtc,
@@ -194,6 +198,7 @@ public sealed class RunSummary
         ProjectRoot = ProjectRoot,
         Cwd = Cwd,
         ParentId = ParentId,
+        WrapperId = WrapperId,
         Command = Command,
         Args = Args,
         State = State,
@@ -218,6 +223,7 @@ public sealed class RunSummary
         AgentSession = AgentSession,
         RunnerPid = RunnerPid,
         KillRequested = KillRequested,
+        Cancelled = Cancelled,
         CulledBy = CulledBy,
         Ceiling = Ceiling,
         QueuedUtc = QueuedUtc,

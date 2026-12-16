@@ -57,6 +57,14 @@ public sealed class RunRecord
     public string? Group { get; set; }
     /// <summary>Id of the tman run that launched this one, when a supervised process re-enters tman.</summary>
     public string? ParentId { get; set; }
+    /// <summary>
+    /// Id of the tman run that wraps this one without nesting it: a wrapper that starts its real work
+    /// as a run of its own (`env -u TMAN_RUN_ID tman run ...`, so the work queues for its own booking)
+    /// names itself in <see cref="Runner.WrapperIdEnvVar"/>. Unlike <see cref="ParentId"/> it changes
+    /// nothing about admission or booking; it only says the two records are one piece of work, so a
+    /// reader counting runs counts it once. Recorded only on a run that is not nested.
+    /// </summary>
+    public string? WrapperId { get; set; }
     /// <summary>When the child started; while <see cref="RunState.Queued"/>, when the wait began.</summary>
     public DateTime StartedUtc { get; set; }
     /// <summary>Null when the child had already exited before tman could read its start.</summary>
@@ -190,12 +198,36 @@ public sealed class RunRecord
     /// </summary>
     public bool KillRequested { get; set; }
 
-    /// <summary>Ends the record as killed on the kill request <paramref name="reason"/>.</summary>
+    /// <summary>
+    /// Ends the record as killed on the kill request <paramref name="reason"/>. A run still in line
+    /// when the request lands — fleet-run moving it, a caller withdrawing it — never started, so it is
+    /// also <see cref="Cancelled"/>.
+    /// </summary>
     public void EndOnKillRequest(string reason)
     {
+        Cancelled = State == RunState.Queued;
         State = RunState.Killed;
         KillReason = reason;
         KillRequested = true;
+    }
+
+    /// <summary>
+    /// The run ended while it was still queued, before tman started anything for it: withdrawn by a
+    /// kill request, interrupted, or its caller or runner gone. Nothing ran, so nothing failed —
+    /// `tman list --json` reports endReason <c>cancelled</c>, which a reader counting failures leaves out.
+    /// Set by <see cref="EndOnKillRequest"/> on a queued run and by <see cref="EndCancelled"/> only;
+    /// a queue-timeout is not a cancel (<see cref="QueueTimedOut"/>), and neither is a run whose child
+    /// was started. The exit status is unchanged: a kill request still exits
+    /// <see cref="Runner.ExitStoppedByTman"/>, anything else <see cref="Runner.ExitKilled"/>.
+    /// </summary>
+    public bool Cancelled { get; set; }
+
+    /// <summary>Ends a run that never started — interrupted, or its caller or runner gone while it waited — as cancelled.</summary>
+    public void EndCancelled(string reason)
+    {
+        State = RunState.Killed;
+        KillReason = reason;
+        Cancelled = true;
     }
 
     /// <summary>

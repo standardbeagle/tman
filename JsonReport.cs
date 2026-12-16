@@ -109,6 +109,7 @@ public static class JsonReport
         String(w, "name", r.Name);
         String(w, "alias", r.Alias);
         String(w, "parentId", r.ParentId);
+        String(w, "wrapperId", r.WrapperId);
         String(w, "cwd", r.Cwd);
         w.WriteString("projectRoot", Scope.RootOf(r));
         String(w, "agentSession", r.AgentSession);
@@ -310,9 +311,12 @@ public static class JsonReport
 
     /// <summary>
     /// Why a finished run ended, from the record's state and the fields set at the decision — never
-    /// from <see cref="RunRecord.KillReason"/>'s wording. Null while the run is live. "killed" is
-    /// every kill not named otherwise — `tman kill` (killRequested), Ctrl+C, an exit status nobody
-    /// read; "culled" is a cap kill recorded before tman named the cap.
+    /// from <see cref="RunRecord.KillReason"/>'s wording. Null while the run is live. "cancelled" is a
+    /// run that ended while still queued, before anything was started for it (withdrawn, interrupted,
+    /// its caller or runner gone — <see cref="RunRecord.Cancelled"/>); "killed" is every other kill not
+    /// named otherwise — `tman kill` (killRequested), Ctrl+C, an exit status nobody read; "culled" is a
+    /// cap kill recorded before tman named the cap. A reader that knows only the older values reads
+    /// "cancelled" as it read the "killed" it used to be.
     /// </summary>
     internal static string? EndReason(RunRecord r) => r.State switch
     {
@@ -328,6 +332,7 @@ public static class JsonReport
             _ => "culled",
         },
         RunState.Killed when r.QueueTimedOut => "queue-timeout",
+        RunState.Killed when r.Cancelled => "cancelled",
         RunState.Killed => "killed",
         RunState.Reaped => "reaped",
         RunState.StartFailed => "start-failed",
