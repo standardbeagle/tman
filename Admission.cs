@@ -881,7 +881,12 @@ public static class Admission
     public static DateTime LineTime(RunRecord r)
     {
         var at = r.QueuedUtc!.Value;
-        return Config.MachinePriority() is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind ? at - p.HeadStart : at;
+        // an edit of the machine config that does not parse is judged where the config is read (a waiter keeps its last good definition), not
+        // here, which runs for every waiter on every pass: no readable block is no priority
+        QueuePriority? priority;
+        try { priority = Config.MachinePriority(); }
+        catch (FormatException) { priority = null; }
+        return priority is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind ? at - p.HeadStart : at;
     }
 
     /// <summary>True when <paramref name="a"/> joined the line before <paramref name="b"/>, as <see cref="Position"/> orders it.</summary>
