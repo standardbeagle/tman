@@ -1156,6 +1156,7 @@ public static partial class Program
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);
+        Row("wrapper", r.WrapperId);
         Row("pid", $"{PidLabel(r)} (runner {r.RunnerPid})");
         Row(r.State == RunState.Queued ? "waiting" : "started", $"{r.StartedUtc:u} ({Canon.Duration(now - r.StartedUtc)} ago)");
         Row("heartbeat", $"{r.HeartbeatUtc:u} ({Canon.Duration(now - r.HeartbeatUtc)} ago)");

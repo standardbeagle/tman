@@ -314,6 +314,21 @@ count before any of them has a record to be counted. A slot is given up when the
 which includes the runner dying and the kernel closing it. A run that is already inside a
 supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no slot of its own.
 
+#### Wrappers
+
+A wrapper that wants its real work to queue for a booking of its own starts it un-nested, with
+`TMAN_RUN_ID` removed. The two records are then one piece of work that nothing links, and a reader
+counting runs or failures counts it twice. The wrapper names itself in `TMAN_WRAPPER_RUN`:
+
+```sh
+env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run --queue default --alias test-run -- ...
+```
+
+The inner run records it as `wrapperId` (`tman list --json`, `tman status`). It changes nothing about
+admission or booking. It is read only when `TMAN_RUN_ID` is unset, and tman removes it from every
+run's child, so a run further down never names a wrapper that is not its own. A tman older than 0.23
+ignores it.
+
 ### Named queues
 
 A bucket never sees another checkout, which is the point — until several projects compete for the
@@ -1264,7 +1279,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   "runs": [
     {
       "id": "0b2e5ee52c4f3a91", "name": "test", "alias": "test", "parentId": null,
-      "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
+      "wrapperId": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
       "killReason": null, "killRequested": false, "culledBy": null, "ceiling": null,
@@ -1285,9 +1300,15 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `state` is `queued` (no child yet; `pid` 0), `running`, or `exited` (over, for any reason).
 - `endReason`, `null` while the run is live: `exit` (the child exited; `exitCode` is its code),
   `max-time`, `stall`, `mem` (max-mem or limit-mem, named in `culledBy`), `cpu` (max-cpu culled it),
-  `queue-timeout`, `killed` (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an
-  exit status nobody read, named in `killReason`), `reaped` (its runner died and the orphan was
+  `queue-timeout`, `cancelled` (ended while still queued, before anything was started for it:
+  `tman kill` or `--replace` on a waiter, Ctrl+C, its caller or its runner gone — nothing ran, so a
+  reader counting failures leaves it out; tman before 0.23 reported it as `killed`), `killed`
+  (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an exit status nobody read,
+  named in `killReason`), `reaped` (its runner died and the orphan was
   killed), `start-failed`. `culled` is a cap kill recorded by a tman that did not name the cap.
+- `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
+  booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
+  [Wrappers](#wrappers) — and `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it

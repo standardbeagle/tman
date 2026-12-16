@@ -30,6 +30,22 @@ public static class Runner
     public const string ParentIdEnvVar = "TMAN_RUN_ID";
 
     /// <summary>
+    /// Set by a wrapper on the tman it starts un-nested (TMAN_RUN_ID removed) to the wrapper's own run id:
+    /// <c>env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run ...</c>. Recorded as
+    /// <see cref="RunRecord.WrapperId"/>; read only when TMAN_RUN_ID is unset, and never passed on to a
+    /// run's child, which would otherwise name a wrapper that is not its own.
+    /// </summary>
+    public const string WrapperIdEnvVar = "TMAN_WRAPPER_RUN";
+
+    /// <summary>The wrapper this process's run names, or null: none named, nested (TMAN_RUN_ID is set), or not an id.</summary>
+    internal static string? WrapperIdFromEnvironment()
+    {
+        if (Environment.GetEnvironmentVariable(ParentIdEnvVar) is { Length: > 0 }) return null;
+        var id = Environment.GetEnvironmentVariable(WrapperIdEnvVar)?.Trim();
+        return id is { Length: > 0 and <= 64 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? id : null;
+    }
+
+    /// <summary>
     /// KillReason for a child that is gone without anyone reading its exit status. The one outcome
     /// tman may never paper over with a 0: a run it cannot vouch for is reported killed, whether the
     /// Runner lost the status or the Reaper found the child dead after the fact.
@@ -137,6 +153,7 @@ public static class Runner
             AgentSession = Scope.CurrentSession(),
             Group = group,
             ParentId = Environment.GetEnvironmentVariable(ParentIdEnvVar),
+            WrapperId = WrapperIdFromEnvironment(),
             Labels = labels,
             Caps = caps,
         };
@@ -167,6 +184,8 @@ public static class Runner
         };
         foreach (var a in record.Args) psi.ArgumentList.Add(a);
         psi.Environment[ParentIdEnvVar] = record.Id;
+        // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
+        psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
         if (record.Labels is { Count: > 0 } labels) psi.Environment[Labels.EnvVar] = Labels.Format(labels);
 
