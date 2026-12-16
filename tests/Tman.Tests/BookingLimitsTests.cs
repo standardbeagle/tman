@@ -148,7 +148,7 @@ public class BookingLimitsTests : IDisposable
         if (!OperatingSystem.IsLinux()) return;
         var l = BookingLimits.Defaults with { Enforce = true, Cpu = 1.5 };
         var d = l.For(Booked(2000, cores: 2), 29220)!;
-        Assert.Equal(6144, d.LimitMb);                   // 2000 + 4096
+        Assert.Equal(6096, d.LimitMb);                   // 2000 + 4096
         Assert.Equal(3000, d.HighMb);
         Assert.NotNull(d.Caps.MaxCpuPct);
         Assert.Equal("limit", d.Caps.MaxCpuAction);
@@ -185,7 +185,7 @@ public class BookingLimitsTests : IDisposable
     [MemScopeFact]
     public async Task WhenEnforcing_ARunPastTheLimitIsEnded_SaysSo_AndItsPeakIsFlooredAtTheLimit()
     {
-        Config("limits { mode \"enforce\"; mem-max 2; mem-headroom \"32m\" }");
+        Config("limits { mode \"enforce\"; mem-high 2; mem-max 2; mem-headroom \"32m\" }");
         // booked 100m: limit max(200, 132) = 200 MB
         var (exit, stderr) = await Tman("run", "--", "python3", "-c", "a = bytearray(600 * 1024 * 1024)");
         Assert.Equal(Runner.ExitCulled, exit);
@@ -200,7 +200,7 @@ public class BookingLimitsTests : IDisposable
     [MemScopeFact]
     public async Task ARunWithItsOwnLimitMem_IsNotTouched()
     {
-        Config("limits { mode \"enforce\"; mem-max 1; mem-headroom \"1m\" }");
+        Config("limits { mode \"enforce\"; mem-high 1; mem-max 1; mem-headroom \"1m\" }");
         var (exit, stderr) = await Tman("run", "--limit-mem", "400m", "--", "python3", "-c", "a = bytearray(150 * 1024 * 1024)");
         Assert.True(exit == 0, stderr);
         var r = Assert.Single(Store.LoadAll());
