@@ -1,0 +1,434 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Tman.Statewalk;
+
+/// <summary>
+/// Drives the tman CLI for statewalk. Every tman it starts runs against a store of its own: a fresh
+/// TMAN_HOME per reset under a temp directory, with TMAN_HOST_LOAD=off (only tman's own bookings count,
+/// so the machine's load cannot hold a queue) and with the caller's TMAN_RUN_ID / TMAN_LABELS removed (a
+/// run inside a supervised tree would otherwise join no queue). It never reads or writes ~/.tman.
+///
+/// Bindings, each through the public CLI only (README "Commands", "Reports for another program"):
+///   start / enqueue / hold / replace   tman run ... -- sh -c 'read x &lt; FIFO; exit $x', tman hold --wait
+///   exitOk / exitFail (environment)    the run's own command exits 0 / 3 (the driver writes the code to its FIFO)
+///   kill*                              tman kill &lt;id&gt;
+///   release*                           tman release &lt;id&gt;
+///   ownerExits (environment)           the hold's --pid process is killed
+///   timeOut / stall (environment)      nothing: wait for tman to end the run on its own short deadline
+///   observe a run or hold              tman list --all --json, the record carrying the label sw=&lt;instance&gt;
+///   observe a queue                    tman queue &lt;name&gt; --json, booked.slots (or booked.cores)
+/// A refusal's code comes from what tman says, since tman's CLI has no codes of its own: see Refusal().
+/// </summary>
+static class Program
+{
+    static async Task<int> Main()
+    {
+        var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        await using var driver = new TmanDriver();
+        string? line;
+        while ((line = await input.ReadLineAsync()) != null)
+        {
+            if (line.Trim().Length == 0) continue;
+            Request? request;
+            try { request = JsonSerializer.Deserialize<Request>(line, Protocol.Json); }
+            catch (JsonException e)
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(Reply.Fault($"not a request: {e.Message}"), Protocol.Json));
+                continue;
+            }
+            if (request == null) continue;
+            Reply reply;
+            try
+            {
+                reply = request.Op switch
+                {
+                    "hello" => request.Protocol == Protocol.Version
+                        ? new Reply { Result = "ok", Driver = "tman-cli", Adapters = ["cli"], Capabilities = [] }
+                        : Reply.Fault($"this driver speaks protocol {Protocol.Version}, not {request.Protocol}"),
+                    "reset" => await driver.ResetAsync(request.Fixture),
+                    "perform" => await driver.PerformAsync(request),
+                    "advance" => Reply.Unsupported("tman has no clock a CLI client can move"),
+                    "observe" => await driver.ObserveAsync(request.Machine!, request.Instance!),
+                    "bye" => new Reply { Result = "ok" },
+                    _ => Reply.Fault($"unknown op '{request.Op}'"),
+                };
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"driver: {request.Op} failed: {e}");
+                reply = Reply.Fault($"{request.Op}: {e.GetType().Name}: {e.Message}");
+            }
+            await output.WriteLineAsync(JsonSerializer.Serialize(reply with { Id = request.Id }, Protocol.Json));
+            if (request.Op == "bye") break;
+        }
+        return 0;
+    }
+}
+
+sealed class TmanDriver : IAsyncDisposable
+{
+    /// <summary>How long a step may take to show its effect before the driver hands over to observe.</summary>
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(double.Parse(Environment.GetEnvironmentVariable("SW_SETTLE_SECONDS") ?? "10"));
+    /// <summary>The deadline model's real timeouts (4s) plus tman's own tick.</summary>
+    static readonly TimeSpan DeadlineWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>The machine config each model's fixture names (written to the fresh TMAN_HOME's tman.kdl).</summary>
+    static readonly Dictionary<string, string> Fixtures = new()
+    {
+        ["q-slots-1"] = "queue \"q\" { slots 1; }\n",
+        ["q-cores-4-pg-slots-1"] = "queue \"q\" { cores 4; mem \"4g\"; }\nqueue \"pg\" { slots 1; }\n",
+        ["pg-slots-1"] = "queue \"pg\" { slots 1; }\n",
+        ["no-queue"] = "",
+    };
+
+    readonly string _tman = Environment.GetEnvironmentVariable("TMAN_BIN") is { Length: > 0 } b
+        ? b : throw new InvalidOperationException("TMAN_BIN must name the tman binary under test");
+    readonly string _root = Directory.CreateTempSubdirectory("tman-statewalk-").FullName;
+    int _resets;
+    string _home = "", _work = "";
+    readonly Dictionary<string, Launched> _launched = new();
+    JsonArray? _listCache;
+
+    sealed record Launched(Process Tman, string Fifo, string Log, Process? Owner);
+
+    // ---- reset -------------------------------------------------------------------------------
+
+    public async Task<Reply> ResetAsync(string? fixture)
+    {
+        if (fixture == null || !Fixtures.TryGetValue(fixture, out var config))
+            return Reply.Unsupported($"no fixture '{fixture}'");
+        await TearDownAsync();
+        var dir = Path.Combine(_root, $"r{++_resets}");
+        _home = Path.Combine(dir, "home");
+        _work = Path.Combine(dir, "work");
+        Directory.CreateDirectory(_home);
+        Directory.CreateDirectory(_work);
+        await File.WriteAllTextAsync(Path.Combine(_home, "tman.kdl"), config);
+        return Reply.Ok();
+    }
+
+    async Task TearDownAsync()
+    {
+        _listCache = null;
+        if (_home.Length > 0 && Directory.Exists(_home))
+        {
+            foreach (var r in await ListAsync())
+                if (r!["state"]?.GetValue<string>() is "queued" or "running")
+                    await TmanAsync(["kill", r["id"]!.GetValue<string>(), "--reason", "statewalk reset"]);
+        }
+        foreach (var l in _launched.Values)
+        {
+            foreach (var p in new[] { l.Tman, l.Owner })
+            {
+                if (p == null) continue;
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                try { await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (TimeoutException) { }
+                p.Dispose();
+            }
+        }
+        _launched.Clear();
+        if (_home.Length > 0)
+        {
+            var dir = Path.GetDirectoryName(_home)!;
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await TearDownAsync();
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    // ---- perform -----------------------------------------------------------------------------
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        _listCache = null;
+        var machine = r.Machine!; var action = r.Action!; var inst = r.Instance!;
+        var expect = r.Expect ?? [];
+        switch (action)
+        {
+            case "start" or "enqueue" or "replace" or "startTimed" or "startQuiet" or "hold" or "holdWaiting":
+                return await LaunchAsync(machine, action, inst, expect);
+
+            case var a when a.StartsWith("exitOk") || a.StartsWith("exitFail"):
+            {
+                if (!_launched.TryGetValue(inst, out var l)) return Reply.Fault($"{inst} was never started");
+                var code = a.StartsWith("exitOk") ? "0" : "3";
+                // The FIFO's reader is the run's command; a command that never started has none, and the
+                // write gives up rather than wait for one.
+                var w = await RunAsync("/bin/sh", ["-c", "printf '%s\\n' \"$1\" > \"$2\"", "sh", code, l.Fifo], TimeSpan.FromSeconds(5));
+                if (w.Code != 0) return Reply.Fault($"{inst}'s command is not reading its exit code (is it running?)");
+                try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst}'s tman did not exit within {Settle.TotalSeconds}s of its command"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
+            case "timeOut" or "stall":
+                await SettleAsync(expect, DeadlineWait);
+                return Reply.Done();
+
+            case var a when a.StartsWith("ownerExits"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || l.Owner == null) return Reply.Fault($"{inst} has no owner process");
+                l.Owner.Kill(entireProcessTree: true);
+                await l.Owner.WaitForExitAsync();
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
+            case var a when a.StartsWith("kill") || a.StartsWith("release"):
+            {
+                var id = await IdOfAsync(inst);
+                if (id == null) return Reply.Fault($"no record carries the label sw={inst}");
+                var verb = a.StartsWith("kill") ? "kill" : "release";
+                var res = await TmanAsync([verb, id]);
+                if (res.Code != 0) return Refusal(res);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+        }
+        return Reply.Unsupported($"no binding for {machine}.{action}");
+    }
+
+    /// <summary>
+    /// tman's CLI answers with an exit code and a sentence, never a code, so the refusal codes the models
+    /// name are read from the sentence. Anything else is passed on as exit-&lt;n&gt;, which no model names, so it
+    /// shows as a wrong refusal with tman's own words.
+    /// </summary>
+    static Reply Refusal(Result res)
+    {
+        var text = (res.Err + res.Out).Trim();
+        var code = text switch
+        {
+            _ when text.Contains("already active") => "name-taken",
+            _ when text.Contains("no live hold") || text.Contains("no matching live runs") => "not-live",
+            _ when text.Contains("is a run, not a hold") => "not-a-hold",
+            _ => $"exit-{res.Code}",
+        };
+        return Reply.Refused(code, text);
+    }
+
+    async Task<Reply> LaunchAsync(string machine, string action, string inst, List<PredictedChange> expect)
+    {
+        if (_launched.ContainsKey(inst))
+            return Reply.Unsupported($"{inst} is one run and has been started; another start is another run");
+        var fifo = Path.Combine(_work, $"{inst}.ctl");
+        var mk = await RunAsync("mkfifo", [fifo], TimeSpan.FromSeconds(5));
+        if (mk.Code != 0) return Reply.Fault($"mkfifo: {mk.Err}");
+        var log = Path.Combine(_work, $"{inst}.log");
+
+        Process? owner = null;
+        List<string> args;
+        if (machine == "Hold")
+        {
+            owner = Start("/bin/sh", ["-c", "exec sleep 3600"], null);
+            args = ["hold", "--queue", "pg", "--pid", owner.Id.ToString(), "--label", $"sw={inst}", "--wait"];
+        }
+        else
+        {
+            args = ["run", "--max-parallel", "16", "--label", $"sw={inst}"];
+            args.AddRange((machine, action) switch
+            {
+                ("Run", "startTimed") => ["--no-queue", "--name", inst, "--max-time", "4s"],
+                ("Run", "startQuiet") => ["--no-queue", "--name", inst, "--stall", "4s"],
+                ("Run", _) => ["--queue", "q", "--name", inst],
+                ("Joint", _) => ["--queue", "q", "--cores", "1", "--mem", "256m", "--also-queue", "pg", "--name", inst],
+                ("Plain", _) => ["--queue", "q", "--cores", "1", "--mem", "256m", "--name", inst],
+                ("Svc", "replace") => ["--no-queue", "--name", "svc", "--replace"],
+                ("Svc", _) => ["--no-queue", "--name", "svc"],
+                _ => throw new InvalidOperationException($"no launch binding for {machine}.{action}"),
+            });
+            args.AddRange(["--", "sh", "-c", "read x < \"$0\"; exit \"$x\"", fifo]);
+        }
+        // The runner's stdin is /dev/null and its output a file: a run whose output is a pipe nobody reads
+        // leaves the line (README "A waiter whose caller is gone"), and the protocol is on our own stdout.
+        var tman = Start("/bin/sh", ["-c", "exec \"$@\" </dev/null >\"$SW_LOG\" 2>&1", "sh", _tman, .. args], log);
+        _launched[inst] = new Launched(tman, fifo, log, owner);
+
+        var want = expect.FirstOrDefault(e => e.Instance == inst)?.To;
+        var deadline = DateTime.UtcNow + Settle;
+        string? last = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var rec = await RecordAsync(inst);
+            if (tman.HasExited && (machine != "Hold" || rec == null))
+            {
+                if (rec == null)
+                {
+                    // Refused: nothing was started, so the instance may still be started later.
+                    _launched.Remove(inst);
+                    owner?.Kill(entireProcessTree: true);
+                    File.Delete(fifo);
+                    var text = File.Exists(log) ? await File.ReadAllTextAsync(log) : "";
+                    File.Delete(log);
+                    return Refusal(new Result(tman.ExitCode, "", text));
+                }
+                break;
+            }
+            if (rec != null)
+            {
+                var seen = StateOf(machine, rec);
+                if (want != null ? seen == ObservedAs(want) : seen == last && seen is "Running" or "Queued" or "Waiting" or "Held") break;
+                last = seen;
+            }
+            await Task.Delay(100);
+        }
+        await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
+        return Reply.Done();
+    }
+
+    /// <summary>Waits until every instance the model expects the step to change shows its new state, or the deadline passes; observe then reports what is there.</summary>
+    async Task SettleAsync(List<PredictedChange> expect, TimeSpan? within = null)
+    {
+        var deadline = DateTime.UtcNow + (within ?? Settle);
+        while (expect.Count > 0 && DateTime.UtcNow < deadline)
+        {
+            _listCache = null;
+            var all = true;
+            foreach (var e in expect)
+            {
+                var rec = await RecordAsync(e.Instance);
+                var seen = rec == null ? "Absent" : StateOf(e.Machine, rec);
+                if (seen != ObservedAs(e.To)) { all = false; break; }
+            }
+            if (all) return;
+            await Task.Delay(100);
+        }
+        _listCache = null;
+    }
+
+    /// <summary>The deadline model's two running states are shown alike (observe-as Running).</summary>
+    static string ObservedAs(string state) => state is "Timed" or "Quiet" ? "Running" : state;
+
+    // ---- observe -----------------------------------------------------------------------------
+
+    public async Task<Reply> ObserveAsync(string machine, string inst)
+    {
+        if (machine == "Queue")
+        {
+            var res = await TmanAsync(["queue", inst, "--json"]);
+            if (res.Code != 0) return Reply.Fault($"tman queue {inst}: {res.Err.Trim()}");
+            var q = JsonNode.Parse(res.Out)!["queues"]![0]!;
+            var bySlots = q["budget"]?["slots"] != null;
+            var booked = q["booked"]![bySlots ? "slots" : "cores"]!.GetValue<double>();
+            return Reply.Ok("Declared", new() { ["booked"] = (int)Math.Round(booked) });
+        }
+        var rec = await RecordAsync(inst, cached: true);
+        if (rec == null) return Reply.Ok("Absent");
+        var fields = new Dictionary<string, JsonNode?>();
+        if (rec["tmanExit"] is { } exit) fields["exit"] = exit.GetValue<int>();
+        return Reply.Ok(StateOf(machine, rec), fields);
+    }
+
+    static string StateOf(string machine, JsonNode rec)
+    {
+        var state = rec["state"]?.GetValue<string>();
+        var end = rec["endReason"]?.GetValue<string>();
+        var killReason = rec["killReason"]?.GetValue<string>() ?? "";
+        if (machine == "Hold")
+            return (state, end) switch
+            {
+                ("queued", _) => "Waiting",
+                ("running", _) => "Held",
+                (_, "released") => "Released",
+                (_, "killed") => "Killed",
+                (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
+                _ => $"Other({state}/{end}/{killReason})",
+            };
+        return (state, end) switch
+        {
+            ("queued", _) => "Queued",
+            ("running", _) => "Running",
+            (_, "exit") => rec["exitCode"]?.GetValue<int>() == 0 ? "Succeeded" : "Failed",
+            (_, "killed") => "Killed",
+            (_, "max-time") => "TimedOut",
+            (_, "stall") => "Stalled",
+            _ => $"Other({state}/{end}/{killReason})",
+        };
+    }
+
+    async Task<string?> IdOfAsync(string inst) => (await RecordAsync(inst))?["id"]?.GetValue<string>();
+
+    async Task<JsonNode?> RecordAsync(string inst, bool cached = false)
+    {
+        var runs = cached && _listCache != null ? _listCache : await ListAsync();
+        if (cached) _listCache = runs;
+        return runs
+            .Where(r => r?["labels"]?["sw"]?.GetValue<string>() == inst)
+            .OrderBy(r => r!["queuedAt"]?.GetValue<string>() ?? r["startedAt"]?.GetValue<string>() ?? "", StringComparer.Ordinal)
+            .LastOrDefault();
+    }
+
+    async Task<JsonArray> ListAsync()
+    {
+        var res = await TmanAsync(["list", "--all", "--json"]);
+        if (res.Code != 0) throw new InvalidOperationException($"tman list: exit {res.Code}: {res.Err.Trim()}");
+        return JsonNode.Parse(res.Out)!["runs"]!.AsArray();
+    }
+
+    // ---- processes ---------------------------------------------------------------------------
+
+    sealed record Result(int Code, string Out, string Err);
+
+    Task<Result> TmanAsync(IEnumerable<string> args) => RunAsync(_tman, args, TimeSpan.FromSeconds(30));
+
+    Process Start(string file, IEnumerable<string> args, string? log)
+    {
+        var psi = new ProcessStartInfo(file)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = _work,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        Isolate(psi.Environment);
+        if (log != null) psi.Environment["SW_LOG"] = log;
+        var p = Process.Start(psi)!;
+        p.StandardInput.Close();
+        _ = p.StandardOutput.ReadToEndAsync();
+        _ = p.StandardError.ReadToEndAsync();
+        return p;
+    }
+
+    async Task<Result> RunAsync(string file, IEnumerable<string> args, TimeSpan timeout)
+    {
+        var psi = new ProcessStartInfo(file)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = _work.Length > 0 ? _work : _root,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        Isolate(psi.Environment);
+        using var p = Process.Start(psi)!;
+        p.StandardInput.Close();
+        var so = p.StandardOutput.ReadToEndAsync();
+        var se = p.StandardError.ReadToEndAsync();
+        try { await p.WaitForExitAsync().WaitAsync(timeout); }
+        catch (TimeoutException)
+        {
+            p.Kill(entireProcessTree: true);
+            return new Result(-1, "", $"{Path.GetFileName(file)} {string.Join(' ', args)} timed out after {timeout.TotalSeconds}s");
+        }
+        return new Result(p.ExitCode, await so, await se);
+    }
+
+    /// <summary>The store under test, never the machine's: a TMAN_HOME of this reset's own, no outside load, no inherited run scope.</summary>
+    void Isolate(IDictionary<string, string?> env)
+    {
+        env["TMAN_HOME"] = _home.Length > 0 ? _home : Path.Combine(_root, "unset-home");
+        env["TMAN_HOST_LOAD"] = "off";
+        foreach (var k in new[] { "TMAN_RUN_ID", "TMAN_LABELS", "CLAUDE_CODE_SESSION_ID" }) env.Remove(k);
+    }
+}

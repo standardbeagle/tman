@@ -1,0 +1,97 @@
+// One run in two queues, all or none (README "One run in several queues", 0.19.0). Queue q budgets cores
+// (4), queue pg counts one slot. a1 and a2 run in q at 1 core and take pg's slot with `--also-queue pg`;
+// b1 is a plain 1-core run in q. The rules this checks:
+//   - an admitted joint run books its cores in q AND its slot in pg, once each;
+//   - a joint run that waits for pg books nothing anywhere, not even the q cores it has room for;
+//   - a run behind it that fits (b1) is admitted past it;
+//   - when the holder ends, the waiter is admitted in both queues in one step.
+// Bookings are read from `tman queue <name> --json` (booked.cores for q, booked.slots for pg).
+model "tman-also-queue"
+fixture "q-cores-4-pg-slots-1"
+
+// tman has no roles; the command's own exit is an environment action.
+actor "agent" role="caller"
+
+machine "Queue" {
+    state "Declared" initial=#true observe="tman queue <name> --json lists it"
+    field "booked" type="int" initial=0 bound=3 observe="q: booked.cores; pg: booked.slots"
+    instance "q"
+    instance "pg"
+}
+
+machine "Joint" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Queued" observe="state queued, waitingForQueue pg"
+    state "Running" observe="state running, alsoQueues [pg]"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    state "Killed" terminal=#true observe="state exited, endReason killed"
+    instance "a1" initial="Absent"
+    instance "a2" initial="Absent"
+
+    action "start" creates=#true description="tman run --queue q --cores 1 --also-queue pg: admitted in both at once" {
+        move from="Absent" to="Running"
+        roles "caller"
+        requires "count(Joint, Running) == 0" bound=#true
+        add "q.booked" "1"
+        add "pg.booked" "1"
+    }
+    action "enqueue" creates=#true description="the same while pg's slot is taken: waits holding nothing in either queue" {
+        move from="Absent" to="Queued"
+        roles "caller"
+        requires "count(Joint, Running) == 1" bound=#true
+    }
+    action "exitOk" environment=#true {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        requires "count(Joint, Queued) == 0" bound=#true
+        add "q.booked" "-1"
+        add "pg.booked" "-1"
+    }
+    action "exitOkHandoff" environment=#true description="the waiter is admitted in q and pg in one step: the bookings do not move" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        requires "count(Joint, Queued) >= 1" bound=#true
+        effect machine="Joint" from="Queued" to="Running"
+    }
+    action "kill" {
+        move from="Running" to="Killed" {
+            add "q.booked" "-1"
+            add "pg.booked" "-1"
+        }
+        move from="Queued" to="Killed"
+        roles "caller"
+        requires "self is Queued or count(Joint, Queued) == 0" bound=#true
+        refusal "not-live" from="Succeeded,Killed" reason="state"
+    }
+    // Its Queued move is never taken; it keeps a kill of the waiter from being probed as this variant.
+    action "killHandoff" {
+        move from="Running" to="Killed"
+        move from="Queued" to="Killed"
+        roles "caller"
+        requires "self is Running and count(Joint, Queued) >= 1" bound=#true
+        effect machine="Joint" from="Queued" to="Running"
+        refusal "not-live" from="Succeeded,Killed" reason="state"
+    }
+}
+
+machine "Plain" {
+    state "Absent" unborn=#true
+    state "Running" observe="state running"
+    state "Succeeded" terminal=#true
+    instance "b1" initial="Absent"
+
+    action "start" creates=#true description="tman run --queue q --cores 1: q has room, whatever waits for pg" {
+        move from="Absent" to="Running"
+        roles "caller"
+        add "q.booked" "1"
+    }
+    action "exitOk" environment=#true {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        add "q.booked" "-1"
+    }
+}
+
+invariant "pg-one-holder" "count(Joint, Running) <= 1"
+invariant "pg-booked-once" "pg.booked == count(Joint, Running)"
+invariant "q-booked-admitted-only" "q.booked == count(Joint, Running) + count(Plain, Running)"

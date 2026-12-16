@@ -1,0 +1,46 @@
+// Deadlines (run flags --max-time and --stall). tman has no clock a CLI client can move (the TimeProvider
+// seam is in-process only), so these run on short real timeouts, 4s, on a command that waits silently for
+// its exit code. One run, started with one deadline or the other, so no second deadline can pass while a
+// scenario waits for the first. `timeOut` and `stall` do nothing but wait for tman to act; every other
+// step takes well under a second. A slow machine can still make one early: read such a failure first as
+// time.
+model "tman-deadline"
+fixture "no-queue"
+
+actor "agent" role="caller"
+
+machine "Run" {
+    state "Absent" unborn=#true
+    state "Timed" observe-as="Running" description="running with --max-time 4s" observe="state running"
+    state "Quiet" observe-as="Running" description="running with --stall 4s" observe="state running"
+    state "Succeeded" terminal=#true observe="endReason exit, exitCode 0"
+    state "TimedOut" terminal=#true observe="endReason max-time"
+    state "Stalled" terminal=#true observe="endReason stall"
+    field "exit" type="int" initial=-1 observe="tmanExit (null while live)"
+    instance "x1" initial="Absent"
+
+    action "startTimed" creates=#true description="tman run --max-time 4s" {
+        move from="Absent" to="Timed"
+        roles "caller"
+    }
+    action "startQuiet" creates=#true description="tman run --stall 4s" {
+        move from="Absent" to="Quiet"
+        roles "caller"
+    }
+    action "exitOk" environment=#true {
+        move from="Timed" to="Succeeded"
+        move from="Quiet" to="Succeeded"
+        roles "caller"
+        set "exit" "0"
+    }
+    action "timeOut" environment=#true description="4s pass: tman kills the tree and exits 124" {
+        move from="Timed" to="TimedOut"
+        roles "caller"
+        set "exit" "124"
+    }
+    action "stall" environment=#true description="4s with no output and no activity: tman kills the tree and exits 125" {
+        move from="Quiet" to="Stalled"
+        roles "caller"
+        set "exit" "125"
+    }
+}

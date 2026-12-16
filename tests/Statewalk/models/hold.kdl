@@ -1,0 +1,100 @@
+// Holds (README "Holds"): `tman hold --queue pg --pid <owner> --wait` books one slot of pg for work tman
+// did not start, until `tman release`, `tman kill` or its owner's exit. pg counts one slot, and two holds
+// h1, h2 compete for it, each owned by its own process. Observed through `tman list --all --json`
+// (state, endReason, killReason, tmanExit) and `tman queue pg --json` (booked.slots).
+model "tman-hold"
+fixture "pg-slots-1"
+
+// tman has no roles; an owner exiting is an environment action.
+actor "agent" role="caller"
+
+machine "Queue" {
+    state "Declared" initial=#true
+    field "booked" type="int" initial=0 bound=2 observe="booked.slots in tman queue pg --json"
+    invariant "within-budget" "booked <= 1"
+    instance "pg"
+}
+
+machine "Hold" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Waiting" observe="state queued: tman hold --wait has not returned"
+    state "Held" observe="state running, detached: tman hold --wait returned its id"
+    state "Released" terminal=#true observe="state exited, endReason released"
+    state "Killed" terminal=#true observe="state exited, endReason killed"
+    state "OwnerGone" terminal=#true observe="state exited, endReason exit, killReason 'owner pid N exited'"
+
+    field "exit" type="int" initial=-1 observe="tmanExit (null while live)"
+
+    instance "h1" initial="Absent"
+    instance "h2" initial="Absent"
+
+    action "hold" creates=#true description="tman hold --wait: returns the id once admitted" {
+        move from="Absent" to="Held"
+        roles "caller"
+        requires "count(Hold, Held) == 0" bound=#true
+        add "pg.booked" "1"
+    }
+    action "holdWaiting" creates=#true description="the same while the slot is held: it waits in line" {
+        move from="Absent" to="Waiting"
+        roles "caller"
+        requires "count(Hold, Held) == 1" bound=#true
+    }
+    action "release" description="tman release <id>: an admitted hold ends released and exits 0; a waiting one ends released and its tman hold --wait exits 75" {
+        move from="Held" to="Released" {
+            add "pg.booked" "-1"
+            set "exit" "0"
+        }
+        move from="Waiting" to="Released" {
+            set "exit" "75"
+        }
+        roles "caller"
+        requires "self is Waiting or count(Hold, Waiting) == 0" bound=#true
+        refusal "not-live" from="Released,Killed,OwnerGone" reason="state" text="tman: no live hold '<id>'"
+    }
+    // Its Waiting move is never taken; it keeps a release of the waiter from being probed as this variant.
+    action "releaseHandoff" description="release while another waits: the slot passes to the waiter" {
+        move from="Held" to="Released"
+        move from="Waiting" to="Released"
+        roles "caller"
+        requires "self is Held and count(Hold, Waiting) >= 1" bound=#true
+        effect machine="Hold" from="Waiting" to="Held"
+        set "exit" "0"
+        refusal "not-live" from="Released,Killed,OwnerGone" reason="state"
+    }
+    action "kill" description="tman kill <id>: ends a hold as killed, exit 75" {
+        move from="Held" to="Killed" {
+            add "pg.booked" "-1"
+        }
+        move from="Waiting" to="Killed"
+        roles "caller"
+        requires "self is Waiting or count(Hold, Waiting) == 0" bound=#true
+        set "exit" "75"
+        refusal "not-live" from="Released,Killed,OwnerGone" reason="state"
+    }
+    action "killHandoff" {
+        move from="Held" to="Killed"
+        move from="Waiting" to="Killed"
+        roles "caller"
+        requires "self is Held and count(Hold, Waiting) >= 1" bound=#true
+        effect machine="Hold" from="Waiting" to="Held"
+        set "exit" "75"
+        refusal "not-live" from="Released,Killed,OwnerGone" reason="state"
+    }
+    action "ownerExits" environment=#true description="the --pid process exits: the next sweep gives the booking back" {
+        move from="Held" to="OwnerGone"
+        roles "caller"
+        requires "count(Hold, Waiting) == 0" bound=#true
+        add "pg.booked" "-1"
+        set "exit" "0"
+    }
+    action "ownerExitsHandoff" environment=#true {
+        move from="Held" to="OwnerGone"
+        roles "caller"
+        requires "count(Hold, Waiting) >= 1" bound=#true
+        effect machine="Hold" from="Waiting" to="Held"
+        set "exit" "0"
+    }
+}
+
+invariant "one-holder" "count(Hold, Held) <= 1"
+invariant "booked-is-held" "pg.booked == count(Hold, Held)"

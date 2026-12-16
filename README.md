@@ -1399,6 +1399,14 @@ here is tuned for dozens of simultaneous runs or for hosts that accumulate work 
 you are running an agent farm or a build fleet, you want a job scheduler, and tman under it is
 fine — but it will not be the thing keeping that fleet in order.
 
+## Model-based state tests
+
+`tests/Statewalk/` holds small models of a run's lifecycle (queued, admitted, ended, killed), holds,
+`--also-queue`, named singletons and deadlines, with the bookings each queue must show.
+`tests/Statewalk/run.sh` checks them with statewalk and drives the tman built from the checkout through
+every transition, pair and refusal, each scenario on a fresh `TMAN_HOME`. See
+[tests/Statewalk/README.md](tests/Statewalk/README.md).
+
 ## Docs + demo
 
 - **Full docs** — https://dev.standardbeagle.com/tman/docs/

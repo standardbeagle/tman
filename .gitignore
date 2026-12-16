@@ -12,3 +12,6 @@ obj/
 .worktrack/*
 !.worktrack/mcp.json
 !.worktrack/templates.json
+
+# tests/Statewalk/run.sh output
+.statewalk/
