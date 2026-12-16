@@ -73,4 +73,27 @@ public class QueuePriorityTests : IDisposable
         Assert.Contains("priority", e.Message);
         Assert.Contains(says, e.Message);
     }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(100)]
+    public void AnAdmissionPass_ReadsTheMachineConfigAConstantNumberOfTimes_WhateverTheLengthOfTheLine(int waiters)
+    {
+        Config("priority { kind \"ci\"; head-start \"10m\" }");
+        for (var i = 0; i < waiters; i++)
+        {
+            var w = Waiter($"w{i:000}", i / 10.0, i % 3 == 0 ? "ci" : null);
+            w.AdmittedCores = 8;                          // more than the queue's 4 cores: every one of them waits, and is told where it stands
+            w.Arbitrated = true;
+            w.Cwd = "/tmp";
+            Store.Save(w);
+        }
+        var before = global::Tman.Config.MachineParsesForTest;
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(5));
+        var parses = global::Tman.Config.MachineParsesForTest - before;
+        // a small constant: the arbiter's own reading, the last-good copy; the sort and every comparison in it use the pass's reading
+        Assert.InRange(parses, 1, 6);
+        // and a pass is the same cost whatever the line: the second measure is the proof of the first
+        Assert.True(parses <= 6, $"{parses} parses for {waiters} waiters");
+    }
 }

@@ -370,6 +370,7 @@ public static class Arbiter
         }
         LiveQueue.RememberGood(queueName);
         Reaper.ReapOrphans(quiet: true);
+        using var linePriority = Admission.UsePassPriority(live.Priority);
 
         // live records only (Store.LoadLive): a pass runs on queue events for as long as anyone waits,
         // and finished runs are in the archive, where it never looks

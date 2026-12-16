@@ -872,6 +872,22 @@ public static class Admission
     internal static bool LapsedReserver(RunRecord run, DateTime now) =>
         run.Reserve && run.ReservedUtc is { } at && now - at >= MaxReservationWait;
 
+    [ThreadStatic] static bool t_passSet;
+    [ThreadStatic] static QueuePriority? t_pass;
+
+    /// <summary>The priority one admission pass judges the line by (its <see cref="LiveQueue"/>'s), for everything it calls; disposed at the end of the pass.</summary>
+    internal static IDisposable UsePassPriority(QueuePriority? priority)
+    {
+        t_pass = priority;
+        t_passSet = true;
+        return new PassPriorityScope();
+    }
+
+    sealed class PassPriorityScope : IDisposable
+    {
+        public void Dispose() { t_passSet = false; t_pass = null; }
+    }
+
     /// <summary>
     /// Where a run stands in the line by time: when it joined, less its class's head start (<c>priority</c> in the machine config), so a run of
     /// the class goes ahead of anything that joined less than the head start before it. A head start is bounded by design: a run
@@ -884,8 +900,12 @@ public static class Admission
         // an edit of the machine config that does not parse is judged where the config is read (a waiter keeps its last good definition), not
         // here, which runs for every waiter on every pass: no readable block is no priority
         QueuePriority? priority;
-        try { priority = Config.MachinePriority(); }
-        catch (FormatException) { priority = null; }
+        if (t_passSet) priority = t_pass;      // the pass's own reading: one config for the whole sort
+        else
+        {
+            try { priority = Config.MachinePriority(); }
+            catch (FormatException) { priority = null; }
+        }
         return priority is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind ? at - p.HeadStart : at;
     }
 
