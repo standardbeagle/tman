@@ -777,6 +777,7 @@ public static partial class Program
                 try { await Task.Delay(500, interrupt.Token); }
                 catch (OperationCanceledException) { break; }
                 record.HeartbeatUtc = DateTime.UtcNow;
+                HoldUsage.SampleOwn(record);
                 Store.Save(record);
             }
             if (interrupt.IsCancellationRequested && record.State == RunState.Running)
