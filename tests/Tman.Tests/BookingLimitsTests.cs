@@ -63,19 +63,19 @@ public class BookingLimitsTests : IDisposable
     public void WithNoBlock_NoRunIsLimitedByItsBooking()
     {
         _home.WriteFile("tman.kdl", "queue \"default\" { cores \"100%\"; mem \"90%\" }\n");
-        Assert.Null(global::global::Tman.Config.MachineBookingLimits());
+        Assert.Null(global::Tman.Config.MachineBookingLimits());
     }
 
     [Fact]
     public void TheBlock_IsReadWithItsDefaults_AndEverySettingIsOptional()
     {
         Config("limits { }");
-        var l = global::global::Tman.Config.MachineBookingLimits()!;
+        var l = global::Tman.Config.MachineBookingLimits()!;
         Assert.False(l.Enforce);
         Assert.Equal((2.5, 4096L, 0.5), (l.MemMax, l.HeadroomMb, l.LooseRam));
         Assert.Null(l.MemHigh);   // no soft limit unless asked for
         Config("limits { mode \"enforce\"; mem-max 2.5; mem-headroom \"4g\"; loose-ram 0.5; cpu 1.5 }");
-        l = global::global::Tman.Config.MachineBookingLimits()!;
+        l = global::Tman.Config.MachineBookingLimits()!;
         Assert.True(l.Enforce);
         Assert.Equal(1.5, l.Cpu);
     }
@@ -90,7 +90,7 @@ public class BookingLimitsTests : IDisposable
     public void ABadBlock_IsRefusedNamingIt(string block, string says)
     {
         Config(block);
-        var e = Assert.Throws<FormatException>(() => global::global::Tman.Config.MachineBookingLimits());
+        var e = Assert.Throws<FormatException>(() => global::Tman.Config.MachineBookingLimits());
         Assert.Contains("limits", e.Message);
         Assert.Contains(says, e.Message);
     }
@@ -136,11 +136,11 @@ public class BookingLimitsTests : IDisposable
     public void TheCeilingIsASetting_OffByDefault_AndABadOneIsRefused()
     {
         Config("limits { }");
-        Assert.Null(global::global::Tman.Config.MachineBookingLimits()!.MemCeiling);
+        Assert.Null(global::Tman.Config.MachineBookingLimits()!.MemCeiling);
         Config("limits { mem-ceiling 0.6 }");
-        Assert.Equal(0.6, global::global::Tman.Config.MachineBookingLimits()!.MemCeiling);
+        Assert.Equal(0.6, global::Tman.Config.MachineBookingLimits()!.MemCeiling);
         Config("limits { mem-ceiling 1.5 }");
-        Assert.Throws<FormatException>(() => global::global::Tman.Config.MachineBookingLimits());
+        Assert.Throws<FormatException>(() => global::Tman.Config.MachineBookingLimits());
     }
 
     // ---- which runs ----
@@ -196,7 +196,7 @@ public class BookingLimitsTests : IDisposable
     {
         if (!OperatingSystem.IsLinux()) return;
         Config("limits { mode \"enforce\"; mem-max 2; mem-high 1.9; mem-headroom \"1m\" }");
-        var l = global::global::Tman.Config.MachineBookingLimits()!;
+        var l = global::Tman.Config.MachineBookingLimits()!;
         var d = l.For(Booked(1000), 29220)!;
         Assert.Equal(2000, d.LimitMb);
         Assert.Equal(1900, d.HighMb);
