@@ -227,20 +227,19 @@ public static class Config
     {
         var path = MachineConfigPath;
         if (!File.Exists(path)) return Empty;
-        // by path, modification time and length: the line's order and a run's limits ask for the machine config many times a pass (every
-        // comparison in a sort), and a read and parse each time was thousands a second with twenty waiters. A file that does not parse is
-        // never kept: it is refused each time, as before.
-        var info = new FileInfo(path);
-        var stamp = (path, info.LastWriteTimeUtc.Ticks, info.Length);
+        // The line's order and a run's limits ask for the machine config many times a pass, and a parse each time was thousands a second with
+        // twenty waiters. Kept by path and CONTENT: an edit of the same length inside one tick of the file's clock (0.5 to 0.6) must be
+        // seen, and nothing would correct a stale one later. A text that does not parse is never kept: it is refused each time.
+        var text = File.ReadAllText(path);
         lock (s_machineLock)
-            if (s_machineStamp == stamp && s_machine is not null) return s_machine;
-        var parsed = ParseMachine(File.ReadAllText(path), path);
-        lock (s_machineLock) { s_machineStamp = stamp; s_machine = parsed; }
+            if (s_machine is not null && s_machineSource == (path, text)) return s_machine;
+        var parsed = ParseMachine(text, path);
+        lock (s_machineLock) { s_machineSource = (path, text); s_machine = parsed; }
         return parsed;
     }
 
     static readonly object s_machineLock = new();
-    static (string, long, long) s_machineStamp;
+    static (string Path, string Text) s_machineSource;
     static MachineConfig? s_machine;
 
     /// <summary>How many times the machine config has been parsed in this process (a test counts them across one admission pass).</summary>
