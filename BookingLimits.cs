@@ -17,6 +17,8 @@ namespace Tman;
 /// <c>mode "record"</c> (the default) holds the run only to a far looser stop, <c>loose</c> below, and records the limit it
 /// WOULD have been held to (<see cref="RunRecord.LimitProposedMb"/>) and whether the run went past it
 /// (<see cref="RunRecord.LimitWouldKill"/>), so a machine can see what enforcing would end before it does.
+/// <c>mem-ceiling</c> (a fraction of the machine's memory, off by default) caps that limit at its share of the machine, never under
+/// the booking + 2 GB: 2.5 x a large booking can still be most of the machine.
 /// <c>mode "enforce"</c> holds it to <c>mem-max</c> x booking (and at least booking + <c>mem-headroom</c>) and nothing softer: a
 /// <c>MemoryHigh</c> below it does not stop a run that cannot swap, it throttles it to a crawl (measured: 600 MB asked of a 100 MB
 /// booking, still going after 90 s), so the run keeps its booking and holds up everyone behind it. <c>mem-high</c> exists, off, and
@@ -35,11 +37,15 @@ public sealed record BookingLimits(
     double LooseRam,
     double LooseFactor,
     long LooseHeadroomMb,
-    double? Cpu)
+    double? Cpu,
+    double? MemCeiling = null)
 {
-    public static BookingLimits Defaults => new(false, null, 2.5, 4096, 0.5, 3.0, 10240, null);
+    /// <summary>What mem-ceiling never goes under: the booking and this much (MB).</summary>
+    public const long CeilingFloorMb = 2048;
 
-    /// <summary><c>limits { mode "record"; mem-high 1.5; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }</c>, every setting optional.</summary>
+    public static BookingLimits Defaults => new(false, null, 2.5, 4096, 0.5, 3.0, 10240, null, null);
+
+    /// <summary><c>limits { mode "record"; mem-ceiling 0.6; mem-high 1.5; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }</c>, every setting optional.</summary>
     internal static BookingLimits Read(KdlNode n, string where, Func<KdlNode, string, long> parseMem)
     {
         if (n.Args.Count > 0) throw new FormatException($"{where}: takes a block, as in limits {{ mode \"record\"; mem-max 2.5 }}");
@@ -48,7 +54,7 @@ public sealed record BookingLimits(
         double? high = d.MemHigh;
         double max = d.MemMax, looseRam = d.LooseRam, looseFactor = d.LooseFactor;
         long headroom = d.HeadroomMb, looseHeadroom = d.LooseHeadroomMb;
-        double? cpu = null;
+        double? cpu = null, ceiling = null;
         var seen = new HashSet<string>();
         double Num(KdlNode c, double min)
         {
@@ -76,21 +82,27 @@ public sealed record BookingLimits(
                 case "loose-factor": looseFactor = Num(c, 1); break;
                 case "loose-headroom": looseHeadroom = parseMem(c, where); break;
                 case "cpu": cpu = Num(c, 1); break;
+                case "mem-ceiling":
+                    ceiling = Num(c, 0.05);
+                    if (ceiling > 1) throw new FormatException($"{where}: mem-ceiling is a fraction of the machine's memory, at most 1");
+                    break;
                 default:
-                    throw new FormatException($"{where}: unknown setting \"{c.Name}\" (expected mode, mem-high, mem-max, mem-headroom, loose-ram, loose-factor, loose-headroom or cpu)");
+                    throw new FormatException($"{where}: unknown setting \"{c.Name}\" (expected mode, mem-high, mem-max, mem-headroom, loose-ram, loose-factor, loose-headroom, cpu or mem-ceiling)");
             }
         }
         if (high is { } h && (h > max || h < 0.9 * max))
             throw new FormatException(
                 $"{where}: mem-high {h:0.##} must be between 0.9 x mem-max ({0.9 * max:0.##}) and mem-max ({max:0.##}). Below that a run is not stopped but " +
                 "throttled to a crawl once it cannot swap, keeping its booking and holding up everyone behind it; mem-high is by default off");
-        return new BookingLimits(enforce, high, max, headroom, looseRam, looseFactor, looseHeadroom, cpu);
+        return new BookingLimits(enforce, high, max, headroom, looseRam, looseFactor, looseHeadroom, cpu, ceiling);
     }
 
     /// <summary>What a booking of <paramref name="bookedMb"/> is held to on a machine of <paramref name="ramMb"/>.</summary>
     public (long ProposedMb, long LooseMb) MemoryMax(long bookedMb, long ramMb)
     {
         var proposed = (long)Math.Ceiling(Math.Max(MemMax * bookedMb, bookedMb + HeadroomMb));
+        // a share of the machine, for a booking whose multiple would leave nothing beside it: never under the booking + 2 GB
+        if (MemCeiling is { } share) proposed = Math.Max(bookedMb + CeilingFloorMb, Math.Min(proposed, (long)(share * ramMb)));
         var loose = (long)Math.Min(LooseRam * ramMb, Math.Max(LooseFactor * bookedMb, bookedMb + LooseHeadroomMb));
         return (proposed, Math.Max(proposed, loose));
     }

@@ -400,7 +400,7 @@ public static class Arbiter
         var line = all
             .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
                         && r.Queue == queueName && Reaper.RunnerAlive(r))
-            .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
+            .OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var any = false;
         var admittedJoint = new List<RunRecord>();

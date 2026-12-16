@@ -347,7 +347,7 @@ public static class Admission
             // the run as a waiter of that queue: the same place in line, the slots it would take and no cores or memory
             var here = new RunRecord
             {
-                Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc,
+                Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc, Labels = run.Labels,
                 AdmittedSlots = a.Slots, Hold = run.Hold, HeldRunning = run.HeldRunning,
             };
             var admittedHere = AdmittedRuns(a.Name, records).Where(r => r.Id != run.Id).ToList();
@@ -732,7 +732,7 @@ public static class Admission
                 if (exclusiveHeld) earlier = earlier.Where(o => o.Hold).ToList();
                 if (earlier.Count > 0)
                 {
-                    var first = earlier.OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal).First();
+                    var first = earlier.OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).First();
                     var firstCost = CostOf(first);
                     if (FitsNow(firstCost) || !FitsNow(cost)) return false;
                     // a run that fits a gap an earlier, larger waiter cannot take may take it only if
@@ -864,7 +864,7 @@ public static class Admission
         return all
             .Where(o => o is { State: RunState.Queued, AdmittedUtc: null, Reserve: true, QueuedUtc: not null }
                         && o.Queue == queue && !LapsedReserver(o, at) && Reaper.RunnerAlive(o))
-            .OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal)
+            .OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)
             .FirstOrDefault();
     }
 
@@ -872,9 +872,21 @@ public static class Admission
     internal static bool LapsedReserver(RunRecord run, DateTime now) =>
         run.Reserve && run.ReservedUtc is { } at && now - at >= MaxReservationWait;
 
+    /// <summary>
+    /// Where a run stands in the line by time: when it joined, less its class's head start (<c>priority</c> in the machine config), so a run of
+    /// the class goes ahead of anything that joined less than the head start before it. A head start is bounded by design: a run
+    /// that has waited longer than it is ahead of every newcomer of the class, so nothing waits behind the class for ever. A run
+    /// of no class is its join time. Every reader of the line (admission, position, the reservation, the report) orders by this.
+    /// </summary>
+    public static DateTime LineTime(RunRecord r)
+    {
+        var at = r.QueuedUtc!.Value;
+        return Config.MachinePriority() is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind ? at - p.HeadStart : at;
+    }
+
     /// <summary>True when <paramref name="a"/> joined the line before <paramref name="b"/>, as <see cref="Position"/> orders it.</summary>
     static bool JoinedBefore(RunRecord a, RunRecord b) =>
-        a.QueuedUtc < b.QueuedUtc || (a.QueuedUtc == b.QueuedUtc && string.CompareOrdinal(a.Id, b.Id) < 0);
+        LineTime(a) < LineTime(b) || (LineTime(a) == LineTime(b) && string.CompareOrdinal(a.Id, b.Id) < 0);
 
     /// <summary>
     /// Whether <paramref name="candidate"/>, started now, is predicted to end before <paramref name="blocker"/>
@@ -971,7 +983,7 @@ public static class Admission
         var eta = StartEta(CostOf(holder), admitted, outside, queue, now, out var on, out var fits);
         // there is room for it and the rule still says no: somebody ahead in line is the reason, and "any moment" is not true
         if (fits && eta <= now && !Admits(holder, queue, CostOf(holder), holder.Exclusive, all, admitted, outside)
-            && EarlierWaiters(holder, all).OrderBy(o => o.QueuedUtc).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault() is { } ahead)
+            && EarlierWaiters(holder, all).OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault() is { } ahead)
         {
             eta = StartEta(CostOf(ahead), admitted, outside, queue, now, out on, out _);
             return new ReservationInfo(holder, on, eta, ahead);
@@ -1008,11 +1020,11 @@ public static class Admission
 
     static List<RunRecord> EarlierWaiters(RunRecord run, IEnumerable<RunRecord> all)
     {
-        var joined = run.QueuedUtc!.Value;
+        var joined = LineTime(run);
         return all.Where(o =>
-            o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: { } at }
+            o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
             && o.Queue == run.Queue
-            && (at < joined || (at == joined && string.CompareOrdinal(o.Id, run.Id) < 0))
+            && LineTime(o) is var at && (at < joined || (at == joined && string.CompareOrdinal(o.Id, run.Id) < 0))
             && Reaper.RunnerAlive(o)).ToList();
     }
 
@@ -1029,11 +1041,12 @@ public static class Admission
     /// </summary>
     public static int? Position(RunRecord run, IEnumerable<RunRecord> all)
     {
-        if (run is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } queue, QueuedUtc: { } joined }) return null;
+        if (run is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } queue, QueuedUtc: not null }) return null;
+        var joined = LineTime(run);
         return 1 + all.Count(o =>
-            o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: { } at }
+            o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
             && o.Queue == queue
-            && (at < joined || (at == joined && string.CompareOrdinal(o.Id, run.Id) < 0))
+            && LineTime(o) is var at && (at < joined || (at == joined && string.CompareOrdinal(o.Id, run.Id) < 0))
             && Reaper.RunnerAlive(o));
     }
 

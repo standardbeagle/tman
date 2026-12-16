@@ -108,6 +108,30 @@ public class BookingLimitsTests : IDisposable
         Assert.Equal(loose, l);
     }
 
+    [Theory]
+    // booked, RAM, ceiling 0.6 -> proposed: the multiple, held to 60% of the machine, never under booking + 2 GB
+    [InlineData(8704, 29220, 17532)]      // 21,760 -> 60% of 29 GB
+    [InlineData(6144, 29220, 15360)]      // 15,360 is under 17,532: untouched
+    [InlineData(12288, 29220, 17532)]     // 30,720 -> 17,532
+    [InlineData(4096, 5927, 6144)]        // a small machine: 60% would be 3,556, under booking + 2 GB
+    public void TheCeiling_HoldsALimitToAShareOfTheMachine_NeverUnderTheBookingPlusTwoGb(long booked, long ram, long proposed)
+    {
+        var l = BookingLimits.Defaults with { MemCeiling = 0.6 };
+        Assert.Equal(proposed, l.MemoryMax(booked, ram).ProposedMb);
+        Assert.True(l.MemoryMax(booked, ram).LooseMb >= proposed);
+    }
+
+    [Fact]
+    public void TheCeilingIsASetting_OffByDefault_AndABadOneIsRefused()
+    {
+        Config("limits { }");
+        Assert.Null(global::Tman.Config.MachineBookingLimits()!.MemCeiling);
+        Config("limits { mem-ceiling 0.6 }");
+        Assert.Equal(0.6, global::Tman.Config.MachineBookingLimits()!.MemCeiling);
+        Config("limits { mem-ceiling 1.5 }");
+        Assert.Throws<FormatException>(() => global::Tman.Config.MachineBookingLimits());
+    }
+
     // ---- which runs ----
 
     [Theory]
