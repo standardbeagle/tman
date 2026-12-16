@@ -226,8 +226,26 @@ public static class Config
     static MachineConfig LoadMachine()
     {
         var path = MachineConfigPath;
-        return File.Exists(path) ? ParseMachine(File.ReadAllText(path), path) : Empty;
+        if (!File.Exists(path)) return Empty;
+        // by path, modification time and length: the line's order and a run's limits ask for the machine config many times a pass (every
+        // comparison in a sort), and a read and parse each time was thousands a second with twenty waiters. A file that does not parse is
+        // never kept: it is refused each time, as before.
+        var info = new FileInfo(path);
+        var stamp = (path, info.LastWriteTimeUtc.Ticks, info.Length);
+        lock (s_machineLock)
+            if (s_machineStamp == stamp && s_machine is not null) return s_machine;
+        var parsed = ParseMachine(File.ReadAllText(path), path);
+        lock (s_machineLock) { s_machineStamp = stamp; s_machine = parsed; }
+        return parsed;
     }
+
+    static readonly object s_machineLock = new();
+    static (string, long, long) s_machineStamp;
+    static MachineConfig? s_machine;
+
+    /// <summary>How many times the machine config has been parsed in this process (a test counts them across one admission pass).</summary>
+    internal static long MachineParsesForTest => System.Threading.Interlocked.Read(ref s_parses);
+    static long s_parses;
 
     /// <summary>The machine config of a machine that has no `tman.kdl`: no queues, nothing reserved.</summary>
     internal static readonly MachineConfig Empty = new(new Dictionary<string, NamedQueue>(StringComparer.Ordinal), null);
@@ -239,6 +257,7 @@ public static class Config
     /// </summary>
     internal static MachineConfig ParseMachine(string text, string path)
     {
+        System.Threading.Interlocked.Increment(ref s_parses);
         var queues = new Dictionary<string, NamedQueue>(StringComparer.Ordinal);
         string? cgroup = null;
         UserReserve? reserve = null;
@@ -246,6 +265,7 @@ public static class Config
         RunCeiling? ceiling = null;
         Switches? scheduler = null;
         BookingLimits? limits = null;
+        QueuePriority? priority = null;
         List<KdlNode> nodes;
         try { nodes = Kdl.Parse(text); }
         catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
@@ -301,6 +321,10 @@ public static class Config
                     if (ceiling is not null) throw new FormatException($"{path}: run-ceiling is declared twice");
                     ceiling = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
                     break;
+                case "priority":
+                    if (priority is not null) throw new FormatException($"{path}: priority is declared twice");
+                    priority = QueuePriority.Read(n, $"{path}, priority");
+                    break;
                 case "limits":
                     if (limits is not null) throw new FormatException($"{path}: limits is declared twice");
                     limits = BookingLimits.Read(n, $"{path}, limits", ParseMem);
@@ -310,13 +334,13 @@ public static class Config
                     scheduler = ReadSwitches(n, $"{path}, scheduler");
                     break;
                 default:
-                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, limits, scheduler or cgroup");
+                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, limits, priority, scheduler or cgroup");
                     break;
             }
         }
         if (scheduler?.BackfillUntil is { } until)
             foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { BackfillUntil = until };
-        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits);
+        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits, priority);
     }
 
     static readonly HashSet<string> s_ignored = new(StringComparer.Ordinal);
@@ -336,7 +360,7 @@ public static class Config
 
     internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
-        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null, BookingLimits? Limits = null);
+        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null, BookingLimits? Limits = null, QueuePriority? Priority = null);
 
     /// <summary>How far one part of the scheduler goes on this machine.</summary>
     public enum Switch { Off, Observe, On }
@@ -404,6 +428,8 @@ public static class Config
     public static RunCeiling? MachineRunCeiling() => LoadMachine().Ceiling;
     /// <summary>The machine's `limits` block, or null when it has none (the default: no run is limited by its booking).</summary>
     public static BookingLimits? MachineBookingLimits() => LoadMachine().Limits;
+    /// <summary>The machine's `priority` block, or null (the default: the line is first come, first served).</summary>
+    public static QueuePriority? MachinePriority() => LoadMachine().Priority;
 
     /// <summary>The physical host this surface shares, or null when it declares none.</summary>
     public static PhysicalHost? MachinePhysicalHost() => LoadMachine().Physical;

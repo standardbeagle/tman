@@ -370,6 +370,7 @@ public static class Arbiter
         }
         LiveQueue.RememberGood(queueName);
         Reaper.ReapOrphans(quiet: true);
+        using var linePriority = Admission.UsePassPriority(live.Priority);
 
         // live records only (Store.LoadLive): a pass runs on queue events for as long as anyone waits,
         // and finished runs are in the archive, where it never looks
@@ -400,7 +401,7 @@ public static class Arbiter
         var line = all
             .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
                         && r.Queue == queueName && Reaper.RunnerAlive(r))
-            .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
+            .OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var any = false;
         var admittedJoint = new List<RunRecord>();

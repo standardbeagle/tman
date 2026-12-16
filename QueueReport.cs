@@ -50,7 +50,7 @@ public static class QueueReport
             .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
                         && (r.Queue == queue.Name || r.AlsoQueues?.Any(a => a.Name == queue.Name) == true)
                         && Reaper.RunnerAlive(r))
-            .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
+            .OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var booked = new Admission.AdmissionCost(
             admitted.Sum(r => r.AdmittedCores ?? 0), admitted.Sum(r => r.AdmittedMemMb ?? 0), admitted.Sum(r => r.AdmittedSlots ?? 0));

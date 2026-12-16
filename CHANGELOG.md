@@ -8,6 +8,18 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-16
+
+### Added
+
+- **`limits { mem-ceiling 0.6 }`: a share of the machine for the memory limit.** `mem-max` x booking can still be most of the machine for a
+  large booking. With `mem-ceiling` the limit is `min(max(mem-max x booking, booking + mem-headroom), ceiling x the machine's memory)`, never under
+  the booking + 2 GB. Off unless set.
+- **`priority { kind "ci"; head-start "10m" }` in the machine config: a class of run goes ahead in the line.** A run labelled `kind=ci` is
+  placed as if it had joined 10 minutes earlier (head-start, at most 2h). It is aging, not a lane: a run that waited longer than the head
+  start is ahead of every newcomer of the class, so nothing is starved. Position, admission, the reservation and the queue report all
+  order by it. Off unless set; an older tman keeps first come, first served.
+
 ## [0.21.0] - 2026-12-16
 
 ### Added

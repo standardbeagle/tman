@@ -49,6 +49,9 @@ internal sealed class LiveQueue
     /// <summary>The physical host read with <see cref="Queue"/>.</summary>
     public PhysicalHost? Physical { get; private set; }
 
+    /// <summary>The line priority read with <see cref="Queue"/>: one reading for the whole pass, so a sort cannot see two configs.</summary>
+    public QueuePriority? Priority { get; private set; }
+
     /// <summary>
     /// Follows <paramref name="joined"/>, the definition the caller read when the run joined. It
     /// stands until the file's bytes change from what they are now: the caller may have adjusted it
@@ -68,13 +71,15 @@ internal sealed class LiveQueue
             var machine = Config.ParseMachine(Text(bytes), _path);
             Reserve = machine.Reserve;
             Physical = machine.Physical;
+            Priority = machine.Priority;
         }
         catch (FormatException e) { _pending = Say(e.Message); }
     }
 
     /// <summary>A follower that starts from a definition already read, without reading the file again.</summary>
-    LiveQueue(NamedQueue queue, UserReserve? reserve, PhysicalHost? physical, byte[]? seen)
+    LiveQueue(NamedQueue queue, UserReserve? reserve, PhysicalHost? physical, byte[]? seen, QueuePriority? priority = null)
     {
+        Priority = priority;
         Queue = queue;
         _timeout = queue.Timeout;
         _path = Config.MachineConfigPath;
@@ -101,7 +106,7 @@ internal sealed class LiveQueue
             try { machine = Config.ParseMachine(Text(bytes), Config.MachineConfigPath); }
             catch (FormatException) { continue; }
             if (!machine.Queues.TryGetValue(queueName, out var queue)) continue;
-            return new LiveQueue(queue, machine.Reserve, machine.Physical, bytes);
+            return new LiveQueue(queue, machine.Reserve, machine.Physical, bytes, machine.Priority);
         }
         return null;
     }
@@ -178,6 +183,7 @@ internal sealed class LiveQueue
         Queue = fresh;
         Reserve = machine.Reserve;
         Physical = machine.Physical;
+        Priority = machine.Priority;
         _said = null;
         return SameBudget(was, fresh)
             ? null
