@@ -328,6 +328,10 @@ public sealed class RunRecord
     /// caller). Null for a run, and for a hold that lasts until it is released.
     /// </summary>
     public int? OwnerPid { get; set; }
+    /// <summary>A hold's owner tree: its summed CPU jiffies at <see cref="UsageAtUtc"/>, the baseline of the next sample (<see cref="HoldUsage"/>).</summary>
+    public long? UsageJiffies { get; set; }
+    /// <summary>When <see cref="HoldUsage"/> last sampled this hold's owner tree.</summary>
+    public DateTime? UsageAtUtc { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
     public DateTime? OwnerStartUtc { get; set; }
     /// <summary>Linux: the owner's start in clock ticks after boot. See <see cref="ChildStartTicks"/>.</summary>
