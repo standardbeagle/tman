@@ -339,6 +339,7 @@ sealed class TmanDriver : IAsyncDisposable
                 ("running", _) => "Held",
                 (_, "released") => "Released",
                 (_, "killed") => "Killed",
+                (_, "cancelled") => "Cancelled",
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
                 _ => $"Other({state}/{end}/{killReason})",
             };
@@ -348,6 +349,7 @@ sealed class TmanDriver : IAsyncDisposable
             ("running", _) => "Running",
             (_, "exit") => rec["exitCode"]?.GetValue<int>() == 0 ? "Succeeded" : "Failed",
             (_, "killed") => "Killed",
+            (_, "cancelled") => "Cancelled",
             (_, "max-time") => "TimedOut",
             (_, "stall") => "Stalled",
             _ => $"Other({state}/{end}/{killReason})",
