@@ -172,7 +172,7 @@ public class BookingLimitsTests : IDisposable
     {
         Config("limits { mem-max 2.5; mem-headroom \"32m\"; loose-factor 3; loose-headroom \"32m\"; loose-ram 0.5 }");
         // booked 100m: proposed max(250, 132) = 250 MB, loose 300 MB; the run takes ~270
-        var (exit, stderr) = await Tman("run", "--", "python3", "-c", "import time; a = bytearray(270 * 1024 * 1024); a[::4096] = b"x" * len(a[::4096]); time.sleep(3)");
+        var (exit, stderr) = await Tman("run", "--", "python3", "-c", "import time; a = bytearray(270 * 1024 * 1024); a[::4096] = b'x' * len(a[::4096]); time.sleep(3)");
         Assert.True(exit == 0, stderr);
         var r = Assert.Single(Store.LoadAll());
         Assert.Equal(RunState.Exited, r.State);
