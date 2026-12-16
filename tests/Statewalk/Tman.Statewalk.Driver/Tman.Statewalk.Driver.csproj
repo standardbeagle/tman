@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The statewalk driver for tman's lifecycle models (tests/Statewalk/models). It speaks statewalk's
+    driver protocol v1 (JSON lines on stdin/stdout) itself rather than through Statewalk.DriverKit, so
+    the repository builds with no package from outside nuget.org. See tests/Statewalk/README.md.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+</Project>

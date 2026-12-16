@@ -1,0 +1,40 @@
+// Named singletons (README "dedup locks", run flags --name and --replace). s1 and s2 are two runs of the
+// same `--name svc` in one directory. A second start while the name is held is refused (tman exits 130,
+// "already active ... use --replace"); `--replace` kills the holder (it exits 75) and starts once the
+// holder's runner has given the name back.
+model "tman-singleton"
+fixture "no-queue"
+
+actor "agent" role="caller"
+
+machine "Svc" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Running" observe="state running, name svc"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    state "Killed" terminal=#true observe="state exited, endReason killed"
+    instance "s1" initial="Absent"
+    instance "s2" initial="Absent"
+
+    action "start" creates=#true description="tman run --name svc" {
+        move from="Absent" to="Running"
+        roles "caller"
+        requires "count(Svc, Running) == 0"
+        refusal "name-taken" reason="guard" text="tman: run 'svc' already active (pid N, id X); use --replace to kill it"
+    }
+    action "replace" creates=#true description="tman run --name svc --replace: the holder ends killed, then this one runs" {
+        move from="Absent" to="Running"
+        roles "caller"
+        effect machine="Svc" from="Running" to="Killed"
+    }
+    action "exitOk" environment=#true {
+        move from="Running" to="Succeeded"
+        roles "caller"
+    }
+    action "kill" {
+        move from="Running" to="Killed"
+        roles "caller"
+        refusal "not-live" from="Succeeded,Killed" reason="state"
+    }
+}
+
+invariant "one-holder" "count(Svc, Running) <= 1"
