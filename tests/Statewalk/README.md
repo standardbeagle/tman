@@ -17,9 +17,9 @@ Without statewalk it exits 4, so it is not part of `./test` or CI.
 
 | model | what it holds tman to |
 |---|---|
-| `run.kdl` | a run in a 1-slot queue: queued, running, exited ok / failed, killed (queued or running); the waiter is admitted when the slot frees; `booked.slots` always equals the admitted runs; kill on a finished run is refused |
+| `run.kdl` | a run in a 1-slot queue: queued, running, exited ok / failed, killed while running, cancelled while queued; the waiter is admitted when the slot frees; `booked.slots` always equals the admitted runs; kill on a finished run is refused (exit 3) |
 | `also-queue.kdl` | `--also-queue`: a joint run books its cores in q and its slot in pg once each; one waiting for pg books nothing anywhere; a plain run that fits goes past it |
-| `hold.kdl` | `tman hold --wait`: held, waiting, released (exit 0; 75 for a waiter), killed, owner gone; release or kill of an ended hold is refused |
+| `hold.kdl` | `tman hold --wait`: held, waiting, released (exit 0; 75 for a waiter), killed (held) or cancelled (waiting), owner gone; release or kill of an ended hold is refused |
 | `singleton.kdl` | `--name`: a second start is refused while the name is held; `--replace` kills the holder |
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 
@@ -41,7 +41,6 @@ bookkeeping, not a tman rule.
 
 ## Not modelled
 
-The `cancelled` end reason (a run withdrawn while queued) will split `kill` from Queued in `run.kdl`:
-Queued -> Cancelled beside Queued -> Killed. Exclusive runs, reservations, starvation, backfill and
+Exclusive runs, reservations, starvation, backfill and
 history-based costs are not modelled: they are about ordering and arithmetic over many runs, which stay
 unit tests.

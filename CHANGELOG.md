@@ -8,6 +8,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- **`tman kill <id|name>` exits 3 when the run named matched no live run.** It printed "no matching live runs" and exited 0,
+  so a script could not tell "killed" from "nothing to kill" — a typo'd id, or a run that had already ended, read as done.
+  Exit 3 is the code `kill --queued` already gives when nothing was taken out of line; 1 still means part of a run's tree
+  could not be killed, and wins when both happen. Every other target named is still killed. `kill all` matching nothing
+  stays 0, since it names no run. **`--if-exists`** restores exit 0 for a caller to whom an already-ended run is success
+  (withdrawing a waiter, a cleanup); it does not go with `--queued`, whose exit 3 is its answer.
+
 ### Added
 
 - **`endReason` `cancelled`: a run that ended while still queued, before anything was started for it.** A waiter withdrawn by

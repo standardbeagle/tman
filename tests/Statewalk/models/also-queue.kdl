@@ -25,6 +25,7 @@ machine "Joint" {
     state "Running" observe="state running, alsoQueues [pg]"
     state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
     state "Killed" terminal=#true observe="state exited, endReason killed"
+    state "Cancelled" terminal=#true observe="state exited, endReason cancelled (killRequested): ended while still queued, nothing was started"
     instance "a1" initial="Absent"
     instance "a2" initial="Absent"
 
@@ -58,19 +59,19 @@ machine "Joint" {
             add "q.booked" "-1"
             add "pg.booked" "-1"
         }
-        move from="Queued" to="Killed"
+        move from="Queued" to="Cancelled"
         roles "caller"
         requires "self is Queued or count(Joint, Queued) == 0" bound=#true
-        refusal "not-live" from="Succeeded,Killed" reason="state"
+        refusal "not-live" from="Succeeded,Killed,Cancelled" reason="state"
     }
     // Its Queued move is never taken; it keeps a kill of the waiter from being probed as this variant.
     action "killHandoff" {
         move from="Running" to="Killed"
-        move from="Queued" to="Killed"
+        move from="Queued" to="Cancelled"
         roles "caller"
         requires "self is Running and count(Joint, Queued) >= 1" bound=#true
         effect machine="Joint" from="Queued" to="Running"
-        refusal "not-live" from="Succeeded,Killed" reason="state"
+        refusal "not-live" from="Succeeded,Killed,Cancelled" reason="state"
     }
 }
 
