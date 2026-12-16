@@ -8,6 +8,18 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`limits { }` in the machine config: every booked run is held to a multiple of its booking, whoever started it.** Off unless the
+  config has the block. It applies to an admitted run with a booking: not a hold, not a service, not a nested run (it stays in its
+  parent's scope), and not one that set its own `limit-mem`. `mode "record"` (the default) holds a run only to a far looser stop
+  (`min(loose-ram x memory, max(loose-factor x booking, booking + loose-headroom))`, never under the proposed limit) and records, in
+  the run's record, the limit enforcing would set and whether the run went past it (`limits` row of `tman show`). `mode "enforce"`
+  holds it to `max(mem-max x booking, booking + mem-headroom)` with a soft `memory.high` at `mem-high x booking` and, with `cpu`, a CPU
+  quota of that many times the booked cores. A run the limit ends says what it used, booked and was held to, and counts as at least
+  that much in History, so the next booking of the same work goes up by itself. Where the scope cannot be made the run goes on without
+  the limit and says so. An older tman ignores the block with one line.
+
 ## [0.19.0] - 2026-12-15
 
 ### Added
