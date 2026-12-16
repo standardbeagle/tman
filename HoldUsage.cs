@@ -55,10 +55,10 @@ internal static class HoldUsage
     {
         var path = SideFile(u.Id);
         var tmp = $"{path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
-        {
-            ["peakMemMb"] = u.PeakMemMb, ["peakCores"] = u.PeakCores, ["cpuSeconds"] = u.CpuSeconds, ["jiffies"] = u.UsageJiffies, ["at"] = u.UsageAtUtc,
-        }));
+        // written by hand: tman is published native AOT, where reflection-based serialization is off
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        File.WriteAllText(tmp, string.Create(inv,
+            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":\"{(u.UsageAtUtc ?? DateTime.UtcNow).ToString("o", inv)}\"}}"));
         StoreRename.Replace(tmp, path);
     }
 
