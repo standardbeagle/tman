@@ -155,11 +155,12 @@ public static class JsonReport
         w.WriteBoolean("released", r.Released);
         Owner(w, r);
         w.WriteBoolean("service", r.Service);
-        w.WriteNumber("peakMemMb", r.PeakMemMb);
-        w.WriteNumber("peakCores", r.PeakCores);
+        var used = HoldUsage.Reported(r);
+        w.WriteNumber("peakMemMb", used.PeakMemMb);
+        w.WriteNumber("peakCores", used.PeakCores);
         Number(w, "currentCores", r.CurrentCores);
         Number(w, "currentMemMb", r.CurrentMemMb);
-        w.WriteNumber("cpuSeconds", r.CpuSeconds);
+        w.WriteNumber("cpuSeconds", used.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
         Needs(w, r);
         CpuLimit(w, r);

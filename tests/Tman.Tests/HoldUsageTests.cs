@@ -68,15 +68,37 @@ public class HoldUsageTests : IDisposable
     }
 
     [Fact]
-    public void ASweepReadsAtMostEightDueHolds_NotAHoldReadLessThanTenSecondsAgo_AndNotOftenerThanFiveSeconds()
+    public void ASweepReadsAtMostEightDueHolds_AndNotOftenerThanFiveSeconds_AndNeverRewritesAHoldsRecord()
     {
         HoldUsage.Sampler = _ => Tree(100, 250);
         var holds = Enumerable.Range(0, 12).Select(i => Hold($"h{i:00}")).ToList();
         foreach (var h in holds) Store.Save(h);
+        var before = Store.LoadLive().ToDictionary(r => r.Id, r => File.ReadAllBytes(Store.PathFor(r.Id)));
         HoldUsage.SampleDetached(holds);
-        Assert.Equal(8, Store.LoadLive().Count(r => r.PeakMemMb == 250));
+        int Read() => Store.LoadLive().Count(r => HoldUsage.Reported(r).PeakMemMb == 250);
+        Assert.Equal(8, Read());
         HoldUsage.SampleDetached(Store.LoadLive());                    // within the five seconds: nothing more is read
-        Assert.Equal(8, Store.LoadLive().Count(r => r.PeakMemMb == 250));
+        Assert.Equal(8, Read());
+        // the record itself is the transfer's, the release's: a sweep that saved it could put an old owner back (and did: a waiter was admitted)
+        foreach (var (id, bytes) in before) Assert.Equal(bytes, File.ReadAllBytes(Store.PathFor(id)));
+    }
+
+    [Fact]
+    public void AHoldThatEnded_TakesItsUsageIntoItsFinishedRecord_AndTheSideFileGoes()
+    {
+        HoldUsage.Sampler = _ => Tree(100, 640);
+        var h = Hold();
+        Store.Save(h);
+        HoldUsage.SampleDetached([h]);
+        Assert.Equal(640, HoldUsage.Reported(Store.Load(h.Id)!).PeakMemMb);
+        var done = Store.Load(h.Id)!;
+        done.State = RunState.Exited;
+        done.HeartbeatUtc = DateTime.UtcNow;
+        Store.Save(done);
+        HoldUsage.SampleDetached(Store.LoadLive().Concat(Store.LoadAll()).Where(r => r.Id == h.Id).ToList());
+        var kept = Store.Load(h.Id)!;
+        Assert.Equal(640, kept.PeakMemMb);
+        Assert.False(File.Exists(Store.MarkerPath($"hold-usage.{h.Id}.use")));
     }
 
     [Fact]

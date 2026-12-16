@@ -27,22 +27,74 @@ internal static class HoldUsage
 
     static string Marker => Store.MarkerPath("hold-usage.swept");
 
-    /// <summary>Samples the detached holds of <paramref name="live"/> that are due, oldest reading first.</summary>
+    /// <summary>
+    /// What a detached hold has used, kept BESIDE its record, never in it: the record of a hold is rewritten whole by whoever releases, transfers or
+    /// ends it, and a sweep that read-modified-saved it (the first version did) can put back an owner a transfer had just replaced, which
+    /// ended the hold and admitted the waiter behind it. A side file is the sweep's alone.
+    /// </summary>
+    static string SideFile(string id) => Store.MarkerPath($"hold-usage.{id}.use");
+
+    static RunRecord? ReadSide(string id)
+    {
+        try
+        {
+            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(SideFile(id))).RootElement;
+            return new RunRecord
+            {
+                Id = id, Command = "hold", Args = [],
+                PeakMemMb = d.GetProperty("peakMemMb").GetInt64(), PeakCores = d.GetProperty("peakCores").GetDouble(),
+                CpuSeconds = d.GetProperty("cpuSeconds").GetDouble(),
+                UsageJiffies = d.TryGetProperty("jiffies", out var j) && j.ValueKind == System.Text.Json.JsonValueKind.Number ? j.GetInt64() : null,
+                UsageAtUtc = d.TryGetProperty("at", out var at) && at.TryGetDateTime(out var t) ? t : null,
+            };
+        }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException) { return null; }
+    }
+
+    static void WriteSide(RunRecord u)
+    {
+        var path = SideFile(u.Id);
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
+        File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["peakMemMb"] = u.PeakMemMb, ["peakCores"] = u.PeakCores, ["cpuSeconds"] = u.CpuSeconds, ["jiffies"] = u.UsageJiffies, ["at"] = u.UsageAtUtc,
+        }));
+        StoreRename.Replace(tmp, path);
+    }
+
+    /// <summary>What a report says a hold used: its own record's figures, else its side file's (a detached hold's).</summary>
+    internal static (long PeakMemMb, double PeakCores, double CpuSeconds) Reported(RunRecord r)
+    {
+        if (!r.Hold || r.PeakMemMb > 0 || r.CpuSeconds > 0 || ReadSide(r.Id) is not { } u) return (r.PeakMemMb, r.PeakCores, r.CpuSeconds);
+        return (u.PeakMemMb, u.PeakCores, u.CpuSeconds);
+    }
+
+    /// <summary>Samples the detached holds of <paramref name="live"/> that are due, oldest reading first; folds a finished hold's side file into its record.</summary>
     internal static void SampleDetached(IEnumerable<RunRecord> live)
     {
         var now = DateTime.UtcNow;
         try
         {
+            var all = live.Where(r => r.Hold).ToList();
+            foreach (var done in all.Where(r => r.IsFinished && File.Exists(SideFile(r.Id))))
+            {
+                if (ReadSide(done.Id) is { } u && done.PeakMemMb == 0 && done.CpuSeconds == 0)
+                {
+                    done.PeakMemMb = u.PeakMemMb; done.PeakCores = u.PeakCores; done.CpuSeconds = u.CpuSeconds;
+                    Store.Save(done);
+                }
+                try { File.Delete(SideFile(done.Id)); } catch (IOException) { }
+            }
             if (File.Exists(Marker) && now - File.GetLastWriteTimeUtc(Marker) < SweepGap) return;
-            var due = live.Where(r => r is { Hold: true, Detached: true, IsFinished: false, OwnerPid: not null } && Due(r, now))
-                .OrderBy(r => r.UsageAtUtc ?? DateTime.MinValue).Take(PerSweep).ToList();
+            var due = all.Where(r => r is { Detached: true, IsFinished: false, OwnerPid: not null }).Select(r => (r, side: ReadSide(r.Id)))
+                .Where(x => x.side is null || Due(x.side, now)).OrderBy(x => x.side?.UsageAtUtc ?? DateTime.MinValue).Take(PerSweep).ToList();
             if (due.Count == 0) return;
             File.WriteAllBytes(Marker, []);
-            foreach (var r in due)
+            foreach (var (hold, side) in due)
             {
-                // re-read: a release or a sweep elsewhere may have ended it since the list was made
-                if (Store.Load(r.Id) is not { IsFinished: false } fresh) continue;
-                if (Sample(fresh, now)) Store.Save(fresh);
+                var u = side ?? new RunRecord { Id = hold.Id, Command = "hold", Args = [] };
+                u.OwnerPid = hold.OwnerPid;
+                if (Sample(u, now)) WriteSide(u);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError) { /* a reading that cannot be stored is lost, never fatal */ }
