@@ -77,7 +77,7 @@ public class QueuePriorityTests : IDisposable
     [Theory]
     [InlineData(20)]
     [InlineData(100)]
-    public void AnAdmissionPass_ReadsTheMachineConfigAConstantNumberOfTimes_WhateverTheLengthOfTheLine(int waiters)
+    public void AnAdmissionPass_ReadsTheMachineConfigAConstantNumberOfTimes_WhateverTheLengthOfTheLine(int waiters)  // measured: 2 for 20 and for 100
     {
         Config("priority { kind \"ci\"; head-start \"10m\" }");
         for (var i = 0; i < waiters; i++)
@@ -92,7 +92,7 @@ public class QueuePriorityTests : IDisposable
         Arbiter.Pass("q", null, TimeSpan.FromSeconds(5));
         var parses = global::Tman.Config.MachineParsesForTest - before;
         // a small constant: the arbiter's own reading, the last-good copy; the sort and every comparison in it use the pass's reading
-        Assert.InRange(parses, 1, 6);
+        Assert.InRange(parses, 1, 3);
         // and a pass is the same cost whatever the line: the second measure is the proof of the first
         Assert.True(parses <= 6, $"{parses} parses for {waiters} waiters");
     }
