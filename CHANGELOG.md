@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-15
+
 ### Added
 
 - **`limits { }` in the machine config: every booked run is held to a multiple of its booking, whoever started it.** Off unless the
