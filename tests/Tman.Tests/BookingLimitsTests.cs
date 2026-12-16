@@ -52,7 +52,7 @@ public class BookingLimitsTests : IDisposable
 
     static RunRecord Booked(long memMb, double cores = 2, Action<RunRecord>? tweak = null)
     {
-        var r = new RunRecord { AdmittedMemMb = memMb, AdmittedCores = cores, Caps = new Caps() };
+        var r = new RunRecord { Id = "t1", Command = "true", Args = [], AdmittedMemMb = memMb, AdmittedCores = cores, Caps = new Caps() };
         tweak?.Invoke(r);
         return r;
     }
