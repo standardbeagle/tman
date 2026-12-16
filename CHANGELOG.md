@@ -30,6 +30,10 @@ below 1.0, behavior changes land in minor releases.
   the inner run's `wrapperId` (`tman list --json`, `tman status`). Read only when `TMAN_RUN_ID` is unset, removed from every
   run's child, and nothing about admission or booking changes.
 
+### Fixed
+
+- **A run's `CurrentCores` can no longer go negative.** A tree's CPU is the sum over the processes alive at a sample; when one ends between two samples its CPU leaves the sum and the difference is negative (a finished record said `-209.3` cores, and what a run needs is learned from these records). An interval where the sum fell now says nothing: the last reading stands. The run's `cpuSeconds` is summed interval by interval and a fall adds nothing, so it never goes backwards and the mean cores in the history (cpu over wall) cannot be pulled down by an exit.
+
 ## [0.22.1] - 2026-12-15
 
 ### Fixed
