@@ -1162,6 +1162,7 @@ public static partial class Program
         Row("peak mem", Canon.Mem(r.PeakMemMb));
         Row("caps", DescribeCaps(r.Caps));
         Row("ceiling", r.Ceiling is null ? null : $"{r.Ceiling} (the machine's run-ceiling)");
+        Row("limits", r.BookingLimit is null ? null : r.BookingLimit + (r.LimitWouldKill == true ? "; enforcing would have ended this run" : ""));
         Row("cpus", r.Cpus is null ? null : string.Join(",", r.Cpus));
         Row("cpu limit", CpuLimitLabel(r));
         Row("killed", r.KillReason);

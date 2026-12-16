@@ -75,6 +75,21 @@ public sealed partial class Confinement : IDisposable
     public static Confinement For(RunRecord record)
     {
         var caps = record.Caps;
+        long? memHighMb = null;
+        // the machine's limits as a factor of the booking: any admitted run, whoever started it. A scope that cannot be made
+        // is said, and the run goes on without the limit: a safety net never fails the work it is under
+        if (Config.MachineBookingLimits() is { } limits && limits.For(record, Host.MemMb) is { } derived)
+        {
+            if (Refusal(derived.Caps) is { } why)
+                Console.Error.WriteLine($"tman: this machine's limits are not applied to this run, which goes on without them: {why}");
+            else
+            {
+                caps = derived.Caps;
+                memHighMb = derived.HighMb;
+                (record.BookingLimit, record.LimitMb) = (derived.Note, derived.LimitMb);
+                if (!limits.Enforce) record.LimitProposedMb = derived.ProposedMb;
+            }
+        }
         var limitsCpu = caps.MaxCpuPct is not null && !caps.KillsOnCpu();
         if (caps.LimitCpus is null && caps.LimitMemMb is null && !limitsCpu)
             return new Confinement(caps, null) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
@@ -90,7 +105,7 @@ public sealed partial class Confinement : IDisposable
             record.Cpus = cpus;
         }
 
-        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
+        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled, _memHighBytes = memHighMb is { } hm ? hm * 1024 * 1024 : null };
         var cores = limitsCpu ? caps.MaxCpuPct!.Value / 100.0 * Host.MachineCpus : (double?)null;
         // a share at or above the whole machine is held by the machine itself
         if (cores >= Host.MachineCpus) { confinement._cpuHold = CpuHold.Machine; cores = null; }
@@ -116,6 +131,8 @@ public sealed partial class Confinement : IDisposable
     }
 
     double? _enclosingCpus;
+    /// <summary>The soft memory.high the run's scope carries (the machine's limits), or null.</summary>
+    long? _memHighBytes;
 
     /// <summary>
     /// Linux: where the run's tree goes. limit-mem and max-cpu share one scope or one leaf. A run
@@ -404,7 +421,7 @@ public sealed partial class Confinement : IDisposable
     /// </summary>
     public Process Start(ProcessStartInfo psi)
     {
-        if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit);
+        if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit, _memHighBytes);
         if (_leaf is not null) WrapInMemLeaf(psi, _leaf, _ownsMemLimit);
         if (OperatingSystem.IsWindows()) return StartInJob(psi);
         if (_cpus is null) return Process.Start(psi) ?? throw new InvalidOperationException("failed to start process");
@@ -423,7 +440,7 @@ public sealed partial class Confinement : IDisposable
     /// once asked; a scope with only a CPU quota has nothing to ask and is collected.
     /// </summary>
     /// <param name="ownsMem">The ceiling is the run's own limit-mem, so a nested run stays inside it.</param>
-    internal static void WrapInScope(ProcessStartInfo psi, string unit, long? memBytes, double? cpuCores, bool ownsMem)
+    internal static void WrapInScope(ProcessStartInfo psi, string unit, long? memBytes, double? cpuCores, bool ownsMem, long? highBytes = null)
     {
         var command = psi.FileName;
         var args = psi.ArgumentList.ToArray();
@@ -440,6 +457,7 @@ public sealed partial class Confinement : IDisposable
         if (memBytes is { } bytes)
             argv.AddRange([
                 "-p", $"MemoryMax={bytes}",
+                .. highBytes is { } high ? (string[])["-p", $"MemoryHigh={high}"] : [],
                 // a ceiling the tree can swap past is not a ceiling on what it takes from the machine
                 "-p", "MemorySwapMax=0",
                 // the default policy, DefaultOOMPolicy=stop, ends the tree too — but a host can

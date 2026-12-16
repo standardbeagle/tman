@@ -496,6 +496,12 @@ public static class Runner
             {
                 // the machine's ceiling, not the project's own limit: say so, and what to do instead
                 if (record.Ceiling is not null && record.CeilingAdvice is { } advice) verdict = $"{verdict}: {advice}";
+                else if (record.BookingLimit is not null && record.LimitMb is { } limitMb)
+                {
+                    // killed at the limit: at least this much, so the next booking of this work goes up by itself
+                    record.PeakMemMb = Math.Max(record.PeakMemMb, limitMb);
+                    verdict = BookingLimits.KillMessage(record);
+                }
                 Console.Error.WriteLine($"tman: pid {record.Pid} ended: {verdict}");
                 killReason = verdict;
                 killState = RunState.Culled;
@@ -506,6 +512,7 @@ public static class Runner
             record.HeartbeatUtc = Utc();
             record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
             samples?.Finish(record);
+            BookingLimits.Finish(record);
             record.ThrottledNow = false;
             record.MemThrottledNow = false;
             if (killReason is not null && killRequested)
