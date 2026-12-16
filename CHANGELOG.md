@@ -8,6 +8,14 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-16
+
+### Added
+
+- **A run's memory ceiling is told to its child: `TMAN_MEM_LIMIT_MB`** (and `TMAN_MEM_BOOKED_MB` when the machine's `limits` set it). A wrapper
+  that starts a scope of its own inside the run (a second `systemd-run --scope`) moves the work into a different cgroup, out from under
+  the ceiling tman set; it can now hold the work to the same number without computing it a second time.
+
 ## [0.20.0] - 2026-12-15
 
 ### Added

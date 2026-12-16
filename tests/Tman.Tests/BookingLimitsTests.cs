@@ -231,4 +231,23 @@ public class BookingLimitsTests : IDisposable
         Assert.Contains("limits are not applied to this run, which goes on without them", stderr);
         Assert.Null(Assert.Single(Store.LoadAll()).BookingLimit);
     }
+
+    [MemScopeFact]
+    public async Task TheChildIsToldTheCeilingItIsHeldTo_AndTheBookingItCameFrom()
+    {
+        Config("limits { mode \"enforce\"; mem-max 2.5; mem-headroom \"1g\" }");
+        var (exit, stderr) = await Tman("run", "--", "sh", "-c", "echo \"$TMAN_MEM_LIMIT_MB $TMAN_MEM_BOOKED_MB\" > env.txt; d=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat $d/memory.max > max.txt");
+        Assert.True(exit == 0, stderr);
+        Assert.Equal("1124 100", File.ReadAllText(Path.Combine(_work.Path, "env.txt")).Trim());   // booked 100 MB: max(250, 100 + 1024) = 1124
+        Assert.Equal((1124L * 1024 * 1024).ToString(), File.ReadAllText(Path.Combine(_work.Path, "max.txt")).Trim());   // and the cgroup says the same
+    }
+
+    [UnixFact("drives `tman run -- true`")]
+    public async Task ARunWithNoLimitsIsToldNoCeiling()
+    {
+        _home.WriteFile("tman.kdl", "queue \"default\" { cores \"100%\"; mem \"90%\"; mem-default \"100m\" }\n");
+        var (exit, stderr) = await Tman("run", "--", "sh", "-c", "echo \"[$TMAN_MEM_LIMIT_MB]\" > env.txt");
+        Assert.True(exit == 0, stderr);
+        Assert.Equal("[]", File.ReadAllText(Path.Combine(_work.Path, "env.txt")).Trim());
+    }
 }
