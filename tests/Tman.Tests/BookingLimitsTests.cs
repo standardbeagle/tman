@@ -248,6 +248,7 @@ public class BookingLimitsTests : IDisposable
     [UnixFact("drives `tman run -- true`")]
     public async Task WhereTheScopeCannotBeMade_TheRunGoesOnWithoutTheLimit_AndSaysSo()
     {
+        if (!OperatingSystem.IsLinux()) return;   // the limits apply on Linux only, so elsewhere nothing is said
         if (Confinement.SystemdScopeRefusal() is null) return;   // a machine that can make one: nothing to show
         Config("limits { mode \"enforce\" }");
         var (exit, stderr) = await Tman("run", "--", "true");
