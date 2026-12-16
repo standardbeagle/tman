@@ -245,6 +245,7 @@ public static class Config
         PhysicalHost? physical = null;
         RunCeiling? ceiling = null;
         Switches? scheduler = null;
+        BookingLimits? limits = null;
         List<KdlNode> nodes;
         try { nodes = Kdl.Parse(text); }
         catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
@@ -300,18 +301,22 @@ public static class Config
                     if (ceiling is not null) throw new FormatException($"{path}: run-ceiling is declared twice");
                     ceiling = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
                     break;
+                case "limits":
+                    if (limits is not null) throw new FormatException($"{path}: limits is declared twice");
+                    limits = BookingLimits.Read(n, $"{path}, limits", ParseMem);
+                    break;
                 case "scheduler":
                     if (scheduler is not null) throw new FormatException($"{path}: scheduler is declared twice");
                     scheduler = ReadSwitches(n, $"{path}, scheduler");
                     break;
                 default:
-                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, scheduler or cgroup");
+                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, limits, scheduler or cgroup");
                     break;
             }
         }
         if (scheduler?.BackfillUntil is { } until)
             foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { BackfillUntil = until };
-        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler);
+        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits);
     }
 
     static readonly HashSet<string> s_ignored = new(StringComparer.Ordinal);
@@ -331,7 +336,7 @@ public static class Config
 
     internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
-        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null);
+        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null, BookingLimits? Limits = null);
 
     /// <summary>How far one part of the scheduler goes on this machine.</summary>
     public enum Switch { Off, Observe, On }
@@ -397,6 +402,8 @@ public static class Config
 
     /// <summary>The most any one run on this machine may take, or null when the machine config sets none.</summary>
     public static RunCeiling? MachineRunCeiling() => LoadMachine().Ceiling;
+    /// <summary>The machine's `limits` block, or null when it has none (the default: no run is limited by its booking).</summary>
+    public static BookingLimits? MachineBookingLimits() => LoadMachine().Limits;
 
     /// <summary>The physical host this surface shares, or null when it declares none.</summary>
     public static PhysicalHost? MachinePhysicalHost() => LoadMachine().Physical;

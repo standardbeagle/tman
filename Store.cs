@@ -168,6 +168,14 @@ public sealed class RunRecord
     public string? Ceiling { get; set; }
     /// <summary>What to tell the user when the ceiling ends this run: where it is declared and what to do instead.</summary>
     public string? CeilingAdvice { get; set; }
+    /// <summary>What the machine's `limits` held this run to, in words; null when none applied. See <see cref="BookingLimits"/>.</summary>
+    public string? BookingLimit { get; set; }
+    /// <summary>The memory.max those limits set (MB).</summary>
+    public long? LimitMb { get; set; }
+    /// <summary>Record mode: the memory.max enforcing would set, which the run was not held to.</summary>
+    public long? LimitProposedMb { get; set; }
+    /// <summary>Record mode: whether the run used more than <see cref="LimitProposedMb"/>, so enforcing would have ended it.</summary>
+    public bool? LimitWouldKill { get; set; }
     /// <summary>
     /// The cap a <see cref="RunState.Culled"/> run crossed — max-mem, max-cpu or limit-mem — so a
     /// reader tells a memory kill from a CPU one by this field, never by the reason's wording. Null

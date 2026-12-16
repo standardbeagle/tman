@@ -602,6 +602,21 @@ beside its `declaredBudget`.
 
 ### Run ceiling
 
+`limits` in `~/.tman/tman.kdl` holds every run that was admitted with a booking to a multiple of it, whoever
+started it (a script, an agent, a bare `ssh host tman run`). It is off unless the block is there:
+
+```kdl
+limits { mode "record"; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }
+```
+
+In `record` mode a run is held only to the loose stop and its record says what `enforce` would have done
+(`tman show`: `limits`); in `enforce` mode it is held to `max(mem-max x booking, booking + mem-headroom)` with a
+and, with `cpu`, a CPU quota. There is no soft `memory.high` by default: below the max it
+throttles a run that cannot swap to a crawl instead of ending it, which keeps its booking and holds up everyone behind it. A run it ends reports what it used, booked and was held to, and counts as at least that
+much, so the next booking of that work rises by itself. Holds, services, nested runs and runs with their own
+`limit-mem` are left alone. Where the scope cannot be made (no user systemd session) the run goes on without the
+limit and says so.
+
 `run-ceiling` in `~/.tman/tman.kdl` is the most memory and CPU any one run on the machine may take,
 whatever its project's `.tman.kdl` or flags ask for. It is for a machine whose job is not building — an
 agent hub, a laptop — where one agent's full suite can take the memory every other session lives in:

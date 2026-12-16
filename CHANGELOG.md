@@ -8,6 +8,21 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-15
+
+### Added
+
+- **`limits { }` in the machine config: every booked run is held to a multiple of its booking, whoever started it.** Off unless the
+  config has the block. It applies to an admitted run with a booking: not a hold, not a service, not a nested run (it stays in its
+  parent's scope), and not one that set its own `limit-mem`. `mode "record"` (the default) holds a run only to a far looser stop
+  (`min(loose-ram x memory, max(loose-factor x booking, booking + loose-headroom))`, never under the proposed limit) and records, in
+  the run's record, the limit enforcing would set and whether the run went past it (`limits` row of `tman show`). `mode "enforce"`
+  holds it to `max(mem-max x booking, booking + mem-headroom)` and, with `cpu`, a CPU quota of that many times the booked cores. No soft
+  `memory.high` by default: below the max it does not stop a run that cannot swap, it throttles it to a crawl while it keeps its booking
+  (`mem-high` exists, off, and must sit within 10% of the max). A run the limit ends says what it used, booked and was held to, and counts as at least
+  that much in History, so the next booking of the same work goes up by itself. Where the scope cannot be made the run goes on without
+  the limit and says so. An older tman ignores the block with one line.
+
 ## [0.19.0] - 2026-12-15
 
 ### Added
@@ -1287,6 +1302,7 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.20.0]: https://github.com/standardbeagle/tman/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/standardbeagle/tman/compare/v0.18.4...v0.19.0
 [0.18.4]: https://github.com/standardbeagle/tman/compare/v0.18.3...v0.18.4
 [0.18.3]: https://github.com/standardbeagle/tman/compare/v0.18.2...v0.18.3
