@@ -133,7 +133,7 @@ public static class Help
             """,
             ["ls"]),
         new("kill",
-            ["tman kill <id|name|id-prefix|all>... [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
+            ["tman kill <id|name|id-prefix|all>... [--if-exists] [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
             "kill run(s)",
             """
             Kills each matching live run's process tree, queued runs included — a queued run ends
@@ -153,11 +153,15 @@ public static class Help
               --queued            only if the run still waits in its machine queue. Decided under the
                                   queue's gate, so exit 0 means it never started and never will, and
                                   the same work may be started elsewhere
+              --if-exists         a named run that is not live (already ended, or never was) is not an
+                                  error: exit 0 rather than 3. For a caller that only wants it gone
               --reason <text>     why, in the killed runs' records: who is stopping them and for what
 
             exit: 0, or 1 when part of a run's tree could not be killed (with --queued: or the queue was
-            busy, and nothing was done); 3 for `--queued` on a run that no longer waits; 127 for an unknown flag;
-            77 for `--everywhere` without a terminal.
+            busy, and nothing was done); 3 when a run named by id, prefix or name matched no live run
+            ("no matching live runs"; the others named are still killed), or for `--queued` on a run that
+            no longer waits; 127 for an unknown flag; 77 for `--everywhere` without a terminal. `all`
+            matching nothing is exit 0: it names no run.
             """),
         new("clean",
             ["tman clean"],

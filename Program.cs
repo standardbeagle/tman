@@ -975,13 +975,18 @@ public static partial class Program
                 throw new FormatException("--reason needs the text to record with the kill");
             why = argv[++i];
         }
-        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued"));
+        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued" or "--if-exists"));
         if (unknown is not null) throw new FormatException($"unknown flag {unknown}");
         var everywhere = rest.Contains("--everywhere");
         var queuedOnly = rest.Contains("--queued");
-        var targets = rest.Where(a => a is not ("--everywhere" or "--queued")).ToList();
+        var ifExists = rest.Contains("--if-exists");
+        var targets = rest.Where(a => a is not ("--everywhere" or "--queued" or "--if-exists")).ToList();
         if (queuedOnly && (targets.Count != 1 || targets[0] == "all"))
             throw new FormatException("--queued takes one run by id or name: it answers whether that run was taken out of line");
+        // --queued already answers "nothing was taken out of line" with its own exit 3; tolerating that would
+        // make its exit 0 lie about the one thing it exists to say
+        if (queuedOnly && ifExists)
+            throw new FormatException("--if-exists does not go with --queued: its exit 3 already says nothing was taken out of line");
         // the requester says why, and the killed run's record keeps it: a supervisor reading the
         // record learns who stopped its run without guessing from the exit code alone
         var killReason = why is null ? KilledViaKill : $"{KilledViaKill}: {why}";
@@ -1004,6 +1009,7 @@ public static partial class Program
         var callerSession = Scope.CurrentSession();
         var killed = 0;
         var failed = 0;
+        var absent = new List<string>();
         var spared = new List<RunRecord>();
         foreach (var target in targets)
         {
@@ -1017,6 +1023,9 @@ public static partial class Program
             else matches = live.Where(r => r.Matches(target)).ToList();
 
             if (queuedOnly) return TakeOutOfLine(target, matches, killReason);
+            // `all` is a sweep of whatever is live, so an empty one has done all it was asked; a run named
+            // by id or name that matches nothing is a typo or a run that already ended, and says so
+            if (matches.Count == 0 && target != "all") absent.Add(target);
             foreach (var r in matches)
             {
                 // an id is deliberate, so it is honoured; the owner is named so it is never a surprise
@@ -1033,9 +1042,19 @@ public static partial class Program
                 $"tman: left {spared.Count} live run(s) of other projects or sessions alone " +
                 "(see `tman list`; kill one by id, or a person can run `tman kill all --everywhere`)");
         if (killed == 0 && failed == 0) Console.WriteLine("no matching live runs");
+        else foreach (var t in absent) Console.Error.WriteLine($"tman: no live run matches '{t}'");
         // a run that is still partly alive is not killed, and a script checking the exit must see that
-        return failed == 0 ? 0 : 1;
+        if (failed > 0) return 1;
+        // "killed" and "there was nothing to kill" used to share exit 0, so a typo'd id read as done
+        return absent.Count > 0 && !ifExists ? ExitNothingToKill : 0;
     }
+
+    /// <summary>
+    /// `tman kill` named a run (by id, prefix or name) that matched no live run: it has already ended or never
+    /// existed. The same code `--queued` gives when nothing was taken out of line — in both, nothing was done.
+    /// `--if-exists` turns it back into 0 for a caller to whom an already-ended run is success.
+    /// </summary>
+    const int ExitNothingToKill = 3;
 
     /// <summary>
     /// `kill --queued`: ends one run only if it has not been admitted, for a caller that will start the same work
