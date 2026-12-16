@@ -8,6 +8,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-15
+
+### Fixed
+
+- The machine config is kept parsed by its content, not by its time and length, so an edit of the same length is always seen.
+  (0.22.0 was tagged but never published: its Windows build failed on this.)
+
 ## [0.22.0] - 2026-12-16
 
 ### Added
@@ -1322,6 +1329,8 @@ binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distribute
 PSGallery, and a shell installer.
 
 [Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[0.22.1]: https://github.com/standardbeagle/tman/compare/v0.22.0...v0.22.1
+[0.22.0]: https://github.com/standardbeagle/tman/compare/v0.21.0...v0.22.0
 [0.20.0]: https://github.com/standardbeagle/tman/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/standardbeagle/tman/compare/v0.18.4...v0.19.0
 [0.18.4]: https://github.com/standardbeagle/tman/compare/v0.18.3...v0.18.4

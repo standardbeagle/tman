@@ -122,6 +122,17 @@ public class BookingLimitsTests : IDisposable
     }
 
     [Fact]
+    public void AnEditOfTheSameLengthAndTheSameFileTime_IsStillSeen()
+    {
+        Config("limits { mem-ceiling 0.5 }");
+        Assert.Equal(0.5, global::Tman.Config.MachineBookingLimits()!.MemCeiling);
+        var at = File.GetLastWriteTimeUtc(global::Tman.Config.MachineConfigPath);
+        Config("limits { mem-ceiling 0.6 }");
+        File.SetLastWriteTimeUtc(global::Tman.Config.MachineConfigPath, at);
+        Assert.Equal(0.6, global::Tman.Config.MachineBookingLimits()!.MemCeiling);
+    }
+
+    [Fact]
     public void TheCeilingIsASetting_OffByDefault_AndABadOneIsRefused()
     {
         Config("limits { }");
