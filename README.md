@@ -606,13 +606,13 @@ beside its `declaredBudget`.
 started it (a script, an agent, a bare `ssh host tman run`). It is off unless the block is there:
 
 ```kdl
-limits { mode "record"; mem-high 1.5; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }
+limits { mode "record"; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }
 ```
 
 In `record` mode a run is held only to the loose stop and its record says what `enforce` would have done
 (`tman show`: `limits`); in `enforce` mode it is held to `max(mem-max x booking, booking + mem-headroom)` with a
-soft `memory.high` at `mem-high x booking` (which throttles hard once a run cannot swap, it does not kill) and,
-with `cpu`, a CPU quota. A run it ends reports what it used, booked and was held to, and counts as at least that
+and, with `cpu`, a CPU quota. There is no soft `memory.high` by default: below the max it
+throttles a run that cannot swap to a crawl instead of ending it, which keeps its booking and holds up everyone behind it. A run it ends reports what it used, booked and was held to, and counts as at least that
 much, so the next booking of that work rises by itself. Holds, services, nested runs and runs with their own
 `limit-mem` are left alone. Where the scope cannot be made (no user systemd session) the run goes on without the
 limit and says so.

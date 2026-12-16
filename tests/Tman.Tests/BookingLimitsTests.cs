@@ -72,8 +72,9 @@ public class BookingLimitsTests : IDisposable
         Config("limits { }");
         var l = global::Tman.Config.MachineBookingLimits()!;
         Assert.False(l.Enforce);
-        Assert.Equal((1.5, 2.5, 4096L, 0.5), (l.MemHigh, l.MemMax, l.HeadroomMb, l.LooseRam));
-        Config("limits { mode \"enforce\"; mem-high 1.5; mem-max 2.5; mem-headroom \"4g\"; loose-ram 0.5; cpu 1.5 }");
+        Assert.Equal((2.5, 4096L, 0.5), (l.MemMax, l.HeadroomMb, l.LooseRam));
+        Assert.Null(l.MemHigh);   // no soft limit unless asked for
+        Config("limits { mode \"enforce\"; mem-max 2.5; mem-headroom \"4g\"; loose-ram 0.5; cpu 1.5 }");
         l = global::Tman.Config.MachineBookingLimits()!;
         Assert.True(l.Enforce);
         Assert.Equal(1.5, l.Cpu);
@@ -83,6 +84,7 @@ public class BookingLimitsTests : IDisposable
     [InlineData("limits { mode \"bogus\" }", "record")]
     [InlineData("limits { mem-max 0.5 }", "at least 1")]
     [InlineData("limits { mem-high 3; mem-max 2 }", "mem-high")]
+    [InlineData("limits { mem-high 1.5; mem-max 2.5 }", "crawl")]
     [InlineData("limits { frob 1 }", "unknown setting")]
     [InlineData("limits { mem-max 2\n mem-max 3 }", "twice")]
     public void ABadBlock_IsRefusedNamingIt(string block, string says)
@@ -149,9 +151,20 @@ public class BookingLimitsTests : IDisposable
         var l = BookingLimits.Defaults with { Enforce = true, Cpu = 1.5 };
         var d = l.For(Booked(2000, cores: 2), 29220)!;
         Assert.Equal(6096, d.LimitMb);                   // 2000 + 4096
-        Assert.Equal(3000, d.HighMb);
+        Assert.Null(d.HighMb);                           // MemoryHigh below the max only throttles a run that cannot swap
         Assert.NotNull(d.Caps.MaxCpuPct);
         Assert.Equal("limit", d.Caps.MaxCpuAction);
+    }
+
+    [Fact]
+    public void ASoftLimitWithinTenPercentOfTheMax_IsAllowed_AndSitsBelowIt()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Config("limits { mode \"enforce\"; mem-max 2; mem-high 1.9; mem-headroom \"1m\" }");
+        var l = global::Tman.Config.MachineBookingLimits()!;
+        var d = l.For(Booked(1000), 29220)!;
+        Assert.Equal(2000, d.LimitMb);
+        Assert.Equal(1900, d.HighMb);
     }
 
     [Fact]
@@ -185,7 +198,7 @@ public class BookingLimitsTests : IDisposable
     [MemScopeFact]
     public async Task WhenEnforcing_ARunPastTheLimitIsEnded_SaysSo_AndItsPeakIsFlooredAtTheLimit()
     {
-        Config("limits { mode \"enforce\"; mem-high 2; mem-max 2; mem-headroom \"32m\" }");
+        Config("limits { mode \"enforce\"; mem-max 2; mem-headroom \"32m\" }");
         // booked 100m: limit max(200, 132) = 200 MB
         var (exit, stderr) = await Tman("run", "--", "python3", "-c", "a = bytearray(600 * 1024 * 1024)");
         Assert.Equal(Runner.ExitCulled, exit);
@@ -200,7 +213,7 @@ public class BookingLimitsTests : IDisposable
     [MemScopeFact]
     public async Task ARunWithItsOwnLimitMem_IsNotTouched()
     {
-        Config("limits { mode \"enforce\"; mem-high 1; mem-max 1; mem-headroom \"1m\" }");
+        Config("limits { mode \"enforce\"; mem-max 1; mem-headroom \"1m\" }");
         var (exit, stderr) = await Tman("run", "--limit-mem", "400m", "--", "python3", "-c", "a = bytearray(150 * 1024 * 1024)");
         Assert.True(exit == 0, stderr);
         var r = Assert.Single(Store.LoadAll());

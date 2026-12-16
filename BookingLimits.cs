@@ -17,9 +17,10 @@ namespace Tman;
 /// <c>mode "record"</c> (the default) holds the run only to a far looser stop, <c>loose</c> below, and records the limit it
 /// WOULD have been held to (<see cref="RunRecord.LimitProposedMb"/>) and whether the run went past it
 /// (<see cref="RunRecord.LimitWouldKill"/>), so a machine can see what enforcing would end before it does.
-/// <c>mode "enforce"</c> holds it to <c>mem-max</c> x booking (and at least booking + <c>mem-headroom</c>), a soft
-/// <c>MemoryHigh</c> at <c>mem-high</c> x booking (which throttles and reclaims, never kills: it slows a runaway, it does not
-/// stop one), and, with <c>cpu</c>, a CPU quota of that many times the booked cores.
+/// <c>mode "enforce"</c> holds it to <c>mem-max</c> x booking (and at least booking + <c>mem-headroom</c>) and nothing softer: a
+/// <c>MemoryHigh</c> below it does not stop a run that cannot swap, it throttles it to a crawl (measured: 600 MB asked of a 100 MB
+/// booking, still going after 90 s), so the run keeps its booking and holds up everyone behind it. <c>mem-high</c> exists, off, and
+/// must then sit within 10% of <c>mem-max</c>. With <c>cpu</c>, a CPU quota of that many times the booked cores.
 /// </para>
 /// <para>
 /// A run the limit ended is "at least this much": its recorded peak is raised to the limit, so the next booking of the same
@@ -28,7 +29,7 @@ namespace Tman;
 /// </summary>
 public sealed record BookingLimits(
     bool Enforce,
-    double MemHigh,
+    double? MemHigh,
     double MemMax,
     long HeadroomMb,
     double LooseRam,
@@ -36,7 +37,7 @@ public sealed record BookingLimits(
     long LooseHeadroomMb,
     double? Cpu)
 {
-    public static BookingLimits Defaults => new(false, 1.5, 2.5, 4096, 0.5, 3.0, 10240, null);
+    public static BookingLimits Defaults => new(false, null, 2.5, 4096, 0.5, 3.0, 10240, null);
 
     /// <summary><c>limits { mode "record"; mem-high 1.5; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }</c>, every setting optional.</summary>
     internal static BookingLimits Read(KdlNode n, string where, Func<KdlNode, string, long> parseMem)
@@ -44,7 +45,8 @@ public sealed record BookingLimits(
         if (n.Args.Count > 0) throw new FormatException($"{where}: takes a block, as in limits {{ mode \"record\"; mem-max 2.5 }}");
         var d = Defaults;
         var enforce = d.Enforce;
-        double high = d.MemHigh, max = d.MemMax, looseRam = d.LooseRam, looseFactor = d.LooseFactor;
+        double? high = d.MemHigh;
+        double max = d.MemMax, looseRam = d.LooseRam, looseFactor = d.LooseFactor;
         long headroom = d.HeadroomMb, looseHeadroom = d.LooseHeadroomMb;
         double? cpu = null;
         var seen = new HashSet<string>();
@@ -78,7 +80,10 @@ public sealed record BookingLimits(
                     throw new FormatException($"{where}: unknown setting \"{c.Name}\" (expected mode, mem-high, mem-max, mem-headroom, loose-ram, loose-factor, loose-headroom or cpu)");
             }
         }
-        if (high > max) throw new FormatException($"{where}: mem-high {high:0.##} is above mem-max {max:0.##}; the soft limit must come first");
+        if (high is { } h && (h > max || h < 0.9 * max))
+            throw new FormatException(
+                $"{where}: mem-high {h:0.##} must be between 0.9 x mem-max ({0.9 * max:0.##}) and mem-max ({max:0.##}). Below that a run is not stopped but " +
+                "throttled to a crawl once it cannot swap, keeping its booking and holding up everyone behind it; mem-high is by default off");
         return new BookingLimits(enforce, high, max, headroom, looseRam, looseFactor, looseHeadroom, cpu);
     }
 
@@ -112,7 +117,7 @@ public sealed record BookingLimits(
         var caps = r.Caps;
         long limit = Enforce ? proposed : loose;
         caps = caps with { LimitMemMb = limit };
-        long? highMb = Enforce ? (long)Math.Ceiling(MemHigh * booked) : null;
+        long? highMb = Enforce && MemHigh is { } hf ? Math.Min((long)Math.Ceiling(hf * booked), limit - 1) : null;
         var note = new List<string> { $"memory.max {Canon.Mem(limit)}" + (Enforce ? "" : $" (record mode: the proposed {Canon.Mem(proposed)} is only recorded)") };
         if (highMb is { } h) note.Add($"memory.high {Canon.Mem(h)}");
         if (Enforce && Cpu is { } f && r.AdmittedCores is { } cores and > 0 && caps.MaxCpuPct is null && Host.MachineCpus > 0)

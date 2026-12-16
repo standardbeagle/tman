@@ -15,8 +15,9 @@ below 1.0, behavior changes land in minor releases.
   parent's scope), and not one that set its own `limit-mem`. `mode "record"` (the default) holds a run only to a far looser stop
   (`min(loose-ram x memory, max(loose-factor x booking, booking + loose-headroom))`, never under the proposed limit) and records, in
   the run's record, the limit enforcing would set and whether the run went past it (`limits` row of `tman show`). `mode "enforce"`
-  holds it to `max(mem-max x booking, booking + mem-headroom)` with a soft `memory.high` at `mem-high x booking` and, with `cpu`, a CPU
-  quota of that many times the booked cores. A run the limit ends says what it used, booked and was held to, and counts as at least
+  holds it to `max(mem-max x booking, booking + mem-headroom)` and, with `cpu`, a CPU quota of that many times the booked cores. No soft
+  `memory.high` by default: below the max it does not stop a run that cannot swap, it throttles it to a crawl while it keeps its booking
+  (`mem-high` exists, off, and must sit within 10% of the max). A run the limit ends says what it used, booked and was held to, and counts as at least
   that much in History, so the next booking of the same work goes up by itself. Where the scope cannot be made the run goes on without
   the limit and says so. An older tman ignores the block with one line.
 
