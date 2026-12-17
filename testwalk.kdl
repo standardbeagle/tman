@@ -15,8 +15,8 @@ tier "unit" {
 // run (never committed), so a model change can never run against the scenarios of the model before it;
 // the build clears them first so a scenario a model no longer has is not run. The Release tman is built with the
 // race models' pause points (-p:TmanStatewalkSeams=true, Seams.cs), which no other build carries; nothing arms
-// them in the lifecycle models, so those run it as they would a plain build. TMAN_BIN is relative to the
-// repository root, where statewalk starts the driver; the driver resolves it to an absolute path.
+// them in the lifecycle models, so those run it as they would a plain build. TMAN_BIN is absolute
+// ({repo}, testwalk 0.2.2), so the driver can use it from every scenario's own working directory.
 // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and
 // probing after every step lets one refusal that disagrees end every scenario reaching it.
 tier "models" {
@@ -24,7 +24,7 @@ tier "models" {
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
   build "rm" "-rf" ".statewalk/features"
-  env "TMAN_BIN" ".statewalk/tman/tman"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   statewalk "gen" "tests/Statewalk/models/run.kdl" "--out" ".statewalk/features/run"
   statewalk "gen" "tests/Statewalk/models/also-queue.kdl" "--out" ".statewalk/features/also-queue"
   statewalk "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold"

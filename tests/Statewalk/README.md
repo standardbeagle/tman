@@ -24,13 +24,12 @@ nothing generated is committed. Each `check` and `tlc` is one test (`check <mode
 scenario one (`run <model> > <scenario>`), a `not_checked` scenario a skip. A failed scenario's finding carries
 statewalk's expected/observed table and the shortest path that reproduces it, and statewalk's coverage
 (`statewalk-coverage-<line>.json`) is copied with the tier's reports to the directory `WORKTRACK_TEST_REPORTS`
-names, when it is set. A selection must name the model, not `run <model>`: that would leave out the `gen` node
-whose scenarios the run reads, and the tier clears them first. A model or scenario that does not load fails the
+names, when it is set. A selection may name the model or `run <model>`: since testwalk 0.2.2 the latter pulls in the
+model's `gen` node, whose scenarios the run reads (the tier clears them first). A model or scenario that does not load fails the
 tier; a driver fault (statewalk exit 3, a scenario `error`) ends only its own node or scenario: the rest run,
 what it kept from running is listed `NOT RUN`, and with no product failure the tier is `unreadable`, never a
 pass or a fail. The driver finds the tman under test through `TMAN_BIN`, which the tier's `env` node sets
-relative to the repository root; the driver resolves it to an absolute path before any scenario changes its
-working directory.
+to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a relative one.
 
 | model | what it holds tman to |
 |---|---|
