@@ -85,8 +85,10 @@ sealed class TmanDriver : IAsyncDisposable
         ["no-queue"] = "",
     };
 
+    // Resolved against the directory the driver starts in (statewalk starts it from the repository root, so
+    // testwalk.kdl's tier env can name the binary relative to it); each scenario runs tman in its own work dir.
     readonly string _tman = Environment.GetEnvironmentVariable("TMAN_BIN") is { Length: > 0 } b
-        ? b : throw new InvalidOperationException("TMAN_BIN must name the tman binary under test");
+        ? Path.GetFullPath(b) : throw new InvalidOperationException("TMAN_BIN must name the tman binary under test");
     readonly string _root = Directory.CreateTempSubdirectory("tman-statewalk-").FullName;
     int _resets;
     string _home = "", _work = "";

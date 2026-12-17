@@ -1435,9 +1435,9 @@ tman unit                   # the xUnit suite alone, as plain `dotnet test` (wha
 It needs `testwalk` and `statewalk` on PATH (both .NET tools, installed on the fleet runners). The unit tier
 runs the xUnit tests failure-first (new, recently failed and changed-code tests before the rest) and runs a
 failed test again alone, labelling it a flake when it passes; the result is one JSON line on stdout, its
-`result` `pass` or why not. testwalk.kdl's `build` nodes (the Release tman, the statewalk driver, the generated
-scenarios) run before any tier, whichever is named, so `./test` and `--tier unit` pay for them too: about 10 s on
-a runner, against the unit tier's minutes.
+`result` `pass` or why not. The models tier's builds (the Release tman, the statewalk driver) and its generated
+scenarios belong to that tier and run only when it does, so `./test` and `--tier unit` build nothing but the
+unit tests.
 
 The `models` tier (`.github/workflows/models.yml` runs it on the self-hosted build3 runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
 `--also-queue`, named singletons and deadlines, with the bookings each queue must show: statewalk checks each

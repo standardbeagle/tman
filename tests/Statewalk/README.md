@@ -14,15 +14,23 @@ and TLC as the `tlc` tier, named only too:
 ```
 ./test --tier models              # every model: check, then every generated scenario against the Release tman
 ./test --tier tlc                 # TLC on every model (docker; the container is --rm, --network none, labelled)
-./test --select 'run tests/Statewalk/models/hold.kdl'   # one model's scenarios (a test id contains it)
+./test --tier models --select models/hold.kdl   # one model: its gen, check and scenarios (a test id contains it)
 ```
 
-testwalk.kdl's `build` nodes build tman (Release) and the driver into `.statewalk/` and regenerate the scenarios
-(`statewalk gen`) into `.statewalk/features/<model>/` on every run; nothing generated is committed. Each
-`check` and `tlc` is one test (`check <model>`, `tlc <model>`), each scenario one (`run <model> > <scenario>`), a
-`not_checked` scenario a skip. A model or scenario that does not load fails the tier; a driver fault (statewalk
-exit 3, a scenario `error`) makes it `unreadable`, never a pass or a fail. The driver finds the tman under test
-through `TMAN_BIN`, which the tier's `--driver` command sets.
+The `models` tier of testwalk.kdl builds tman (Release) and the driver into `.statewalk/` (its own `build`
+nodes, run only when the tier runs, so the unit tier never pays for them) and its `statewalk gen` nodes
+regenerate the scenarios into `.statewalk/features/<model>/` on every run (one test each, `gen <model>`);
+nothing generated is committed. Each `check` and `tlc` is one test (`check <model>`, `tlc <model>`), each
+scenario one (`run <model> > <scenario>`), a `not_checked` scenario a skip. A failed scenario's finding carries
+statewalk's expected/observed table and the shortest path that reproduces it, and statewalk's coverage
+(`statewalk-coverage-<line>.json`) is copied with the tier's reports to the directory `WORKTRACK_TEST_REPORTS`
+names, when it is set. A selection must name the model, not `run <model>`: that would leave out the `gen` node
+whose scenarios the run reads, and the tier clears them first. A model or scenario that does not load fails the
+tier; a driver fault (statewalk exit 3, a scenario `error`) ends only its own node or scenario: the rest run,
+what it kept from running is listed `NOT RUN`, and with no product failure the tier is `unreadable`, never a
+pass or a fail. The driver finds the tman under test through `TMAN_BIN`, which the tier's `env` node sets
+relative to the repository root; the driver resolves it to an absolute path before any scenario changes its
+working directory.
 
 | model | what it holds tman to |
 |---|---|
