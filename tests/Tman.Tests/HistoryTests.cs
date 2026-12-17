@@ -87,7 +87,7 @@ public sealed class HistoryTests : IDisposable
         // build3, 2026-12-17: booking 1.25 x the highest peak held 4.9x the core-hours runs used, and one
         // outlier sized every run after it
         History.Record(Finished(Work(), 9000, 400, 100));
-        for (var i = 0; i < 19; i++) History.Record(Finished(Work(), 2000 + i * 10, 400, 100));
+        for (var i = 0; i < 19; i++) History.Record(Finished(Work(), 2180 - i * 10, 400, 100)); // the latest, 2000, is under the p90
         var p = History.Predict(Work(), "g")!;
         // peaks 2000..2180 and 9000: the nearest-rank p90 of twenty is the 18th, 2170. 2170 x 1.1 = 2387 -> 2560
         Assert.Equal(2560, p.MemMb);
