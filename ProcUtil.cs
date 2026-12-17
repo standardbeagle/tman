@@ -109,7 +109,12 @@ public static class ProcUtil
     static ProcessIdentity ByWallClock(Process p, DateTime recordedStartUtc)
     {
         if (p.HasExited) return ProcessIdentity.Gone;
-        return MatchesWallClock(p.StartTime.ToUniversalTime(), recordedStartUtc)
+        DateTime started;
+        // a process that exits between HasExited and StartTime throws "the process has exited" (macOS CI: `tman kill` died on it in
+        // KillFlagsTests). It is gone, which is what the check above would have said a moment later
+        try { started = p.StartTime; }
+        catch (InvalidOperationException) { return ProcessIdentity.Gone; }
+        return MatchesWallClock(started.ToUniversalTime(), recordedStartUtc)
             ? ProcessIdentity.Mine
             : ProcessIdentity.NotMine;
     }

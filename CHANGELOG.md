@@ -70,6 +70,9 @@ below 1.0, behavior changes land in minor releases.
   21% and a delegated cgroup's `cpu.max` 20001 µs, not 20% and 20000. The rounding up that keeps a share from being cut below what was
   asked now ignores noise below a ten-thousandth of a percent (a tenth of a µs in `cpu.max`). Found by `ConfinementRunTests` on
   beagle-ab (12 CPUs), which failed there on every run, on main too; machines whose CPU count divides the share evenly never saw it.
+- **`tman kill` (and every sweep) no longer fails on a process that exits while it is being identified (macOS, Windows).** A run's
+  process that exited between the "has it exited" check and the read of its start time threw "the process has exited" out of
+  `tman kill`; it is now gone, as the check a moment later would have said.
 
 ## [0.22.1] - 2026-12-15
 
