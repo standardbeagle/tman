@@ -605,6 +605,69 @@ public static class Store
     internal static string HoldOwnerLockPath => Path.Combine(RunsDir, "hold-owner.lock");
 
     /// <summary>
+    /// The lock a record is changed under by anyone who is not its own live runner: the sweep ending an
+    /// orphan, `tman kill` ending a run whose runner is gone, the arbiter writing a waiter's admission, a
+    /// waiter ending itself while its queue's gate is held. Store-wide and claimed transiently: each holder
+    /// holds it for one record read and one save (<see cref="ChangeIfStill"/>).
+    /// </summary>
+    internal static string RecordLockPath => Path.Combine(RunsDir, "record.lock");
+
+    /// <summary>How long a change on another's behalf waits for <see cref="RecordLockPath"/>. Its holders hold it for one read and one save.</summary>
+    internal static readonly TimeSpan RecordLockWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>Claims <see cref="RecordLockPath"/>, retrying for up to <paramref name="wait"/>; null when it stayed held.</summary>
+    internal static FileStream? ClaimRecordLock(TimeSpan wait)
+    {
+        EnsureDirs();
+        var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * wait.TotalSeconds);
+        for (;;)
+        {
+            var held = Writing(() => TryClaimLock(RecordLockPath));
+            if (held is not null) return held;
+            if (Stopwatch.GetTimestamp() >= deadline) return null;
+            Thread.Sleep(2);
+        }
+    }
+
+    /// <summary>
+    /// Changes the record <paramref name="id"/> on another's behalf, judged on the record as it is NOW, not
+    /// on a copy read earlier. THE RULE: <em>a record is changed by anyone but its own live runner only
+    /// under <see cref="RecordLockPath"/>, after reading it again there, and a finished record is never
+    /// changed so.</em> A copy read earlier is a guess: between the read and the save its runner can write
+    /// the outcome, archive it and exit (archiving deletes the kill request the outcome was made from), and a
+    /// save of the copy then replaced a run killed on request (exit 75) with "child exit status unknown"
+    /// (exit 130) — the run.kdl failures on beagle-ab, 2026-12-17. The lock orders this writer against every
+    /// other one that follows the rule (a second sweep, `tman kill`, the arbiter); the runner needs none,
+    /// because a sweeper acts only once the runner is gone, and the runner writes nothing after it is.
+    /// <paramref name="change"/> sees the fresh record and returns false to leave it as it is. Returns the
+    /// record as saved, or null when nothing was saved: the record is gone or finished, the change declined,
+    /// or the lock stayed held (the next sweep, or the next pass, looks again).
+    /// </summary>
+    internal static RunRecord? ChangeIfStill(string id, Func<RunRecord, bool> change, TimeSpan? wait = null)
+    {
+        using var held = ClaimRecordLock(wait ?? RecordLockWait);
+        if (held is null) return null;
+        if (Load(id) is not { IsFinished: false } now || !change(now)) return null;
+        Save(now);
+        return now;
+    }
+
+    /// <summary>
+    /// Saves <paramref name="copy"/>, a record another process may also be writing, only if the record on disk
+    /// still satisfies <paramref name="still"/> — under <see cref="RecordLockPath"/>, so no writer that follows
+    /// <see cref="ChangeIfStill"/>'s rule lands between the look and the save. False when it did not save:
+    /// the record changed under the copy, or the lock stayed held.
+    /// </summary>
+    internal static bool SaveIfStill(RunRecord copy, Func<RunRecord, bool> still, TimeSpan? wait = null)
+    {
+        using var held = ClaimRecordLock(wait ?? RecordLockWait);
+        if (held is null) return false;
+        if (Load(copy.Id) is not { } now || !still(now)) return false;
+        Save(copy);
+        return true;
+    }
+
+    /// <summary>
     /// How long a save that must land waits out a destination another process holds before it is
     /// reported as <see cref="Unwritable"/>. The swap being waited on takes microseconds, but on Windows
     /// anything that opens the record without sharing delete holds the rename off for as long as it has

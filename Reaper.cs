@@ -44,8 +44,24 @@ public static class Reaper
 
     public static List<RunRecord> ReapOrphans(bool quiet = false)
     {
+        var seen = Store.LoadLive();
+#if TMAN_STATEWALK_SEAMS
+        // the store is read and every judgement below is still to come: the window a stale copy lives in
+        Seams.Pause("reap.loaded");
+#endif
+        return ReapOrphans(seen, quiet);
+    }
+
+    /// <summary>
+    /// Ends the runs among <paramref name="seen"/> whose runner is gone. <paramref name="seen"/> is what this
+    /// sweep read, and may be stale by the time a runner is found gone: the runner may have written the outcome
+    /// and exited in between, or another sweep ended the run already. So nothing is decided on it beyond "worth a
+    /// look": each end is judged and written on the record as it is now (<see cref="Store.ChangeIfStill"/>).
+    /// </summary>
+    internal static List<RunRecord> ReapOrphans(IEnumerable<RunRecord> seen, bool quiet)
+    {
         var reaped = new List<RunRecord>();
-        foreach (var r in Store.LoadLive())
+        foreach (var r in seen)
         {
             if (r.IsFinished) continue;
             // a live runner owns its record, outcome included: it saves the copy it holds every
@@ -60,42 +76,47 @@ public static class Reaper
                 continue;
             }
 
-            if (r.State == RunState.Queued)
+            // a child still running under a dead runner is killed first, outside the record lock: a kill
+            // is not a record write, and a tree slow to die must not hold every other writer up
+            var childAlive = r.State != RunState.Queued
+                             && ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine;
+            if (childAlive)
             {
-                // a waiter has no child: nothing to kill, only an outcome nobody else will write
-                if (Store.ReadKillRequest(r.Id) is { } requested) r.EndOnKillRequest(requested);
-                else r.EndCancelled("runner died while queued");
-                r.HeartbeatUtc = DateTime.UtcNow;
-                Store.Save(r);
-                continue;
+                if (!quiet)
+                    Console.Error.WriteLine($"tman: reaping orphan pid {r.Pid} ({r.Command}, id {r.Id})");
+                // part of the tree survived and said why on stderr: the record stays running, so the
+                // next sweep finds whatever is left rather than a run marked reaped that is not
+                if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) continue;
             }
 
-            if (ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) != ProcessIdentity.Mine)
+            var ended = Store.ChangeIfStill(r.Id, now =>
             {
+                // judged again on the record as it is: a transfer or a new runner can have made it live
+                if (now.Detached || RunnerAlive(now)) return false;
+                if (now.State == RunState.Queued)
+                {
+                    // a waiter has no child: nothing to kill, only an outcome nobody else will write
+                    if (Store.ReadKillRequest(now.Id) is { } requested) now.EndOnKillRequest(requested);
+                    else now.EndCancelled("runner died while queued");
+                }
+                else if (childAlive)
+                {
+                    now.State = RunState.Reaped;
+                    now.KillReason = "runner died; orphan reaped";
+                }
                 // the child is gone and its runner never wrote the outcome: nobody read the exit
                 // status, so this is the same unknown the Runner reports, not a finished run —
                 // unless someone killed it on purpose and said why
-                if (Store.ReadKillRequest(r.Id) is { } requested) r.EndOnKillRequest(requested);
+                else if (Store.ReadKillRequest(now.Id) is { } requested) now.EndOnKillRequest(requested);
                 else
                 {
-                    r.State = RunState.Killed;
-                    r.KillReason = Runner.ExitStatusUnknownReason;
+                    now.State = RunState.Killed;
+                    now.KillReason = Runner.ExitStatusUnknownReason;
                 }
-                r.HeartbeatUtc = DateTime.UtcNow;
-                Store.Save(r);
-                continue;
-            }
-
-            if (!quiet)
-                Console.Error.WriteLine($"tman: reaping orphan pid {r.Pid} ({r.Command}, id {r.Id})");
-            // part of the tree survived and said why on stderr: the record stays running, so the
-            // next sweep finds whatever is left rather than a run marked reaped that is not
-            if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) continue;
-            r.State = RunState.Reaped;
-            r.KillReason = "runner died; orphan reaped";
-            r.HeartbeatUtc = DateTime.UtcNow;
-            Store.Save(r);
-            reaped.Add(r);
+                now.HeartbeatUtc = DateTime.UtcNow;
+                return true;
+            });
+            if (ended is { State: RunState.Reaped }) reaped.Add(ended);
         }
         return reaped;
     }
@@ -145,9 +166,15 @@ public static class Reaper
         foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
         if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) return false;
         if (RunnerAlive(r)) return true;
-        r.EndOnKillRequest(reason);
-        r.HeartbeatUtc = DateTime.UtcNow;
-        Store.Save(r);
+        // r was read before the kill: its runner may have ended it since (a child that exited 0 just before the
+        // request is a run that succeeded), so the outcome is written only on a record still unfinished now
+        Store.ChangeIfStill(r.Id, now =>
+        {
+            if (RunnerAlive(now)) return false;
+            now.EndOnKillRequest(reason);
+            now.HeartbeatUtc = DateTime.UtcNow;
+            return true;
+        });
         return true;
     }
 

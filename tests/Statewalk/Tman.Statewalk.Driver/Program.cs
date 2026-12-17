@@ -83,16 +83,26 @@ sealed class TmanDriver : IAsyncDisposable
         ["q-cores-4-pg-slots-1"] = "queue \"q\" { cores 4; mem \"4g\"; }\nqueue \"pg\" { slots 1; }\n",
         ["pg-slots-1"] = "queue \"pg\" { slots 1; }\n",
         ["no-queue"] = "",
+        // the race models': q-slots-1 with every waiter's own admission passes switched off, so the driver's
+        // `tman _arbitrate q` is the only pass (seam "arbiter.request", see Seams.cs)
+        ["q-slots-1-driver-passes"] = "queue \"q\" { slots 1; }\n",
     };
 
-    // Resolved against the directory the driver starts in (statewalk starts it from the repository root, so
-    // testwalk.kdl's tier env can name the binary relative to it); each scenario runs tman in its own work dir.
-    readonly string _tman = Environment.GetEnvironmentVariable("TMAN_BIN") is { Length: > 0 } b
-        ? Path.GetFullPath(b) : throw new InvalidOperationException("TMAN_BIN must name the tman binary under test");
+    /// <summary>The seams each fixture switches off for the whole scenario (a file `&lt;point&gt;.off` in the seams directory).</summary>
+    static readonly Dictionary<string, string[]> FixtureSeamsOff = new()
+    {
+        ["q-slots-1-driver-passes"] = ["arbiter.request"],
+    };
+
+    // An absolute path (testwalk.kdl's tier env names it from {repo}): each scenario runs tman in its own work dir.
+    readonly string _tman = Environment.GetEnvironmentVariable("TMAN_BIN") is { Length: > 0 } b && Path.IsPathFullyQualified(b)
+        ? b : throw new InvalidOperationException("TMAN_BIN must be the absolute path of the tman binary under test");
     readonly string _root = Directory.CreateTempSubdirectory("tman-statewalk-").FullName;
     int _resets;
-    string _home = "", _work = "";
+    string _home = "", _work = "", _seams = "";
     readonly Dictionary<string, Launched> _launched = new();
+    /// <summary>The race models' other processes (a sweep, a pass), by instance: paused at a seam, or done.</summary>
+    readonly Dictionary<string, Process> _helpers = new();
     JsonArray? _listCache;
 
     sealed record Launched(Process Tman, string Fifo, string Log, Process? Owner);
@@ -107,8 +117,12 @@ sealed class TmanDriver : IAsyncDisposable
         var dir = Path.Combine(_root, $"r{++_resets}");
         _home = Path.Combine(dir, "home");
         _work = Path.Combine(dir, "work");
+        _seams = Path.Combine(dir, "seams");
         Directory.CreateDirectory(_home);
         Directory.CreateDirectory(_work);
+        Directory.CreateDirectory(_seams);
+        foreach (var point in FixtureSeamsOff.GetValueOrDefault(fixture, []))
+            await File.WriteAllTextAsync(Path.Combine(_seams, point + ".off"), "");
         await File.WriteAllTextAsync(Path.Combine(_home, "tman.kdl"), config);
         return Reply.Ok();
     }
@@ -116,6 +130,16 @@ sealed class TmanDriver : IAsyncDisposable
     async Task TearDownAsync()
     {
         _listCache = null;
+        // nothing armed may pause the teardown's own tman calls, and nothing paused may outlive the scenario
+        if (_seams.Length > 0 && Directory.Exists(_seams))
+            foreach (var f in Directory.EnumerateFiles(_seams)) File.Delete(f);
+        foreach (var h in _helpers.Values)
+        {
+            try { if (!h.HasExited) h.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            try { await h.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (TimeoutException) { }
+            h.Dispose();
+        }
+        _helpers.Clear();
         if (_home.Length > 0 && Directory.Exists(_home))
         {
             foreach (var r in await ListAsync())
@@ -153,6 +177,7 @@ sealed class TmanDriver : IAsyncDisposable
         _listCache = null;
         var machine = r.Machine!; var action = r.Action!; var inst = r.Instance!;
         var expect = r.Expect ?? [];
+        if (await RaceStepAsync(machine, action, inst, expect) is { } raced) return raced;
         switch (action)
         {
             case "start" or "enqueue" or "replace" or "startTimed" or "startQuiet" or "hold" or "holdWaiting":
@@ -197,6 +222,175 @@ sealed class TmanDriver : IAsyncDisposable
             }
         }
         return Reply.Unsupported($"no binding for {machine}.{action}");
+    }
+
+    // ---- the race models (tests/Statewalk/models/race-*.kdl) -----------------------------------
+
+    /// <summary>
+    /// The race models' steps: each is one process reaching, or leaving, a pause point tman's models build
+    /// compiles in (Seams.cs). Null for a step that is not one of them.
+    /// </summary>
+    async Task<Reply?> RaceStepAsync(string machine, string action, string inst, List<PredictedChange> expect)
+    {
+        switch (machine, action)
+        {
+            // race-outcome: the run's runner, held before it writes the outcome a kill request decided
+            case ("Run", "killHeld"):
+            {
+                if (!_launched.TryGetValue(inst, out var l)) return Reply.Fault($"{inst} was never started");
+                var id = await IdOfAsync(inst);
+                if (id == null) return Reply.Fault($"no record carries the label sw={inst}");
+                Arm("runner.final");
+                var res = await TmanAsync(["kill", id]);
+                if (res.Code != 0) { Disarm("runner.final"); return Refusal(res); }
+                if (!await HitAsync("runner.final", l.Tman)) return Reply.Fault($"{inst}'s runner never reached runner.final after the kill");
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Run", "runnerWrites"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("runner.final", l.Tman))
+                    return Reply.Unsupported($"{inst}'s runner is not held at runner.final");
+                Go("runner.final", l.Tman);
+                try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst}'s tman did not exit within {Settle.TotalSeconds}s of its release"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Run", "runnerDies"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("runner.final", l.Tman))
+                    return Reply.Unsupported($"{inst}'s runner is not held at runner.final");
+                l.Tman.Kill();   // SIGKILL: no outcome is written
+                await l.Tman.WaitForExitAsync();
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Run", "swept"):
+                await TmanAsync(["list"]);
+                await SettleAsync(expect);
+                return Reply.Done();
+
+            // a sweep: `tman list`, held just after it read the store
+            case ("Sweep", "read"):
+                return await StartHeldAsync(inst, "reap.loaded", ["list", "--all", "--json"], expect);
+            // a pass: `tman _arbitrate q`, held with its admission decided and not yet written
+            case ("Pass", "read"):
+                return await StartHeldAsync(inst, "arbiter.admit", ["_arbitrate", "q"], expect);
+            case ("Sweep", "resume") or ("Pass", "write") or ("Pass", "writeLeft"):
+            {
+                var point = machine == "Sweep" ? "reap.loaded" : "arbiter.admit";
+                if (!_helpers.TryGetValue(inst, out var h) || !Paused(point, h)) return Reply.Unsupported($"{inst} is not held at {point}");
+                Go(point, h);
+                try { await h.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst} did not exit within {Settle.TotalSeconds}s of its release"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
+            // race-replace: a named run held with the name taken and no record
+            case ("Svc", "claim"):
+            {
+                if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                Arm("run.named");
+                var l = await StartRunAsync(inst, ["--no-queue", "--name", "svc"]);
+                if (!await HitAsync("run.named", l.Tman)) return Reply.Fault($"{inst} never reached run.named");
+                await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
+                return Reply.Done();
+            }
+            case ("Svc", "proceed") or ("Svc", "proceedReplaced"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("run.named", l.Tman)) return Reply.Unsupported($"{inst} is not held at run.named");
+                Go("run.named", l.Tman);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Svc", "replaceEarly"):
+            {
+                if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                var l = await StartRunAsync(inst, ["--no-queue", "--name", "svc", "--replace"]);
+                // it says so before it waits: the holder has no record, so no pid or id follows the name
+                var deadline = DateTime.UtcNow + Settle;
+                while (DateTime.UtcNow < deadline && !(File.Exists(l.Log) && (await File.ReadAllTextAsync(l.Log)).Contains("replacing run 'svc'")))
+                {
+                    if (l.Tman.HasExited) return Reply.Fault($"{inst}'s tman --replace exited {l.Tman.ExitCode} before it waited for the name");
+                    await Task.Delay(50);
+                }
+                await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
+                return Reply.Done();
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Starts a run of the FIFO command with the given flags, without waiting for its record.</summary>
+    async Task<Launched> StartRunAsync(string inst, string[] flags)
+    {
+        var fifo = Path.Combine(_work, $"{inst}.ctl");
+        var mk = await RunAsync("mkfifo", [fifo], TimeSpan.FromSeconds(5));
+        if (mk.Code != 0) throw new InvalidOperationException($"mkfifo: {mk.Err}");
+        var log = Path.Combine(_work, $"{inst}.log");
+        List<string> args = ["run", "--max-parallel", "16", "--label", $"sw={inst}", .. flags, "--", "sh", "-c", "read x < \"$0\"; exit \"$x\"", fifo];
+        var tman = Start("/bin/sh", ["-c", "exec \"$@\" </dev/null >\"$SW_LOG\" 2>&1", "sh", _tman, .. args], log);
+        var l = new Launched(tman, fifo, log, null);
+        _launched[inst] = l;
+        return l;
+    }
+
+    /// <summary>Starts `tman <paramref name="args"/>` as <paramref name="inst"/> and waits until it is held at <paramref name="point"/>.</summary>
+    async Task<Reply> StartHeldAsync(string inst, string point, string[] args, List<PredictedChange> expect)
+    {
+        if (_helpers.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+        Arm(point);
+        var p = Start(_tman, args, null);
+        _helpers[inst] = p;
+        if (!await HitAsync(point, p))
+        {
+            Disarm(point);
+            return Reply.Fault($"{inst} (tman {string.Join(' ', args)}) never reached {point}" + (p.HasExited ? $"; it exited {p.ExitCode}" : ""));
+        }
+        await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
+        return Reply.Done();
+    }
+
+    void Arm(string point) => File.WriteAllText(Path.Combine(_seams, point + ".arm"), "");
+
+    void Disarm(string point)
+    {
+        try { File.Delete(Path.Combine(_seams, point + ".arm")); } catch (IOException) { }
+    }
+
+    bool Paused(string point, Process p) => !p.HasExited && File.Exists(Path.Combine(_seams, $"{point}.{p.Id}.hit"));
+
+    void Go(string point, Process p) => File.WriteAllText(Path.Combine(_seams, $"{point}.{p.Id}.go"), "");
+
+    /// <summary>Waits until <paramref name="p"/> is held at <paramref name="point"/>; false when it exits first or the settle time passes.</summary>
+    async Task<bool> HitAsync(string point, Process p)
+    {
+        var deadline = DateTime.UtcNow + Settle;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (Paused(point, p)) return true;
+            if (p.HasExited) return false;
+            await Task.Delay(20);
+        }
+        return false;
+    }
+
+    /// <summary>What the driver knows of a process it holds, for the instances tman has no record of.</summary>
+    string? HelperState(string machine, string inst)
+    {
+        if (machine is "Sweep" or "Pass")
+        {
+            if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
+            return h.HasExited ? "Done" : "Holding";
+        }
+        if (machine == "Svc" && _launched.TryGetValue(inst, out var l))
+        {
+            if (Paused("run.named", l.Tman)) return "Claimed";
+            return l.Tman.HasExited ? (l.Tman.ExitCode == 130 ? "GaveUp" : $"Other(exit {l.Tman.ExitCode}, no record)") : "Replacing";
+        }
+        return null;
     }
 
     /// <summary>
@@ -296,8 +490,8 @@ sealed class TmanDriver : IAsyncDisposable
             var all = true;
             foreach (var e in expect)
             {
-                var rec = await RecordAsync(e.Instance);
-                var seen = rec == null ? "Absent" : StateOf(e.Machine, rec);
+                var rec = e.Machine is "Sweep" or "Pass" ? null : await RecordAsync(e.Instance);
+                var seen = rec == null ? HelperState(e.Machine, e.Instance) ?? "Absent" : StateOf(e.Machine, rec);
                 if (seen != ObservedAs(e.To)) { all = false; break; }
             }
             if (all) return;
@@ -322,8 +516,9 @@ sealed class TmanDriver : IAsyncDisposable
             var booked = q["booked"]![bySlots ? "slots" : "cores"]!.GetValue<double>();
             return Reply.Ok("Declared", new() { ["booked"] = (int)Math.Round(booked) });
         }
+        if (machine is "Sweep" or "Pass") return Reply.Ok(HelperState(machine, inst));
         var rec = await RecordAsync(inst, cached: true);
-        if (rec == null) return Reply.Ok("Absent");
+        if (rec == null) return Reply.Ok(HelperState(machine, inst) ?? "Absent");
         var fields = new Dictionary<string, JsonNode?>();
         if (rec["tmanExit"] is { } exit) fields["exit"] = exit.GetValue<int>();
         return Reply.Ok(StateOf(machine, rec), fields);
@@ -345,6 +540,8 @@ sealed class TmanDriver : IAsyncDisposable
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
                 _ => $"Other({state}/{end}/{killReason})",
             };
+        // a kill on request exits 75 (Runner.ExitStoppedByTman); one read back as 130 is the race models' Lost
+        if (end is "killed" or "cancelled" && rec["tmanExit"]?.GetValue<int>() == 130) return "Lost";
         return (state, end) switch
         {
             ("queued", _) => "Queued",
@@ -396,6 +593,7 @@ sealed class TmanDriver : IAsyncDisposable
         foreach (var a in args) psi.ArgumentList.Add(a);
         Isolate(psi.Environment);
         if (log != null) psi.Environment["SW_LOG"] = log;
+        if (_seams.Length > 0) psi.Environment["TMAN_SEAMS_DIR"] = _seams;
         var p = Process.Start(psi)!;
         p.StandardInput.Close();
         _ = p.StandardOutput.ReadToEndAsync();
@@ -415,6 +613,7 @@ sealed class TmanDriver : IAsyncDisposable
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         Isolate(psi.Environment);
+        if (_seams.Length > 0) psi.Environment["TMAN_SEAMS_DIR"] = _seams;
         using var p = Process.Start(psi)!;
         p.StandardInput.Close();
         var so = p.StandardOutput.ReadToEndAsync();

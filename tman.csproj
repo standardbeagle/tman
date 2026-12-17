@@ -12,6 +12,17 @@
     <Version>0.22.1</Version>
   </PropertyGroup>
 
+  <!--
+    The statewalk race models' pause points (Seams.cs), compiled in only when the models tier asks for them:
+    `dotnet build tman.csproj -p:TmanStatewalkSeams=true`. Every other build — a plain build, a release, the
+    unit tests' — compiles them out, and SeamsCompiledOutTests reads the Release assembly to hold that. Its own
+    intermediate directory, so a seamed build never leaves its objects where a plain build would reuse them.
+  -->
+  <PropertyGroup Condition="'$(TmanStatewalkSeams)' == 'true'">
+    <DefineConstants>$(DefineConstants);TMAN_STATEWALK_SEAMS</DefineConstants>
+    <IntermediateOutputPath>obj/statewalk-seams/$(Configuration)/</IntermediateOutputPath>
+  </PropertyGroup>
+
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="Tman.Tests" />

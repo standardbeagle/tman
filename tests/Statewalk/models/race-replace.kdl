@@ -1,0 +1,63 @@
+// `--replace` against a holder that has the name and no record yet. A named run takes the name's lock
+// first and writes its first record later (queued, or started); `--replace` finds the holder to kill by its
+// record. A replace that came in between found the lock held and no record, killed nothing, and waited for
+// a name nobody had been told to give back: the holder started and ran, and the replace either gave up at
+// its queue-timeout (exit 130, "has not released its lock") or ran after it — never in its place.
+//
+// The protection: while a replace waits for the name it looks for the run holding it, and kills each one
+// that shows up (Program.AwaitNameLock).
+//
+// The driver holds the first run with the name taken and no record (seam "run.named").
+model "tman-race-replace"
+fixture "no-queue"
+
+actor "agent" role="caller"
+
+machine "Svc" {
+    state "Absent" unborn=#true observe="no tman of this instance has started"
+    state "Claimed" observe="its tman holds the name svc and has written no record yet"
+    state "Running" observe="state running, name svc"
+    state "Replacing" observe="its tman --replace waits for the name, and has written no record"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    state "Killed" terminal=#true observe="state exited, endReason killed, tmanExit 75: replaced"
+    state "GaveUp" terminal=#true observe="its tman --replace exited 130 without a record: it never replaced the holder"
+    instance "a" initial="Absent"
+    instance "b" initial="Absent"
+
+    action "claim" creates=#true description="tman run --no-queue --name svc, held with the name taken and no record" {
+        move from="Absent" to="Claimed"
+        roles "caller"
+        requires "count(Svc, Claimed, Running, Replacing) == 0" bound=#true
+    }
+    action "proceed" environment=#true description="the claimed run goes on and starts its command" {
+        move from="Claimed" to="Running"
+        roles "caller"
+        requires "count(Svc, Replacing) == 0" bound=#true
+    }
+    // what the protection buys: the waiting replace finds the holder once it has a record, and kills it.
+    // Without it the holder ran (Claimed -> Running) and the replace went to GaveUp at its queue-timeout.
+    action "proceedReplaced" environment=#true description="the claimed run goes on while a replace waits: the replace kills it and starts" {
+        move from="Claimed" to="Killed"
+        roles "caller"
+        requires "count(Svc, Replacing) == 1" bound=#true
+        effect machine="Svc" from="Replacing" to="Running"
+    }
+    action "replace" creates=#true description="tman run --no-queue --name svc --replace, the holder running: it is killed, this one starts" {
+        move from="Absent" to="Running"
+        roles "caller"
+        requires "count(Svc, Running) == 1" bound=#true
+        effect machine="Svc" from="Running" to="Killed"
+    }
+    action "replaceEarly" creates=#true description="the same while the holder has the name and no record: the replace waits for it" {
+        move from="Absent" to="Replacing"
+        roles "caller"
+        requires "count(Svc, Claimed) == 1" bound=#true
+    }
+    action "exitOk" environment=#true description="the running one's command exits 0" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+    }
+}
+
+invariant "one-holder" "count(Svc, Running) <= 1"
+invariant "a-replace-replaces" "count(Svc, GaveUp) == 0"

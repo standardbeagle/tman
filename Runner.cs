@@ -555,6 +555,10 @@ public static class Runner
                 record.KillReason = ExitStatusUnknownReason;
                 Console.Error.WriteLine($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
             }
+#if TMAN_STATEWALK_SEAMS
+            // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
+            Seams.Pause("runner.final");
+#endif
             Store.Save(record);
             // after the record is final: the digest reports the outcome, so it cannot be written
             // until the outcome is decided, and a killed run needs a digest as much as a failed one

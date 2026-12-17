@@ -205,6 +205,10 @@ public static class Arbiter
     internal static async Task Request(string queue, CancellationToken ct, bool force = false, IReadOnlyList<string>? also = null)
     {
         var gate = PassKey(queue, also);
+#if TMAN_STATEWALK_SEAMS
+        // the driver makes every pass itself (`tman _arbitrate`), so it knows which process holds the gate
+        if (Seams.Off("arbiter.request")) return;
+#endif
         for (var round = 0; round < RoundsPerWake && !ct.IsCancellationRequested; round++)
         {
             if (!force && !Due(gate)) return;
@@ -432,8 +436,6 @@ public static class Arbiter
                     Watcher.Log(would == pressure.Floor ? "floor" : "pressure", "would have waited", would.Describe(), false, pressure, now, w);
                 var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
                 w.AdmittedUtc = now;
-                // admitted in every queue it books, in this one write: from here an older tman reads it as it reads any run
-                if (joint) admittedJoint.Add(w);   // saved below as an ordinary run: the schema follows the state in Store.Save
                 // the wait is stamped in the same save that admits the run, so every door that claims
                 // an admission — a run, a hold — records it in the write that books the cost
                 w.QueuedSeconds = (now - w.QueuedUtc!.Value).TotalSeconds;
@@ -448,8 +450,18 @@ public static class Arbiter
                         $"'{queueName}'; starting beside {beside.Count} admitted run(s) that did not end: " +
                         string.Join(", ", beside.Select(r => $"{r.Name ?? Path.GetFileName(r.Command)} ({r.Id})")),
                 };
-                Store.Save(w);
+#if TMAN_STATEWALK_SEAMS
+                // admitted on what this pass read; the waiter may leave the line before the write below
+                Seams.Pause("arbiter.admit");
+#endif
                 changed.Remove(w);
+                // only a waiter still waiting: one that left the line since the store was read (a kill, its
+                // queue-timeout, its caller gone) wrote its end while this pass held the gate, and an admission
+                // saved over that end brought a finished run back as admitted, booking a slot for a runner
+                // that had exited until a sweep ended it again, with its kill request gone
+                if (!Store.SaveIfStill(w, StillWaiting)) continue;
+                // admitted in every queue it books, in this one write: from here an older tman reads it as it reads any run
+                if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
                 any = true;
@@ -474,10 +486,10 @@ public static class Arbiter
             w.WaitingForOutside = blocked;
             w.Waiting = note;
             w.HeartbeatUtc = now;
-            Store.Save(w);
+            Store.SaveIfStill(w, StillWaiting);
             changed.Remove(w);
         }
-        foreach (var r in changed) Store.Save(r);
+        foreach (var r in changed) Store.SaveIfStill(r, StillWaiting);
         // an admission changes the admitted set, which can free a gap or a turn for another waiter,
         // and it is what wakes the waiter that was admitted
         if (any) Store.TouchQueue(gate);
@@ -485,6 +497,9 @@ public static class Arbiter
         MarkArbitrated(key, stamp);
         return Outcome.Done;
     }
+
+    /// <summary>A waiter's record as the arbiter may write it: still queued, not yet admitted, not ended.</summary>
+    static bool StillWaiting(RunRecord disk) => disk is { State: RunState.Queued, AdmittedUtc: null };
 
     /// <summary>
     /// Copies what the arbiter writes from <paramref name="mine"/>'s record on disk into the copy its
@@ -513,6 +528,11 @@ public static class Arbiter
     {
         using var held = Admission.ClaimGate(Admission.QueueKey(mine.Queue!), OwnWriteGateWait);
         if (held is null && !mustLand) return;
+        // an end written without the gate is ordered against the arbiter by the record lock instead: the pass
+        // that holds the gate writes a waiter only under it, after reading it again (StillWaiting), so it either
+        // wrote before this read (adopted below) or sees this end and leaves it. A record lock that stays held
+        // past the save budget is a stuck holder, and an end still lands without it
+        using var ordered = held is null ? Store.ClaimRecordLock(Store.SaveBudget) : null;
         Adopt(mine);
         change(mine);
         // a waiter's heartbeat that another process holds off is saved with the next report; only a

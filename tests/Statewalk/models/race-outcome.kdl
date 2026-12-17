@@ -1,0 +1,83 @@
+// Who writes a run's outcome when several tman processes race for it. A run killed on request ends
+// "killed" and its tman exits 75 (sysexits EX_TEMPFAIL). Three kinds of process write the outcome:
+//   - the run's own runner, while it lives (it alone owns the record then);
+//   - `tman kill`, which leaves a kill request beside the record, kills the child, and lets the runner
+//     write the outcome from that request;
+//   - the sweep every tman command runs (Reaper.ReapOrphans), which ends a run whose runner is gone,
+//     from its kill request when there is one, else as "child exit status unknown" (exit 130).
+// The sweep reads the store first and judges each record after. On beagle-ab (2026-12-17) run.kdl's
+// killHandoff scenarios failed 4 times in 93 with exit 130 for a kill: a sweep (the driver's `tman list`
+// polls) read the run while it ran; the runner wrote "killed", archived the record (which deletes the kill
+// request) and exited; the sweep then found the runner gone and no request, and saved its copy as unknown.
+//
+// The protection (Store.ChangeIfStill): a sweep, and `tman kill` ending a run whose runner is gone, write
+// the outcome only under the store's record lock, after reading the record again there, and never over a
+// finished one. A runner writes nothing once it is gone, and a sweep acts only on a run whose runner is
+// gone, so the fresh read under the lock sees the runner's outcome or no outcome at all; the lock orders
+// two sweeps (and a kill) against each other.
+//
+// Each step is one atomic step of one process. The driver forces the order with the seams tman's models
+// build compiles in (Seams.cs): a sweep is a `tman list` paused just after it read the store
+// ("reap.loaded"); a runner is paused with its outcome decided and not yet written ("runner.final").
+// `Lost` is that exit 130: the invariant says no interleaving reaches it.
+model "tman-race-outcome"
+fixture "q-slots-1"
+
+actor "agent" role="caller"
+
+machine "Run" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Running" observe="state running"
+    state "Killing" observe-as="Running" observe="state running: killed on request, its child is dead and its runner is held before it writes the outcome"
+    state "Orphan" observe-as="Killed" observe="its runner died before writing the outcome; the next sweep (any tman command, the observation's own included) ends it from the kill request"
+    state "Killed" terminal=#true observe="state exited, endReason killed, tmanExit 75"
+    state "Lost" terminal=#true observe="state exited, endReason killed or cancelled, tmanExit 130: a kill on request recorded as anything else"
+    instance "r1" initial="Absent"
+
+    action "start" creates=#true description="tman run --queue q" {
+        move from="Absent" to="Running"
+        roles "caller"
+    }
+    action "killHeld" description="tman kill r1: the request is left, the child killed; the runner sees it and is held before it writes" {
+        move from="Running" to="Killing"
+        roles "caller"
+    }
+    action "runnerWrites" environment=#true description="the runner writes killed (75), archives the record (the kill request goes with it) and exits" {
+        move from="Killing" to="Killed"
+        roles "caller"
+    }
+    action "runnerDies" environment=#true description="the runner is SIGKILLed before it writes: its record is left running for a sweep" {
+        move from="Killing" to="Orphan"
+        roles "caller"
+    }
+    action "swept" environment=#true description="any later tman command's sweep, unpaused, ends the orphan from its kill request" {
+        move from="Orphan" to="Killed"
+        roles "caller"
+    }
+}
+
+// A sweep: a tman process (here `tman list`) that read the store and has yet to judge what it read.
+machine "Sweep" {
+    state "Absent" unborn=#true observe="no such sweep has started"
+    state "Holding" observe="paused just after reading the store, holding r1 as it was then"
+    state "Done" terminal=#true observe="it judged what it read and exited"
+    instance "s1" initial="Absent"
+    instance "s2" initial="Absent"
+
+    action "read" creates=#true description="a tman command's sweep reads the store while r1 is under way" {
+        move from="Absent" to="Holding"
+        roles "caller"
+        requires "r1 in (Running, Killing, Orphan)" bound=#true
+    }
+    // The fresh read under the record lock is what keeps the stale copy from mattering: a run its runner
+    // or another sweep finished is left as it is, and only an orphan still unfinished is ended (from its
+    // kill request, which is still there because nothing has finished the run). Without the protection
+    // this step also took r1 from Killed to Lost.
+    action "resume" description="the sweep judges r1: runner gone and record still unfinished, it ends it from the kill request" {
+        move from="Holding" to="Done"
+        roles "caller"
+        effect instance="r1" from="Orphan" to="Killed"
+    }
+}
+
+invariant "a-kill-reads-75" "count(Run, Lost) == 0"

@@ -1,0 +1,75 @@
+// A lock file in the run store, claimed by two tman processes while the lock sweep removes abandoned ones
+// (Store.TryClaimLock, LockSweep.Sweep; the ownership invariant in Store.cs). A claim is two system calls,
+// open(name) and flock(fd); the sweep unlinks a name only when it can flock the file itself. Between a
+// claimant's open and its flock the file is unheld, so a sweep could unlink it there: the claimant then held
+// a file with no name, and the next claimant created a fresh one under the name and held that — two runs
+// holding one name (measured: 2% of rounds before the guard).
+//
+// The protection: every claim holds the store-wide guard (lockfiles.gc) shared across its open and its
+// flock, and the sweep unlinks only while holding the guard exclusively. So no claimant is ever between
+// its two steps while the sweep looks. Modelled: the guard is "nobody Opening" (shared holders), and the
+// sweep's unlink requires it. Without that requirement TLC finds the double hold in four steps.
+//
+// Not driven: the window is between two syscalls inside one .NET FileStream constructor, and a seam
+// there would sit in the claim every tman makes. check and TLC only.
+model "tman-race-lock-claim"
+fixture "none"
+
+actor "tman" role="process"
+
+machine "Name" {
+    state "First" initial=#true observe="the lock's name points at the file the first claim created"
+    state "Unlinked" observe="the sweep removed the name"
+    state "Fresh" observe="a later claim created a new file under the name"
+    instance "lock"
+
+    action "sweep" environment=#true description="the lock sweep, under the guard held exclusively: unlinks the name of a file nobody holds" {
+        move from="First" to="Unlinked"
+        roles "process"
+        requires "count(Claimant, OpeningFirst, OpeningFresh) == 0 and count(Claimant, HoldsFirst) == 0"
+    }
+}
+
+machine "Claimant" {
+    state "Idle" initial=#true
+    state "OpeningFirst" observe="opened the first file, guard held shared, not yet flocked"
+    state "OpeningFresh" observe="opened (or created) the fresh file, guard held shared, not yet flocked"
+    state "HoldsFirst" observe="holds the first file's flock: the claim"
+    state "HoldsFresh" observe="holds the fresh file's flock: the claim"
+    state "HoldsUnnamed" observe="holds the flock of a file whose name is gone"
+    instance "c1"
+    instance "c2"
+
+    action "openFirst" { move from="Idle" to="OpeningFirst"; roles "process"; requires "lock is First"; }
+    action "openFresh" description="open(O_CREAT) after the unlink: a new file" {
+        move from="Idle" to="OpeningFresh"
+        roles "process"
+        requires "lock in (Unlinked, Fresh)"
+        effect instance="lock" from="Unlinked" to="Fresh"
+    }
+    action "lockFirst" description="flock succeeds" {
+        move from="OpeningFirst" to="HoldsFirst"
+        roles "process"
+        requires "count(Claimant, HoldsFirst, HoldsUnnamed) == 0 and lock is First"
+    }
+    action "lockUnnamed" description="flock succeeds on a file whose name the sweep removed" {
+        move from="OpeningFirst" to="HoldsUnnamed"
+        roles "process"
+        requires "count(Claimant, HoldsFirst, HoldsUnnamed) == 0 and lock in (Unlinked, Fresh)"
+    }
+    action "busyFirst" description="flock refused: someone holds it" {
+        move from="OpeningFirst" to="Idle"
+        roles "process"
+        requires "count(Claimant, HoldsFirst, HoldsUnnamed) >= 1"
+    }
+    action "lockFresh" { move from="OpeningFresh" to="HoldsFresh"; roles "process"; requires "count(Claimant, HoldsFresh) == 0"; }
+    action "busyFresh" { move from="OpeningFresh" to="Idle"; roles "process"; requires "count(Claimant, HoldsFresh) >= 1"; }
+    action "release" {
+        move from="HoldsFirst" to="Idle"
+        move from="HoldsFresh" to="Idle"
+        move from="HoldsUnnamed" to="Idle"
+        roles "process"
+    }
+}
+
+invariant "one-holder-per-name" "count(Claimant, HoldsFirst, HoldsFresh, HoldsUnnamed) <= 1"
