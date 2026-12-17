@@ -27,12 +27,16 @@ internal static class HoldUsage
 
     static string Marker => Store.MarkerPath("hold-usage.swept");
 
+    /// <summary>How often a sweep looks for side files whose hold is gone: a listing of the store's directory, so not on every command.</summary>
+    internal static readonly TimeSpan OrphanGap = TimeSpan.FromMinutes(10);
+    static string OrphanMarker => Store.MarkerPath("hold-usage.orphans");
+
     /// <summary>
     /// What a detached hold has used, kept BESIDE its record, never in it: the record of a hold is rewritten whole by whoever releases, transfers or
     /// ends it, and a sweep that read-modified-saved it (the first version did) can put back an owner a transfer had just replaced, which
     /// ended the hold and admitted the waiter behind it. A side file is the sweep's alone.
     /// </summary>
-    static string SideFile(string id) => Store.MarkerPath($"hold-usage.{id}.use");
+    static string SideFile(string id) => Store.MarkerPath(SidePrefix + id + SideSuffix);
 
     static RunRecord? ReadSide(string id)
     {
@@ -69,24 +73,22 @@ internal static class HoldUsage
         return (u.PeakMemMb, u.PeakCores, u.CpuSeconds);
     }
 
-    /// <summary>Samples the detached holds of <paramref name="live"/> that are due, oldest reading first; folds a finished hold's side file into its record.</summary>
+    /// <summary>
+    /// Samples the detached holds of <paramref name="live"/> that are due, oldest reading first, and removes the side files of holds whose
+    /// live record is gone (ended by a tman that predates this, or a reading that landed just after the hold's end took its file).
+    /// </summary>
     internal static void SampleDetached(IEnumerable<RunRecord> live)
     {
         var now = DateTime.UtcNow;
         try
         {
-            var all = live.Where(r => r.Hold).ToList();
-            foreach (var done in all.Where(r => r.IsFinished && File.Exists(SideFile(r.Id))))
+            if (!File.Exists(OrphanMarker) || now - File.GetLastWriteTimeUtc(OrphanMarker) >= OrphanGap)
             {
-                if (ReadSide(done.Id) is { } u && done.PeakMemMb == 0 && done.CpuSeconds == 0)
-                {
-                    done.PeakMemMb = u.PeakMemMb; done.PeakCores = u.PeakCores; done.CpuSeconds = u.CpuSeconds;
-                    Store.Save(done);
-                }
-                try { File.Delete(SideFile(done.Id)); } catch (IOException) { }
+                File.WriteAllBytes(OrphanMarker, []);
+                RemoveOrphans();
             }
             if (File.Exists(Marker) && now - File.GetLastWriteTimeUtc(Marker) < SweepGap) return;
-            var due = all.Where(r => r is { Detached: true, IsFinished: false, OwnerPid: not null }).Select(r => (r, side: ReadSide(r.Id)))
+            var due = live.Where(r => r is { Hold: true, Detached: true, IsFinished: false, OwnerPid: not null }).Select(r => (r, side: ReadSide(r.Id)))
                 .Where(x => x.side is null || Due(x.side, now)).OrderBy(x => x.side?.UsageAtUtc ?? DateTime.MinValue).Take(PerSweep).ToList();
             if (due.Count == 0) return;
             File.WriteAllBytes(Marker, []);
@@ -98,6 +100,38 @@ internal static class HoldUsage
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError) { /* a reading that cannot be stored is lost, never fatal */ }
+    }
+
+    const string SidePrefix = "hold-usage.", SideSuffix = ".use";
+
+    static void RemoveOrphans()
+    {
+        foreach (var f in Directory.EnumerateFiles(Path.GetDirectoryName(Marker)!, SidePrefix + "*" + SideSuffix))
+        {
+            var name = Path.GetFileName(f);
+            var id = name[SidePrefix.Length..^SideSuffix.Length];
+            if (File.Exists(Store.PathFor(id))) continue;
+            try { File.Delete(f); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// Called by <see cref="Store"/> as a hold's record is saved: a hold that has ended takes its side file's figures into the record it is
+    /// ending with, by whoever ends it (its release, a transfer's end, the sweep that finds its owner gone), in the save that ends it. A finished
+    /// record is archived by that same save and is never written again by anyone else, so this is the one moment the figures can join it.
+    /// </summary>
+    internal static void FoldOnEnd(RunRecord r)
+    {
+        if (!r.Hold || !r.IsFinished || r.PeakMemMb > 0 || r.CpuSeconds > 0 || !File.Exists(SideFile(r.Id))) return;
+        if (ReadSide(r.Id) is not { } u) return;
+        r.PeakMemMb = u.PeakMemMb; r.PeakCores = u.PeakCores; r.CpuSeconds = u.CpuSeconds;
+    }
+
+    /// <summary>After an ended hold's record landed: its side file has nothing more to give.</summary>
+    internal static void ForgetOnEnd(RunRecord r)
+    {
+        if (!r.Hold || !r.IsFinished) return;
+        try { File.Delete(SideFile(r.Id)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>A foreground hold reads its own owner, at the same pace.</summary>
