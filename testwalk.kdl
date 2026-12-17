@@ -1,0 +1,49 @@
+// tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk): `./test`, or
+// `./test --tier models`, `./test --tier tlc`, `./test --select <test id>`. See "Testing tman" in README.md.
+
+// The models tier drives the tman built from this checkout, so it is built apart from the unit
+// tests' Debug build (which the dotnet driver makes when it lists them), with the driver beside it.
+// statewalk run takes generated scenarios; they are regenerated on every run, never committed, so a
+// model change can never run against the scenarios of the model before it.
+build "dotnet" "build" "tman.csproj" "-c" "Release" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+build "rm" "-rf" ".statewalk/features"
+build "statewalk" "gen" "tests/Statewalk/models/run.kdl" "--out" ".statewalk/features/run"
+build "statewalk" "gen" "tests/Statewalk/models/also-queue.kdl" "--out" ".statewalk/features/also-queue"
+build "statewalk" "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold"
+build "statewalk" "gen" "tests/Statewalk/models/singleton.kdl" "--out" ".statewalk/features/singleton"
+build "statewalk" "gen" "tests/Statewalk/models/deadline.kdl" "--out" ".statewalk/features/deadline"
+
+// xUnit (VSTest), listed, ordered failure-first and retried alone on a failure by the built-in driver.
+tier "unit" {
+  driver "dotnet" "tests/Tman.Tests/Tman.Tests.csproj"
+  flake-retries 1
+}
+
+// Each model checked (its own search) and run: one test per scenario, against the Release tman above.
+// The driver reads TMAN_BIN; statewalk starts it through /bin/sh from the repository root, so $PWD is
+// the root. No --refusals: refusals.feature already tries every forbidden attempt once per reachable
+// world, and probing after every step lets one refusal that disagrees end every scenario reaching it.
+tier "models" {
+  statewalk "check" "tests/Statewalk/models/run.kdl"
+  statewalk "check" "tests/Statewalk/models/also-queue.kdl"
+  statewalk "check" "tests/Statewalk/models/hold.kdl"
+  statewalk "check" "tests/Statewalk/models/singleton.kdl"
+  statewalk "check" "tests/Statewalk/models/deadline.kdl"
+  statewalk "run" "tests/Statewalk/models/run.kdl" ".statewalk/features/run" "--driver" "env TMAN_BIN=$PWD/.statewalk/tman/tman dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/also-queue.kdl" ".statewalk/features/also-queue" "--driver" "env TMAN_BIN=$PWD/.statewalk/tman/tman dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold" "--driver" "env TMAN_BIN=$PWD/.statewalk/tman/tman dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton" "--driver" "env TMAN_BIN=$PWD/.statewalk/tman/tman dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline" "--driver" "env TMAN_BIN=$PWD/.statewalk/tman/tman dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+// TLC as a second opinion on each model. It runs in a container (statewalk's: --rm, --network none,
+// labelled with the tman run), so it needs docker and is run only when named: ./test --tier tlc
+tier "tlc" {
+  named-only
+  statewalk "tlc" "tests/Statewalk/models/run.kdl"
+  statewalk "tlc" "tests/Statewalk/models/also-queue.kdl"
+  statewalk "tlc" "tests/Statewalk/models/hold.kdl"
+  statewalk "tlc" "tests/Statewalk/models/singleton.kdl"
+  statewalk "tlc" "tests/Statewalk/models/deadline.kdl"
+}

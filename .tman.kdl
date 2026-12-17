@@ -12,10 +12,20 @@ defaults {
 // reused MSBuild node and the shared VBCSCompiler, outside the run's tree, so the queue's measured
 // history books only the client. Measured on build3, 2026-11-23, from a clean tree with build
 // servers on, run tree (tman record) plus the servers' /proc deltas over the run's wall time.
-// test: tree 31.3 cpu-s / 127 s, peak 721 MB; servers 26.1 cpu-s (VBCSCompiler 10.8, five new
+// test (then `dotnet test`): tree 31.3 cpu-s / 127 s, peak 721 MB; servers 26.1 cpu-s (VBCSCompiler 10.8, five new
 // MSBuild nodes 15.3) and 874 MB of new nodes alive through the test phase. Mean 0.45 cores,
 // 721 + 874 = 1595 MB.
+// `./test` and `tman test`: every tier in testwalk.kdl (the xUnit suite, then the statewalk models),
+// through testwalk. Arguments pass through: `./test --tier unit`, `./test --select <test id>`.
+// The floors are the unit tier's, measured as `dotnet test` (it is that run, plus testwalk's listing).
 alias "test" {
+    command "testwalk"
+    cores 0.5
+    mem "1600m"
+}
+
+// The xUnit suite alone, as `dotnet test` (no testwalk needed): `tman unit`. Floors as for "test".
+alias "unit" {
     command "dotnet"
     args "test" "tests/Tman.Tests/Tman.Tests.csproj"
     cores 0.5

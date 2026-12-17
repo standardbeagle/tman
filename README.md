@@ -1420,13 +1420,25 @@ here is tuned for dozens of simultaneous runs or for hosts that accumulate work 
 you are running an agent farm or a build fleet, you want a job scheduler, and tman under it is
 fine — but it will not be the thing keeping that fleet in order.
 
-## Model-based state tests
+## Testing tman
 
-`tests/Statewalk/` holds small models of a run's lifecycle (queued, admitted, ended, killed), holds,
-`--also-queue`, named singletons and deadlines, with the bookings each queue must show.
-`tests/Statewalk/run.sh` checks them with statewalk and drives the tman built from the checkout through
-every transition, pair and refusal, each scenario on a fresh `TMAN_HOME`. See
-[tests/Statewalk/README.md](tests/Statewalk/README.md).
+```sh
+./test                      # every tier: the xUnit suite, then the statewalk models (tman run --alias test -> testwalk)
+./test --tier unit          # one tier: unit, models, or tlc (named only: TLC runs in a container, so it needs docker)
+./test --select <test id>   # the tests whose id contains it, in whichever tier holds them
+tman unit                   # the xUnit suite alone, as plain `dotnet test` (what CI runs)
+```
+
+`./test` runs [testwalk](https://github.com/standardbeagle/testwalk) on [testwalk.kdl](testwalk.kdl), under tman.
+It needs `testwalk` and `statewalk` on PATH (both .NET tools, installed on the fleet runners). The unit tier
+runs the xUnit tests failure-first (new, recently failed and changed-code tests before the rest) and runs a
+failed test again alone, labelling it a flake when it passes; the result is one JSON line on stdout, its
+`verdict` `pass` or why not.
+
+The `models` tier holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
+`--also-queue`, named singletons and deadlines, with the bookings each queue must show: statewalk checks each
+model and drives the Release tman built from the checkout through every transition, pair and refusal, each
+scenario on a fresh `TMAN_HOME`. See [tests/Statewalk/README.md](tests/Statewalk/README.md).
 
 ## Docs + demo
 
