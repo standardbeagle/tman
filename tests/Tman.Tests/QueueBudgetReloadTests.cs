@@ -213,4 +213,43 @@ public class QueueBudgetReloadTests : IDisposable
         Deploy("queue \"agents\" {\n    slots 0\n}\n");
         Assert.NotNull(live.Refresh());
     }
+
+    /// <summary>
+    /// The rollout fault of 2026-12-16 (build3): the binary and the machine config are swapped while runs wait under the old binary, and the
+    /// new config carries a setting the old binary cannot read. Three waiters re-read it at admission and failed to start on `mem-ceiling`.
+    /// A run already in line keeps the config it was judged by; a command that only reads the config still refuses the file.
+    /// </summary>
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ASettingThisTmanCannotRead_WrittenWhileARunWaits_DoesNotFailTheRun()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 1\n    mem 1g\n}\n");
+        Occupy("newerocc0001", "q", cores: 1, memMb: 512);
+        var err = new StringWriter();
+        var prevErr = Console.Error;
+        Console.SetError(TextWriter.Synchronized(err));
+        try
+        {
+            var run = Program.Main(["run", "--queue", "q", "--cores", "1", "--mem", "256m", "--", "true"]);
+            RunRecord? waiting = null;
+            for (var i = 0; i < 200 && waiting is null; i++)
+            {
+                waiting = Store.LoadLive().FirstOrDefault(r => r is { State: RunState.Queued, Hold: false });
+                if (waiting is null) await Task.Delay(25);
+            }
+            Assert.NotNull(waiting);
+            await InLine(waiting!);
+            Assert.False(run.IsCompleted, "the run was admitted while its queue was full");
+
+            Deploy("queue \"q\" {\n    cores 1\n    mem 1g\n}\nlimits {\n    a-setting-from-a-newer-tman 0.6\n}\n");
+            await Task.Delay(300);
+            Clear("newerocc0001");
+
+            Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.Equal(RunState.Exited, Store.Load(waiting!.Id)!.State);
+            Assert.Contains("keeps the machine config it was admitted by", err.ToString());
+        }
+        finally { Console.SetError(prevErr); }
+        // a command that is not in line is judged by the file as it is
+        Assert.Throws<FormatException>(() => Config.MachineQueues());
+    }
 }

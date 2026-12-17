@@ -58,6 +58,13 @@ below 1.0, behavior changes land in minor releases.
 ### Fixed
 
 - **A run's `CurrentCores` can no longer go negative.** A tree's CPU is the sum over the processes alive at a sample; when one ends between two samples its CPU leaves the sum and the difference is negative (a finished record said `-209.3` cores, and what a run needs is learned from these records). An interval where the sum fell now says nothing: the last reading stands. The run's `cpuSeconds` is summed interval by interval and a fall adds nothing, so it never goes backwards and the mean cores in the history (cpu over wall) cannot be pulled down by an exit.
+- **A run already in line keeps the machine config it was judged by when the file stops parsing.** A rollout swaps the binary and the
+  machine config while runs wait under the old binary, and a config written for a newer tman carries settings an older one cannot
+  read: on build3 (2026-12-16) three waiters re-read the new file at admission and failed to start on `limits { mem-ceiling }`. A run
+  that has joined a queue (or a hold waiting for one) now meets a machine config it cannot parse with the last one it parsed at that
+  path, and says so once on stderr; it is never left to start-fail. A command that is not in line (`tman queue`, a `tman run` before
+  it joins) still refuses the file, so a deploy's read-back still catches a bad config. This protects the rollouts after 0.23;
+  waiters of an older tman are not changed by it.
 
 ## [0.22.1] - 2026-12-15
 
