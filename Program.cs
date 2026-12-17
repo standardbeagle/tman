@@ -358,7 +358,10 @@ public static partial class Program
                 }
                 // killing the child does not release the name — the runner that holds it does, as
                 // it winds up. Waiting for that is what replaces the old run instead of joining it.
-                lockFile = await AwaitNameLock(group, queueTimeout);
+                // A holder with no record yet (between taking the name and saving its first record) was
+                // not found above, and nothing would have killed it: the replace waited for it to end on
+                // its own. So the wait kills whatever live run holds the name as it shows up.
+                lockFile = await AwaitNameLock(group, queueTimeout, killing: holder?.Id);
                 if (lockFile is null)
                 {
                     Console.Error.WriteLine($"tman: run '{name}' has not released its lock; not replacing it");
@@ -366,6 +369,10 @@ public static partial class Program
                 }
             }
 
+#if TMAN_STATEWALK_SEAMS
+            // the name is held and nothing says by whom yet: no record until the run is queued or started
+            Seams.Pause("run.named");
+#endif
             // the name can still be held by a runner that died leaving its child alive: the kernel
             // handed the name back, but the work it stood for is still running
             var existing = Reaper.FindLiveInGroup(group);
@@ -462,17 +469,33 @@ public static partial class Program
     /// Returns null when it is still held then — reporting that is the honest end of a replace that
     /// could not happen, where taking the name anyway is the unlink that let two runs share it.
     /// </summary>
-    static async Task<FileStream?> AwaitNameLock(string group, TimeSpan timeout)
+    static async Task<FileStream?> AwaitNameLock(string group, TimeSpan timeout, string? killing)
     {
         var waitingSince = Stopwatch.GetTimestamp();
+        var killed = new HashSet<string>(StringComparer.Ordinal);
+        if (killing is not null) killed.Add(killing);
+        var lastLook = 0L;
         while (true)
         {
             var claimed = Store.TryAcquireNameLock(group);
             if (claimed is not null) return claimed;
             if (Stopwatch.GetElapsedTime(waitingSince) >= timeout) return null;
+            // a look at the store every quarter second, not every retry: it is a read of every live record
+            if (Stopwatch.GetElapsedTime(lastLook) >= NameHolderLook)
+            {
+                lastLook = Stopwatch.GetTimestamp();
+                if (Reaper.FindLiveInGroup(group) is { } holder && killed.Add(holder.Id))
+                {
+                    Console.Error.WriteLine($"tman: replacing run '{holder.Name}' (pid {holder.Pid}, id {holder.Id})");
+                    if (!Reaper.KillRun(holder, ReplacedReason)) return null;
+                }
+            }
             await Task.Delay(50);
         }
     }
+
+    /// <summary>How often a replace that waits for the name looks for the run holding it.</summary>
+    static readonly TimeSpan NameHolderLook = TimeSpan.FromMilliseconds(250);
 
     static int CmdList(string[] argv)
     {

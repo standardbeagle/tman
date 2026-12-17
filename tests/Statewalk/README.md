@@ -39,6 +39,46 @@ working directory.
 | `hold.kdl` | `tman hold --wait`: held, waiting, released (exit 0; 75 for a waiter), killed (held) or cancelled (waiting), owner gone; release or kill of an ended hold is refused |
 | `singleton.kdl` | `--name`: a second start is refused while the name is held; `--replace` kills the holder |
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
+| `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |
+
+### Race models
+
+The models above follow one run's lifecycle as one client sees it. The `race-*` models are about tman
+processes racing for the same record or lock: each instance is a process (a runner, a sweep, an admission
+pass, a second `--replace`), each action one atomic step of it, and the invariants the safety properties
+the protection exists for. `check` and TLC explore every interleaving; the driver then forces each generated
+one through real tman processes, by holding them at pause points.
+
+| model | the race | the protection it holds tman to |
+|---|---|---|
+| `race-outcome.kdl` | a sweep that read a run before its runner wrote "killed" and exited saved its stale copy as "child exit status unknown": exit 130 for a kill (the beagle-ab run.kdl failures) | a record is changed by anyone but its live runner only under the record lock, after reading it again, never once finished (`Store.ChangeIfStill`) |
+| `race-admit.kdl` | an admission pass that read a waiter saved the admission over the waiter's own end, written without the gate the pass held | the pass writes a waiter only while it is still waiting, read again under the record lock, which the waiter's ungated end takes too (`Store.SaveIfStill`) |
+| `race-replace.kdl` | `--replace` against a holder with the name and no record yet killed nothing, and waited for a name nobody was told to give back | the replace kills whatever live run holds the name as it shows up (`Program.AwaitNameLock`) |
+| `race-lock-claim.kdl` | the lock sweep unlinking a lock between a claim's open and flock: two runs holding one name | claims hold the sweep's guard shared across both steps; the sweep unlinks only under it exclusively. check and TLC only: the window is inside one FileStream constructor |
+
+Each was checked with its protection taken out, and fails where the code failed: `race-outcome` on
+`start → killHeld → read s1 → runnerWrites → resume s1`, `race-admit` on `start r1 → enqueue r2 → exitOk r1 →
+read p1 → kill r2 → writeLeft p1`, `race-replace` on `claim a → replaceEarly b → proceed a → giveUp b`, and
+`race-lock-claim` on `openFirst c1 → sweep → openFresh c2 → lockUnnamed c1 → lockFresh c2`. The unit tests in
+`StaleCopyTests` force the first two the same way in process.
+
+#### Pause points
+
+`Seams.cs`, compiled only under `TMAN_STATEWALK_SEAMS`, which only the models tier's build defines
+(`-p:TmanStatewalkSeams=true`; `tman.csproj` puts its objects in `obj/statewalk-seams/`). A plain build, a
+release and the unit tests' build carry no seam, not even a check that one is off: `SeamsCompiledOutTests`
+reads the test build's assembly for the seam names, and CI's smoke step reads the published binary for them.
+The driver gives each scenario a directory in `TMAN_SEAMS_DIR`; creating `<point>.arm` there makes the first
+process to reach the point take the arm, write `<point>.<pid>.hit` and wait for `<point>.<pid>.go` (two minutes
+at most); `<point>.off` switches a point off.
+
+| point | where | holds |
+|---|---|---|
+| `reap.loaded` | `Reaper.ReapOrphans`, after the store is read | a sweep with its copy of every record (`tman list` here) |
+| `runner.final` | `Runner.Supervise`, outcome decided, before its save | a runner that has not yet written the outcome |
+| `arbiter.admit` | `Arbiter.PassHeld`, admission decided, before its write | a pass holding the queue's gate (`tman _arbitrate q` here) |
+| `run.named` | `Program.GatedRun`, name lock taken, before any record | a named run that holds the name and has no record |
+| `arbiter.request` (off) | `Arbiter.Request` | every waiter's own passes, so the driver's pass is the only one (fixture `q-slots-1-driver-passes`) |
 
 ## The driver
 
