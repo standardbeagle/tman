@@ -1123,6 +1123,10 @@ does neither. It needs `samples`.
   next cut is half as deep.
 - With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
   what a run uses outside its own processes, such as a database in a container, which its history does not show.
+- `sizes-kinds "test" "build"` beside `sizes "on"` books the size only for runs whose `kind` label is one of those; every
+  other run is booked what it asked and observed, as under `observe`. It is for turning sizing on for the kinds whose
+  history has been clean, one kind at a time. A tman older than this ignores the line (with a warning) and would size
+  every run, so write it only where every tman reading the file knows it.
 
 Cores are not sized.
 

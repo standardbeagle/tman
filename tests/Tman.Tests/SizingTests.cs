@@ -22,17 +22,22 @@ public sealed class SizingTests : IDisposable
 
     void Switch(string sizes) => _home.WriteFile("tman.kdl", $"scheduler {{\n    sizes \"{sizes}\"\n}}\n");
 
-    static RunRecord NewRun(string family = "a") => new()
+    static RunRecord NewRun(string family = "a", string? kind = null)
     {
-        Id = Guid.NewGuid().ToString("N")[..12], Command = "sh", Args = [], Group = "g", State = RunState.Exited, ExitCode = 0,
-        Labels = new SortedDictionary<string, string>(StringComparer.Ordinal)
-            { [History.RepoLabel] = "app", [History.FamilyLabel] = family, [History.ShapeLabel] = "make_test" },
-    };
+        var labels = new SortedDictionary<string, string>(StringComparer.Ordinal)
+            { [History.RepoLabel] = "app", [History.FamilyLabel] = family, [History.ShapeLabel] = "make_test" };
+        if (kind is not null) labels["kind"] = kind;
+        return new()
+        {
+            Id = Guid.NewGuid().ToString("N")[..12], Command = "sh", Args = [], Group = "g", State = RunState.Exited, ExitCode = 0,
+            Labels = labels,
+        };
+    }
 
     /// <summary>One run from admission to its history; returns what it booked and what it was sized at.</summary>
-    static (long Booked, long? Sized) Run(long need, bool clean = true, long? cache = 0, long? project = null, string family = "a")
+    static (long Booked, long? Sized) Run(long need, bool clean = true, long? cache = 0, long? project = null, string family = "a", string? kind = null)
     {
-        var r = NewRun(family);
+        var r = NewRun(family, kind);
         var booked = Sizing.Apply(r, Asked, project).MemMb;
         (r.PeakMemMb, r.WallSeconds, r.CpuSeconds, r.HeartbeatUtc) = (need, 10, 10, DateTime.UtcNow);
         (r.MemNeedMb, r.MemClean, r.ActiveCacheMb) = (need, clean, cache);
@@ -49,6 +54,29 @@ public sealed class SizingTests : IDisposable
         Assert.Equal(Enumerable.Repeat(6592L, 5), booked.Skip(6).Take(5));
         Assert.Equal(Enumerable.Repeat(5248L, 5), booked.Skip(11).Take(5));
         Assert.Equal(2304, booked[^1]);                                 // 2000 × 1.15, to 64 MB
+    }
+
+    [Fact]
+    public void SizesKinds_BooksTheSizeOnlyForTheKindsNamed_AndObservesEveryOtherRun()
+    {
+        _home.WriteFile("tman.kdl", "scheduler {\n    sizes \"on\"\n    sizes-kinds \"test\" \"build\"\n}\n");
+        var tests = Enumerable.Range(0, 40).Select(_ => Run(2000, family: "t", kind: "test")).ToList();
+        var e2e = Enumerable.Range(0, 40).Select(_ => Run(2000, family: "e", kind: "e2e")).ToList();
+        var bare = Enumerable.Range(0, 40).Select(_ => Run(2000, family: "u")).ToList();
+        Assert.Equal(2304, tests[^1].Booked);                      // named: booked at its size
+        Assert.All(e2e.Concat(bare), r => Assert.Equal(8192, r.Booked)); // not named, or no kind: what was asked
+        Assert.Equal(2304, e2e[^1].Sized);                         // ... and still observed
+        Assert.Equal(2304, bare[^1].Sized);
+    }
+
+    [Theory]
+    [InlineData("sizes-kinds")]
+    [InlineData("sizes-kinds \"Test\"")]
+    [InlineData("sizes-kinds \"a b\"")]
+    public void SizesKinds_ThatNamesNoPlainKind_IsRefused(string line)
+    {
+        _home.WriteFile("tman.kdl", "scheduler {\n    sizes \"on\"\n    " + line + "\n}\n");
+        Assert.Throws<FormatException>(() => Config.MachineSizesKinds());
     }
 
     [Fact]
