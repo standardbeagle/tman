@@ -51,8 +51,8 @@ public sealed class StaleCopyTests : IDisposable
 
     /// <summary>
     /// The beagle-ab failure (run.kdl, 2026-12-17): a sweep read a run while it was running; the run was killed
-    /// on request, its runner wrote "killed" (exit 75), archived the record — which deletes the kill request —
-    /// and exited; then the sweep found the runner gone and the child gone, looked for a kill request, found
+    /// on request, its runner wrote "killed" (exit 75), marked its containers swept — the save that archives the
+    /// record and deletes the kill request — and exited; then the sweep found the runner gone and the child gone, looked for a kill request, found
     /// none, and saved its copy as "child exit status unknown" (exit 130).
     /// </summary>
     [UnixFact("identifies runners through /proc and ps")]
@@ -67,7 +67,11 @@ public sealed class StaleCopyTests : IDisposable
         Store.RequestKill(run.Id, "killed via tman kill");
         var final = Copy(run);
         final.EndOnKillRequest("killed via tman kill");
-        Store.Save(final);   // archived: the live record and the kill request are gone
+        Store.Save(final);
+        // the runner's last save before it exits (Containers.AfterRun marks its containers dealt with): that one
+        // archives the record, and the kill request goes with it
+        final.ContainersSwept = true;
+        Store.Save(final);
         Assert.Null(Store.ReadKillRequest(run.Id));
 
         Reaper.ReapOrphans(seen, quiet: true);
@@ -90,7 +94,13 @@ public sealed class StaleCopyTests : IDisposable
         var second = Store.LoadLive();
 
         Reaper.ReapOrphans(quiet: true);
-        Assert.True(Store.Load(run.Id)!.KillRequested);
+        // the same sweep goes on to its containers (Containers.Sweep), whose mark archives the ended record and
+        // with it the kill request
+        var ended = Store.Load(run.Id)!;
+        Assert.True(ended.KillRequested);
+        ended.ContainersSwept = true;
+        Store.Save(ended);
+        Assert.Null(Store.ReadKillRequest(run.Id));
 
         Reaper.ReapOrphans(second, quiet: true);
 
