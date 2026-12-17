@@ -1047,7 +1047,9 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 
 **Prediction (shipped).** Each figure comes from the key's last runs, once there are at least 3
 (`History.Predict`):
-- memory: the highest peak × the change factor (never below 1) × 1.25 headroom, rounded up to 256 MB;
+- memory: the p90 peak × the change factor (never below 1) × 1.1 headroom, rounded up to 256 MB. Under 10
+  runs the p90 is the highest peak. The latest run's peak is a floor under the p90, so a run that has just
+  grown is never booked under what it last needed;
 - cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;
 - duration and core-seconds: the p90 × the change factor, for ETA and placement, not admission.
 
@@ -1065,7 +1067,7 @@ to know before it chooses a machine. `tman queue` adds a line under each run tha
 queued run says it on stderr too:
 
 ```text
-tman: predicted from history: 4.3G: highest peak 3.2G of 12 runs of this work × 1.0 × 1.25; 3.5 cores (p90 mean); ~6m; change × 1.0
+tman: predicted from history: 3.5G: p90 peak 3.2G of 12 runs of this work × 1.0 × 1.1; 3.5 cores (p90 mean); ~6m; change × 1.0
 ```
 
 **Change factor (shipped).** fleet-run computes the change's features and passes them as labels:
