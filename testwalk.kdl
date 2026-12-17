@@ -1,6 +1,9 @@
-// tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk): `./test`, or
-// `./test --tier models`, `./test --tier tlc`, `./test --select <test id>`. See "Testing tman" in README.md.
+// tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk). `./test` runs the unit tier;
+// the models (~23 min) and TLC run only when named: `./test --tier models`, `./test --tier tlc`
+// (CI runs the models: .github/workflows/models.yml). See "Testing tman" in README.md.
 
+// Every run builds these, whatever tier it names (testwalk's builds are the file's, not a tier's), so a
+// unit-only run pays ~10 s for the Release build and the generated scenarios too.
 // The models tier drives the tman built from this checkout, so it is built apart from the unit
 // tests' Debug build (which the dotnet driver makes when it lists them), with the driver beside it.
 // statewalk run takes generated scenarios; they are regenerated on every run, never committed, so a
@@ -25,6 +28,7 @@ tier "unit" {
 // the root. No --refusals: refusals.feature already tries every forbidden attempt once per reachable
 // world, and probing after every step lets one refusal that disagrees end every scenario reaching it.
 tier "models" {
+  named-only
   statewalk "check" "tests/Statewalk/models/run.kdl"
   statewalk "check" "tests/Statewalk/models/also-queue.kdl"
   statewalk "check" "tests/Statewalk/models/hold.kdl"

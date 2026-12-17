@@ -1,0 +1,49 @@
+name: models
+
+# The statewalk models (testwalk.kdl's `models` tier, ~23 min): every model checked and every generated
+# scenario run against the Release tman built from the commit. It is named-only, so `./test` (the unit tier)
+# leaves it out; this job is where it runs on every pull request and push to main.
+#
+# It runs on the self-hosted build3 runners registered to this repository, which have dotnet, tman, testwalk
+# and statewalk from the fleet's dev-setup deploy. Nothing is installed here: a runner without one of them
+# fails the job naming it. A fork's pull request does not run it (it would run a stranger's code on a fleet
+# machine); a maintainer's run of the branch does.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        shell: bash
+        run: |
+          # Where dev-setup installs them; a runner service's PATH may not carry a login shell's.
+          for d in "$HOME/.local/bin" "$HOME/.dotnet/tools" "$HOME/.dotnet"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && PATH="$d:$PATH"
+          done
+          missing=()
+          for tool in dotnet tman testwalk statewalk; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::this runner ($RUNNER_NAME) lacks ${missing[*]}: install it with the fleet's dev-setup deploy script, not from CI"
+            exit 1
+          fi
+          testwalk --version; statewalk --version; tman --version
+      - name: models
+        shell: bash
+        run: ./test --tier models

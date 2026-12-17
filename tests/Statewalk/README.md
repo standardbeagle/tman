@@ -7,8 +7,9 @@ statewalk proves the model sound (its own search, and TLC as a second opinion), 
 transition, per pair of transitions and per reachable world with refusals to probe, and runs them against
 the tman built from this checkout, comparing state and bookings after every step.
 
-They run as the `models` tier of the repository's [testwalk.kdl](../../testwalk.kdl) (TLC as the `tlc` tier,
-named only):
+They run as the `models` tier of the repository's [testwalk.kdl](../../testwalk.kdl), named only (it takes ~23
+min, so `./test` leaves it out; `.github/workflows/models.yml` runs it on every pull request and push to main),
+and TLC as the `tlc` tier, named only too:
 
 ```
 ./test --tier models              # every model: check, then every generated scenario against the Release tman

@@ -15,8 +15,8 @@ defaults {
 // test (then `dotnet test`): tree 31.3 cpu-s / 127 s, peak 721 MB; servers 26.1 cpu-s (VBCSCompiler 10.8, five new
 // MSBuild nodes 15.3) and 874 MB of new nodes alive through the test phase. Mean 0.45 cores,
 // 721 + 874 = 1595 MB.
-// `./test` and `tman test`: every tier in testwalk.kdl (the xUnit suite, then the statewalk models),
-// through testwalk. Arguments pass through: `./test --tier unit`, `./test --select <test id>`.
+// `./test` and `tman test`: testwalk on testwalk.kdl, whose default is the unit tier (the xUnit suite).
+// Arguments pass through: `./test --tier models`, `./test --select <test id>`.
 // The floors are the unit tier's, measured as `dotnet test` (it is that run, plus testwalk's listing).
 alias "test" {
     command "testwalk"
