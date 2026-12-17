@@ -4,8 +4,7 @@ obj/
 # tman run logs — last run's output + failure digest, rewritten every run
 /.tman/
 
-# tman shims
-/test
+# tman shims (./test is committed: it runs testwalk, see testwalk.kdl)
 /test.cmd
 
 # worktrack loop state — per-machine lease + session notes, not shared history
@@ -13,5 +12,5 @@ obj/
 !.worktrack/mcp.json
 !.worktrack/templates.json
 
-# tests/Statewalk/run.sh output
+# testwalk.kdl's builds (the Release tman, the statewalk driver, the generated scenarios)
 .statewalk/

@@ -281,7 +281,7 @@ public class ConfinementRunTests : IDisposable
         Assert.Equal(RunState.Culled, record.State);
         Assert.Contains("limit-mem 64MB", record.KillReason);
         var sibling = int.Parse(File.ReadAllText(Path.Combine(_work.Path, "sibling")));
-        Assert.False(Directory.Exists($"/proc/{sibling}"), "the scope's OOM kill left the sleep sibling running");
+        Assert.False(IsLive(sibling), "the scope's OOM kill left the sleep sibling running");
         // asking the scope what happened is also what clears it
         Assert.Equal("not-found", Systemctl("show", $"tman-{record.Id}.scope", "-p", "LoadState", "--value"));
     }
@@ -443,7 +443,7 @@ public class ConfinementRunTests : IDisposable
         Assert.Equal(RunState.Culled, record.State);
         Assert.Contains("limit-mem 64MB", record.KillReason);
         var sibling = int.Parse(File.ReadAllText(Path.Combine(_work.Path, "sibling")));
-        Assert.False(Directory.Exists($"/proc/{sibling}"), "the OOM kill left the sleep sibling running");
+        Assert.False(IsLive(sibling), "the OOM kill left the sleep sibling running");
     }
 
     /// <summary>The machine share, in percent, that is <paramref name="cores"/> cores — max-cpu's unit.</summary>
@@ -567,6 +567,15 @@ public class ConfinementRunTests : IDisposable
         Assert.Equal("40000 100000", File.ReadAllText(Path.Combine(_work.Path, "cpumax")).Trim());
         // the outer quota is carried, not the run's own: nothing reports it as max-cpu's
         Assert.Null(record.CpuLimitCores);
+    }
+
+    // A killed process whose parent died is a zombie of the nearest child subreaper until that reaps it, and a
+    // zombie keeps its /proc entry: under a runner that is a subreaper (testwalk is one, and reaps only at its
+    // teardown) the OOM-killed sibling is dead but still listed. Dead means gone or a zombie.
+    static bool IsLive(int pid)
+    {
+        try { return !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z ", StringComparison.Ordinal); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
     }
 
     static string? Confinement_FindOnPath(string program) =>

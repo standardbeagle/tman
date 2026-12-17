@@ -7,13 +7,22 @@ statewalk proves the model sound (its own search, and TLC as a second opinion), 
 transition, per pair of transitions and per reachable world with refusals to probe, and runs them against
 the tman built from this checkout, comparing state and bookings after every step.
 
+They run as the `models` tier of the repository's [testwalk.kdl](../../testwalk.kdl), named only (it takes ~23
+min, so `./test` leaves it out; `.github/workflows/models.yml` runs it on every pull request and push to main),
+and TLC as the `tlc` tier, named only too:
+
 ```
-tests/Statewalk/run.sh            # every model; output in .statewalk/<model>/ (run.txt, junit.xml, coverage.json)
-tests/Statewalk/run.sh --tlc run  # one model, with TLC (docker; the container is --rm, --network none, labelled)
+./test --tier models              # every model: check, then every generated scenario against the Release tman
+./test --tier tlc                 # TLC on every model (docker; the container is --rm, --network none, labelled)
+./test --select 'run tests/Statewalk/models/hold.kdl'   # one model's scenarios (a test id contains it)
 ```
 
-Exit 0 pass, 1 a failure, 3 a driver or tool fault, 4 not run (no statewalk, no dotnet, not a POSIX host).
-Without statewalk it exits 4, so it is not part of `./test` or CI.
+testwalk.kdl's `build` nodes build tman (Release) and the driver into `.statewalk/` and regenerate the scenarios
+(`statewalk gen`) into `.statewalk/features/<model>/` on every run; nothing generated is committed. Each
+`check` and `tlc` is one test (`check <model>`, `tlc <model>`), each scenario one (`run <model> > <scenario>`), a
+`not_checked` scenario a skip. A model or scenario that does not load fails the tier; a driver fault (statewalk
+exit 3, a scenario `error`) makes it `unreadable`, never a pass or a fail. The driver finds the tman under test
+through `TMAN_BIN`, which the tier's `--driver` command sets.
 
 | model | what it holds tman to |
 |---|---|

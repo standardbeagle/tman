@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# testwalk on testwalk.kdl (by default its unit tier; ./test --tier models for the models), under tman (the "test" alias in .tman.kdl runs testwalk).
+exec tman run --alias test -- "$@"
