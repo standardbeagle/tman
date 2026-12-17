@@ -64,7 +64,7 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
-    public void UnderThreeRuns_ThereIsNoPrediction_ThenItIsHighestPeakTimesHeadroom()
+    public void UnderThreeRuns_ThereIsNoPrediction_ThenItIsTheP90PeakTimesHeadroom()
     {
         History.Record(Finished(Work(), 3000, 400, 100));
         History.Record(Finished(Work(), 3300, 200, 100));
@@ -73,12 +73,31 @@ public sealed class HistoryTests : IDisposable
         var p = History.Predict(Work(), "g")!;
         Assert.Equal("key", p.Source);
         Assert.Equal(3, p.Runs);
-        // 3300 x 1.25 = 4125, rounded up to 256 -> 4352
-        Assert.Equal(4352, p.MemMb);
+        // the p90 of three peaks is the highest: 3300 x 1.1 = 3630, rounded up to 256 -> 3840
+        Assert.Equal(3840, p.MemMb);
         // p90 of mean cores 4, 2, 2.5 is 4
         Assert.Equal(4, p.Cores);
         Assert.Equal(120, p.WallSeconds);
-        Assert.Contains("highest peak 3.2G of 3 runs of this work", p.Why);
+        Assert.Contains("3.8G: p90 peak 3.2G of 3 runs of this work × 1.0 × 1.1;", p.Why);
+    }
+
+    [Fact]
+    public void AnOutlierPeakIsNotBooked_ButTheLatestRunsPeakIsAFloor()
+    {
+        // build3, 2026-12-17: booking 1.25 x the highest peak held 4.9x the core-hours runs used, and one
+        // outlier sized every run after it
+        History.Record(Finished(Work(), 9000, 400, 100));
+        for (var i = 0; i < 19; i++) History.Record(Finished(Work(), 2000 + i * 10, 400, 100));
+        var p = History.Predict(Work(), "g")!;
+        // peaks 2000..2180 and 9000: the nearest-rank p90 of twenty is the 18th, 2170. 2170 x 1.1 = 2387 -> 2560
+        Assert.Equal(2560, p.MemMb);
+        Assert.Contains("2.5G: p90 peak 2.1G of 20 runs of this work × 1.0 × 1.1;", p.Why);
+
+        // the latest run grew past the p90: it is never booked under what it last needed
+        History.Record(Finished(Work(), 7000, 400, 100));
+        var grown = History.Predict(Work(), "g")!;
+        Assert.Equal(7936, grown.MemMb); // 7000 x 1.1 = 7700 -> 7936
+        Assert.Contains("latest run's peak 6.8G (over the p90 peak 2.1G of 21 runs of this work) × 1.0 × 1.1", grown.Why);
     }
 
     [Fact]
@@ -88,7 +107,7 @@ public sealed class HistoryTests : IDisposable
         for (var i = 0; i < 5; i++) History.Record(Finished(Work("./build", repo: "other"), 9000, 100, 100));
         var p = History.Predict(Work("dotnet format"), "g")!;
         Assert.Equal("pooled", p.Source);
-        Assert.Equal(2560, p.MemMb);
+        Assert.Equal(2304, p.MemMb); // 2048 x 1.1 = 2252.8 -> 2304
         Assert.Contains("p90 peak 2.0G of 3 pooled runs of the repository's dotnet commands", p.Why);
         Assert.Null(History.Predict(Work("dotnet format", repo: "third"), "g"));
     }
@@ -104,7 +123,7 @@ public sealed class HistoryTests : IDisposable
         var p = History.Predict(named("new-agent"), "g")!;
         Assert.Equal("shape", p.Source);
         Assert.Equal(3, p.Runs);
-        Assert.Equal(4096, p.MemMb); // 3200 x 1.25 = 4000 -> 4096; the build's 9000 is another command
+        Assert.Equal(3584, p.MemMb); // 3200 x 1.1 = 3520 -> 3584; the build's 9000 is another command
         Assert.Contains("3 runs of this command under any run name", p.Why);
     }
 
@@ -119,7 +138,7 @@ public sealed class HistoryTests : IDisposable
         History.Record(Finished(release, 13000, 100, 100));
         var p = History.Predict(release, "g")!;
         Assert.Equal("pooled", p.Source);
-        Assert.Equal(16384, p.MemMb); // 13000 x 1.25 = 16250 -> 16384
+        Assert.Equal(14336, p.MemMb); // 13000 x 1.1 = 14300 -> 14336
         Assert.Contains("highest peak 12.7G of this command's 1 runs", p.Why);
     }
 
@@ -137,13 +156,13 @@ public sealed class HistoryTests : IDisposable
     [Fact]
     public void APooledPredictionIsNeverScaledByTheChange()
     {
-        // build3, 2026-12-07: a 6G pooled p90 x a change factor of 1.7 x 1.25 booked the 12.8G head that 16 runs
+        // build3, 2026-12-07: a 6G pooled p90 x a change factor of 1.7 x 1.25 (the headroom then) booked the 12.8G head that 16 runs
         // waited behind. The pool is other commands; its median of test projects says nothing about this one
         for (var i = 0; i < 6; i++) History.Record(Finished(Work("dotnet_test", tests: "2"), 6000, 400, 100));
         var p = History.Predict(Work("dotnet_test_X", tests: "40"), "g")!;
         Assert.Equal("pooled", p.Source);
         Assert.Equal(1.0, p.Factor);
-        Assert.Equal(7680, p.MemMb);   // 6000 x 1.25 = 7500 -> 7680, not doubled
+        Assert.Equal(6656, p.MemMb);   // 6000 x 1.1 = 6600 -> 6656, not doubled
         Assert.Equal(100, p.WallSeconds);
     }
 
@@ -155,11 +174,11 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(2.0, wide.Factor);
         Assert.Equal(200, wide.WallSeconds);
         Assert.Equal(8, wide.Cores);   // 4 mean x 2, under the peak of 8
-        Assert.Equal(5120, wide.MemMb); // 2000 x 2 x 1.25
+        Assert.Equal(4608, wide.MemMb); // 2000 x 2 x 1.1 = 4400 -> 4608
         var narrow = History.Predict(Work(tests: "1"), "g")!;
         Assert.Equal(0.5, narrow.Factor);
         Assert.Equal(50, narrow.WallSeconds);
-        Assert.Equal(2560, narrow.MemMb); // memory is never scaled down
+        Assert.Equal(2304, narrow.MemMb); // memory is never scaled down: 2000 x 1.1 = 2200 -> 2304
         Assert.Contains("1 test projects vs median 4", narrow.Why);
         Assert.Equal(1.0, History.Predict(Work(), "g")!.Factor);
     }
@@ -171,7 +190,7 @@ public sealed class HistoryTests : IDisposable
         var p = History.Predict(Work(tests: "0", docs: true), "g")!;
         Assert.Equal(1.0, p.Factor);
         Assert.Equal(30, p.WallSeconds);
-        Assert.Equal(2560, p.MemMb);
+        Assert.Equal(2304, p.MemMb);
         Assert.Equal(4, p.Cores);
         Assert.Contains("docs-only", p.Why);
     }
@@ -198,7 +217,7 @@ public sealed class HistoryTests : IDisposable
     [UnixFact("probes this test's own pid as the queued run's runner")]
     public void AdmissionBooksThePrediction_WithTheDeclaredCostAsAFloor_AndTheQueueShowsBoth()
     {
-        for (var i = 0; i < 3; i++) History.Record(Finished(Work(), 2000, 400, 100));
+        for (var i = 0; i < 3; i++) History.Record(Finished(Work(), 2320, 400, 100)); // x 1.1 = 2552 -> 2560
         var queue = new NamedQueue("q", Cores: 16, MemMb: 32 * 1024, TimeSpan.FromHours(1), 1, 1024);
         var run = Finished(Work(), 0, 0, 0);
         run.State = RunState.Queued;

@@ -10,6 +10,14 @@ below 1.0, behavior changes land in minor releases.
 
 ### Changed
 
+- **A prediction books memory at the p90 peak × 1.1, not the highest peak × 1.25.** One outlier run sized every run of
+  its work after it, and the 1.25 headroom went on top: over 14 days the fleet booked 4.9× the core-hours its runs used,
+  and build3 ran out of memory (0.4G free of 25.7G) with 14 cores idle, so short runs queued for minutes. Under 10 runs
+  the p90 is still the highest peak. The latest run's peak is a floor under the p90, so a run that has just grown is never
+  booked under what it last needed; a pooled prediction keeps this command's own peaks as its floor. The change factor,
+  the cores (p90 of mean cores) and `--cores`/`--mem` as floors are unchanged. The reason reads `p90 peak … × 1.1`, or
+  `latest run's peak … (over the p90 peak …)` when the floor holds.
+
 - **`tman kill <id|name>` exits 3 when the run named matched no live run.** It printed "no matching live runs" and exited 0,
   so a script could not tell "killed" from "nothing to kill" — a typo'd id, or a run that had already ended, read as done.
   Exit 3 is the code `kill --queued` already gives when nothing was taken out of line; 1 still means part of a run's tree
