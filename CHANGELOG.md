@@ -29,6 +29,14 @@ below 1.0, behavior changes land in minor releases.
   anything that counts runs. `env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run ...` records the wrapper's id as
   the inner run's `wrapperId` (`tman list --json`, `tman status`). Read only when `TMAN_RUN_ID` is unset, removed from every
   run's child, and nothing about admission or booking changes.
+- **A hold's record carries what its owner's tree used: peak memory, peak cores and CPU seconds.** A hold books a size for a process it
+  did not start (a container's main process, a CI job's worker) and had no child to measure, so every hold's record said peak 0 and cpu 0
+  and nothing that learns from records could see them. A hold with an owner pid (`--pid`, `--wait`) is now measured by sampling that
+  process's tree: a foreground hold in its own loop, a detached one by the sweep every tman command makes (at most 8 holds a sweep, each at
+  most every 10 s, the sweep at most every 5 s). A detached hold's figures are kept beside its record (`runs/hold-usage.<id>.use`), never
+  written into it while it lasts, since its record belongs to whoever releases or transfers it; `ls --json` / `queue --json` report them,
+  and the save that ends the hold takes them into its finished record. `currentCores` / `currentMemMb` stay empty: a hold is still charged
+  what it booked.
 
 ### Fixed
 
