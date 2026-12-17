@@ -59,6 +59,8 @@ public static class Sizing
         record.AskedMemMb = cost.MemMb;
         record.SizedMemMb = size;
         if (mode != Config.Switch.On || size >= cost.MemMb) return cost;
+        // `sizes-kinds`: only the kinds named are booked at their size; every other run is observed, as under "observe"
+        if (Config.MachineSizesKinds() is { } kinds && !(record.Labels is { } labels && labels.TryGetValue("kind", out var kind) && kinds.Contains(kind))) return cost;
         static string G(double mb) => (mb / 1024).ToString("0.0", CultureInfo.InvariantCulture) + "G";
         Console.Error.WriteLine($"tman: books {G(size)} of the {G(cost.MemMb)} asked: the same work needs {G(need)} at most" +
             (runs.Any(e => e is { MemClean: true, ActiveCacheMb: not null }) ? "" : $", {AssumedCacheMb} MB of it assumed for file cache"));

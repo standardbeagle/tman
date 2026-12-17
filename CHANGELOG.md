@@ -8,6 +8,14 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`sizes-kinds` in the `scheduler` block: `sizes "on"` for named kinds only.** `scheduler { sizes "on"; sizes-kinds "test"
+  "build" "lint" }` books the learned size for runs whose `kind` label is named and leaves every other run booked at what it
+  asked (still observed). `sizes` had one switch for the whole machine, so it could not be turned on where the history is
+  clean (build3, 2026-12-14..17: `test`, `build` and `lint` never needed more than their size; `e2e` and unlabelled runs
+  did) and kept observing elsewhere. A kind label is plain lower-case; anything else is refused.
+
 ### Changed
 
 - **A prediction books memory at the p90 peak × 1.1, not the highest peak × 1.25.** One outlier run sized every run of
