@@ -27,6 +27,15 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **`outcome`, `outcomeCause`, `cancelledBy`: what a finished run's end means for the fleet.** A failing test, a lint
+  finding or a build error in the code is the work's verdict, delivered — a success for the machine that ran it — and a
+  reader that counted every nonzero exit as a failure could not tell those from the fleet's own faults. `outcome` is
+  `passed`, `failed-verdict`, `infra-failed` (queue timeout, a cap, a lost run, a tool missing, 75 `EX_TEMPFAIL`, 137, testwalk's
+  unreadable/usage/missing/host-busy), `cancelled` (`cancelledBy` `owner`, `system` or `relocated`) or `unknown`, null while
+  the run is live; testwalk's exit codes are read when the run's program is testwalk. In `tman list --json`, the record file
+  and `tman status` (JSON and text). One pure rule (`RunOutcome.Classify`) over fields tman already reported, with its
+  contract in `tests/Tman.Tests/outcome-vectors.json`, which BeagleTerm's fleet stats and dev-setup's fleet-run share for
+  records an older tman wrote. Additive under `"schema": 1`; nothing about how a run ends or exits changes.
 - **`endReason` `cancelled`: a run that ended while still queued, before anything was started for it.** A waiter withdrawn by
   `tman kill` or `--replace` (fleet-run moving it), interrupted, or whose caller or runner died while it waited ("runner died
   while queued") used to end `killed`, and a reader counting failures counted it as one. Nothing ran, so nothing failed. The

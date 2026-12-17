@@ -53,6 +53,10 @@ public class ListJsonTests : IDisposable
         Assert.Equal("exit", Str(run, "endReason"));
         Assert.Equal(3, run.GetProperty("exitCode").GetInt32());
         Assert.Equal(3, run.GetProperty("tmanExit").GetInt32());
+        // a program that exited nonzero on its own delivered a verdict: the fleet's success, not its fault
+        Assert.Equal("failed-verdict", Str(run, "outcome"));
+        Assert.Equal("exit-3", Str(run, "outcomeCause"));
+        Assert.True(IsNull(run, "cancelledBy"));
         Assert.False(run.GetProperty("killRequested").GetBoolean());
         Assert.True(IsNull(run, "queuedAt"));
         Assert.True(IsNull(run, "admittedAt"));
@@ -127,6 +131,7 @@ public class ListJsonTests : IDisposable
         Assert.False(IsNull(live, "startedAt"));
         Assert.True(IsNull(live, "endedAt"));
         Assert.True(IsNull(live, "endReason"));
+        Assert.True(IsNull(live, "outcome"));
         Assert.True(IsNull(live, "tmanExit"));
 
         Assert.Equal(0, (await Tman("kill", Str(live, "id")!)).Exit);
@@ -135,6 +140,8 @@ public class ListJsonTests : IDisposable
         var killed = Assert.Single(await Runs("--all"));
         Assert.Equal("exited", Str(killed, "state"));
         Assert.Equal("killed", Str(killed, "endReason"));
+        Assert.Equal("cancelled", Str(killed, "outcome"));
+        Assert.Equal("owner", Str(killed, "cancelledBy"));
         Assert.True(killed.GetProperty("killRequested").GetBoolean());
         Assert.Equal(75, killed.GetProperty("tmanExit").GetInt32());
         Assert.True(IsNull(killed, "exitCode"), "a killed child did not exit with a code of its own");
@@ -157,6 +164,8 @@ public class ListJsonTests : IDisposable
         var run = Assert.Single(await Runs("--all"));
         Assert.Equal("exited", Str(run, "state"));
         Assert.Equal(reason, Str(run, "endReason"));
+        Assert.Equal("infra-failed", Str(run, "outcome"));
+        Assert.Equal("limit-" + reason, Str(run, "outcomeCause"));
         Assert.Equal(exit, run.GetProperty("tmanExit").GetInt32());
     }
 

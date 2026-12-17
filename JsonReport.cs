@@ -125,6 +125,11 @@ public static class JsonReport
         Number(w, "exitCode", r.ExitCode);
         Number(w, "tmanExit", r.IsFinished ? Runner.ExitCodeFor(r) : null);
         String(w, "killReason", r.KillReason);
+        // what the end means for the fleet (RunOutcome): a failing test is a verdict delivered, not a fault
+        var outcome = RunOutcome.Of(r);
+        String(w, "outcome", outcome?.Outcome);
+        String(w, "outcomeCause", outcome?.Cause);
+        String(w, "cancelledBy", outcome?.CancelledBy);
         w.WriteBoolean("killRequested", r.KillRequested);
         String(w, "culledBy", r.CulledBy);
         // what the machine's run-ceiling lowered in the run's caps; null when nothing
@@ -350,7 +355,7 @@ public static class JsonReport
     /// When the child started: null for a run that never had one — still queued, ended while
     /// queued, or unable to start. A hold starts nothing of its own; it is under way once admitted.
     /// </summary>
-    static DateTime? StartedAt(RunRecord r) =>
+    internal static DateTime? StartedAt(RunRecord r) =>
         r.State == RunState.Queued ? null
         : r.Hold ? r.AdmittedUtc
         : r.Pid == 0 ? null
