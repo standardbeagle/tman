@@ -436,6 +436,7 @@ public static partial class Program
                         $"tman: this run is part of {(parent is null ? "its parent" : $"run {parent.Id}")}, which holds no slot of " +
                         $"{string.Join(", ", missing.Select(m => $"'{m.Name}'"))}: it books its own, and the parent keeps {holds} while this run waits for it");
                     var first = Config.MachineQueues().First(q => q.Name == missing[0].Name) with { Timeout = queue.Queue.Timeout };
+                    Config.KeepLastGoodMachineConfig = true;
                     if (!await Admission.ClaimAdmission(record, first, new Admission.AdmissionCost(0, 0, missing[0].Slots), false, null, null,
                             interrupt.Token, callerGone: () => Caller.Gone(), alsoQueues: missing.Skip(1).ToList()))
                         return Runner.ExitCodeFor(record);
@@ -446,6 +447,8 @@ public static partial class Program
                 record.Service = queue.Service;
                 var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
                 cost = Sizing.Apply(record, cost, projectMemMb);
+                // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
+                Config.KeepLastGoodMachineConfig = true;
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: queue.Also))
                     return Runner.ExitCodeFor(record);
@@ -697,6 +700,7 @@ public static partial class Program
                 // when the hold is admitted at once
                 Console.WriteLine(JsonReport.Event("added", record, [record], rev: null));
             }
+            Config.KeepLastGoodMachineConfig = true;
             var admitted = await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cost.Cores, cost.MemMb, watching.Token, waiting,
                 reserve: join.Reserve, alsoQueues: join.Also);
             watching.Cancel();

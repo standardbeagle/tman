@@ -233,14 +233,42 @@ public static class Config
         var text = File.ReadAllText(path);
         lock (s_machineLock)
             if (s_machine is not null && s_machineSource == (path, text)) return s_machine;
-        var parsed = ParseMachine(text, path);
+        MachineConfig parsed;
+        try { parsed = ParseMachine(text, path); }
+        catch (FormatException e) when (KeepsLastGood(path) is { } kept)
+        {
+            // A run already in line keeps the config it was judged by. A new tman writes settings an older one cannot read, and a rollout
+            // swaps the binary and the config while runs wait under the old binary: on build3 (2026-12-16) three such waiters re-read the
+            // new file at admission and failed to start on `mem-ceiling`. The new file is for the new binary's runs; this one finishes on
+            // what it had. Said once per process, so a bad edit is still seen.
+            if (System.Threading.Interlocked.Exchange(ref s_saidKept, 1) == 0)
+                Console.Error.WriteLine($"tman: {e.Message}; this run, already in line, keeps the machine config it was admitted by");
+            return kept;
+        }
         lock (s_machineLock) { s_machineSource = (path, text); s_machine = parsed; }
         return parsed;
+    }
+
+    /// <summary>
+    /// Set once this process has a run in line (waiting for admission, or admitted and running): from then on a machine config that no
+    /// longer parses is met with the last one that did, at the same path, instead of failing the run. A command that only reads the
+    /// config (`tman queue`, a fresh `tman run` before it joins) still refuses a bad file. Flows with the run's own async context (set by
+    /// the command that joins the line, seen by its admission, its start and its monitor), so a test that runs a command in-process does not
+    /// carry it into the next one.
+    /// </summary>
+    internal static bool KeepLastGoodMachineConfig { get => s_keepLastGood.Value; set => s_keepLastGood.Value = value; }
+    static readonly System.Threading.AsyncLocal<bool> s_keepLastGood = new();
+
+    static MachineConfig? KeepsLastGood(string path)
+    {
+        if (!KeepLastGoodMachineConfig) return null;
+        lock (s_machineLock) return s_machine is not null && s_machineSource.Path == path ? s_machine : null;
     }
 
     static readonly object s_machineLock = new();
     static (string Path, string Text) s_machineSource;
     static MachineConfig? s_machine;
+    static int s_saidKept;
 
     /// <summary>How many times the machine config has been parsed in this process (a test counts them across one admission pass).</summary>
     internal static long MachineParsesForTest => System.Threading.Interlocked.Read(ref s_parses);
