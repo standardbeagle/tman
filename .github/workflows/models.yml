@@ -5,8 +5,11 @@ name: models
 # race models' with the pause points only that build carries. Two jobs, so each fits its own timeout. It is named-only, so `./test` (the unit tier)
 # leaves it out; this job is where it runs on every pull request and push to main.
 #
-# It runs on the self-hosted build3 runners registered to this repository, which have dotnet, tman, testwalk
-# and statewalk from the fleet's dev-setup deploy. Nothing is installed here: a runner without one of them
+# It runs on the fleet's general self-hosted Linux runners (label `fleet-linux`), which have dotnet, tman,
+# testwalk and statewalk from the fleet's dev-setup deploy. It needs none of the shared test services that the
+# `buildhost3` label is for (no database, no identity provider): it used to run there, and its two ~25-minute jobs
+# held both of those runners while every other repository's jobs, seconds-long ones included, queued behind them.
+# Measured there: about one core and under 1 GB per job. Nothing is installed here: a runner without one of them
 # fails the job naming it. A fork's pull request does not run it (it would run a stranger's code on a fleet
 # machine); a maintainer's run of the branch does.
 on:
@@ -25,7 +28,7 @@ permissions:
 jobs:
   models:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: [self-hosted, Linux, X64, fleet-linux]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +54,7 @@ jobs:
 
   races:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: [self-hosted, Linux, X64, fleet-linux]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
