@@ -1458,7 +1458,7 @@ failed test again alone, labelling it a flake when it passes; the result is one 
 scenarios belong to that tier and run only when it does, so `./test` and `--tier unit` build nothing but the
 unit tests.
 
-The `models` tier (`.github/workflows/models.yml` runs it on the self-hosted build3 runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
+The `models` tier (`.github/workflows/models.yml` runs it on the self-hosted `fleet-linux` runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
 `--also-queue`, named singletons and deadlines, with the bookings each queue must show: statewalk checks each
 model and drives the Release tman built from the checkout through every transition, pair and refusal, each
 scenario on a fresh `TMAN_HOME`. See [tests/Statewalk/README.md](tests/Statewalk/README.md).
