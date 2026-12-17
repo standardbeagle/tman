@@ -1,6 +1,6 @@
 // tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk). `./test` runs the unit tier;
-// the models (~23 min) and TLC run only when named: `./test --tier models`, `./test --tier tlc`
-// (CI runs the models: .github/workflows/models.yml). See "Testing tman" in README.md.
+// the models (~23 min), the race models (~25 min) and TLC run only when named: `./test --tier models`,
+// `./test --tier races`, `./test --tier tlc` (CI runs the models and the races: .github/workflows/models.yml). See "Testing tman" in README.md.
 
 // xUnit (VSTest), listed, ordered failure-first and retried alone on a failure by the built-in driver.
 tier "unit" {
@@ -30,23 +30,35 @@ tier "models" {
   statewalk "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold"
   statewalk "gen" "tests/Statewalk/models/singleton.kdl" "--out" ".statewalk/features/singleton"
   statewalk "gen" "tests/Statewalk/models/deadline.kdl" "--out" ".statewalk/features/deadline"
-  statewalk "gen" "tests/Statewalk/models/race-outcome.kdl" "--out" ".statewalk/features/race-outcome"
-  statewalk "gen" "tests/Statewalk/models/race-admit.kdl" "--out" ".statewalk/features/race-admit"
-  statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace"
   statewalk "check" "tests/Statewalk/models/run.kdl"
   statewalk "check" "tests/Statewalk/models/also-queue.kdl"
   statewalk "check" "tests/Statewalk/models/hold.kdl"
   statewalk "check" "tests/Statewalk/models/singleton.kdl"
   statewalk "check" "tests/Statewalk/models/deadline.kdl"
-  statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
-  statewalk "check" "tests/Statewalk/models/race-admit.kdl"
-  statewalk "check" "tests/Statewalk/models/race-replace.kdl"
-  statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "run" "tests/Statewalk/models/run.kdl" ".statewalk/features/run" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/also-queue.kdl" ".statewalk/features/also-queue" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+// The race models (tests/Statewalk/models/race-*.kdl, README "Race models"): several tman processes racing for one
+// record or lock, each generated interleaving forced through real processes at the pause points the seamed build
+// carries. ~25 min, so a tier of its own, run only when named (`./test --tier races`); CI runs it beside the models
+// (.github/workflows/models.yml). Its builds are the models tier's, to the same paths.
+tier "races" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/race-outcome" ".statewalk/features/race-admit" ".statewalk/features/race-replace"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/race-outcome.kdl" "--out" ".statewalk/features/race-outcome"
+  statewalk "gen" "tests/Statewalk/models/race-admit.kdl" "--out" ".statewalk/features/race-admit"
+  statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace"
+  statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
+  statewalk "check" "tests/Statewalk/models/race-admit.kdl"
+  statewalk "check" "tests/Statewalk/models/race-replace.kdl"
+  statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-admit.kdl" ".statewalk/features/race-admit" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
