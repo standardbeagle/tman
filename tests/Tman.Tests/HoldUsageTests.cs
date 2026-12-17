@@ -84,21 +84,36 @@ public class HoldUsageTests : IDisposable
     }
 
     [Fact]
-    public void AHoldThatEnded_TakesItsUsageIntoItsFinishedRecord_AndTheSideFileGoes()
+    public void AHoldThatEnded_TakesItsUsageIntoTheSaveThatEndsIt_AndTheSideFileGoes()
     {
         HoldUsage.Sampler = _ => Tree(100, 640);
         var h = Hold();
         Store.Save(h);
         HoldUsage.SampleDetached([h]);
         Assert.Equal(640, HoldUsage.Reported(Store.Load(h.Id)!).PeakMemMb);
+        // ended by whoever ends it (a release, the sweep): that one save is also the one that archives it, so the figures go in there
         var done = Store.Load(h.Id)!;
         done.State = RunState.Exited;
         done.HeartbeatUtc = DateTime.UtcNow;
         Store.Save(done);
-        HoldUsage.SampleDetached(Store.LoadLive().Concat(Store.LoadAll()).Where(r => r.Id == h.Id).ToList());
-        var kept = Store.Load(h.Id)!;
-        Assert.Equal(640, kept.PeakMemMb);
+        Assert.False(File.Exists(Store.PathFor(h.Id)));                // archived by that save
+        Assert.Equal(640, Store.Load(h.Id)!.PeakMemMb);
         Assert.False(File.Exists(Store.MarkerPath($"hold-usage.{h.Id}.use")));
+    }
+
+    [Fact]
+    public void ASideFileWhoseHoldIsGone_IsRemovedByASweep()
+    {
+        HoldUsage.Sampler = _ => Tree(100, 640);
+        var h = Hold();
+        Store.Save(h);
+        HoldUsage.SampleDetached([h]);
+        var side = Store.MarkerPath($"hold-usage.{h.Id}.use");
+        Assert.True(File.Exists(side));
+        File.Delete(Store.PathFor(h.Id));                              // ended and archived by a tman that predates the side file
+        File.Delete(Store.MarkerPath("hold-usage.orphans"));           // the ten minutes have passed
+        HoldUsage.SampleDetached([]);
+        Assert.False(File.Exists(side));
     }
 
     [Fact]

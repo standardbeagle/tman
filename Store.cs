@@ -758,6 +758,8 @@ public static class Store
         // to be admitted in several queues is saved as a schema an older tman leaves alone, and every other state, admitted and ended
         // included, as the one it reads (so it counts the run's own queue's booking right, and the archive takes a finished one)
         r.Schema = r.WaitsJointly ? RunRecord.JointWaitingSchema : RunRecord.CurrentSchema;
+        // a detached hold's usage is kept beside its record while it lasts; the save that ends it takes it in
+        HoldUsage.FoldOnEnd(r);
         // one record has two writers — its own runner, and the housekeeping sweep any other tman
         // command runs — so the temp name is per writer: on a shared one, whichever renames second
         // finds the file already gone and throws in the middle of a run
@@ -810,6 +812,7 @@ public static class Store
         // record live, where the next sweep moves it, and never a live copy older than
         // the archived one (live wins a duplicate, so that would read back as running)
         if (Archivable(r)) ArchiveSaved(r.Id);
+        HoldUsage.ForgetOnEnd(r);
         return (Exception?)null;
     });
 
