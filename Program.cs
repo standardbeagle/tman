@@ -1188,6 +1188,9 @@ public static partial class Program
         Row("id", r.Id);
         Row("name", r.Name);
         Row("state", StateLabel(r.State) + (r.ExitCode is { } ec ? $" (exit {ec})" : ""));
+        Row("outcome", RunOutcome.Of(r) is { } o
+            ? o.Outcome + (o.Cause is { } why ? $" ({why}{(o.CancelledBy is { } by ? $", by {by}" : "")})" : "")
+            : null);
         Row("command", Canon.CommandLine(r.Command, r.Args, full: true));
         Row("cwd", r.Cwd);
         Row("bucket", r.Group);

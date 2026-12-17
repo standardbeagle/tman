@@ -436,6 +436,17 @@ public sealed class RunRecord
     /// <summary>True once the run reached a terminal state and can be pruned.</summary>
     public bool IsFinished => State is not (RunState.Running or RunState.Queued);
 
+    /// <summary>
+    /// What the end means for the fleet (<see cref="RunOutcome"/>): passed, failed-verdict, infra-failed, cancelled or
+    /// unknown; null while the run is live. Derived from the record's own fields, so it is written into the record file
+    /// at every save and reads the same in <c>tman list --json</c>; never read back.
+    /// </summary>
+    public string? Outcome => RunOutcome.Of(this)?.Outcome;
+    /// <summary>The <see cref="Outcome"/>'s cause, a short kebab-case word (queue-timeout, tests-failed, caller-gone…).</summary>
+    public string? OutcomeCause => RunOutcome.Of(this)?.Cause;
+    /// <summary>For a cancelled run, whose act it was: owner, system or relocated.</summary>
+    public string? CancelledBy => RunOutcome.Of(this)?.CancelledBy;
+
     /// <summary>Minimum id characters accepted as a prefix, short enough to type and long enough to be unique.</summary>
     public const int MinIdPrefix = 4;
 

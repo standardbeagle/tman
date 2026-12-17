@@ -1,0 +1,121 @@
+namespace Tman;
+
+/// <summary>
+/// What a finished run's end means for the machine that ran it, as opposed to what it means for the work.
+/// A run that executed and delivered a verdict — failing tests, lint findings, a build error in the user's
+/// code — is a success for the fleet: it did its job. Only the fleet's own faults count against it.
+/// <list type="bullet">
+/// <item><c>passed</c>: exit 0, or a hold released.</item>
+/// <item><c>failed-verdict</c>: the code under test failed (a test, a lint, a build of the user's code). A fleet success.</item>
+/// <item><c>infra-failed</c>: the fleet's fault — a queue timeout, a cap, a lost run, a tool missing, a harness crash.</item>
+/// <item><c>cancelled</c>: ended on purpose; <see cref="RunOutcome.CancelledBy"/> says whose: <c>owner</c>, <c>system</c>
+/// (its caller or runner gone while it waited — counted against the fleet), or <c>relocated</c> (moved or re-queued; the work
+/// goes on elsewhere, so neither a success nor a fault).</item>
+/// <item><c>unknown</c>: nothing proves which (an exit nobody read, a signal that may be the code's or the harness's).</item>
+/// </list>
+/// <para>
+/// The rule is one function of what <c>tman list --json</c> already reports (<c>endReason</c>, whether it started, the exit,
+/// the kill reason, hold, and whether the program is testwalk). <b>BeagleTerm's fleet stats and dev-setup's fleet-run hold the
+/// same rule and the same vectors</b> (<c>tests/Tman.Tests/outcome-vectors.json</c>) for records an older tman wrote:
+/// change all three together, never one.
+/// </para>
+/// </summary>
+public static class RunOutcome
+{
+    public const string Passed = "passed";
+    public const string FailedVerdict = "failed-verdict";
+    public const string InfraFailed = "infra-failed";
+    public const string Cancelled = "cancelled";
+    public const string Unknown = "unknown";
+
+    /// <summary>One run's outcome: the class, a short kebab-case cause (null for a plain exit 0), and who cancelled it.</summary>
+    public readonly record struct Verdict(string Outcome, string? Cause, string? CancelledBy);
+
+    /// <summary>testwalk's exit codes (its docs/config.md, "the exit and the stdout JSON are a check's").</summary>
+    static readonly Dictionary<int, (string Outcome, string Cause)> Testwalk = new()
+    {
+        [1] = (FailedVerdict, "tests-failed"),
+        [4] = (FailedVerdict, "vacuous"),
+        [2] = (InfraFailed, "harness-unreadable"),
+        [3] = (InfraFailed, "usage"),
+        [5] = (InfraFailed, "missing"),
+        [6] = (InfraFailed, "host-busy"),
+        [7] = (InfraFailed, "report-unreadable"),
+    };
+
+    // A queued run ended by a kill request names who asked in its reason: fleet-run's and the coordinator's words.
+    static readonly string[] RelocatedWords = ["moved to", "re-queued", "handed to", "coordinator: scheduling"];
+    // A queued run whose caller or runner went away (tman's own words: Reaper, Admission).
+    static readonly string[] CallerGoneWords = ["runner died while queued", "owner pid", "caller was st", "caller is gone"];
+
+    /// <summary>
+    /// The outcome of a finished run from the fields <c>tman list --json</c> reports. First match wins; see
+    /// <c>outcome-vectors.json</c> for every case.
+    /// </summary>
+    public static Verdict Classify(string? endReason, bool started, int? exitCode, string? killReason, bool hold, bool testwalk)
+    {
+        var kr = killReason ?? "";
+        bool Has(string[] words) => words.Any(w => kr.Contains(w, StringComparison.Ordinal));
+
+        if (endReason == "released" || kr.StartsWith("released via tman release", StringComparison.Ordinal))
+            return new(Passed, "released", null);
+        // A run withdrawn while it waited ran nothing: who withdrew it is the only question.
+        if (endReason == "cancelled" || kr.StartsWith("cancelled while queued", StringComparison.Ordinal)
+            || endReason == "killed" && !started)
+        {
+            if (Has(RelocatedWords)) return new(Cancelled, "moved", "relocated");
+            if (Has(CallerGoneWords)) return new(Cancelled, "caller-gone", "system");
+            return new(Cancelled, "cancelled", "owner");
+        }
+        switch (endReason)
+        {
+            case "queue-timeout": return new(InfraFailed, "queue-timeout", null);
+            case "start-failed":
+                return new(InfraFailed, kr.StartsWith("cannot start", StringComparison.Ordinal) ? "tool-missing" : "start-failed", null);
+            case "mem": return new(InfraFailed, "limit-mem", null);
+            case "cpu": return new(InfraFailed, "limit-cpu", null);
+            case "max-time": return new(InfraFailed, "limit-max-time", null);
+            case "stall": return new(InfraFailed, "limit-stall", null);
+            case "culled": return new(InfraFailed, "limit-culled", null);
+        }
+        if (endReason == "reaped" || kr.Contains("orphan reaped", StringComparison.Ordinal)
+            || kr.Contains("can no longer record", StringComparison.Ordinal))
+            return new(InfraFailed, "lost", null);
+        if (endReason == "killed")
+        {
+            if (kr.StartsWith(Runner.ExitStatusUnknownReason, StringComparison.Ordinal))
+                return new(Unknown, hold ? "hold-owner-exited" : "exit-unknown", null);
+            if (kr.StartsWith("killed via tman kill", StringComparison.Ordinal) || kr == "interrupted")
+                return new(Cancelled, "cancelled", "owner");
+            return new(Unknown, "killed", null);
+        }
+        if (exitCode is { } c)
+        {
+            if (c == 0) return new(Passed, null, null);
+            if (testwalk && Testwalk.TryGetValue(c, out var tw)) return new(tw.Outcome, tw.Cause, null);
+            switch (c)
+            {
+                case 75: return new(InfraFailed, "tempfail", null);       // EX_TEMPFAIL: tman's own stop passed on, or "host busy, ran nothing"
+                case 124: return new(InfraFailed, "timeout", null);       // timeout(1)
+                case 126 or 127: return new(InfraFailed, "tool-missing", null);
+                case 130 or 143: return new(Cancelled, "interrupted", "owner");
+                case 137: return new(InfraFailed, "killed-sigkill", null); // the OOM killer, or a kill -9
+            }
+            if (c >= 128) return new(Unknown, $"signal-{c - 128}", null); // a crash may be the code's or the harness's
+            if (c < 0) return new(Unknown, $"exit-{c}", null);
+            return new(FailedVerdict, $"exit-{c}", null);
+        }
+        return new(Unknown, "unrecognised", null);
+    }
+
+    /// <summary>Whether the run's program is testwalk, whose exit codes say verdict from fault (an alias's command is the record's).</summary>
+    public static bool IsTestwalk(RunRecord r) =>
+        !string.IsNullOrEmpty(r.Command)
+        && string.Equals(Path.GetFileNameWithoutExtension(r.Command), "testwalk", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A finished run's outcome; null while it is live.</summary>
+    public static Verdict? Of(RunRecord r) =>
+        r.IsFinished
+            ? Classify(JsonReport.EndReason(r), JsonReport.StartedAt(r) is not null, r.ExitCode, r.KillReason, r.Hold, IsTestwalk(r))
+            : null;
+}

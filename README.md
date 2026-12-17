@@ -1282,7 +1282,8 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
       "wrapperId": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
-      "killReason": null, "killRequested": false, "culledBy": null, "ceiling": null,
+      "killReason": null, "outcome": "passed", "outcomeCause": null, "cancelledBy": null,
+      "killRequested": false, "culledBy": null, "ceiling": null,
       "queuedAt": "2026-10-26T14:02:11.52Z", "admittedAt": "2026-10-26T14:02:11.58Z",
       "startedAt": "2026-10-26T14:02:11.60Z", "endedAt": "2026-10-26T14:05:40.11Z",
       "heartbeatAt": "2026-10-26T14:05:40.11Z", "queue": "default", "position": null,
@@ -1306,6 +1307,22 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an exit status nobody read,
   named in `killReason`), `reaped` (its runner died and the orphan was
   killed), `start-failed`. `culled` is a cap kill recorded by a tman that did not name the cap.
+- `outcome`, `null` while the run is live, is what the end means for the machine that ran it — as
+  opposed to what it means for the work. A run that executed and delivered a verdict is a success for
+  the fleet: failing tests, a lint finding or a build error in the code are its result, not a fault.
+  `passed` (exit 0, or a hold released); `failed-verdict` (the work's code failed: any other exit of
+  1-125 a program made on its own, or testwalk's 1 and 4); `infra-failed` (the fleet's fault: a queue
+  timeout, a cap, a lost or reaped run, a program that could not start or exited 126/127, 75
+  `EX_TEMPFAIL`, 124 `timeout`, 137 `SIGKILL`, or testwalk's 2, 3, 5, 6 and 7); `cancelled` (ended on
+  purpose; `cancelledBy` says whose: `owner`, `system` — its caller or runner gone while it waited — or
+  `relocated` — fleet-run moved or re-queued it, and the work goes on elsewhere); `unknown` (an exit
+  nobody read, or a signal that may be the code's or the harness's). `outcomeCause` is a short word for
+  why (`tests-failed`, `queue-timeout`, `limit-mem`, `caller-gone`, `exit-1` …). Fleet health counts
+  only `infra-failed` and `cancelled` by `system`. testwalk's codes apply when the run's program is
+  testwalk (its command, or the command of the alias it ran). The rule is `Outcome.cs`, its contract
+  `tests/Tman.Tests/outcome-vectors.json`, which BeagleTerm's fleet stats and dev-setup's fleet-run
+  share to classify records an older tman wrote. The same three fields are in the record file and
+  `tman status --json` (`Outcome`, `OutcomeCause`, `CancelledBy`), and `tman status <id>` shows them.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise.

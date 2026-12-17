@@ -128,7 +128,10 @@ public static class Help
                                   exitCode, tmanExit, queuedAt/admittedAt/startedAt/endedAt,
                                   peakMemMb and cpu; parentId (the run that nested it) and
                                   wrapperId (the run that wraps it un-nested: TMAN_WRAPPER_RUN).
-                                  cancelled = ended while queued, before anything started
+                                  cancelled = ended while queued, before anything started;
+                                  outcome (passed, failed-verdict, infra-failed, cancelled,
+                                  unknown), outcomeCause and cancelledBy: what the end means
+                                  for the fleet — a failing test is a verdict, not a fault
               --label K=V         only runs carrying label K=V (repeatable; every pair must match)
             """,
             ["ls"]),
