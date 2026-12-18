@@ -29,6 +29,8 @@ public static class Reaper
         // after the reap: a run whose runner died is finished by it, and its containers go in this same sweep.
         // Live records: a run whose containers are owed is never archived (Store.Archivable)
         var records = Store.LoadLive();
+        // what the work a hold stands for is using: a hold has no child of its own to measure, so this is where it is read
+        HoldUsage.SampleDetached(records);
         IReadOnlyList<LabelledContainer> removed;
         try { removed = Containers.Sweep(records, containersNow, quiet); }
         // a store that cannot take the swept mark is reported by whatever writes it next; the
