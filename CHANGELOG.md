@@ -65,6 +65,14 @@ below 1.0, behavior changes land in minor releases.
   path, and says so once on stderr; it is never left to start-fail. A command that is not in line (`tman queue`, a `tman run` before
   it joins) still refuses the file, so a deploy's read-back still catches a bad config. This protects the rollouts after 0.23;
   waiters of an older tman are not changed by it.
+- **`--max-cpu` no longer rounds a quota up by a whole percent because of float noise.** `--max-cpu` is a percentage of the machine,
+  so a fifth of a core on a 12-CPU machine is `--max-cpu 1.666667`, read back as 0.20000004 cores, and the scope's `CPUQuota` came out
+  21% and a delegated cgroup's `cpu.max` 20001 µs, not 20% and 20000. The rounding up that keeps a share from being cut below what was
+  asked now ignores noise below a ten-thousandth of a percent (a tenth of a µs in `cpu.max`). Found by `ConfinementRunTests` on
+  beagle-ab (12 CPUs), which failed there on every run, on main too; machines whose CPU count divides the share evenly never saw it.
+- **`tman kill` (and every sweep) no longer fails on a process that exits while it is being identified (macOS, Windows).** A run's
+  process that exited between the "has it exited" check and the read of its start time threw "the process has exited" out of
+  `tman kill`; it is now gone, as the check a moment later would have said.
 
 ## [0.22.1] - 2026-12-15
 

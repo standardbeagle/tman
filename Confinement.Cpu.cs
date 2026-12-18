@@ -45,10 +45,15 @@ public sealed partial class Confinement
 
     /// <summary>A quota of <paramref name="cores"/> per <see cref="CpuPeriodMicros"/>, never below the kernel's 1 ms floor.</summary>
     internal static long QuotaMicros(double cores) =>
-        Math.Max(1000, (long)Math.Ceiling(cores * CpuPeriodMicros));
+        Math.Max(1000, (long)Math.Ceiling(Math.Round(cores * CpuPeriodMicros, 1)));
 
-    /// <summary>systemd's CPUQuota= is a percentage of ONE CPU, whole; rounded up so a share is never cut below what was asked.</summary>
-    internal static long ScopeQuotaPercent(double cores) => Math.Max(1, (long)Math.Ceiling(Math.Round(cores * 100, 6)));
+    /// <summary>
+    /// systemd's CPUQuota= is a percentage of ONE CPU, whole; rounded up so a share is never cut below what was asked. The rounding up
+    /// is of a share, not of the noise in it: `--max-cpu` is a percentage of the MACHINE, written with a handful of decimals, so a fifth of a
+    /// core on a 12-CPU machine is 1.666667% and reads back as 0.20000004 cores. Rounded at the sixth decimal of a percent that was 21%, not
+    /// 20% (beagle-ab, ConfinementRunTests); at the fourth it is 20, and a share asked for past that is still rounded up.
+    /// </summary>
+    internal static long ScopeQuotaPercent(double cores) => Math.Max(1, (long)Math.Ceiling(Math.Round(cores * 100, 4)));
 
     /// <summary>A cpu.max line, "quota period" or "max period", as cores; null for no quota or a line tman cannot read.</summary>
     internal static double? ParseCpuMax(string text)
