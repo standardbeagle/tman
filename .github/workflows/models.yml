@@ -3,7 +3,8 @@ name: models
 # The statewalk models (testwalk.kdl's `models` tier, ~23 min) and race models (its `races` tier, ~25 min):
 # every model checked and every generated scenario run against the Release tman built from the commit, the
 # race models' with the pause points only that build carries. Two jobs, so each fits its own timeout. It is named-only, so `./test` (the unit tier)
-# leaves it out; this job is where it runs on every pull request and push to main.
+# leaves it out; this job is where it runs on every push to main, and on every pull request that touches a file
+# they can be affected by (the `changes` job below).
 #
 # It runs on the fleet's general self-hosted Linux runners (label `fleet-linux`), which have dotnet, tman,
 # testwalk and statewalk from the fleet's dev-setup deploy. It needs none of the shared test services that the
@@ -26,8 +27,47 @@ permissions:
   contents: read
 
 jobs:
-  models:
+  # Which files the pull request touches. A pull_request path filter would skip the whole workflow, and a check
+  # that never reports reads as pending; a SKIPPED job reads as passed. So the workflow always runs and the two
+  # jobs below are skipped only when every file the pull request touches is one they cannot be affected by (the
+  # list is of what is NOT covered, so a new kind of file runs them). Fails open: an API error, 3000+ files, a
+  # push to main or a dispatch runs them. Seconds long, so it takes any self-hosted Linux runner.
+  changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              case "$f" in
+                *.md|LICENSE|docs/*|site/*|assets/*|installers/*|install.sh|install.ps1|scripts/*|tests/Tman.Tests/*|tests/CrossVersion/*|.claude/*|.worktrack/*) ;;
+                .github/workflows/models.yml) relevant=true ;;
+                .github/*) ;;
+                *) relevant=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "models and races needed: $relevant"
+
+  models:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: [self-hosted, Linux, X64, fleet-linux]
     timeout-minutes: 60
     steps:
@@ -53,7 +93,8 @@ jobs:
         run: ./test --tier models
 
   races:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: [self-hosted, Linux, X64, fleet-linux]
     timeout-minutes: 60
     steps:
