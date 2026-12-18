@@ -8,6 +8,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-17
+
 ### Added
 
 - **`sizes-kinds` in the `scheduler` block: `sizes "on"` for named kinds only.** `scheduler { sizes "on"; sizes-kinds "test"
@@ -15,26 +17,6 @@ below 1.0, behavior changes land in minor releases.
   asked (still observed). `sizes` had one switch for the whole machine, so it could not be turned on where the history is
   clean (build3, 2026-12-14..17: `test`, `build` and `lint` never needed more than their size; `e2e` and unlabelled runs
   did) and kept observing elsewhere. A kind label is plain lower-case; anything else is refused.
-
-### Changed
-
-- **A prediction books memory at the p90 peak × 1.1, not the highest peak × 1.25.** One outlier run sized every run of
-  its work after it, and the 1.25 headroom went on top: over 14 days the fleet booked 4.9× the core-hours its runs used,
-  and build3 ran out of memory (0.4G free of 25.7G) with 14 cores idle, so short runs queued for minutes. Under 10 runs
-  the p90 is still the highest peak. The latest run's peak is a floor under the p90, so a run that has just grown is never
-  booked under what it last needed; a pooled prediction keeps this command's own peaks as its floor. The change factor,
-  the cores (p90 of mean cores) and `--cores`/`--mem` as floors are unchanged. The reason reads `p90 peak … × 1.1`, or
-  `latest run's peak … (over the p90 peak …)` when the floor holds.
-
-- **`tman kill <id|name>` exits 3 when the run named matched no live run.** It printed "no matching live runs" and exited 0,
-  so a script could not tell "killed" from "nothing to kill" — a typo'd id, or a run that had already ended, read as done.
-  Exit 3 is the code `kill --queued` already gives when nothing was taken out of line; 1 still means part of a run's tree
-  could not be killed, and wins when both happen. Every other target named is still killed. `kill all` matching nothing
-  stays 0, since it names no run. **`--if-exists`** restores exit 0 for a caller to whom an already-ended run is success
-  (withdrawing a waiter, a cleanup); it does not go with `--queued`, whose exit 3 is its answer.
-
-### Added
-
 - **`outcome`, `outcomeCause`, `cancelledBy`: what a finished run's end means for the fleet.** A failing test, a lint
   finding or a build error in the code is the work's verdict, delivered — a success for the machine that ran it — and a
   reader that counted every nonzero exit as a failure could not tell those from the fleet's own faults. `outcome` is
@@ -63,6 +45,22 @@ below 1.0, behavior changes land in minor releases.
   and the save that ends the hold takes them into its finished record. `currentCores` / `currentMemMb` stay empty: a hold is still charged
   what it booked.
 
+### Changed
+
+- **A prediction books memory at the p90 peak × 1.1, not the highest peak × 1.25.** One outlier run sized every run of
+  its work after it, and the 1.25 headroom went on top: over 14 days the fleet booked 4.9× the core-hours its runs used,
+  and build3 ran out of memory (0.4G free of 25.7G) with 14 cores idle, so short runs queued for minutes. Under 10 runs
+  the p90 is still the highest peak. The latest run's peak is a floor under the p90, so a run that has just grown is never
+  booked under what it last needed; a pooled prediction keeps this command's own peaks as its floor. The change factor,
+  the cores (p90 of mean cores) and `--cores`/`--mem` as floors are unchanged. The reason reads `p90 peak … × 1.1`, or
+  `latest run's peak … (over the p90 peak …)` when the floor holds.
+- **`tman kill <id|name>` exits 3 when the run named matched no live run.** It printed "no matching live runs" and exited 0,
+  so a script could not tell "killed" from "nothing to kill" — a typo'd id, or a run that had already ended, read as done.
+  Exit 3 is the code `kill --queued` already gives when nothing was taken out of line; 1 still means part of a run's tree
+  could not be killed, and wins when both happen. Every other target named is still killed. `kill all` matching nothing
+  stays 0, since it names no run. **`--if-exists`** restores exit 0 for a caller to whom an already-ended run is success
+  (withdrawing a waiter, a cleanup); it does not go with `--queued`, whose exit 3 is its answer.
+
 ### Fixed
 
 - **A run's `CurrentCores` can no longer go negative.** A tree's CPU is the sum over the processes alive at a sample; when one ends between two samples its CPU leaves the sum and the difference is negative (a finished record said `-209.3` cores, and what a run needs is learned from these records). An interval where the sum fell now says nothing: the last reading stands. The run's `cpuSeconds` is summed interval by interval and a fall adds nothing, so it never goes backwards and the mean cores in the history (cpu over wall) cannot be pulled down by an exit.
@@ -81,6 +79,19 @@ below 1.0, behavior changes land in minor releases.
 - **`tman kill` (and every sweep) no longer fails on a process that exits while it is being identified (macOS, Windows).** A run's
   process that exited between the "has it exited" check and the read of its start time threw "the process has exited" out of
   `tman kill`; it is now gone, as the check a moment later would have said.
+- **A record is changed by anyone but its own live runner only on the record as it is now (`Store.ChangeIfStill`).** Every
+  sweep read the store first and judged each record after it, so it could save a stale copy over what the runner had just
+  written: a run killed on request (75) came back "child exit status unknown" (130) on beagle-ab. `tman kill`'s fallback
+  could write "killed" over a run that had just exited 0, and the arbiter could write an admission over a waiter's own end,
+  booking a slot for a tman that had exited. Each of these now reads the record again under a store-wide record lock and
+  never changes a finished one. `--replace` against a holder that had the name but no record yet now kills it once it shows up.
+
+### Tests
+
+- tman's tests run through testwalk (`./test`), with statewalk state models of a run, a hold, `--also-queue`, a singleton
+  and a deadline (`./test --tier models`) and race models of several tman processes contending for one record or lock
+  (`./test --tier races`), both run by CI (`models.yml`) against the Release build. The race models' pause points exist
+  only in that build (`-p:TmanStatewalkSeams=true`); every published binary carries none.
 
 ## [0.22.1] - 2026-12-15
 
@@ -1402,7 +1413,8 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/standardbeagle/tman/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/standardbeagle/tman/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/standardbeagle/tman/compare/v0.21.0...v0.22.0
 [0.20.0]: https://github.com/standardbeagle/tman/compare/v0.19.0...v0.20.0

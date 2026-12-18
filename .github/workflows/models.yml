@@ -2,7 +2,8 @@ name: models
 
 # The statewalk models (testwalk.kdl's `models` tier, ~23 min) and race models (its `races` tier, ~25 min):
 # every model checked and every generated scenario run against the Release tman built from the commit, the
-# race models' with the pause points only that build carries. Two jobs, so each fits its own timeout. It is named-only, so `./test` (the unit tier)
+# race models' with the pause points only that build carries. Two jobs, so each fits its own timeout: 90 min, since the
+# 2-core fleet-linux runners take 39-52 min for either (2026-12-18); a 60-min limit cancelled a passing run. It is named-only, so `./test` (the unit tier)
 # leaves it out; this job is where it runs on every push to main, and on every pull request that touches a file
 # they can be affected by (the `changes` job below).
 #
@@ -69,7 +70,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: [self-hosted, Linux, X64, fleet-linux]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: tools
@@ -96,7 +97,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: [self-hosted, Linux, X64, fleet-linux]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: tools
