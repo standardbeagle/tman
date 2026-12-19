@@ -55,7 +55,12 @@ public static class Simulator
     /// Replay what joined from then on. What was already admitted stays admitted until it ended, as recorded:
     /// a week-old service's hold is not in the window, and the window is not like it was without it.
     /// </param>
-    public static List<Wait> Run(Line line, Func<RunRecord, (double Cores, long MemMb)>? size = null, DateTime from = default)
+    /// <param name="measured">
+    /// Replay measured admission (<see cref="Measured"/>) with this margin besides the bookings; null replays bookings alone. What the
+    /// host had in use is not in the record, so it is rebuilt from what each admitted run was recorded to need (<see cref="MeasuredCharge"/>)
+    /// plus <see cref="MeasuredBaselineMb"/> for work tman did not start.
+    /// </param>
+    public static List<Wait> Run(Line line, Func<RunRecord, (double Cores, long MemMb)>? size = null, DateTime from = default, double? measured = null)
     {
         var queue = new NamedQueue("q", line.Cores, line.MemMb, TimeSpan.FromDays(1), 1, 1024);
         var items = line.Runs.Where(r => Replayable(r) && EndOf(r) > from).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
@@ -102,7 +107,7 @@ public static class Simulator
                 // everything that happens at one moment is seen by one pass
                 if (events.TryPeek(out _, out var upcoming) && upcoming.At == now) continue;
 
-                foreach (var r in Pass(queue, live, now))
+                foreach (var r in Pass(queue, live, now, measured, byId))
                 {
                     var item = byId[r.Id];
                     At(now + item.Ran, Kind.End, item);
@@ -122,20 +127,59 @@ public static class Simulator
     }
 
     /// <summary>One pass over the line, as <see cref="Arbiter"/> walks it: in order, each judged beside those before it.</summary>
-    static List<RunRecord> Pass(NamedQueue queue, List<RunRecord> live, DateTime now)
+    static List<RunRecord> Pass(NamedQueue queue, List<RunRecord> live, DateTime now, double? margin, Dictionary<string, Item> byId)
     {
         var started = new List<RunRecord>();
         var admitted = Admission.AdmittedRuns(queue.Name, live);
         if (Admission.ReservationHolder(queue.Name, live, now) is { ReservedUtc: null } holder) holder.ReservedUtc = now;
+        double freeCores = 0;
+        long freeMem = 0;
+        if (margin is { } m)
+        {
+            freeMem = queue.MemMb - MeasuredBaselineMb - (long)(m * queue.MemMb);
+            freeCores = queue.Cores;
+            foreach (var a in admitted)
+            {
+                var (c, mem) = MeasuredCharge(byId[a.Id].Recorded, a, now);
+                (freeCores, freeMem) = (freeCores - c, freeMem - mem);
+            }
+        }
         foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
         {
-            if (!Admission.Admits(w, queue, Admission.CostOf(w), w.Exclusive, live, admitted, null)) continue;
+            var cost = Admission.CostOf(w);
+            var real = Measured.CandidateCost(w, cost);
+            Func<Admission.AdmissionCost, bool>? fits = margin is null ? null
+                : c => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
+            if (!Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits)) continue;
+            (freeCores, freeMem) = (freeCores - real.Cores, freeMem - real.MemMb);
             w.AdmittedUtc = now;
             w.State = RunState.Running;
             admitted.Add(w);
             started.Add(w);
         }
         return started;
+    }
+
+    /// <summary>What work tman did not start is taken to hold, in a measured replay.</summary>
+    public const long MeasuredBaselineMb = 2048;
+
+    /// <summary>
+    /// What a measured replay charges an admitted run: its booking for its first minute (a hold, its first ten); then what it was recorded
+    /// to need at most, × 1.1 — its peak for the whole of its life, which the live rule (memory in use plus the rest of a curve) only ever
+    /// improves on — or its booking when nothing was recorded. Cores: its booking, then its recorded mean.
+    /// </summary>
+    internal static (double Cores, long MemMb) MeasuredCharge(RunRecord recorded, RunRecord live, DateTime now)
+    {
+        var age = now - live.AdmittedUtc!.Value;
+        var booked = (live.AdmittedCores ?? 0, live.AdmittedMemMb ?? 0);
+        if (live.Hold)
+            return age < Measured.HoldSettle || recorded.PeakMemMb <= 0 ? booked
+                : (Math.Min(booked.Item1, Math.Max(0.1, recorded.PeakCores)), Math.Min(booked.Item2, (long)(recorded.PeakMemMb * 1.25) + 256));
+        var need = recorded.MemNeedMb ?? (recorded.PeakMemMb > 0 ? recorded.PeakMemMb : null);
+        if (age < Measured.Warmup || need is null) return booked;
+        var wall = recorded.WallSeconds ?? 0;
+        var cores = wall > 0 && recorded.CpuSeconds > 0 ? recorded.CpuSeconds / wall : booked.Item1;
+        return (cores, (long)(need.Value * 1.1));
     }
 
     /// <summary>Joined a line and was admitted: what a replay needs to know of a run. A nested run books nothing.</summary>

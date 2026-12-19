@@ -42,6 +42,8 @@ public static partial class Program
                 case "hold": return await CmdHold(rest);
                 case "queue": return CmdQueue(rest);
                 case "predict": return CmdPredict(rest);
+                case "prio": return CmdPrio(rest);
+                case "start-now": return CmdStartNow(rest);
                 case "release": return await CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
                 // started by a waiting run, never by a person: one admission pass for a queue's line
@@ -877,7 +879,8 @@ public static partial class Program
     /// </summary>
     static int CmdPredict(string[] argv)
     {
-        var args = ReadReportArgs("predict", argv, ["--json"], positionals: 0);
+        var args = ReadReportArgs("predict", argv, ["--json", "--errors"], positionals: 0, valued: ["--since"]);
+        if (args.Switches.Contains("--errors")) return PredictErrors(args);
         var labels = args.Filter.Count > 0 ? args.Filter : null;
         var p = History.Predict(labels, null);
         if (args.Switches.Contains("--json"))
@@ -894,6 +897,57 @@ public static partial class Program
             Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
         }
         else Console.WriteLine(p is null ? $"no prediction for {History.KeyFor(labels, null)}: under {History.MinRuns} runs of it or its repository" : p.Why);
+        return 0;
+    }
+
+    /// <summary>`tman predict --errors [--since 7d] [--json]`: how far the predictions of recent runs were from what they used (<see cref="History.Errors"/>).</summary>
+    static int PredictErrors(ReportArgs args)
+    {
+        var span = args.Values.TryGetValue("--since", out var sv)
+            ? Caps.ParseDuration(sv) is { } d && d > TimeSpan.Zero ? d : throw new FormatException($"bad --since \"{sv}\": expected a duration such as 7d")
+            : TimeSpan.FromDays(7);
+        var (all, bySource, worst) = History.Errors(DateTime.UtcNow - span);
+        static void Stats(System.Text.Json.Utf8JsonWriter w, History.ErrorStats s)
+        {
+            w.WriteNumber("runs", s.Runs);
+            w.WriteNumber("memRatioP50", s.MemRatioP50);
+            w.WriteNumber("memRatioP90", s.MemRatioP90);
+            w.WriteNumber("underShare", s.UnderShare);
+            w.WriteNumber("wallRatioP50", s.WallRatioP50);
+            w.WriteNumber("wallRatioP90", s.WallRatioP90);
+            w.WriteNumber("bookedMb", s.BookedMb);
+            w.WriteNumber("predictedMb", s.PredictedMb);
+            w.WriteNumber("usedMb", s.UsedMb);
+        }
+        if (args.Switches.Contains("--json"))
+        {
+            using var ms = new MemoryStream();
+            using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteNumber("schema", 1);
+                w.WriteNumber("sinceSeconds", span.TotalSeconds);
+                if (all is null) w.WriteNull("all");
+                else { w.WriteStartObject("all"); Stats(w, all); w.WriteEndObject(); }
+                w.WriteStartObject("bySource");
+                foreach (var (src, st) in bySource.OrderBy(x => x.Key, StringComparer.Ordinal)) { w.WriteStartObject(src); Stats(w, st); w.WriteEndObject(); }
+                w.WriteEndObject();
+                w.WriteStartArray("worst");
+                foreach (var k in worst) { w.WriteStartObject(); w.WriteString("key", k.Key); Stats(w, k.Stats); w.WriteEndObject(); }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
+            return 0;
+        }
+        if (all is null) { Console.WriteLine($"no run with a prediction filed in the last {Canon.Duration(span)}"); return 0; }
+        string Line(History.ErrorStats s) =>
+            $"{s.Runs} runs: peak/predicted p50 {s.MemRatioP50:0.00} p90 {s.MemRatioP90:0.00}, {s.UnderShare:P0} outgrew it; " +
+            $"duration/predicted p50 {s.WallRatioP50:0.00} p90 {s.WallRatioP90:0.00}; booked {Canon.Mem(s.BookedMb)}, used {Canon.Mem(s.UsedMb)}";
+        Console.WriteLine($"last {Canon.Duration(span)}: {Line(all)}");
+        foreach (var (src, st) in bySource.OrderBy(x => x.Key, StringComparer.Ordinal)) Console.WriteLine($"  {src,-7} {Line(st)}");
+        if (worst.Count > 0) Console.WriteLine("furthest off:");
+        foreach (var k in worst) Console.WriteLine($"  {k.Key}: {Line(k.Stats)}");
         return 0;
     }
 
@@ -1090,6 +1144,94 @@ public static partial class Program
     /// decision: either the request is down before any pass can admit the run, or the run was admitted and is
     /// left alone. Exit 0 says it never started and never will. Anything else says do not start it again.
     /// </summary>
+    /// <summary>
+    /// Changes waiting runs' records under their queue's gate, as the arbiter does, then wakes the line. <paramref name="targets"/>
+    /// are ids or names, or <c>--label K=V</c> pairs that match every waiting run carrying them. Returns the exit code.
+    /// </summary>
+    static int ChangeWaiters(string verb, List<string> targets, Action<RunRecord> change, Func<RunRecord, string> said, bool json)
+    {
+        Reaper.Sweep(Retention(), quiet: true);
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        var names = new List<string>();
+        for (var i = 0; i < targets.Count; i++)
+        {
+            if (targets[i] != "--label") { names.Add(targets[i]); continue; }
+            if (i + 1 >= targets.Count || targets[i + 1].Split('=', 2) is not [{ Length: > 0 } k, var v])
+                throw new FormatException("--label takes K=V");
+            labels[k] = v;
+            i++;
+        }
+        if (names.Count == 0 && labels.Count == 0) throw new FormatException($"{verb} needs a run id or name, or --label K=V");
+        var waiting = Store.LoadLive().Where(r => r is { State: RunState.Queued, AdmittedUtc: null, Queue: not null }).ToList();
+        var matches = waiting.Where(r => names.Any(r.Matches) || (labels.Count > 0 && Labels.Match(r.Labels, labels))).ToList();
+        var done = new List<RunRecord>();
+        foreach (var r in matches)
+        {
+            using var gate = Admission.ClaimGate(Admission.QueueKey(r.Queue!), TimeSpan.FromSeconds(5));
+            if (gate is null) { Console.Error.WriteLine($"tman: queue '{r.Queue}' is busy; {r.Id} was left as it is"); continue; }
+            if (Store.Load(r.Id) is not { State: RunState.Queued, AdmittedUtc: null } now) continue;
+            change(now);
+            if (Store.SaveIfStill(now, d => d is { State: RunState.Queued, AdmittedUtc: null })) done.Add(now);
+        }
+        foreach (var q in done.Select(r => r.Queue!).Distinct(StringComparer.Ordinal)) Store.TouchQueue(Admission.QueueKey(q));
+        if (json)
+        {
+            using var ms = new MemoryStream();
+            using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteNumber("schema", 1);
+                w.WriteStartArray("changed");
+                foreach (var r in done)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("id", r.Id);
+                    JsonReport.String(w, "name", r.Name);
+                    JsonReport.String(w, "queue", r.Queue);
+                    w.WriteNumber("priority", Admission.PriorityOf(r));
+                    JsonReport.Time(w, "startNowAt", r.StartNowUtc);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
+        }
+        else foreach (var r in done) Console.WriteLine($"tman: {r.Name ?? r.Id} ({r.Id}): {said(r)}");
+        if (done.Count > 0) return 0;
+        Console.Error.WriteLine($"tman: no waiting run matches {string.Join(" ", targets)}");
+        return ExitNotQueued;
+    }
+
+    /// <summary>`tman prio &lt;id|name|--label K=V&gt;... &lt;n&gt;`: a waiting run's priority, -9 to 9 (Admission.PriorityOf).</summary>
+    static int CmdPrio(string[] argv)
+    {
+        var json = argv.Contains("--json");
+        var rest = argv.Where(a => a != "--json").ToList();
+        if (rest.Count < 2 || !int.TryParse(rest[^1], System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            || Math.Abs(n) > Admission.MaxPriority)
+            throw new FormatException($"usage: tman prio <id|name|--label K=V>... <n>, n from -{Admission.MaxPriority} to {Admission.MaxPriority}");
+        return ChangeWaiters("prio", rest[..^1], r => r.Priority = n,
+            r => $"priority {n} ({Canon.Duration(Admission.PriorityStep * Math.Abs(n))} {(n >= 0 ? "ahead" : "behind")} its join time)", json);
+    }
+
+    /// <summary>`tman start-now &lt;id|name|--label K=V&gt;... [--reason R]`: start past the line on the room the machine really has (Measured).</summary>
+    static int CmdStartNow(string[] argv)
+    {
+        var json = argv.Contains("--json");
+        var rest = new List<string>();
+        string? reason = null;
+        for (var i = 0; i < argv.Length; i++)
+        {
+            if (argv[i] == "--json") continue;
+            if (argv[i] == "--reason") { reason = i + 1 < argv.Length ? argv[++i] : throw new FormatException("--reason needs the text"); continue; }
+            rest.Add(argv[i]);
+        }
+        var by = $"{Environment.UserName}{(reason is null ? "" : ": " + reason)}";
+        return ChangeWaiters("start-now", rest, r => (r.StartNowUtc, r.StartNowBy) = (DateTime.UtcNow, by),
+            _ => "asked to start now; it starts at the next pass if the room the machine really has fits it (tman queue says what it waits on)", json);
+    }
+
     static int TakeOutOfLine(string target, List<RunRecord> matches, string reason)
     {
         if (matches.Count != 1)

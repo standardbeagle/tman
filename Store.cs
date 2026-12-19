@@ -134,6 +134,24 @@ public sealed class RunRecord
     /// <summary>What it needs now, and how fast that grows, while it runs: what the memory floor reads (<see cref="Watcher"/>).</summary>
     public long? MemNeedNowMb { get; set; }
     public double? MemGrowthNowMbPerMin { get; set; }
+    /// <summary>
+    /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission
+    /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
+    /// </summary>
+    public long[]? MemNeedCurve { get; set; }
+    /// <summary>
+    /// Its place in line, set while it waits (`tman prio`): each step is <see cref="Admission.PriorityStep"/> of head start, -9 to 9. Null: the
+    /// <c>prio</c> label it was started with, else 0.
+    /// </summary>
+    public int? Priority { get; set; }
+    /// <summary>
+    /// `tman start-now`: someone asked for this waiter to start now, past the line, on the room the machine really has (<see cref="Measured"/>);
+    /// the pressure watcher and the floor still stand. Who asked and why is in <see cref="StartNowBy"/>.
+    /// </summary>
+    public DateTime? StartNowUtc { get; set; }
+    public string? StartNowBy { get; set; }
+    /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
+    public DateTime? MeasuredSinceUtc { get; set; }
     /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
     public double? PressureSeconds { get; set; }
     /// <summary>Median file cache in active use, in MB. Null on a kernel that keeps no active list (MGLRU).</summary>

@@ -240,9 +240,11 @@ public static class Admission
     /// never started, show up here; what they are is not tman's to know. Null when the host's use
     /// cannot be measured.
     /// </summary>
-    public static AdmissionCost? UnattributedLoad(IEnumerable<RunRecord> admitted)
+    public static AdmissionCost? UnattributedLoad(IEnumerable<RunRecord> admitted) => UnattributedLoad(admitted, MeasureHost());
+
+    internal static AdmissionCost? UnattributedLoad(IEnumerable<RunRecord> admitted, Host.Usage? reading)
     {
-        if (MeasureHost() is not { } host) return null;
+        if (reading is not { } host) return null;
         var cores = host.Cores;
         var memMb = host.MemMb;
         foreach (var r in admitted)
@@ -263,6 +265,10 @@ public static class Admission
     /// </summary>
     internal static AdmissionCost? OutsideLoad(List<RunRecord> admitted, Capacity.Surface surface) =>
         Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted), surface), surface);
+
+    /// <summary>As <see cref="OutsideLoad(List{RunRecord}, Capacity.Surface)"/>, from a host reading the caller already took.</summary>
+    internal static AdmissionCost? OutsideLoad(List<RunRecord> admitted, Capacity.Surface surface, Host.Usage? host) =>
+        Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
 
     /// <summary>
     /// Unattributed load less the work the peer booked to run here (<see cref="Capacity.PeerReading.Here"/>):
@@ -649,7 +655,7 @@ public static class Admission
     /// </summary>
     internal static bool Admits(
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null)
     {
         var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
@@ -665,8 +671,11 @@ public static class Admission
         if (outside is { } load) costs.Add(load);
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
+        // or, where measured admission is on, it fits the room the machine really has (Measured): a booking is what a run might
+        // use, and the order, reservation and backfill rules below hold for a run that fits by either
         bool FitsNow(AdmissionCost c) =>
-            admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, costs, queue);
+            (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, costs, queue))
+            || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && measured?.Invoke(c) == true);
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
         // waits, services never end, and outside load ends on its own clock: waiting for any of
@@ -902,8 +911,21 @@ public static class Admission
             try { priority = Config.MachinePriority(); }
             catch (FormatException) { priority = null; }
         }
-        return priority is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind ? at - p.HeadStart : at;
+        if (priority is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind) at -= p.HeadStart;
+        // the run's own priority (`tman prio`, or the `prio` label it was started with): aging too, PriorityStep a step, never a lane
+        return at - PriorityStep * PriorityOf(r);
     }
+
+    /// <summary>How much head start one step of a run's priority is worth.</summary>
+    public static readonly TimeSpan PriorityStep = TimeSpan.FromMinutes(5);
+    public const int MaxPriority = 9;
+    public const string PriorityLabel = "prio";
+
+    /// <summary>A run's priority: set while it waits, else its <c>prio</c> label, else 0; bounded to ±<see cref="MaxPriority"/>.</summary>
+    public static int PriorityOf(RunRecord r) =>
+        Math.Clamp(r.Priority ?? (r.Labels is { } l && l.TryGetValue(PriorityLabel, out var v)
+            && int.TryParse(v, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0),
+            -MaxPriority, MaxPriority);
 
     /// <summary>True when <paramref name="a"/> joined the line before <paramref name="b"/>, as <see cref="Position"/> orders it.</summary>
     static bool JoinedBefore(RunRecord a, RunRecord b) =>

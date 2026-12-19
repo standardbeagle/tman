@@ -33,7 +33,11 @@ public static class QueueReport
         Admission.AdmissionCost Probe,
         bool AdmitsProbe,
         NamedQueue Declared,
-        Admission.ReservationInfo? Reservation = null);
+        Admission.ReservationInfo? Reservation = null,
+        Measured.Room? Room = null,
+        bool MeasuredAdmitsProbe = false,
+        bool BookedAdmitsProbe = false,
+        Config.Switch MeasuredMode = Config.Switch.Off);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -57,7 +61,8 @@ public static class QueueReport
         // what admission charges the admitted runs: each at the larger of its booking and its use now
         var charged = new Admission.AdmissionCost(
             admitted.Sum(r => Admission.ChargeOf(r).Cores), admitted.Sum(r => Admission.ChargeOf(r).MemMb), booked.Slots);
-        var unattributed = Admission.UnattributedLoad(admitted);
+        var host = Admission.MeasureHost();
+        var unattributed = Admission.UnattributedLoad(admitted, host);
         // what admission books beside the admitted runs: the user's load beyond their reserve
         var outside = Capacity.BeyondReserve(unattributed, surface);
         var free = new Admission.AdmissionCost(
@@ -72,13 +77,21 @@ public static class QueueReport
         {
             Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now,
         };
-        var admits = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside);
+        var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside);
+        // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
+        var pressure = PressureState.Current(now);
+        var (mode, margin) = Measured.Settings();
+        var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now);
+        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits);
+        var admits = mode == Config.Switch.On ? byRoom : booked0;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
         var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
-        admits &= PressureState.Current(now)?.Refusing(probe, all, now) is null;
+        var refused = pressure?.Refusing(probe, all, now) is not null;
+        admits &= !refused;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
-            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation);
+            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
+            room, byRoom && !refused, booked0 && !refused, mode);
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
@@ -123,7 +136,18 @@ public static class QueueReport
                 w.WriteNumber("memMb", q.Probe.MemMb);
                 w.WriteNumber("slots", q.Probe.Slots);
                 w.WriteBoolean("admitsNow", q.AdmitsProbe);
+                // the two verdicts apart: by bookings alone, and by the room the machine really has (whichever mode is set)
+                w.WriteBoolean("bookedAdmitsNow", q.BookedAdmitsProbe);
+                w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
                 w.WriteEndObject();
+                if (q.Room is { } room)
+                {
+                    w.WriteStartObject("measured");
+                    w.WriteString("mode", q.MeasuredMode.ToString().ToLowerInvariant());
+                    room.Write(w);
+                    w.WriteEndObject();
+                }
+                else w.WriteNull("measured");
 
                 w.WriteStartArray("admitted");
                 foreach (var r in q.Admitted.Where(r => Labels.Match(r.Labels, filter)))
@@ -156,6 +180,11 @@ public static class QueueReport
                     JsonReport.Time(w, "admittedAt", r.AdmittedUtc);
                     w.WriteNull("position");
                     JsonReport.Number(w, "queuedSeconds", r.QueuedSeconds);
+                    // when its history says it ends, for an ETA; and what it may still add to the memory in use (Measured)
+                    JsonReport.Time(w, "predictedEndAt", Admission.PredictedEnd(r, now));
+                    w.WriteNumber("toComeMb", Measured.ToComeMb(r, now));
+                    if (r.MemNeedCurve is not null || r.Prediction?.RestPeakMb is not null)
+                        JsonReport.Number(w, "restPeakMb", Measured.RestPeak(r, now - (r.AdmittedUtc ?? now)));
                     Kind(w, r);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
@@ -180,6 +209,13 @@ public static class QueueReport
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
                     JsonReport.WaitingForOutside(w, r);
+                    // since when the room the machine really has would have started it (Measured), and how long that is
+                    JsonReport.Time(w, "measuredSince", r.MeasuredSinceUtc);
+                    // its place in line (tman prio) and an override asked for it (tman start-now)
+                    w.WriteNumber("priority", Admission.PriorityOf(r));
+                    JsonReport.Time(w, "startNowAt", r.StartNowUtc);
+                    JsonReport.String(w, "startNowBy", r.StartNowBy);
+                    JsonReport.String(w, "waitingOn", r.Waiting?.Gate);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
                 }
@@ -204,6 +240,10 @@ public static class QueueReport
                 (q.Queue.Slots is { } slots ? $"; slots {q.Booked.Slots}/{slots} booked" : "") +
                 (q.ExclusiveHeld ? "; held by an exclusive run" : ""));
             sb.AppendLine($"  a {Describe(q.Probe)} run arriving now: {(q.AdmitsProbe ? "admitted" : "waits")}");
+            if (q.Room is { } room && q.MeasuredMode != Config.Switch.Off)
+                sb.AppendLine($"  measured ({q.MeasuredMode.ToString().ToLowerInvariant()}): {room.Describe()}; " +
+                              $"would {(q.MeasuredAdmitsProbe ? "admit" : "not admit")} it, " +
+                              $"{q.Waiting.Count(r => r.MeasuredSinceUtc is not null)} of {q.Waiting.Count} waiting would have started");
             if (q.Reservation is { } res)
                 sb.AppendLine(
                     $"  draining for a reservation by {Admission.Who(res.Holder)}: " +

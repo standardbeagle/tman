@@ -70,6 +70,23 @@ public sealed class ReplayTests
     }
 
     [Fact]
+    public void AMeasuredReplay_StartsARunTheBookingsHeldBack_OnceTheRunAheadShowsWhatItNeeds()
+    {
+        // a booked 6000 of 8192 and was recorded to need 1000; b (6000) waited for it to end. Measured, b starts once a has run a minute
+        var a = Ran("a", 0, 0, 600, mem: 6000);
+        a.MemNeedMb = 1000;
+        var b = Ran("b", 10, 590, 50, mem: 6000);
+        var line = new Line("m", 8, 10240, [a, b]);
+        Assert.Equal(590, Waits(new Line("m", 8, 8192, [a, b]))["b"]);
+        var w = Simulator.Run(line with { MemMb = 10240 }, measured: 0.1).ToDictionary(x => x.Run.Id, x => x.Replayed.TotalSeconds);
+        Assert.InRange(w["b"], 50, 90);   // at the first pass after a's first minute
+        // a run whose need was never recorded is charged its booking all its life
+        a.MemNeedMb = null;
+        a.PeakMemMb = 0;
+        Assert.Equal(590, Simulator.Run(line with { MemMb = 10240 }, measured: 0.1).Single(x => x.Run.Id == "b").Replayed.TotalSeconds);
+    }
+
+    [Fact]
     public void TheClockIsTheRealOneAgainAfterwards()
     {
         Simulator.Run(new Line("m", 4, 8192, [Ran("a", 0, 0, 1)]));

@@ -6,7 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 below 1.0, behavior changes land in minor releases.
 
+
 ## [Unreleased]
+
+## [0.24.0] - 2026-12-19
+
+### Added
+
+
+- Measured admission (`scheduler { measured "observe" | "on"; measured-margin 0.1 }`): a waiter the bookings keep waiting is
+  judged by the memory and cores the machine really has free, less what admitted work may still add (its history's memory
+  curve) and a margin, guarded by the pressure watcher and the memory floor. Observe logs what it would have started to
+  `measured.jsonl`; `tman queue` reports the measured room. `~/.tman/tuning.json` lets a tuner set the margin within bounds.
+- Each run records its memory curve (the most needed in each tenth of its life); predictions carry the rest-of-run peak.
+- History entries keep the booking and the prediction they ran under; `tman predict --errors` reports the prediction error.
+- `tman queue --json`: `predictedEndAt` on admitted runs, `measuredSince` on waiters.
 
 ## [0.23.0] - 2026-12-17
 

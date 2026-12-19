@@ -328,7 +328,7 @@ public static class Help
             exit: 0, or 127 for an undeclared queue or a bad flag.
             """),
         new("predict",
-            ["tman predict [--label K=V]... [--json]"],
+            ["tman predict [--label K=V]... [--json]", "tman predict --errors [--since 7d] [--json]"],
             "what a run with these labels is predicted to use here",
             """
             Reads the history tman keeps of finished runs (<store>/history/, the last 32 runs per key)
@@ -340,6 +340,32 @@ public static class Help
               --label K=V         a label the run would carry (repeatable)
               --json              {"schema":1,"key":...,"predicted":{cores,memMb,wallSeconds,
                                   cpuSeconds,runs,factor,source,key,why} or null}
+              --errors            how far the predictions of runs filed in the last --since (7d) were
+                                  from what they used: peak/predicted and duration/predicted ratios,
+                                  overall, by source, and the keys furthest off
+            """),
+        new("prio",
+            ["tman prio <id|name|--label K=V>... <n> [--json]"],
+            "move a waiting run up or down the line",
+            """
+            Sets a waiting run's priority, -9 to 9: each step places it 5 minutes earlier (or later) in line
+            than it joined. It is aging, not a lane: a run that has waited longer is still ahead. A run
+            started with the label prio=N has that priority until this changes it. --label K=V changes every
+            waiting run carrying the label (a project: --label repo=<name>).
+
+            exit: 0, or 3 when no waiting run matched.
+            """),
+        new("start-now",
+            ["tman start-now <id|name|--label K=V>... [--reason R] [--json]"],
+            "start a waiting run now, on the room the machine really has",
+            """
+            Overrides the line and the bookings for one waiting run: it starts at the next admission pass if
+            the room the machine really has fits it (memory in use, what admitted work may still add, a
+            margin; README "Measured admission"), whatever the measured switch says. The pressure watcher,
+            the memory floor and slot budgets still stand: in trouble it waits, and tman queue says why.
+            Logged to measured.jsonl as start-now, with who asked and --reason.
+
+            exit: 0, or 3 when no waiting run matched.
             """),
         new("probe",
             ["tman probe --pid <pid> [--start-ticks <ticks>]"],

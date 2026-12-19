@@ -398,10 +398,13 @@ public static class Config
     /// <param name="Pressure">Nothing new starts while the machine is struggling (<see cref="Watcher"/>).</param>
     /// <param name="Floor">Nor while its memory in use, a minute from now, would not fit.</param>
     /// <param name="BackfillUntil">How long a waiting run that does not fit is passed by later runs that do.</param>
+    /// <param name="Measured">Waiters judged by the room the machine really has, not by what is booked (<see cref="Tman.Measured"/>).</param>
+    /// <param name="MeasuredMargin">`measured-margin 0.1`: the share of the budget measured admission keeps free beyond the prediction.</param>
     /// <param name="SizesKinds">`sizes-kinds "test" "build"`: the `kind` labels `sizes "on"` books the size for; every other run
     /// is observed only. Null (no line) is every run, as before.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
-        Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null);
+        Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
+        Switch Measured = Switch.Off, double? MeasuredMargin = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -424,7 +427,7 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until")) { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds and backfill-until"); continue; }
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "measured" or "measured-margin")) { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured and measured-margin"); continue; }
             if (child.Name == "sizes-kinds")
             {
                 // one or more kind labels, each a plain word: a typo must fail loudly, never widen what is cut
@@ -449,6 +452,15 @@ public static class Config
                 "on" => Switch.On,
                 _ => throw new FormatException($"{where}: bad {child.Name} \"{value}\": expected off, observe or on"),
             };
+            if (child.Name == "measured-margin")
+            {
+                switches = switches with
+                {
+                    MeasuredMargin = double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var m) && m >= Tman.Measured.MinMargin && m <= Tman.Measured.MaxMargin ? m
+                        : throw new FormatException($"{where}: bad measured-margin \"{value}\": expected a share of the budget from {Tman.Measured.MinMargin} to {Tman.Measured.MaxMargin}, such as 0.1"),
+                };
+                continue;
+            }
             if (child.Name == "backfill-until")
             {
                 switches = switches with
@@ -463,6 +475,7 @@ public static class Config
                 "samples" => switches with { Samples = Read() },
                 "pressure" => switches with { Pressure = Read() },
                 "sizes" => switches with { Sizes = Read() },
+                "measured" => switches with { Measured = Read() },
                 _ => switches with { Floor = Read() },
             };
         }

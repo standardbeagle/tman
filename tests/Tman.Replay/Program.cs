@@ -3,7 +3,8 @@ using System.Text.Json;
 using Tman;
 using Tman.Replay;
 
-// tman-replay <name>:<cores>:<mem>:<store>/runs ... [--from T] [--to T] [--cap-mem label=value:MB]...
+// tman-replay <name>:<cores>:<mem>:<store>/runs ... [--from T] [--to T] [--cap-mem label=value:MB]... [--measured <margin>]
+// --measured replays measured admission beside the bookings (Simulator.Run), to see what waits it would have shortened.
 // Each argument is one machine: the budget its queue had, and its store's runs directory (the archive's index,
 // done/index.jsonl, and the live records beside it). Prints recorded and replayed waits side by side.
 const double Tolerance = 0.15;
@@ -12,6 +13,7 @@ const int JudgedFrom = 100;
 var lines = new List<Line>();
 DateTime from = DateTime.MinValue, to = DateTime.MaxValue;
 var caps = new List<(string Key, string Value, long MemMb)>();
+double? measured = null;
 for (var i = 0; i < args.Length; i++)
 {
     DateTime Time(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -19,6 +21,7 @@ for (var i = 0; i < args.Length; i++)
     {
         case "--from": from = Time(args[++i]); break;
         case "--to": to = Time(args[++i]); break;
+        case "--measured": measured = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
         case "--cap-mem":
             var cap = args[++i].Split('=', ':');
             caps.Add((cap[0], cap[1], long.Parse(cap[2], CultureInfo.InvariantCulture)));
@@ -37,7 +40,7 @@ var ok = true;
 foreach (var line in lines)
 {
     var runs = line.Runs.Where(r => r.QueuedUtc < to).ToList();
-    var waits = Simulator.Run(line with { Runs = runs }, caps.Count == 0 ? null : Sized, from);
+    var waits = Simulator.Run(line with { Runs = runs }, caps.Count == 0 ? null : Sized, from, measured);
     everyone.AddRange(waits);
     ok &= Report(line.Name, waits, judged: waits.Count >= JudgedFrom);
 }

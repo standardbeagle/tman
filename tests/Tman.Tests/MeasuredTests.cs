@@ -1,0 +1,202 @@
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// Measured admission judges a waiter by the room the machine really has: memory in use, plus what admitted work may still add,
+/// plus a margin (Measured). On build3 (2026-12-19) 25 GB was booked, 9 GB was in use, and ten runs waited on an idle machine.
+/// </summary>
+[Collection("cwd")]
+public sealed class MeasuredTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    // now, not a fixed date: admission reads the real clock, and a waiter "queued" hours ago is starving
+    static readonly DateTime T0 = DateTime.UtcNow;
+    static readonly NamedQueue Box = new("q", Cores: 31, MemMb: 26 * 1024, TimeSpan.FromHours(1), 1, 1024);
+
+    public MeasuredTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        _home.Dispose();
+    }
+
+    static RunRecord Admitted(string id, double cores, long mem, TimeSpan age, long? need = null, double? curCores = null,
+        History.Prediction? p = null, bool hold = false) => new()
+    {
+        Id = id, Command = "sh", Args = [], State = RunState.Running, Queue = "q", Hold = hold, HeldRunning = hold, Detached = hold,
+        QueuedUtc = T0 - age, AdmittedUtc = T0 - age, AdmittedCores = cores, AdmittedMemMb = mem,
+        MemNeedNowMb = need, CurrentMemMb = need, CurrentCores = curCores, Prediction = p,
+    };
+
+    static RunRecord Waiter(string id, double cores, long mem, int queuedSecondsAgo = 60, History.Prediction? p = null) => new()
+    {
+        Id = id, Command = "sh", Args = [], State = RunState.Queued, Queue = "q", QueuedUtc = T0.AddSeconds(-queuedSecondsAgo),
+        AdmittedCores = cores, AdmittedMemMb = mem, Prediction = p, Arbitrated = true,
+    };
+
+    static PressureState Calm() => new() { AtUtc = T0 };
+
+    [Fact]
+    public void AFreshRun_MayStillTakeItsWholeBooking()
+    {
+        var r = Admitted("a", 4, 6000, TimeSpan.FromSeconds(10), need: 500);
+        Assert.Equal(5500, Measured.ToComeMb(r, T0));
+        Assert.Equal(4, Measured.ToComeCores(r, T0));
+    }
+
+    [Fact]
+    public void AFreshRunWithAPrediction_MayTakeItsPredictedPeak_NotAFloorBookedOverIt()
+    {
+        var r = Admitted("a", 4, 6144, TimeSpan.FromSeconds(10), need: 150, p: new History.Prediction { MemMb = 1280 });
+        Assert.Equal(1130, Measured.ToComeMb(r, T0));
+        // and the memory floor reads it the same way
+        Assert.Equal(1000 + 1130, Watcher.Expected(1000, [r], T0));
+    }
+
+    [Fact]
+    public void AWarmRunWithNoPrediction_MayStillTakeItsBooking_ButOneWithAPrediction_OnlyThePredictedPeak()
+    {
+        var bare = Admitted("a", 4, 6000, TimeSpan.FromMinutes(5), need: 1000, curCores: 1);
+        Assert.Equal(5000, Measured.ToComeMb(bare, T0));
+        var predicted = Admitted("b", 4, 6000, TimeSpan.FromMinutes(5), need: 1000, curCores: 1,
+            p: new History.Prediction { MemMb = 2500, WallSeconds = 900, MedianWallSeconds = 600 });
+        Assert.Equal(1500, Measured.ToComeMb(predicted, T0));
+        Assert.Equal(0, Measured.ToComeCores(predicted, T0));
+    }
+
+    [Fact]
+    public void ARunPastItsPeak_ByItsCurve_IsChargedOnlyWhatIsLeft()
+    {
+        // a build that peaks in its first half: by 70% of its life only 800MB is still to come at most
+        var p = new History.Prediction { MemMb = 4000, MedianWallSeconds = 100, RestPeakMb = [4000, 4000, 4000, 3500, 3000, 1200, 900, 800, 800, 800] };
+        var r = Admitted("a", 4, 4096, TimeSpan.FromSeconds(70), need: 600, curCores: 2, p: p);
+        Assert.Equal(200, Measured.ToComeMb(r, T0));
+        // and well past 1.5 x its median, only its own growth
+        var late = Admitted("b", 4, 4096, TimeSpan.FromSeconds(200), need: 600, curCores: 2, p: p);
+        Assert.Equal(0, Measured.ToComeMb(late, T0));
+    }
+
+    [Fact]
+    public void ARunGrowingNow_IsChargedAMinuteOfItsGrowth()
+    {
+        var r = Admitted("a", 2, 2000, TimeSpan.FromMinutes(5), need: 1000, curCores: 1,
+            p: new History.Prediction { MemMb = 1100, MedianWallSeconds = 600 });
+        r.MemGrowthNowMbPerMin = 300;
+        Assert.Equal(300, Measured.ToComeMb(r, T0));
+    }
+
+    [Fact]
+    public void AnOldHoldOfRunningWork_IsInUseAlready_AndMayGrowByAQuarter()
+    {
+        var fresh = Admitted("h1", 2, 5120, TimeSpan.FromMinutes(1), hold: true);
+        Assert.Equal(5120, Measured.ToComeMb(fresh, T0));
+        var old = Admitted("h2", 2, 5120, TimeSpan.FromHours(2), hold: true);
+        Assert.Equal(1280, Measured.ToComeMb(old, T0));
+    }
+
+    [Fact]
+    public void TheRoom_IsTheBudgetLessUseLessWhatIsToComeLessTheMargin()
+    {
+        var admitted = new List<RunRecord> { Admitted("a", 4, 6000, TimeSpan.FromSeconds(5)) };
+        var room = Measured.RoomOf(Box, admitted, Calm(), new Host.Usage(3, 9000), 0.1, T0);
+        Assert.Null(room.Closed);
+        Assert.Equal(26 * 1024 - 9000 - 6000 - (long)(0.1 * 26 * 1024), room.FreeMemMb);
+        Assert.Equal(31 - 3 - 4, room.FreeCores);
+        Assert.True(room.Fits(new Admission.AdmissionCost(4, 4096)));
+        room.Take(new Admission.AdmissionCost(20, 4096));
+        Assert.False(room.Fits(new Admission.AdmissionCost(5, 1024)), "the pass takes from the room as it admits");
+    }
+
+    [Theory]
+    [InlineData("nohost")]
+    [InlineData("nowatcher")]
+    [InlineData("memory")]
+    [InlineData("cpu")]
+    [InlineData("floor")]
+    public void TheRoom_IsClosed_WithoutEvidenceOrInTrouble(string why)
+    {
+        var p = Calm();
+        if (why == "memory") p.Memory = true;
+        if (why == "cpu") p.Cpu = true;
+        if (why == "floor") p.Floor.State = Gate.Phase.Closed;
+        var room = Measured.RoomOf(Box, [], why == "nowatcher" ? null : p, why == "nohost" ? null : new Host.Usage(1, 1000), 0.1, T0);
+        Assert.NotNull(room.Closed);
+        Assert.False(room.Fits(new Admission.AdmissionCost(0.1, 1)));
+    }
+
+    [Fact]
+    public void AWaiterTheBookingsRefuse_IsAdmittedByTheRoom_AndTheNextIsJudgedBesideIt()
+    {
+        // build3 on paper: 25GB of 26 booked, mostly old holds; in use 9GB
+        var holds = Enumerable.Range(0, 5).Select(i => Admitted($"h{i}", 0.5, 5000, TimeSpan.FromHours(3), hold: true)).ToList();
+        var first = Waiter("w1", 4, 4096, 120);
+        var second = Waiter("w2", 4, 6000, 60);
+        var all = holds.Concat([first, second]).ToList();
+        var room = Measured.RoomOf(Box, holds, Calm(), new Host.Usage(3, 9000), 0.1, T0);
+        var cost = Admission.CostOf(first);
+        Assert.False(Admission.Admits(first, Box, cost, false, all, holds, null), "the bookings leave no room");
+        Assert.True(Admission.Admits(first, Box, cost, false, all, holds, null, room.Fits));
+        // as the pass admits the first it takes from the room, and the next is judged beside it
+        room.Take(cost);
+        Assert.False(Admission.Admits(second, Box, Admission.CostOf(second), false, all, [.. holds, first], null, room.Fits));
+    }
+
+    [Fact]
+    public void AWaiterIsJudgedAtItsPrediction_NotAFloorBookedOverIt()
+    {
+        var w = Waiter("w", 6, 8192, p: new History.Prediction { MemMb = 3072, Cores = 2 });
+        var c = Measured.CandidateCost(w, Admission.CostOf(w));
+        Assert.Equal(3072, c.MemMb);
+        Assert.Equal(2, c.Cores);
+        var bare = Waiter("b", 6, 8192);
+        Assert.Equal(8192, Measured.CandidateCost(bare, Admission.CostOf(bare)).MemMb);
+    }
+
+    [Fact]
+    public void TheTunersMargin_WinsOverTheConfig_WithinBounds()
+    {
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { measured \"observe\"; measured-margin 0.2 }\n");
+        Assert.Equal((Config.Switch.Observe, 0.2), Measured.Settings());
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measuredMargin\": 0.15}");
+        Assert.Equal(0.15, Measured.Settings().Margin);
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measuredMargin\": 0.9}");
+        Assert.Equal(0.2, Measured.Settings().Margin);
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measured\": \"on\", \"measuredMargin\": 0.12}");
+        Assert.Equal((Config.Switch.On, 0.12), Measured.Settings());
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measured\": \"bogus\"}");
+        Assert.Equal(Config.Switch.Observe, Measured.Settings().Mode);
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "not json");
+        Assert.Equal(0.2, Measured.Settings().Margin);
+    }
+
+    [Fact]
+    public void ABadMargin_InTheConfig_IsRefused()
+    {
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { measured-margin 2 }\n");
+        Assert.Throws<FormatException>(() => Config.MachineSwitches());
+    }
+
+    [Fact]
+    public void TheCurve_KeepsTheMostInEachTenth_ForARunOfAnyLength()
+    {
+        Assert.Equal([5, 5, 9, 9, 9, 2, 2, 2, 2, 2], RunSampler.Tenths([5, 9, 2, 2], 25, 100));
+        var t = RunSampler.Tenths([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], 1, 20);
+        Assert.Equal([2, 4, 6, 8, 10, 12, 14, 16, 18, 20], t);
+    }
+
+    [Fact]
+    public void TheRestPeak_IsTheP90OfWhatRunsStillNeededFromEachTenth()
+    {
+        History.Entry E(params long[] c) => new() { MemNeedCurve = c };
+        var entries = new[] { E(1, 9, 3, 3, 3, 3, 3, 3, 3, 1), E(1, 8, 2, 2, 2, 2, 2, 2, 2, 1), E(1, 10, 4, 4, 4, 4, 4, 4, 4, 1) };
+        var rest = History.RestPeak(entries, 1)!;
+        Assert.Equal(11, rest[0]);   // 10 x 1.1, rounded up
+        Assert.Equal(5, rest[2]);    // 4 x 1.1
+        Assert.Equal(2, rest[9]);    // 1 x 1.1
+        Assert.Null(History.RestPeak(entries[..2], 1));
+    }
+}
