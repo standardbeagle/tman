@@ -877,7 +877,8 @@ public static partial class Program
     /// </summary>
     static int CmdPredict(string[] argv)
     {
-        var args = ReadReportArgs("predict", argv, ["--json"], positionals: 0);
+        var args = ReadReportArgs("predict", argv, ["--json", "--errors"], positionals: 0, valued: ["--since"]);
+        if (args.Switches.Contains("--errors")) return PredictErrors(args);
         var labels = args.Filter.Count > 0 ? args.Filter : null;
         var p = History.Predict(labels, null);
         if (args.Switches.Contains("--json"))
@@ -894,6 +895,57 @@ public static partial class Program
             Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
         }
         else Console.WriteLine(p is null ? $"no prediction for {History.KeyFor(labels, null)}: under {History.MinRuns} runs of it or its repository" : p.Why);
+        return 0;
+    }
+
+    /// <summary>`tman predict --errors [--since 7d] [--json]`: how far the predictions of recent runs were from what they used (<see cref="History.Errors"/>).</summary>
+    static int PredictErrors(ReportArgs args)
+    {
+        var span = args.Values.TryGetValue("--since", out var sv)
+            ? Caps.ParseDuration(sv) is { } d && d > TimeSpan.Zero ? d : throw new FormatException($"bad --since \"{sv}\": expected a duration such as 7d")
+            : TimeSpan.FromDays(7);
+        var (all, bySource, worst) = History.Errors(DateTime.UtcNow - span);
+        static void Stats(System.Text.Json.Utf8JsonWriter w, History.ErrorStats s)
+        {
+            w.WriteNumber("runs", s.Runs);
+            w.WriteNumber("memRatioP50", s.MemRatioP50);
+            w.WriteNumber("memRatioP90", s.MemRatioP90);
+            w.WriteNumber("underShare", s.UnderShare);
+            w.WriteNumber("wallRatioP50", s.WallRatioP50);
+            w.WriteNumber("wallRatioP90", s.WallRatioP90);
+            w.WriteNumber("bookedMb", s.BookedMb);
+            w.WriteNumber("predictedMb", s.PredictedMb);
+            w.WriteNumber("usedMb", s.UsedMb);
+        }
+        if (args.Switches.Contains("--json"))
+        {
+            using var ms = new MemoryStream();
+            using (var w = new System.Text.Json.Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteNumber("schema", 1);
+                w.WriteNumber("sinceSeconds", span.TotalSeconds);
+                if (all is null) w.WriteNull("all");
+                else { w.WriteStartObject("all"); Stats(w, all); w.WriteEndObject(); }
+                w.WriteStartObject("bySource");
+                foreach (var (src, st) in bySource.OrderBy(x => x.Key, StringComparer.Ordinal)) { w.WriteStartObject(src); Stats(w, st); w.WriteEndObject(); }
+                w.WriteEndObject();
+                w.WriteStartArray("worst");
+                foreach (var k in worst) { w.WriteStartObject(); w.WriteString("key", k.Key); Stats(w, k.Stats); w.WriteEndObject(); }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
+            return 0;
+        }
+        if (all is null) { Console.WriteLine($"no run with a prediction filed in the last {Canon.Duration(span)}"); return 0; }
+        string Line(History.ErrorStats s) =>
+            $"{s.Runs} runs: peak/predicted p50 {s.MemRatioP50:0.00} p90 {s.MemRatioP90:0.00}, {s.UnderShare:P0} outgrew it; " +
+            $"duration/predicted p50 {s.WallRatioP50:0.00} p90 {s.WallRatioP90:0.00}; booked {Canon.Mem(s.BookedMb)}, used {Canon.Mem(s.UsedMb)}";
+        Console.WriteLine($"last {Canon.Duration(span)}: {Line(all)}");
+        foreach (var (src, st) in bySource.OrderBy(x => x.Key, StringComparer.Ordinal)) Console.WriteLine($"  {src,-7} {Line(st)}");
+        if (worst.Count > 0) Console.WriteLine("furthest off:");
+        foreach (var k in worst) Console.WriteLine($"  {k.Key}: {Line(k.Stats)}");
         return 0;
     }
 

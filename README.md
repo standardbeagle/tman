@@ -704,6 +704,51 @@ watching tman dies another takes over, and a judgement older than 30 seconds clo
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
 
+### Measured admission
+
+A booking is what a run *might* use, held for its whole life. On build3 (2026-12-19) 25 GB of 26 was booked while 9 GB was in
+use, and ten runs waited on an idle machine. `measured` judges a waiter by the room the machine really has instead:
+
+```kdl
+scheduler {
+    measured "observe"     // off (the default) | observe | on
+    measured-margin 0.1    // the share of the budget kept free beyond the prediction (0.02 to 0.5)
+}
+```
+
+```
+free memory = budget − memory in use − Σ what admitted work may still add − margin × budget
+free cores  = budget − busy cores − Σ cores of runs too new to show
+```
+
+What an admitted run **may still add**: a run younger than a minute, or with no sample yet, its whole booking; a warm run, a
+minute of its present growth, or the rest of its predicted peak if that is more. The rest of the peak comes from the run's
+history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,
+for each tenth, the p90 of what runs of the same work still needed from there to the end (`restPeakMb`), so a build whose peak is
+behind it is not charged for it again. Without a curve it is the whole predicted peak until the run has gone 1.5 × its median
+duration; with no prediction at all, its booking. A hold of running work is in use already: after ten minutes it may grow by a
+quarter of what it booked over what it was measured to use. A waiter is judged at its prediction where it has one, not at a
+flag or floor booked over it.
+
+It never outranks trouble: with no fresh judgement of the machine (the watcher of [A struggling machine](#a-struggling-machine)),
+while it is struggling for memory or CPU, or while the memory floor is not open, it admits nothing the bookings would not; and
+where the host is not measured (macOS, a Windows surface) it admits nothing either. Line order, reservations, backfill and the
+slot budget hold as before: a run that fits by measure is passed through the same rule (`Admission.Admits`) as one that fits by
+its booking. A run it admits is booked as any other, so `tman queue`'s `free`, a reservation's ETA and every placer read the
+same bookings as before.
+
+`observe` changes nothing: each waiter the bookings keep waiting that it would have started is logged once to
+`~/.tman/measured.jsonl` (`would-start`), and when that waiter is admitted the line says how much sooner it would have been
+(`admitted`, `soonerSeconds`). `on` admits it (`started`). `tman queue` adds a `measured` line; `tman queue --json` carries
+`measured` per queue (`mode`, `freeCores`, `freeMemMb`, `inUseMb`, `busyCores`, `toComeMb`, `toComeCores`, `marginMb`, `margin`,
+`closed`), `probe.bookedAdmitsNow` and `probe.measuredAdmitsNow` beside `admitsNow` (which follows the mode), `measuredSince` on
+each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted run.
+
+The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
+`{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise.
+`tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
+duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off.
+
 ### One machine, two surfaces (WSL and Windows)
 
 A WSL distro and the Windows install beside it are two tman stores on one set of hardware, and each

@@ -1,0 +1,212 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+
+namespace Tman;
+
+/// <summary>
+/// The room a side really has, measured, beside the room its bookings leave. A booking is what a run MIGHT use, held for its
+/// whole life; on build3 (2026-12-19) 25 GB was booked while 9 GB was in use, and ten runs waited on an idle machine. Measured
+/// admission (`scheduler { measured "observe" }`) judges a waiter by what the machine has in use now, plus what its admitted work
+/// is predicted to add before it ends, plus a margin:
+/// <code>
+/// free memory = budget − in use − Σ still to come − margin × budget
+/// free cores  = budget − busy cores − Σ cores of runs too new to show
+/// </code>
+/// <para>
+/// STILL TO COME is per admitted run: a run younger than <see cref="Warmup"/>, or with no sample, may still take all of its booking;
+/// a warm run may grow for a minute at its present rate, and may still reach the rest of its predicted peak — from its history's
+/// memory curve (<see cref="History.Prediction.RestPeakMb"/>, the p90 peak of what is left of runs of the same work at the same point)
+/// when there is one, else its whole predicted peak until it has run 1.5 × its median duration. A run with no prediction may still
+/// take its booking. A hold of running work is in use already; one older than <see cref="HoldSettle"/> may grow by a quarter of what it
+/// booked over what it was measured to use.
+/// </para>
+/// <para>
+/// IT NEVER OUTRANKS TROUBLE. With no fresh judgement of the machine (<see cref="PressureState"/>), while the machine is struggling for
+/// memory or CPU, or while the memory floor is not open, it admits nothing a booking would not. Where the host is not measured (macOS,
+/// Windows' own surface) it admits nothing either. It changes no booking: a run it admits is booked as any other, so every reader of
+/// bookings (`tman queue`, fleet-run, a reservation) sees the same as before.
+/// </para>
+/// <para>
+/// OBSERVE logs, to <c>measured.jsonl</c>, each waiter the bookings kept waiting that it would have started, once, and when each such
+/// waiter is admitted, how much sooner that was. <c>on</c> admits them.
+/// </para>
+/// </summary>
+internal static class Measured
+{
+    internal static readonly TimeSpan Warmup = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan HoldSettle = TimeSpan.FromMinutes(10);
+    /// <summary>The share of the budget kept free beyond the prediction, when the machine config does not say (`measured-margin`).</summary>
+    public const double DefaultMargin = 0.10;
+    public const double MinMargin = 0.02, MaxMargin = 0.5;
+    /// <summary>A run past this many times its median duration is past its predicted peak: it is charged its growth alone.</summary>
+    public const double PastPeakAfter = 1.5;
+    public const string LogName = "measured.jsonl";
+    public const long LogCapBytes = 1024 * 1024;
+    static string LogPath => Path.Combine(Store.Root, LogName);
+
+    /// <summary>What memory an admitted run may still add to what the host has in use, MB.</summary>
+    internal static long ToComeMb(RunRecord r, DateTime now)
+    {
+        var booked = r.AdmittedMemMb ?? 0;
+        var age = r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero;
+        if (r.Hold)
+        {
+            var seen = HoldUsage.Reported(r).PeakMemMb;
+            var rest = Math.Max(0, booked - seen);
+            // a hold of work already running is in use already; a new one may not have started its work yet
+            return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
+        }
+        var need = r.MemNeedNowMb ?? r.CurrentMemMb;
+        if (need is not { } n || age < Warmup) return Math.Max(0, booked - (need ?? 0));
+        var growth = n + (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
+        var peak = RestPeak(r, age) ?? booked;
+        return Math.Max(0, Math.Max(growth, peak) - n);
+    }
+
+    /// <summary>The most the run is predicted to hold from <paramref name="age"/> on; null when nothing predicts it.</summary>
+    internal static long? RestPeak(RunRecord r, TimeSpan age)
+    {
+        if (r.Prediction is not { } p) return null;
+        var median = p.MedianWallSeconds > 0 ? p.MedianWallSeconds : p.WallSeconds;
+        if (median > 0 && age.TotalSeconds >= PastPeakAfter * median) return 0;
+        if (p.RestPeakMb is { Length: > 0 } curve && median > 0)
+        {
+            var d = Math.Clamp((int)(age.TotalSeconds / median * curve.Length), 0, curve.Length - 1);
+            return curve[d];
+        }
+        return p.MemMb > 0 ? p.MemMb : null;
+    }
+
+    /// <summary>Cores an admitted run may still add: a run too new to have a sample, its booking; otherwise none.</summary>
+    internal static double ToComeCores(RunRecord r, DateTime now) =>
+        r.Hold || (r.CurrentCores is not null && r.AdmittedUtc is { } a && now - a >= Warmup) ? 0 : r.AdmittedCores ?? 0;
+
+    /// <summary>
+    /// What a waiter is judged at: its booking, cut to its history's prediction where it has one — a flag or floor booked over
+    /// what the work has needed is a claim, not a need. Slots are counted by the bookings alone.
+    /// </summary>
+    internal static Admission.AdmissionCost CandidateCost(RunRecord w, Admission.AdmissionCost booked) =>
+        w.Prediction is { MemMb: > 0 } p && !w.Hold
+            ? booked with { MemMb = Math.Min(booked.MemMb, p.MemMb), Cores = p.Cores > 0 ? Math.Min(booked.Cores, p.Cores) : booked.Cores }
+            : booked;
+
+    /// <summary>The room a pass judges by. Never null: a room that is closed says why.</summary>
+    internal static Room RoomOf(NamedQueue budget, IEnumerable<RunRecord> admitted, PressureState? pressure, Host.Usage? host, double margin, DateTime now)
+    {
+        var room = new Room { Margin = margin, BudgetCores = budget.Cores, BudgetMemMb = budget.MemMb };
+        var mine = admitted.Where(r => !Capacity.RunsOnPeer(r)).ToList();
+        room.ToComeMb = mine.Sum(r => ToComeMb(r, now));
+        room.ToComeCores = Math.Round(mine.Sum(r => ToComeCores(r, now)), 2);
+        room.MarginMb = (long)(margin * budget.MemMb);
+        if (host is { } h)
+        {
+            (room.InUseMb, room.BusyCores) = (h.MemMb, Math.Round(h.Cores, 2));
+            room.FreeMemMb = budget.MemMb - h.MemMb - room.ToComeMb - room.MarginMb;
+            room.FreeCores = Math.Round(budget.Cores - h.Cores - room.ToComeCores, 2);
+        }
+        room.Closed = host is null ? "this host's use is not measured here"
+            : pressure is null ? "no fresh judgement of this machine's pressure (no watcher, or pressure and floor are off)"
+            : pressure.Memory ? "jobs here are waiting on memory"
+            : pressure.Cpu ? "this machine is switching between threads more than it works"
+            : pressure.Floor.State != Gate.Phase.Open ? "the memory floor is not open"
+            : null;
+        return room;
+    }
+
+    /// <summary>The room measured admission judges by in one pass, taken from as the pass admits.</summary>
+    internal sealed class Room
+    {
+        public double BudgetCores { get; set; }
+        public long BudgetMemMb { get; set; }
+        public long InUseMb { get; set; }
+        public double BusyCores { get; set; }
+        public long ToComeMb { get; set; }
+        public double ToComeCores { get; set; }
+        public long MarginMb { get; set; }
+        public double Margin { get; set; }
+        public long FreeMemMb { get; set; }
+        public double FreeCores { get; set; }
+        /// <summary>Why it admits nothing now; null when it is open.</summary>
+        public string? Closed { get; set; }
+
+        public bool Fits(Admission.AdmissionCost c) => Closed is null && c.MemMb <= FreeMemMb && c.Cores <= FreeCores + 1e-9;
+
+        public void Take(Admission.AdmissionCost c)
+        {
+            FreeMemMb -= c.MemMb;
+            FreeCores = Math.Round(FreeCores - c.Cores, 2);
+        }
+
+        public string Describe() => Closed is { } why ? $"closed: {why}"
+            : $"free {FreeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores, {Canon.Mem(FreeMemMb)} " +
+              $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy; " +
+              $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores; margin {Canon.Mem(MarginMb)})";
+
+        public void Write(System.Text.Json.Utf8JsonWriter w)
+        {
+            w.WriteNumber("freeCores", FreeCores);
+            w.WriteNumber("freeMemMb", FreeMemMb);
+            w.WriteNumber("inUseMb", InUseMb);
+            w.WriteNumber("busyCores", BusyCores);
+            w.WriteNumber("toComeMb", ToComeMb);
+            w.WriteNumber("toComeCores", ToComeCores);
+            w.WriteNumber("marginMb", MarginMb);
+            w.WriteNumber("margin", Margin);
+            if (Closed is null) w.WriteNull("closed"); else w.WriteString("closed", Closed);
+        }
+    }
+
+    /// <summary>One line per event in <c>measured.jsonl</c>, cut to its newest half past <see cref="LogCapBytes"/>.</summary>
+    internal static void Log(string what, RunRecord run, Config.Switch mode, Room? room, DateTime now, Action<JsonObject>? more = null)
+    {
+        var line = new JsonObject
+        {
+            ["at"] = now.ToString("o", CultureInfo.InvariantCulture), ["event"] = what, ["mode"] = mode.ToString().ToLowerInvariant(),
+            ["run"] = run.Id, ["name"] = run.Name, ["queue"] = run.Queue,
+            ["kind"] = run.Labels is { } l && l.TryGetValue("kind", out var k) ? k : null,
+            ["bookedCores"] = run.AdmittedCores, ["bookedMemMb"] = run.AdmittedMemMb,
+            ["predictedMemMb"] = run.Prediction?.MemMb, ["predictedWallSeconds"] = run.Prediction?.WallSeconds,
+        };
+        if (room is not null)
+            (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
+                (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
+        more?.Invoke(line);
+        try
+        {
+            File.AppendAllText(LogPath, line.ToJsonString() + "\n");
+            Retention.CapAppendLogHeld(LogPath, LogCapBytes);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// <c>tuning.json</c> in the store: what an automated tuner (the fleet's periodic review) sets, within bounds, over the machine
+    /// config. Today one figure, <c>{"measuredMargin": 0.12}</c>. A value outside [<see cref="MinMargin"/>, <see cref="MaxMargin"/>] or a
+    /// file that does not parse is ignored, never an error: a tuner's slip must not change how a machine admits.
+    /// </summary>
+    public const string TuningName = "tuning.json";
+
+    internal static double? TunedMargin()
+    {
+        try
+        {
+            var path = Path.Combine(Store.Root, TuningName);
+            if (!File.Exists(path)) return null;
+            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path)).RootElement;
+            return d.TryGetProperty("measuredMargin", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.Number
+                   && m.GetDouble() is var v && v >= MinMargin && v <= MaxMargin ? v : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The machine config's measured switch, and the margin: the tuner's, else the config's, else the default. Off where the file cannot be read.</summary>
+    internal static (Config.Switch Mode, double Margin) Settings()
+    {
+        try
+        {
+            var s = Config.MachineSwitches();
+            return (s.Measured, TunedMargin() ?? s.MeasuredMargin ?? DefaultMargin);
+        }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return (Config.Switch.Off, DefaultMargin); }
+    }
+}

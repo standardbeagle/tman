@@ -134,6 +134,13 @@ public sealed class RunRecord
     /// <summary>What it needs now, and how fast that grows, while it runs: what the memory floor reads (<see cref="Watcher"/>).</summary>
     public long? MemNeedNowMb { get; set; }
     public double? MemGrowthNowMbPerMin { get; set; }
+    /// <summary>
+    /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission
+    /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
+    /// </summary>
+    public long[]? MemNeedCurve { get; set; }
+    /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
+    public DateTime? MeasuredSinceUtc { get; set; }
     /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
     public double? PressureSeconds { get; set; }
     /// <summary>Median file cache in active use, in MB. Null on a kernel that keeps no active list (MGLRU).</summary>

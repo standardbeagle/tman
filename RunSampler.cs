@@ -99,6 +99,7 @@ internal sealed class RunSampler
                 r.MemGrowthMbPerMin = Math.Round(Math.Max(r.MemGrowthMbPerMin ?? 0, _growth * 60), 1);
             }
         }
+        if (now.NeedMb is { } curveNeed) Curve(atSeconds - _begun, curveNeed);
         if (now.ActiveCacheMb is { } cache)
         {
             var step = cache / CacheStepMb;
@@ -128,7 +129,50 @@ internal sealed class RunSampler
                 if ((seen += n) * 2 >= _cacheCount) { r.ActiveCacheMb = step * CacheStepMb; break; }
         }
         (r.MemClean, r.CpuClean) = Clean(r);
+        if (_bins.Count > 0) r.MemNeedCurve = Tenths(_bins, _binSeconds, r.WallSeconds ?? _bins.Count * _binSeconds);
         (r.MemNeedNowMb, r.MemGrowthNowMbPerMin) = (null, null);
+    }
+
+    /// <summary>The memory curve has this many points, one per tenth of a run's life.</summary>
+    public const int CurveTenths = 10;
+    /// <summary>The curve is kept in at most this many bins while a run goes on; past it, pairs merge and a bin covers twice the time.</summary>
+    const int MaxBins = 128;
+    readonly List<long> _bins = [];
+    double _binSeconds = 1;
+
+    /// <summary>The most needed in each bin of time: bounded memory for a run of any length, a bin widening as the run grows.</summary>
+    void Curve(double at, long need)
+    {
+        if (at < 0) return;
+        var bin = (int)(at / _binSeconds);
+        while (bin >= MaxBins)
+        {
+            var merged = new List<long>((_bins.Count + 1) / 2);
+            for (var i = 0; i < _bins.Count; i += 2) merged.Add(i + 1 < _bins.Count ? Math.Max(_bins[i], _bins[i + 1]) : _bins[i]);
+            _bins.Clear();
+            _bins.AddRange(merged);
+            _binSeconds *= 2;
+            bin = (int)(at / _binSeconds);
+        }
+        // a bin with no sample (a gap in reading) takes the one before it: memory does not vanish for a tick nobody read
+        while (_bins.Count <= bin) _bins.Add(_bins.Count > 0 ? _bins[^1] : 0);
+        _bins[bin] = Math.Max(_bins[bin], need);
+    }
+
+    /// <summary>The bins as <see cref="CurveTenths"/> points over <paramref name="wall"/> seconds: the most in each tenth.</summary>
+    internal static long[] Tenths(IReadOnlyList<long> bins, double binSeconds, double wall)
+    {
+        var tenths = new long[CurveTenths];
+        var span = Math.Max(wall, bins.Count * binSeconds) / CurveTenths;
+        for (var i = 0; i < bins.Count; i++)
+        {
+            var from = (int)Math.Min(CurveTenths - 1, i * binSeconds / span);
+            var to = (int)Math.Min(CurveTenths - 1, ((i + 1) * binSeconds - 1e-9) / span);
+            for (var d = from; d <= to; d++) tenths[d] = Math.Max(tenths[d], bins[i]);
+        }
+        // a tenth no bin reached (the run ended between samples) holds what the last one did
+        for (var d = 1; d < CurveTenths; d++) if (tenths[d] == 0) tenths[d] = tenths[d - 1];
+        return tenths;
     }
 
     /// <summary>

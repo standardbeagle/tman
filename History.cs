@@ -85,6 +85,13 @@ public static class History
         public string? ConditionsFrom { get; set; }
         public bool? MemClean { get; set; }
         public bool? CpuClean { get; set; }
+        /// <summary>The most it needed in each tenth of its life (<see cref="RunRecord.MemNeedCurve"/>).</summary>
+        public long[]? MemNeedCurve { get; set; }
+        /// <summary>What it booked, and what its history predicted when it joined: the prediction's error is measured against these.</summary>
+        public long? BookedMemMb { get; set; }
+        public long? PredictedMemMb { get; set; }
+        public double? PredictedWallSeconds { get; set; }
+        public string? PredictedSource { get; set; }
     }
 
     /// <summary>A run's predicted cost and where it came from.</summary>
@@ -104,6 +111,11 @@ public static class History
         /// </summary>
         public double MedianWallSeconds { get; set; }
         public double CpuSeconds { get; set; }
+        /// <summary>
+        /// For each tenth of a typical run's life, the most memory still to come from there to the end: the p90 over runs of the work
+        /// whose curve was recorded, × <see cref="CurveHeadroom"/>, in MB. Null under <see cref="MinRuns"/> such runs (<see cref="Measured.RestPeak"/>).
+        /// </summary>
+        public long[]? RestPeakMb { get; set; }
         public string Why { get; set; } = "";
     }
 
@@ -215,6 +227,11 @@ public static class History
             ConditionsFrom = r.ConditionsFrom,
             MemClean = r.MemClean,
             CpuClean = r.CpuClean,
+            MemNeedCurve = r.MemNeedCurve,
+            BookedMemMb = r.AdmittedMemMb,
+            PredictedMemMb = r.Prediction?.MemMb,
+            PredictedWallSeconds = r.Prediction?.WallSeconds,
+            PredictedSource = r.Prediction?.Source,
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
@@ -346,7 +363,69 @@ public static class History
         {
             Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
             MemMb = memMb, Cores = cores, WallSeconds = wall, MedianWallSeconds = medianWall, CpuSeconds = cpu, Why = why,
+            RestPeakMb = pooled ? null : RestPeak(entries, Math.Max(1, factor)),
         };
+    }
+
+    /// <summary>How the predictions of one set of runs compared with what they used.</summary>
+    public sealed record ErrorStats(int Runs, double MemRatioP50, double MemRatioP90, double UnderShare, double WallRatioP50, double WallRatioP90,
+        long BookedMb, long PredictedMb, long UsedMb);
+
+    /// <summary>One key's errors, for the keys worth a look.</summary>
+    public sealed record KeyErrors(string Key, ErrorStats Stats);
+
+    /// <summary>
+    /// The prediction error of every run filed since <paramref name="since"/> that carried a prediction: its peak over the memory predicted
+    /// (under 1 is room booked and not used, over 1 a run that outgrew it), and its duration over the duration predicted. Overall, by
+    /// prediction source, and the keys furthest off. Reads every key file, so it is for a report, not an admission.
+    /// </summary>
+    public static (ErrorStats? All, Dictionary<string, ErrorStats> BySource, List<KeyErrors> Worst) Errors(DateTime since, int worst = 10)
+    {
+        var all = new List<Entry>();
+        if (Directory.Exists(Dir))
+            foreach (var f in Directory.EnumerateFiles(Dir, "*.jsonl"))
+                all.AddRange(Read(f).Where(e => e.EndedUtc >= since && e.PredictedMemMb is > 0));
+        var bySource = all.GroupBy(e => e.PredictedSource ?? "?").ToDictionary(g => g.Key, g => StatsOf(g.ToList())!, StringComparer.Ordinal);
+        var keys = all.GroupBy(e => e.Key).Where(g => g.Count() >= 2).Select(g => new KeyErrors(g.Key, StatsOf(g.ToList())!))
+            // furthest from 1 either way: a key booked at five times its use, or one that outgrows what it is given
+            .OrderByDescending(k => Math.Abs(Math.Log(Math.Max(0.01, k.Stats.MemRatioP50)))).Take(worst).ToList();
+        return (StatsOf(all), bySource, keys);
+    }
+
+    static ErrorStats? StatsOf(List<Entry> entries)
+    {
+        if (entries.Count == 0) return null;
+        var mem = entries.Select(e => (double)e.PeakMemMb / e.PredictedMemMb!.Value).ToList();
+        var wall = entries.Where(e => e.PredictedWallSeconds is > 0).Select(e => e.WallSeconds / e.PredictedWallSeconds!.Value).ToList();
+        double Pct(List<double> v, double p)
+        {
+            if (v.Count == 0) return 0;
+            var o = v.OrderBy(x => x).ToList();
+            return Math.Round(o[Math.Clamp((int)Math.Ceiling(p * o.Count) - 1, 0, o.Count - 1)], 3);
+        }
+        return new ErrorStats(entries.Count, Pct(mem, 0.5), Pct(mem, 0.9), Math.Round(mem.Count(m => m > 1) / (double)mem.Count, 3),
+            Pct(wall, 0.5), Pct(wall, 0.9), entries.Sum(e => e.BookedMemMb ?? 0), entries.Sum(e => e.PredictedMemMb ?? 0), entries.Sum(e => e.PeakMemMb));
+    }
+
+    /// <summary>Over the memory curve's p90, as over the peak's: a run that needs a little more than the last ones is not starved.</summary>
+    public const double CurveHeadroom = 1.1;
+
+    /// <summary>
+    /// The p90, at each tenth of a run's life, of the most a run of this work still needed from there on (<see cref="Prediction.RestPeakMb"/>).
+    /// A curve is of memory the kernel cannot drop; null with under <see cref="MinRuns"/> curves.
+    /// </summary>
+    internal static long[]? RestPeak(IReadOnlyList<Entry> entries, double factor)
+    {
+        var curves = entries.Select(e => e.MemNeedCurve).Where(c => c is { Length: RunSampler.CurveTenths }).Select(c => c!).ToList();
+        if (curves.Count < MinRuns) return null;
+        var rest = new long[RunSampler.CurveTenths];
+        for (var d = 0; d < rest.Length; d++)
+        {
+            var at = d;
+            var p90 = P90(curves.Select(c => (double)c.Skip(at).Max()));
+            rest[d] = (long)Math.Ceiling(p90 * factor * CurveHeadroom);
+        }
+        return rest;
     }
 
     static int? IntLabel(IReadOnlyDictionary<string, string>? labels, string key) =>

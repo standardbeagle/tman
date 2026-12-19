@@ -240,9 +240,11 @@ public static class Admission
     /// never started, show up here; what they are is not tman's to know. Null when the host's use
     /// cannot be measured.
     /// </summary>
-    public static AdmissionCost? UnattributedLoad(IEnumerable<RunRecord> admitted)
+    public static AdmissionCost? UnattributedLoad(IEnumerable<RunRecord> admitted) => UnattributedLoad(admitted, MeasureHost());
+
+    internal static AdmissionCost? UnattributedLoad(IEnumerable<RunRecord> admitted, Host.Usage? reading)
     {
-        if (MeasureHost() is not { } host) return null;
+        if (reading is not { } host) return null;
         var cores = host.Cores;
         var memMb = host.MemMb;
         foreach (var r in admitted)
@@ -263,6 +265,10 @@ public static class Admission
     /// </summary>
     internal static AdmissionCost? OutsideLoad(List<RunRecord> admitted, Capacity.Surface surface) =>
         Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted), surface), surface);
+
+    /// <summary>As <see cref="OutsideLoad(List{RunRecord}, Capacity.Surface)"/>, from a host reading the caller already took.</summary>
+    internal static AdmissionCost? OutsideLoad(List<RunRecord> admitted, Capacity.Surface surface, Host.Usage? host) =>
+        Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
 
     /// <summary>
     /// Unattributed load less the work the peer booked to run here (<see cref="Capacity.PeerReading.Here"/>):
@@ -649,7 +655,7 @@ public static class Admission
     /// </summary>
     internal static bool Admits(
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null)
     {
         var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
@@ -665,8 +671,11 @@ public static class Admission
         if (outside is { } load) costs.Add(load);
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
+        // or, where measured admission is on, it fits the room the machine really has (Measured): a booking is what a run might
+        // use, and the order, reservation and backfill rules below hold for a run that fits by either
         bool FitsNow(AdmissionCost c) =>
-            admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, costs, queue);
+            (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, costs, queue))
+            || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && measured?.Invoke(c) == true);
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
         // waits, services never end, and outside load ends on its own clock: waiting for any of
