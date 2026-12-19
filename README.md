@@ -749,7 +749,8 @@ the bookings, if the measured room fits it — whatever the `measured` switch sa
 budgets still stand, and it is logged (`start-now`, with who asked). `tman prio <id|name|--label K=V> <n>` sets a waiting run's
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
-`startNowBy` and `waitingOn` on each waiter.
+`startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
+for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration).
 
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
