@@ -1,0 +1,96 @@
+// The arbiter and a waiter writing one waiter's record. An admission pass (Arbiter.Pass, `tman
+// _arbitrate q`) holds the queue's gate, reads the store once, and writes each admitted waiter's record.
+// The waiter writes its own record under the same gate — except its end: a waiter that leaves the line
+// (killed, its queue-timeout, its caller gone) waits half a second for the gate and then writes its end
+// without it, because an exit cannot wait on a stuck pass. So a pass that read the waiter still waiting
+// could save its admission over the waiter's end: a finished run back in the store as queued and admitted,
+// booking the queue's slot for a tman that had exited, until a sweep ended it again — as "cancelled,
+// runner died while queued" (exit 130), its kill request gone with the record it archived.
+//
+// The protection: the pass writes a waiter only under the store's record lock, after reading it again,
+// and only while it is still waiting (Store.SaveIfStill); the waiter's ungated end takes the same lock.
+// So the pass either wrote first (the waiter's end, made from the record it then reads, ends an admitted
+// run: a kill wins over an admission) or sees the end and leaves it.
+//
+// The driver makes every pass itself: the waiters' own passes are switched off (seam "arbiter.request")
+// and a pass is `tman _arbitrate q`, paused with its admission decided and not yet written
+// ("arbiter.admit"), holding the gate. q counts one slot. `Lost` is the exit 130.
+model "tman-race-admit"
+fixture "q-slots-1-driver-passes"
+
+actor "agent" role="caller"
+
+machine "Queue" {
+    state "Declared" initial=#true observe="tman queue q --json lists it"
+    field "booked" type="int" initial=0 bound=2 observe="booked.slots in tman queue q --json"
+    invariant "within-budget" "booked <= 1"
+    instance "q"
+}
+
+machine "Run" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Queued" observe="state queued: waiting, admitted by nobody"
+    state "Running" observe="state running"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    state "Killed" terminal=#true observe="state exited, endReason killed, tmanExit 75"
+    state "Cancelled" terminal=#true observe="state exited, endReason cancelled, tmanExit 75: killed while still waiting"
+    state "Lost" terminal=#true observe="state exited, endReason killed or cancelled, tmanExit 130: a kill on request recorded as anything else"
+    instance "r1" initial="Absent"
+    instance "r2" initial="Absent"
+
+    action "start" creates=#true description="tman run --queue q with the slot free: its own first pass admits it" {
+        move from="Absent" to="Running"
+        roles "caller"
+        requires "count(Run, Running) == 0 and count(Pass, Holding) == 0" bound=#true
+        add "q.booked" "1"
+    }
+    action "enqueue" creates=#true description="tman run --queue q while the slot is taken: it waits" {
+        move from="Absent" to="Queued"
+        roles "caller"
+        requires "count(Run, Running) == 1" bound=#true
+    }
+    action "exitOk" environment=#true description="the command exits 0; the slot is free, and the waiter waits for a pass" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        add "q.booked" "-1"
+    }
+    action "kill" description="tman kill: a waiter leaves the line (its end written without the gate while a pass holds it)" {
+        move from="Running" to="Killed" {
+            add "q.booked" "-1"
+        }
+        move from="Queued" to="Cancelled"
+        roles "caller"
+        refusal "not-live" from="Succeeded,Killed,Cancelled,Lost" reason="state"
+    }
+}
+
+machine "Pass" {
+    state "Absent" unborn=#true observe="no pass has started"
+    state "Holding" observe="tman _arbitrate q holds the gate, its admission of the waiter decided and not yet written"
+    state "Done" terminal=#true observe="the pass exited"
+    instance "p1" initial="Absent"
+
+    action "read" creates=#true description="tman _arbitrate q, with the slot free and a waiter in line: it decides to admit the waiter" {
+        move from="Absent" to="Holding"
+        roles "caller"
+        requires "count(Run, Running) == 0 and count(Run, Queued) == 1" bound=#true
+    }
+    // only a waiter still waiting is admitted; one that left the line while the pass held the gate is left
+    // ended. Without the protection this step also took a Cancelled waiter to Lost.
+    action "write" description="the pass writes its admission, under the record lock, of a waiter still waiting" {
+        move from="Holding" to="Done"
+        roles "caller"
+        requires "count(Run, Queued) == 1" bound=#true
+        effect machine="Run" from="Queued" to="Running"
+        add "q.booked" "1"
+    }
+    action "writeLeft" description="the same pass, after the waiter left the line: it reads the end again and writes nothing" {
+        move from="Holding" to="Done"
+        roles "caller"
+        requires "count(Run, Queued) == 0" bound=#true
+    }
+}
+
+invariant "one-slot" "count(Run, Running) <= 1"
+invariant "booked-is-admitted" "q.booked == count(Run, Running)"
+invariant "a-kill-reads-75" "count(Run, Lost) == 0"

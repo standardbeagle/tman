@@ -3,6 +3,10 @@ using System.Text.Json;
 
 namespace Tman;
 
+/// <summary>Whether a surface is struggling, as it tells the surface beside it (<see cref="Watcher"/>).</summary>
+/// <param name="Windows">It is the Windows side, whose memory trouble is the whole computer's.</param>
+public sealed record HostPressure(DateTime At, bool Memory, bool Cpu, bool Windows);
+
 /// <summary>
 /// What a surface last measured of its host, published in its own store (<c>host-load.json</c>) for
 /// the peer surface on the same physical machine to read. A WSL distro's /proc/stat sees only its
@@ -34,7 +38,42 @@ public static class HostLoad
     /// <param name="SeesPeer">Whether this surface could read the peer's bookings when it measured; false makes the peer keep
     /// to its share, since this side may then admit its own share whatever the peer booked. Null from an older tman.</param>
     public sealed record Reading(DateTime At, string Os, double HostCores, long HostMemMb, double BookedCores, long BookedMemMb,
-        double ForPeerCores = 0, long ForPeerMemMb = 0, bool? SeesPeer = null);
+        double ForPeerCores = 0, long ForPeerMemMb = 0, bool? SeesPeer = null, HostPressure? Pressure = null);
+
+    static HostPressure? OwnPressure(PressureState? s) => s is null ? null : new HostPressure(s.AtUtc, s.Memory, s.Cpu, OperatingSystem.IsWindows());
+
+    /// <summary>
+    /// Publishes the pressure alone, as it is judged, beside the load this surface last published. A store with no reading yet
+    /// gets a whole one. Nothing on a machine that shares no physical host.
+    /// </summary>
+    internal static void PublishPressure(PressureState state)
+    {
+        if (Config.MachinePhysicalHost() is null) return;
+        if (Read(Store.Root) is { } last) Send(last with { Pressure = OwnPressure(state) });
+        else Publish(Store.LoadLive(), Clock.UtcNow);
+    }
+
+    static HostPressure? s_peerPressure;
+
+    /// <summary>
+    /// The other surface's pressure, or null when it publishes none that is fresh: from the copy it writes into this store,
+    /// else from its own. The last one seen stands until it goes stale, because another writer of the peer's file (a
+    /// scheduled task that publishes only load) drops it for seconds at a time.
+    /// </summary>
+    internal static HostPressure? PeerPressure(DateTime now)
+    {
+        if (PeerStore() is not { } store) return null;
+        bool Usable(HostPressure? p) => p is not null && (now - p.At).Duration() <= PressureState.Fresh;
+        var seen = Read(Store.Root, PeerFileName)?.Pressure;
+        if (!Usable(seen))
+        {
+            // a stopped distro behind \\wsl.localhost can hang an open; the watcher must not hang with it
+            var read = Task.Run(() => Read(store)?.Pressure);
+            seen = read.Wait(TimeSpan.FromSeconds(1)) ? read.Result : null;
+        }
+        if (Usable(seen)) s_peerPressure = seen;
+        return Usable(s_peerPressure) ? s_peerPressure : null;
+    }
 
     /// <summary>How old a published reading may be and still say what the peer's host is doing now.</summary>
     internal static readonly TimeSpan Fresh = TimeSpan.FromMinutes(2);
@@ -71,7 +110,13 @@ public static class HostLoad
             mem += Admission.ChargeOf(r).MemMb;
         }
         var reading = new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem,
-            forPeerCores, forPeerMem, seesPeer);
+            forPeerCores, forPeerMem, seesPeer, OwnPressure(PressureState.Current(now)));
+        Send(reading);
+    }
+
+    /// <summary>Writes a reading to this store and, best effort, a copy into the peer's.</summary>
+    static void Send(Reading reading)
+    {
         Write(Store.Root, reading);
         // A copy in the peer's own store, for a peer that cannot read this store: Windows reaches a WSL
         // store only through \\wsl.localhost, which a Windows logon session other than the one that

@@ -33,7 +33,9 @@ public class FailuresTests
     [InlineData("ok      github.com/x/y  0.014s")]                                 // go pass
     [InlineData("=== RUN   TestParse")]                                            // go
     [InlineData("PASS")]
-    [InlineData("tests/test_api.py .....                        [100%]")]          // pytest
+    // Under 50 characters, so xUnit does not cut the test's name inside the "[": a name cut there ("[10"···)
+    // is one testwalk's dotnet driver cannot read back from dotnet test's result line.
+    [InlineData("tests/test_api.py .....  [100%]")]                                // pytest
     [InlineData("Passed!  - Failed:     0, Passed:   120")]                        // dotnet pass
     [InlineData("  ✓ renders the widget")]                                         // vitest pass
     [InlineData("")]

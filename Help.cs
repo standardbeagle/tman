@@ -58,6 +58,9 @@ public static class Help
           --mem M             the run's expected memory, a floor the same way (4096, 2g)
           --slots N           slots the run takes of a queue that counts them (`slots N` in its
                               block); default 1 in such a queue, 0 elsewhere
+          --also-queue Q[=N]  also take N slots (default 1) of queue Q, which must count slots
+                              (repeatable, at most 4): the run is admitted in its own queue and
+                              in every one of these at once, or waits holding none of them
           --label K=V         file the run under scope K=V (repeatable); TMAN_LABELS="k=v,k=v" in
                               the environment does the same for every tman a shell starts, a flag
                               winning a key both name. The run hands the merged set to its
@@ -121,13 +124,19 @@ public static class Help
               --json              one JSON document for another program: {"schema": 1, "runs": [...]},
                                   each run's id, name, alias, cwd, pid, labels, state (queued,
                                   running, exited), endReason (exit, max-time, stall, mem, cpu,
-                                  queue-timeout, killed, reaped, start-failed), exitCode, tmanExit,
-                                  queuedAt/admittedAt/startedAt/endedAt, peakMemMb and cpu
+                                  queue-timeout, cancelled, killed, reaped, start-failed),
+                                  exitCode, tmanExit, queuedAt/admittedAt/startedAt/endedAt,
+                                  peakMemMb and cpu; parentId (the run that nested it) and
+                                  wrapperId (the run that wraps it un-nested: TMAN_WRAPPER_RUN).
+                                  cancelled = ended while queued, before anything started;
+                                  outcome (passed, failed-verdict, infra-failed, cancelled,
+                                  unknown), outcomeCause and cancelledBy: what the end means
+                                  for the fleet — a failing test is a verdict, not a fault
               --label K=V         only runs carrying label K=V (repeatable; every pair must match)
             """,
             ["ls"]),
         new("kill",
-            ["tman kill <id|name|id-prefix|all>... [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
+            ["tman kill <id|name|id-prefix|all>... [--if-exists] [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
             "kill run(s)",
             """
             Kills each matching live run's process tree, queued runs included — a queued run ends
@@ -147,11 +156,15 @@ public static class Help
               --queued            only if the run still waits in its machine queue. Decided under the
                                   queue's gate, so exit 0 means it never started and never will, and
                                   the same work may be started elsewhere
+              --if-exists         a named run that is not live (already ended, or never was) is not an
+                                  error: exit 0 rather than 3. For a caller that only wants it gone
               --reason <text>     why, in the killed runs' records: who is stopping them and for what
 
             exit: 0, or 1 when part of a run's tree could not be killed (with --queued: or the queue was
-            busy, and nothing was done); 3 for `--queued` on a run that no longer waits; 127 for an unknown flag;
-            77 for `--everywhere` without a terminal.
+            busy, and nothing was done); 3 when a run named by id, prefix or name matched no live run
+            ("no matching live runs"; the others named are still killed), or for `--queued` on a run that
+            no longer waits; 127 for an unknown flag; 77 for `--everywhere` without a terminal. `all`
+            matching nothing is exit 0: it names no run.
             """),
         new("clean",
             ["tman clean"],
@@ -224,6 +237,7 @@ public static class Help
                                   cores-default; 0 in a queue that only counts slots)
               --mem M             memory the held work is expected to use (4096, 4g; default likewise)
               --slots N           slots it takes of a queue that counts them (default 1 there, else 0)
+              --also-queue Q[=N]  also takes N slots of queue Q, all or none (see `tman run --help`)
               --pid P             release when pid P exits; without it, hold until killed
               --running           the held work is already running (a CI job, a build a terminal
                                   started): admit the hold at once, past the cores and memory

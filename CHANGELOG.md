@@ -8,12 +8,220 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-17
+
 ### Added
 
+- **`sizes-kinds` in the `scheduler` block: `sizes "on"` for named kinds only.** `scheduler { sizes "on"; sizes-kinds "test"
+  "build" "lint" }` books the learned size for runs whose `kind` label is named and leaves every other run booked at what it
+  asked (still observed). `sizes` had one switch for the whole machine, so it could not be turned on where the history is
+  clean (build3, 2026-12-14..17: `test`, `build` and `lint` never needed more than their size; `e2e` and unlabelled runs
+  did) and kept observing elsewhere. A kind label is plain lower-case; anything else is refused.
+- **`outcome`, `outcomeCause`, `cancelledBy`: what a finished run's end means for the fleet.** A failing test, a lint
+  finding or a build error in the code is the work's verdict, delivered — a success for the machine that ran it — and a
+  reader that counted every nonzero exit as a failure could not tell those from the fleet's own faults. `outcome` is
+  `passed`, `failed-verdict`, `infra-failed` (queue timeout, a cap, a lost run, a tool missing, 75 `EX_TEMPFAIL`, 137, testwalk's
+  unreadable/usage/missing/host-busy), `cancelled` (`cancelledBy` `owner`, `system` or `relocated`) or `unknown`, null while
+  the run is live; testwalk's exit codes are read when the run's program is testwalk. In `tman list --json`, the record file
+  and `tman status` (JSON and text). One pure rule (`RunOutcome.Classify`) over fields tman already reported, with its
+  contract in `tests/Tman.Tests/outcome-vectors.json`, which BeagleTerm's fleet stats and dev-setup's fleet-run share for
+  records an older tman wrote. Additive under `"schema": 1`; nothing about how a run ends or exits changes.
+- **`endReason` `cancelled`: a run that ended while still queued, before anything was started for it.** A waiter withdrawn by
+  `tman kill` or `--replace` (fleet-run moving it), interrupted, or whose caller or runner died while it waited ("runner died
+  while queued") used to end `killed`, and a reader counting failures counted it as one. Nothing ran, so nothing failed. The
+  exit status is unchanged (75 for a kill request, 130 otherwise), `killRequested` still says a kill request ended it, and a
+  queue-timeout stays `queue-timeout`. Additive under `"schema": 1`; `tman watch` reports it as `killed`, as before.
+- **`TMAN_WRAPPER_RUN` / `wrapperId`: a wrapper's un-nested inner run names the wrapper.** A wrapper that starts its work with
+  `env -u TMAN_RUN_ID` (so it queues for its own booking) left two unlinked records of one piece of work, counted twice by
+  anything that counts runs. `env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run ...` records the wrapper's id as
+  the inner run's `wrapperId` (`tman list --json`, `tman status`). Read only when `TMAN_RUN_ID` is unset, removed from every
+  run's child, and nothing about admission or booking changes.
+- **A hold's record carries what its owner's tree used: peak memory, peak cores and CPU seconds.** A hold books a size for a process it
+  did not start (a container's main process, a CI job's worker) and had no child to measure, so every hold's record said peak 0 and cpu 0
+  and nothing that learns from records could see them. A hold with an owner pid (`--pid`, `--wait`) is now measured by sampling that
+  process's tree: a foreground hold in its own loop, a detached one by the sweep every tman command makes (at most 8 holds a sweep, each at
+  most every 10 s, the sweep at most every 5 s). A detached hold's figures are kept beside its record (`runs/hold-usage.<id>.use`), never
+  written into it while it lasts, since its record belongs to whoever releases or transfers it; `ls --json` / `queue --json` report them,
+  and the save that ends the hold takes them into its finished record. `currentCores` / `currentMemMb` stay empty: a hold is still charged
+  what it booked.
+
+### Changed
+
+- **A prediction books memory at the p90 peak × 1.1, not the highest peak × 1.25.** One outlier run sized every run of
+  its work after it, and the 1.25 headroom went on top: over 14 days the fleet booked 4.9× the core-hours its runs used,
+  and build3 ran out of memory (0.4G free of 25.7G) with 14 cores idle, so short runs queued for minutes. Under 10 runs
+  the p90 is still the highest peak. The latest run's peak is a floor under the p90, so a run that has just grown is never
+  booked under what it last needed; a pooled prediction keeps this command's own peaks as its floor. The change factor,
+  the cores (p90 of mean cores) and `--cores`/`--mem` as floors are unchanged. The reason reads `p90 peak … × 1.1`, or
+  `latest run's peak … (over the p90 peak …)` when the floor holds.
+- **`tman kill <id|name>` exits 3 when the run named matched no live run.** It printed "no matching live runs" and exited 0,
+  so a script could not tell "killed" from "nothing to kill" — a typo'd id, or a run that had already ended, read as done.
+  Exit 3 is the code `kill --queued` already gives when nothing was taken out of line; 1 still means part of a run's tree
+  could not be killed, and wins when both happen. Every other target named is still killed. `kill all` matching nothing
+  stays 0, since it names no run. **`--if-exists`** restores exit 0 for a caller to whom an already-ended run is success
+  (withdrawing a waiter, a cleanup); it does not go with `--queued`, whose exit 3 is its answer.
+
+### Fixed
+
+- **A run's `CurrentCores` can no longer go negative.** A tree's CPU is the sum over the processes alive at a sample; when one ends between two samples its CPU leaves the sum and the difference is negative (a finished record said `-209.3` cores, and what a run needs is learned from these records). An interval where the sum fell now says nothing: the last reading stands. The run's `cpuSeconds` is summed interval by interval and a fall adds nothing, so it never goes backwards and the mean cores in the history (cpu over wall) cannot be pulled down by an exit.
+- **A run already in line keeps the machine config it was judged by when the file stops parsing.** A rollout swaps the binary and the
+  machine config while runs wait under the old binary, and a config written for a newer tman carries settings an older one cannot
+  read: on build3 (2026-12-16) three waiters re-read the new file at admission and failed to start on `limits { mem-ceiling }`. A run
+  that has joined a queue (or a hold waiting for one) now meets a machine config it cannot parse with the last one it parsed at that
+  path, and says so once on stderr; it is never left to start-fail. A command that is not in line (`tman queue`, a `tman run` before
+  it joins) still refuses the file, so a deploy's read-back still catches a bad config. This protects the rollouts after 0.23;
+  waiters of an older tman are not changed by it.
+- **`--max-cpu` no longer rounds a quota up by a whole percent because of float noise.** `--max-cpu` is a percentage of the machine,
+  so a fifth of a core on a 12-CPU machine is `--max-cpu 1.666667`, read back as 0.20000004 cores, and the scope's `CPUQuota` came out
+  21% and a delegated cgroup's `cpu.max` 20001 µs, not 20% and 20000. The rounding up that keeps a share from being cut below what was
+  asked now ignores noise below a ten-thousandth of a percent (a tenth of a µs in `cpu.max`). Found by `ConfinementRunTests` on
+  beagle-ab (12 CPUs), which failed there on every run, on main too; machines whose CPU count divides the share evenly never saw it.
+- **`tman kill` (and every sweep) no longer fails on a process that exits while it is being identified (macOS, Windows).** A run's
+  process that exited between the "has it exited" check and the read of its start time threw "the process has exited" out of
+  `tman kill`; it is now gone, as the check a moment later would have said.
+- **A record is changed by anyone but its own live runner only on the record as it is now (`Store.ChangeIfStill`).** Every
+  sweep read the store first and judged each record after it, so it could save a stale copy over what the runner had just
+  written: a run killed on request (75) came back "child exit status unknown" (130) on beagle-ab. `tman kill`'s fallback
+  could write "killed" over a run that had just exited 0, and the arbiter could write an admission over a waiter's own end,
+  booking a slot for a tman that had exited. Each of these now reads the record again under a store-wide record lock and
+  never changes a finished one. `--replace` against a holder that had the name but no record yet now kills it once it shows up.
+
+### Tests
+
+- tman's tests run through testwalk (`./test`), with statewalk state models of a run, a hold, `--also-queue`, a singleton
+  and a deadline (`./test --tier models`) and race models of several tman processes contending for one record or lock
+  (`./test --tier races`), both run by CI (`models.yml`) against the Release build. The race models' pause points exist
+  only in that build (`-p:TmanStatewalkSeams=true`); every published binary carries none.
+
+## [0.22.1] - 2026-12-15
+
+### Fixed
+
+- The machine config is kept parsed by its content, not by its time and length, so an edit of the same length is always seen.
+  (0.22.0 was tagged but never published: its Windows build failed on this.)
+
+## [0.22.0] - 2026-12-16
+
+### Added
+
+- **`limits { mem-ceiling 0.6 }`: a share of the machine for the memory limit.** `mem-max` x booking can still be most of the machine for a
+  large booking. With `mem-ceiling` the limit is `min(max(mem-max x booking, booking + mem-headroom), ceiling x the machine's memory)`, never under
+  the booking + 2 GB. Off unless set.
+- **`priority { kind "ci"; head-start "10m" }` in the machine config: a class of run goes ahead in the line.** A run labelled `kind=ci` is
+  placed as if it had joined 10 minutes earlier (head-start, at most 2h). It is aging, not a lane: a run that waited longer than the head
+  start is ahead of every newcomer of the class, so nothing is starved. Position, admission, the reservation and the queue report all
+  order by it. Off unless set; an older tman keeps first come, first served.
+
+## [0.21.0] - 2026-12-16
+
+### Added
+
+- **A run's memory ceiling is told to its child: `TMAN_MEM_LIMIT_MB`** (and `TMAN_MEM_BOOKED_MB` when the machine's `limits` set it). A wrapper
+  that starts a scope of its own inside the run (a second `systemd-run --scope`) moves the work into a different cgroup, out from under
+  the ceiling tman set; it can now hold the work to the same number without computing it a second time.
+
+## [0.20.0] - 2026-12-15
+
+### Added
+
+- **`limits { }` in the machine config: every booked run is held to a multiple of its booking, whoever started it.** Off unless the
+  config has the block. It applies to an admitted run with a booking: not a hold, not a service, not a nested run (it stays in its
+  parent's scope), and not one that set its own `limit-mem`. `mode "record"` (the default) holds a run only to a far looser stop
+  (`min(loose-ram x memory, max(loose-factor x booking, booking + loose-headroom))`, never under the proposed limit) and records, in
+  the run's record, the limit enforcing would set and whether the run went past it (`limits` row of `tman show`). `mode "enforce"`
+  holds it to `max(mem-max x booking, booking + mem-headroom)` and, with `cpu`, a CPU quota of that many times the booked cores. No soft
+  `memory.high` by default: below the max it does not stop a run that cannot swap, it throttles it to a crawl while it keeps its booking
+  (`mem-high` exists, off, and must sit within 10% of the max). A run the limit ends says what it used, booked and was held to, and counts as at least
+  that much in History, so the next booking of the same work goes up by itself. Where the scope cannot be made the run goes on without
+  the limit and says so. An older tman ignores the block with one line.
+
+## [0.19.0] - 2026-12-15
+
+### Added
+
+- **`tman run --also-queue Q[=N]` and `tman hold --also-queue Q[=N]`: one run in several queues, all or none.** A run books slots in queues
+  that count them besides its own, admitted in all of them in one step or waiting holding none, so a resource that is counted but is not
+  cores or memory (a pool of databases, a card) no longer has to be taken by a lock a booked run holds while it waits. See the README,
+  "One run in several queues". An older tman on the same store leaves such a run alone while it waits and counts its own queue's booking
+  right once it is admitted.
+
+## [0.18.4] - 2026-12-15
+
+### Fixed
+
+- **A run that outlasts its history no longer holds up every run that would fit.** A run may pass a larger one ahead of it unless it
+  would delay it, judged by when the admitted runs are predicted to end. One past its usual duration was taken to end "any moment"
+  for as long as it went on, so nothing was let through. Its long estimate (p90) is used next, and past that its end counts as
+  unknown, as it does for a run with no history. A larger run still lets others past for 15 minutes at most (`backfill-until`).
+
+## [0.18.3] - 2026-12-15
+
+### Fixed
+
+- **A run whose own hold already books it no longer books twice.** A supervisor can book a step with `tman hold` and then run the
+  step's command, whose `tman run` does not carry the hold's run id (it has to queue for something the hold cannot wait on).
+  That run queued for memory its own hold had taken, and neither could move. A run whose `task`, `step` and `run` labels are
+  all non-empty and equal to those of a live, admitted hold in the same queue is now that hold's nested work (listed under it,
+  books nothing, takes no per-directory slot). A hold that is released or still queued is not a booking: the run books for itself.
+
+## [0.18.2] - 2026-12-15
+
+### Added
+
+- **tman notices when a machine is struggling, and can stop starting work on it.** While any tman runs there, one of them
+  watches: jobs waiting on memory while the machine reclaims it, far more thread switching than usual under a long
+  run queue, or (the floor) memory in use that would not fit a minute from now. Full swap, busy CPUs and large
+  bookings are not reasons. It only observes by default, and logs to `~/.tman/pressure.jsonl` what it would have kept
+  waiting; `scheduler { pressure "on" }` and `scheduler { floor "on" }` make it act, and `off` turns either off. When
+  the trouble is over, work starts again one job, then two, then four, 30 s apart. Nothing is paused or ended. WSL and
+  Windows tell each other: CPU trouble and a Windows memory shortage close both sides, a WSL shortage only its own.
+  `tman queue --json` reports it as `host.pressure`. Linux and Windows; macOS has no measure of it.
+
+## [0.18.1] - 2026-12-15
+
+### Added
+
+- **tman works out what a run should book in memory, and by default only records it.** Once the same command has 5
+  memory-clean runs, its size falls a fifth at a time, 5 clean runs apart, to 1.15 times the highest need plus a
+  cache allowance. One run within 5% of its size takes the last cut back at once; the size rests for 7 days and
+  the next step is half as deep. `scheduler { sizes "observe" }` is the default: the asked figure is booked, and
+  each run's summary has `AskedMemMb` and `SizedMemMb` beside what it needed. `"on"` books the size, and makes
+  `--mem` a starting figure instead of a floor. A `mem` in `.tman.kdl` stays a floor. Cores are not sized.
+
+### Changed
+
+- **A large run waiting for room no longer holds back runs that fit until it has waited 15 minutes; it was 5.** Past that
+  bound nobody later starts ahead of it unless its history says it ends first, reservations included. On a busy
+  machine most waiters pass 5 minutes, so one run at the head kept a whole line waiting beside free cores and memory.
+  After 15 minutes the line drains for it as before, so it still cannot starve. A waiting `--exclusive` run keeps 5. `scheduler { backfill-until "15m" }` in
+  `~/.tman/tman.kdl` sets it; `"5m"` is the old behaviour. `tman queue --json` reports `backfillUntilSeconds`.
+
+### Fixed
+
+- **A reservation that fits but waits behind an earlier run says so.** It read "any moment" for as long as that run
+  waited. It now names the run and gives that run's estimate; `reservation.behind` is its id in the JSON reports.
+
+## [0.18.0] - 2026-12-15
+
+### Added
+
+- **Each run records what it needed and the conditions it ran under.** Its highest memory without file cache
+  (`memNeedMb`), its median active cache, the kernel's own peak, how fast it grew, its limit, and the time it waited on
+  memory and for a CPU, with a verdict on each: `memClean`, `cpuClean`. They are in the record, the run's summary, its
+  history sample, and `needs` in `tman list --json`. Nothing is sized, admitted or ended by them yet. Linux and
+  Windows; Windows measures commit and no stall. `scheduler { samples "off" }` in `~/.tman/tman.kdl` turns them off;
+  tman 0.17.0 and older refuse a file that has the block.
 - **`tman kill <id> --queued` ends a run only if it has not been admitted.** A caller that moves a waiting run
   to another machine read "queued", then killed it; a run admitted in between was killed after it had started.
   The choice is now made under the queue's gate, which every admission holds. Exit 0: it never started and never
   will. Exit 3: it no longer waits, and was left alone. Exit 1: the queue was busy, and nothing was done.
+
+### Changed
+
+- **A block of `~/.tman/tman.kdl` this tman does not know is ignored with a warning, not refused.** Every tman on a
+  machine reads that file, so one setting for a newer tman stopped all runs of every older one. From this version
+  on, the file can gain a setting before every tman is upgraded; 0.17.0 and older still refuse it. Settings tman
+  knows are read strictly as before, and so is a project's `.tman.kdl`.
 
 ## [0.17.0] - 2026-12-13
 
@@ -1205,7 +1413,17 @@ reaping; dedup locks; parallel gating; `.tman.kdl` folder aliases with repo-root
 binaries for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64, distributed via npm, PyPI,
 PSGallery, and a shell installer.
 
-[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/standardbeagle/tman/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/standardbeagle/tman/compare/v0.22.1...v0.23.0
+[0.22.1]: https://github.com/standardbeagle/tman/compare/v0.22.0...v0.22.1
+[0.22.0]: https://github.com/standardbeagle/tman/compare/v0.21.0...v0.22.0
+[0.20.0]: https://github.com/standardbeagle/tman/compare/v0.19.0...v0.20.0
+[0.19.0]: https://github.com/standardbeagle/tman/compare/v0.18.4...v0.19.0
+[0.18.4]: https://github.com/standardbeagle/tman/compare/v0.18.3...v0.18.4
+[0.18.3]: https://github.com/standardbeagle/tman/compare/v0.18.2...v0.18.3
+[0.18.2]: https://github.com/standardbeagle/tman/compare/v0.18.1...v0.18.2
+[0.18.1]: https://github.com/standardbeagle/tman/compare/v0.18.0...v0.18.1
+[0.18.0]: https://github.com/standardbeagle/tman/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/standardbeagle/tman/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/standardbeagle/tman/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/standardbeagle/tman/compare/v0.15.0...v0.16.0

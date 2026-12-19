@@ -1,0 +1,121 @@
+name: models
+
+# The statewalk models (testwalk.kdl's `models` tier, ~23 min) and race models (its `races` tier, ~25 min):
+# every model checked and every generated scenario run against the Release tman built from the commit, the
+# race models' with the pause points only that build carries. Two jobs, so each fits its own timeout: 90 min, since the
+# 2-core fleet-linux runners take 39-52 min for either (2026-12-18); a 60-min limit cancelled a passing run. It is named-only, so `./test` (the unit tier)
+# leaves it out; this job is where it runs on every push to main, and on every pull request that touches a file
+# they can be affected by (the `changes` job below).
+#
+# It runs on the fleet's general self-hosted Linux runners (label `fleet-linux`), which have dotnet, tman,
+# testwalk and statewalk from the fleet's dev-setup deploy. It needs none of the shared test services that the
+# `buildhost3` label is for (no database, no identity provider): it used to run there, and its two ~25-minute jobs
+# held both of those runners while every other repository's jobs, seconds-long ones included, queued behind them.
+# Measured there: about one core and under 1 GB per job. Nothing is installed here: a runner without one of them
+# fails the job naming it. A fork's pull request does not run it (it would run a stranger's code on a fleet
+# machine); a maintainer's run of the branch does.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Which files the pull request touches. A pull_request path filter would skip the whole workflow, and a check
+  # that never reports reads as pending; a SKIPPED job reads as passed. So the workflow always runs and the two
+  # jobs below are skipped only when every file the pull request touches is one they cannot be affected by (the
+  # list is of what is NOT covered, so a new kind of file runs them). Fails open: an API error, 3000+ files, a
+  # push to main or a dispatch runs them. Seconds long, so it takes any self-hosted Linux runner.
+  changes:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              case "$f" in
+                *.md|LICENSE|docs/*|site/*|assets/*|installers/*|install.sh|install.ps1|scripts/*|tests/Tman.Tests/*|tests/CrossVersion/*|.claude/*|.worktrack/*) ;;
+                .github/workflows/models.yml) relevant=true ;;
+                .github/*) ;;
+                *) relevant=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "models and races needed: $relevant"
+
+  models:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: [self-hosted, Linux, X64, fleet-linux]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        shell: bash
+        run: |
+          # Where dev-setup installs them; a runner service's PATH may not carry a login shell's.
+          for d in "$HOME/.local/bin" "$HOME/.dotnet/tools" "$HOME/.dotnet"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && PATH="$d:$PATH"
+          done
+          missing=()
+          for tool in dotnet tman testwalk statewalk; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::this runner ($RUNNER_NAME) lacks ${missing[*]}: install it with the fleet's dev-setup deploy script, not from CI"
+            exit 1
+          fi
+          testwalk --version; statewalk --version; tman --version
+      - name: models
+        shell: bash
+        run: ./test --tier models
+
+  races:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: [self-hosted, Linux, X64, fleet-linux]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        shell: bash
+        run: |
+          # Where dev-setup installs them; a runner service's PATH may not carry a login shell's.
+          for d in "$HOME/.local/bin" "$HOME/.dotnet/tools" "$HOME/.dotnet"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && PATH="$d:$PATH"
+          done
+          missing=()
+          for tool in dotnet tman testwalk statewalk; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::this runner ($RUNNER_NAME) lacks ${missing[*]}: install it with the fleet's dev-setup deploy script, not from CI"
+            exit 1
+          fi
+          testwalk --version; statewalk --version; tman --version
+      - name: races
+        shell: bash
+        run: ./test --tier races

@@ -1,5 +1,11 @@
 name: release
 
+# Two steps, because the hosted macOS machines are scarce: a tag's Linux and Windows binaries were ready in 7 minutes and
+# waited half an hour for the macOS ones (v0.18.3 and v0.18.4, 2026-12-15).
+#  1. Linux and Windows are published at once as a PRE-release: installable by naming the version, while "latest",
+#     which the install scripts and the package wrappers follow, is still the release before it.
+#  2. The macOS binaries are added, the release becomes "latest", and only then do npm, PyPI and the PowerShell Gallery
+#     get it: their wrappers download whichever platform the user is on. If a macOS build fails, it stays a pre-release.
 on:
   push:
     tags: ['v*']
@@ -9,67 +15,54 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rid: linux-x64,  os: ubuntu-latest,   ext: tar.gz }
-          - { rid: linux-arm64, os: ubuntu-24.04-arm, ext: tar.gz }
-          - { rid: win-x64,    os: windows-latest,  ext: zip }
-          - { rid: osx-arm64,  os: macos-15,        ext: tar.gz }
-          - { rid: osx-x64,    os: macos-15-intel,  ext: tar.gz }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-      - name: install linux AOT prerequisites
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
-      - name: test
-        shell: bash
-        run: |
-          set +e
-          dotnet test tests/Tman.Tests/Tman.Tests.csproj \
-            --logger trx --results-directory .test-results
-          rc=$?
-          if [ "$rc" -ne 0 ]; then
-            echo "----- failed tests -----"
-            bash .github/scripts/failed-tests.sh .test-results
-          fi
-          exit "$rc"
-      - name: publish native binary
-        run: dotnet publish -c Release -r ${{ matrix.rid }} --self-contained
-      - name: package
-        shell: bash
-        run: |
-          set -euo pipefail
-          PUB="bin/Release/net10.0/${{ matrix.rid }}/publish"
-          mkdir -p artifacts
-          if [ "${{ matrix.ext }}" = "zip" ]; then
-            (cd "$PUB" && 7z a "$OLDPWD/artifacts/tman-${{ matrix.rid }}.zip" tman.exe)
-          else
-            (cd "$PUB" && tar -czf "$OLDPWD/artifacts/tman-${{ matrix.rid }}.tar.gz" tman)
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tman-${{ matrix.rid }}
-          path: artifacts/
-          retention-days: 1
+    uses: ./.github/workflows/build.yml
+    with:
+      platforms: >-
+        [{"rid":"linux-x64","os":"ubuntu-latest","ext":"tar.gz"},
+         {"rid":"linux-arm64","os":"ubuntu-24.04-arm","ext":"tar.gz"},
+         {"rid":"win-x64","os":"windows-latest","ext":"zip"}]
 
-  release:
+  build-macos:
+    uses: ./.github/workflows/build.yml
+    with:
+      platforms: >-
+        [{"rid":"osx-arm64","os":"macos-15","ext":"tar.gz"},
+         {"rid":"osx-x64","os":"macos-15-intel","ext":"tar.gz"}]
+
+  prerelease:
     needs: build
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: tman-*
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - name: publish Linux and Windows as a pre-release
+        run: |
+          set -euo pipefail
+          # by name: a macOS build that happens to be done already is added by the next job, not here
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes \
+            tman-linux-x64.tar.gz tman-linux-arm64.tar.gz tman-win-x64.zip
+
+  release:
+    needs: [prerelease, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: tman-*
-          generate_release_notes: true
+          pattern: tman-osx-*
+          merge-multiple: true
+      - name: add macOS and make it the latest release
+        run: |
+          set -euo pipefail
+          gh release upload "$GITHUB_REF_NAME" tman-osx-arm64.tar.gz tman-osx-x64.tar.gz --clobber
+          gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest
 
   publish-npm:
     needs: release

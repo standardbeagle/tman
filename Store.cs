@@ -25,6 +25,14 @@ public sealed class RunRecord
     /// </summary>
     public const int CurrentSchema = 2;
 
+    /// <summary>
+    /// What a run waiting in more than one queue is saved as, until it is admitted in all of them. A tman that predates
+    /// <see cref="AlsoQueues"/> reads only <see cref="CurrentSchema"/> and leaves anything else alone (<see cref="Store"/>'s
+    /// ReadFile), so it cannot admit such a waiter on its main queue alone, count it, reap it or show it. Admission saves it
+    /// as <see cref="CurrentSchema"/> again, with every booking in place, so what an older tman counts of a running run is right.
+    /// </summary>
+    public const int JointWaitingSchema = 3;
+
     public int Schema { get; set; } = CurrentSchema;
     public required string Id { get; set; }
     public string? Name { get; set; }
@@ -49,6 +57,14 @@ public sealed class RunRecord
     public string? Group { get; set; }
     /// <summary>Id of the tman run that launched this one, when a supervised process re-enters tman.</summary>
     public string? ParentId { get; set; }
+    /// <summary>
+    /// Id of the tman run that wraps this one without nesting it: a wrapper that starts its real work
+    /// as a run of its own (`env -u TMAN_RUN_ID tman run ...`, so the work queues for its own booking)
+    /// names itself in <see cref="Runner.WrapperIdEnvVar"/>. Unlike <see cref="ParentId"/> it changes
+    /// nothing about admission or booking; it only says the two records are one piece of work, so a
+    /// reader counting runs counts it once. Recorded only on a run that is not nested.
+    /// </summary>
+    public string? WrapperId { get; set; }
     /// <summary>When the child started; while <see cref="RunState.Queued"/>, when the wait began.</summary>
     public DateTime StartedUtc { get; set; }
     /// <summary>Null when the child had already exited before tman could read its start.</summary>
@@ -113,6 +129,36 @@ public sealed class RunRecord
     /// reads as running while reclaim stalls it. Admission charges it what it holds (<see cref="Admission.ChargeOf"/>).
     /// </summary>
     public bool MemThrottledNow { get; set; }
+    /// <summary>Most memory the run held that the kernel could not drop, in MB: no file cache (<see cref="RunSampler"/>). On Windows, its tree's highest commit. Null when not measured, as for every field below.</summary>
+    public long? MemNeedMb { get; set; }
+    /// <summary>What it needs now, and how fast that grows, while it runs: what the memory floor reads (<see cref="Watcher"/>).</summary>
+    public long? MemNeedNowMb { get; set; }
+    public double? MemGrowthNowMbPerMin { get; set; }
+    /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
+    public double? PressureSeconds { get; set; }
+    /// <summary>Median file cache in active use, in MB. Null on a kernel that keeps no active list (MGLRU).</summary>
+    public long? ActiveCacheMb { get; set; }
+    /// <summary>The kernel's own peak for the run's cgroup, in MB. It includes file cache, so it is no size; it shows what sampling once a second missed.</summary>
+    public long? MemPeakMb { get; set; }
+    /// <summary>The fastest its memory need grew, smoothed over 15 s, in MB a minute. What it held at its first sample is not growth.</summary>
+    public double? MemGrowthMbPerMin { get; set; }
+    /// <summary>Time some task waited on memory, in seconds: the run's own, or the whole machine's (<see cref="ConditionsFrom"/>).</summary>
+    public double? MemStallSeconds { get; set; }
+    /// <summary>Time some task waited for a CPU, in seconds, read the same way.</summary>
+    public double? CpuStallSeconds { get; set; }
+    /// <summary>Of the CPU quota periods its own cgroup was active in, the percentage it was held back in; whoever set the quota.</summary>
+    public double? CpuThrottledPct { get; set; }
+    /// <summary>The tightest memory.high or memory.max on the run's own cgroup, in MB.</summary>
+    public long? MemLimitMb { get; set; }
+    /// <summary>Whose stall it is: <c>cgroup</c> (the run's own) or <c>host</c> (everything on this side).</summary>
+    public string? ConditionsFrom { get; set; }
+    /// <summary>Its memory figures say what the work needs: hardly any memory stall, and never near its limit.</summary>
+    public bool? MemClean { get; set; }
+    /// <summary>Its CPU and duration say what the work takes: hardly any waiting for a CPU, and not held to a quota.</summary>
+    public bool? CpuClean { get; set; }
+    /// <summary>What was asked for the run in memory, and what its history says it needs (<see cref="Sizing"/>), in MB; null when it was not sized.</summary>
+    public long? AskedMemMb { get; set; }
+    public long? SizedMemMb { get; set; }
     /// <summary>memory.events <c>high</c> events of the run's own cgroup since it started; null where unread.</summary>
     public long? MemHighEvents { get; set; }
     /// <summary>
@@ -130,6 +176,14 @@ public sealed class RunRecord
     public string? Ceiling { get; set; }
     /// <summary>What to tell the user when the ceiling ends this run: where it is declared and what to do instead.</summary>
     public string? CeilingAdvice { get; set; }
+    /// <summary>What the machine's `limits` held this run to, in words; null when none applied. See <see cref="BookingLimits"/>.</summary>
+    public string? BookingLimit { get; set; }
+    /// <summary>The memory.max those limits set (MB).</summary>
+    public long? LimitMb { get; set; }
+    /// <summary>Record mode: the memory.max enforcing would set, which the run was not held to.</summary>
+    public long? LimitProposedMb { get; set; }
+    /// <summary>Record mode: whether the run used more than <see cref="LimitProposedMb"/>, so enforcing would have ended it.</summary>
+    public bool? LimitWouldKill { get; set; }
     /// <summary>
     /// The cap a <see cref="RunState.Culled"/> run crossed — max-mem, max-cpu or limit-mem — so a
     /// reader tells a memory kill from a CPU one by this field, never by the reason's wording. Null
@@ -144,12 +198,36 @@ public sealed class RunRecord
     /// </summary>
     public bool KillRequested { get; set; }
 
-    /// <summary>Ends the record as killed on the kill request <paramref name="reason"/>.</summary>
+    /// <summary>
+    /// Ends the record as killed on the kill request <paramref name="reason"/>. A run still in line
+    /// when the request lands — fleet-run moving it, a caller withdrawing it — never started, so it is
+    /// also <see cref="Cancelled"/>.
+    /// </summary>
     public void EndOnKillRequest(string reason)
     {
+        Cancelled = State == RunState.Queued;
         State = RunState.Killed;
         KillReason = reason;
         KillRequested = true;
+    }
+
+    /// <summary>
+    /// The run ended while it was still queued, before tman started anything for it: withdrawn by a
+    /// kill request, interrupted, or its caller or runner gone. Nothing ran, so nothing failed —
+    /// `tman list --json` reports endReason <c>cancelled</c>, which a reader counting failures leaves out.
+    /// Set by <see cref="EndOnKillRequest"/> on a queued run and by <see cref="EndCancelled"/> only;
+    /// a queue-timeout is not a cancel (<see cref="QueueTimedOut"/>), and neither is a run whose child
+    /// was started. The exit status is unchanged: a kill request still exits
+    /// <see cref="Runner.ExitStoppedByTman"/>, anything else <see cref="Runner.ExitKilled"/>.
+    /// </summary>
+    public bool Cancelled { get; set; }
+
+    /// <summary>Ends a run that never started — interrupted, or its caller or runner gone while it waited — as cancelled.</summary>
+    public void EndCancelled(string reason)
+    {
+        State = RunState.Killed;
+        KillReason = reason;
+        Cancelled = true;
     }
 
     /// <summary>
@@ -196,12 +274,64 @@ public sealed class RunRecord
     /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
     /// </summary>
     public int? AdmittedSlots { get; set; }
+    /// <summary>
+    /// The other queues this run holds a slot in, each for as long as it runs, taken together with its own queue's booking or not at all
+    /// (`--also-queue`). Null for a run in one queue. Kept in the record's <see cref="Labels"/> (<see cref="AlsoLabel"/>), not in a field of
+    /// its own: a tman that predates it rewrites a record it has read without the fields it does not know, and a label is one it keeps, so
+    /// the run goes on counting in the other queues whoever saves its record.
+    /// </summary>
+    [JsonIgnore]
+    public List<AlsoQueue>? AlsoQueues
+    {
+        get
+        {
+            // `<this run's id>:name=slots;name=slots`: a value written for another run (a label copied from it) is not this run's booking
+            if (Labels is null || !Labels.TryGetValue(AlsoLabel, out var text) || !text.StartsWith(Id + ":", StringComparison.Ordinal)) return null;
+            var list = new List<AlsoQueue>();
+            foreach (var part in text[(Id.Length + 1)..].Split(';'))
+            {
+                var at = part.LastIndexOf('=');
+                if (at <= 0 || !int.TryParse(part[(at + 1)..], out var slots) || slots <= 0) continue;
+                list.Add(new AlsoQueue { Name = part[..at], Slots = slots });
+            }
+            return list.Count == 0 ? null : list;
+        }
+        set
+        {
+            if (value is not { Count: > 0 })
+            {
+                Labels?.Remove(AlsoLabel);
+                return;
+            }
+            Labels ??= new SortedDictionary<string, string>(StringComparer.Ordinal);
+            Labels[AlsoLabel] = Id + ":" + string.Join(";", value.Select(a => $"{a.Name}={a.Slots}"));
+        }
+    }
+
+    /// <summary>
+    /// For a run that waits in several queues: when its other queues last became free for it (null while they are not). The clocks of its own
+    /// queue's line (<see cref="Admission.InLine"/>: starvation, backfill) start here, not at <see cref="QueuedUtc"/>: waiting for a slot
+    /// elsewhere is not waiting for room here, and must not make the run drain this queue the moment the slot comes free. Its place among
+    /// the waiters is still by <see cref="QueuedUtc"/>. Only a waiting record carries it, and an older tman never sees one.
+    /// </summary>
+    public DateTime? AlsoFreeUtc { get; set; }
+
+    /// <summary>The label that carries <see cref="AlsoQueues"/>.</summary>
+    public const string AlsoLabel = "tman.also-queues";
+
+    /// <summary>True while the run waits to be admitted in more than one queue: the one state saved as <see cref="JointWaitingSchema"/>.</summary>
+    [JsonIgnore]
+    public bool WaitsJointly => State == RunState.Queued && AdmittedUtc is null && AlsoQueues is { Count: > 0 };
 
     /// <summary>
     /// A hold's owner: the process whose life the hold lasts (`--pid`, or for `hold --wait` the
     /// caller). Null for a run, and for a hold that lasts until it is released.
     /// </summary>
     public int? OwnerPid { get; set; }
+    /// <summary>A hold's owner tree: its summed CPU jiffies at <see cref="UsageAtUtc"/>, the baseline of the next sample (<see cref="HoldUsage"/>).</summary>
+    public long? UsageJiffies { get; set; }
+    /// <summary>When <see cref="HoldUsage"/> last sampled this hold's owner tree.</summary>
+    public DateTime? UsageAtUtc { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
     public DateTime? OwnerStartUtc { get; set; }
     /// <summary>Linux: the owner's start in clock ticks after boot. See <see cref="ChildStartTicks"/>.</summary>
@@ -310,6 +440,17 @@ public sealed class RunRecord
     /// <summary>True once the run reached a terminal state and can be pruned.</summary>
     public bool IsFinished => State is not (RunState.Running or RunState.Queued);
 
+    /// <summary>
+    /// What the end means for the fleet (<see cref="RunOutcome"/>): passed, failed-verdict, infra-failed, cancelled or
+    /// unknown; null while the run is live. Derived from the record's own fields, so it is written into the record file
+    /// at every save and reads the same in <c>tman list --json</c>; never read back.
+    /// </summary>
+    public string? Outcome => RunOutcome.Of(this)?.Outcome;
+    /// <summary>The <see cref="Outcome"/>'s cause, a short kebab-case word (queue-timeout, tests-failed, caller-gone…).</summary>
+    public string? OutcomeCause => RunOutcome.Of(this)?.Cause;
+    /// <summary>For a cancelled run, whose act it was: owner, system or relocated.</summary>
+    public string? CancelledBy => RunOutcome.Of(this)?.CancelledBy;
+
     /// <summary>Minimum id characters accepted as a prefix, short enough to type and long enough to be unique.</summary>
     public const int MinIdPrefix = 4;
 
@@ -317,6 +458,13 @@ public sealed class RunRecord
         string.Equals(Name, nameOrId, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(Id, nameOrId, StringComparison.OrdinalIgnoreCase) ||
         (nameOrId.Length >= MinIdPrefix && Id.StartsWith(nameOrId, StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>A queue a run books besides its own, and how many of its slots.</summary>
+public sealed class AlsoQueue
+{
+    public required string Name { get; set; }
+    public int Slots { get; set; } = 1;
 }
 
 [JsonSourceGenerationOptions(WriteIndented = false)]
@@ -419,7 +567,7 @@ public static class Store
         Runner.ExitStoreUnwritable,
         cause);
 
-    static string PathFor(string id) => Path.Combine(RunsDir, id + ".json");
+    internal static string PathFor(string id) => Path.Combine(RunsDir, id + ".json");
 
     static string ArchivePathFor(string id) => Path.Combine(ArchiveDir, id + ".json");
 
@@ -470,6 +618,69 @@ public static class Store
     /// and claimed transiently: both sides hold it for one record read and one save.
     /// </summary>
     internal static string HoldOwnerLockPath => Path.Combine(RunsDir, "hold-owner.lock");
+
+    /// <summary>
+    /// The lock a record is changed under by anyone who is not its own live runner: the sweep ending an
+    /// orphan, `tman kill` ending a run whose runner is gone, the arbiter writing a waiter's admission, a
+    /// waiter ending itself while its queue's gate is held. Store-wide and claimed transiently: each holder
+    /// holds it for one record read and one save (<see cref="ChangeIfStill"/>).
+    /// </summary>
+    internal static string RecordLockPath => Path.Combine(RunsDir, "record.lock");
+
+    /// <summary>How long a change on another's behalf waits for <see cref="RecordLockPath"/>. Its holders hold it for one read and one save.</summary>
+    internal static readonly TimeSpan RecordLockWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>Claims <see cref="RecordLockPath"/>, retrying for up to <paramref name="wait"/>; null when it stayed held.</summary>
+    internal static FileStream? ClaimRecordLock(TimeSpan wait)
+    {
+        EnsureDirs();
+        var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * wait.TotalSeconds);
+        for (;;)
+        {
+            var held = Writing(() => TryClaimLock(RecordLockPath));
+            if (held is not null) return held;
+            if (Stopwatch.GetTimestamp() >= deadline) return null;
+            Thread.Sleep(2);
+        }
+    }
+
+    /// <summary>
+    /// Changes the record <paramref name="id"/> on another's behalf, judged on the record as it is NOW, not
+    /// on a copy read earlier. THE RULE: <em>a record is changed by anyone but its own live runner only
+    /// under <see cref="RecordLockPath"/>, after reading it again there, and a finished record is never
+    /// changed so.</em> A copy read earlier is a guess: between the read and the save its runner can write
+    /// the outcome, archive it and exit (archiving deletes the kill request the outcome was made from), and a
+    /// save of the copy then replaced a run killed on request (exit 75) with "child exit status unknown"
+    /// (exit 130) — the run.kdl failures on beagle-ab, 2026-12-17. The lock orders this writer against every
+    /// other one that follows the rule (a second sweep, `tman kill`, the arbiter); the runner needs none,
+    /// because a sweeper acts only once the runner is gone, and the runner writes nothing after it is.
+    /// <paramref name="change"/> sees the fresh record and returns false to leave it as it is. Returns the
+    /// record as saved, or null when nothing was saved: the record is gone or finished, the change declined,
+    /// or the lock stayed held (the next sweep, or the next pass, looks again).
+    /// </summary>
+    internal static RunRecord? ChangeIfStill(string id, Func<RunRecord, bool> change, TimeSpan? wait = null)
+    {
+        using var held = ClaimRecordLock(wait ?? RecordLockWait);
+        if (held is null) return null;
+        if (Load(id) is not { IsFinished: false } now || !change(now)) return null;
+        Save(now);
+        return now;
+    }
+
+    /// <summary>
+    /// Saves <paramref name="copy"/>, a record another process may also be writing, only if the record on disk
+    /// still satisfies <paramref name="still"/> — under <see cref="RecordLockPath"/>, so no writer that follows
+    /// <see cref="ChangeIfStill"/>'s rule lands between the look and the save. False when it did not save:
+    /// the record changed under the copy, or the lock stayed held.
+    /// </summary>
+    internal static bool SaveIfStill(RunRecord copy, Func<RunRecord, bool> still, TimeSpan? wait = null)
+    {
+        using var held = ClaimRecordLock(wait ?? RecordLockWait);
+        if (held is null) return false;
+        if (Load(copy.Id) is not { } now || !still(now)) return false;
+        Save(copy);
+        return true;
+    }
 
     /// <summary>
     /// How long a save that must land waits out a destination another process holds before it is
@@ -554,6 +765,12 @@ public static class Store
     static Exception? Place(RunRecord r, Action<string, string> rename, TimeSpan budget, bool mayDefer) => Writing(() =>
     {
         EnsureDirs();
+        // THE schema rule, in the one place that writes a record whoever saves it (the arbiter, the run's own heartbeat, its end): a run waiting
+        // to be admitted in several queues is saved as a schema an older tman leaves alone, and every other state, admitted and ended
+        // included, as the one it reads (so it counts the run's own queue's booking right, and the archive takes a finished one)
+        r.Schema = r.WaitsJointly ? RunRecord.JointWaitingSchema : RunRecord.CurrentSchema;
+        // a detached hold's usage is kept beside its record while it lasts; the save that ends it takes it in
+        HoldUsage.FoldOnEnd(r);
         // one record has two writers — its own runner, and the housekeeping sweep any other tman
         // command runs — so the temp name is per writer: on a shared one, whichever renames second
         // finds the file already gone and throws in the middle of a run
@@ -598,11 +815,15 @@ public static class Store
         // (touched by whoever admits the run), is what wakes a queue's waiters. A periodic
         // heartbeat save of a live run is not finished and so wakes nobody.
         if (r is { Queue: { } queue, State: not (RunState.Running or RunState.Queued) })
+        {
             TouchQueue(Admission.QueueKey(queue));
+            foreach (var also in r.AlsoQueues ?? []) TouchQueue(Admission.QueueKey(also.Name));
+        }
         // landed live first, archived second: a crash in between leaves the finished
         // record live, where the next sweep moves it, and never a live copy older than
         // the archived one (live wins a duplicate, so that would read back as running)
         if (Archivable(r)) ArchiveSaved(r.Id);
+        HoldUsage.ForgetOnEnd(r);
         return (Exception?)null;
     });
 
@@ -896,7 +1117,7 @@ public static class Store
         try { r = JsonSerializer.Deserialize(text, RunRecordJsonContext.Default.RunRecord); }
         catch (JsonException) { return false; }
         // unreadable and off-schema records stay where Prune ages them out, as before
-        if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;
+        if (r is null || r.Schema != RunRecord.CurrentSchema || !Archivable(r)) return false;   // a waiter that never joined is not archived
         // [retention] the summary and the copy are optional writes: on a volume short of room the
         // record stays live, which is correct, only slower
         if (!Staged.HasRoom(RunsDir, 2L * text.Length + 4096, "archiving finished records")) return false;
@@ -956,7 +1177,7 @@ public static class Store
         try
         {
             var r = JsonSerializer.Deserialize(ReadShared(path), RunRecordJsonContext.Default.RunRecord);
-            return r?.Schema == RunRecord.CurrentSchema ? r : null;
+            return r?.Schema is RunRecord.CurrentSchema or RunRecord.JointWaitingSchema ? r : null;
         }
         catch (JsonException) { return null; }
         catch (IOException) { return null; }
@@ -1190,21 +1411,25 @@ public static class Store
     /// edit can raise a budget. It is watched by its directory and name, so a deploy that renames a
     /// new file over it (a rename, not a write) wakes the waiter as an in-place edit does.
     /// </summary>
-    public static QueueWake WatchQueue(string gate, string? alsoFile = null)
+    public static QueueWake WatchQueue(string gate, string? alsoFile = null, IEnumerable<string>? moreGates = null)
     {
-        FileSystemWatcher? events = null;
-        try
+        // a waiter for more than one queue is woken by an event of any of them
+        var eventWatchers = new List<FileSystemWatcher?>();
+        foreach (var g in new[] { gate }.Concat(moreGates ?? []))
         {
-            EnsureDirs();
-            events = new FileSystemWatcher(RunsDir, EventFileName(gate))
+            try
             {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
-                EnableRaisingEvents = true,
-            };
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            // no watcher available: still waits the backstop, which is not a poll
+                EnsureDirs();
+                eventWatchers.Add(new FileSystemWatcher(RunsDir, EventFileName(g))
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    EnableRaisingEvents = true,
+                });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // no watcher available: still waits the backstop, which is not a poll
+            }
         }
         FileSystemWatcher? file = null;
         if (alsoFile is not null && Path.GetDirectoryName(Path.GetFullPath(alsoFile)) is { } dir && Directory.Exists(dir))
@@ -1224,7 +1449,7 @@ public static class Store
                 // an edit is still read by the next attempt, at the latest the backstop's
             }
         }
-        return new QueueWake(events, file, alsoFile is null ? null : Path.GetFileName(alsoFile));
+        return new QueueWake(eventWatchers, file, alsoFile is null ? null : Path.GetFileName(alsoFile));
     }
 
     /// <summary>
@@ -1260,11 +1485,12 @@ public static class Store
         readonly SemaphoreSlim _changed = new(0);
         volatile bool _disposed;
 
-        internal QueueWake(FileSystemWatcher? events, FileSystemWatcher? file = null, string? fileName = null)
+        internal QueueWake(IReadOnlyList<FileSystemWatcher?> eventWatchers, FileSystemWatcher? file = null, string? fileName = null)
         {
-            _watchers = [events, file];
-            if (events is not null)
+            _watchers = [.. eventWatchers, file];
+            foreach (var events in eventWatchers)
             {
+                if (events is null) continue;
                 FileSystemEventHandler onChanged = (_, _) => Signal();
                 events.Changed += onChanged;
                 events.Created += onChanged;

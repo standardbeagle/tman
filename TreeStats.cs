@@ -121,6 +121,26 @@ public static partial class TreeStats
         return true;
     }
 
+    /// <summary>The root and every live descendant of it, from one pass over /proc.</summary>
+    internal static List<int> LinuxTreePids(int root)
+    {
+        var children = new Dictionary<int, List<int>>();
+        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
+            try
+            {
+                if (!TryParseStat(File.ReadAllText(Path.Combine(dir, "stat")), out var st)) continue;
+                (children.TryGetValue(st.Ppid, out var list) ? list : children[st.Ppid] = []).Add(pid);
+            }
+            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { }
+        }
+        var tree = new List<int> { root };
+        for (var i = 0; i < tree.Count; i++)
+            if (children.TryGetValue(tree[i], out var kids)) tree.AddRange(kids);
+        return tree;
+    }
+
     static long ReadIoBytes(int pid)
     {
         try

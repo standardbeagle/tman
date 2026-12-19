@@ -1,0 +1,632 @@
+[
+ {
+  "name": "released hold",
+  "input": {
+   "endReason": "released",
+   "started": true,
+   "exitCode": 0,
+   "killReason": null,
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "passed",
+  "cause": "released",
+  "cancelledBy": null
+ },
+ {
+  "name": "release via kill text",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "released via tman release: ci job completed",
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "passed",
+  "cause": "released",
+  "cancelledBy": null
+ },
+ {
+  "name": "cancelled caller gone",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "cancelled while queued: its caller is gone (nobody waits)",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "caller-gone",
+  "cancelledBy": "system"
+ },
+ {
+  "name": "cancelled endReason",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "queue timeout",
+  "input": {
+   "endReason": "queue-timeout",
+   "started": false,
+   "exitCode": null,
+   "killReason": "queue timeout waiting for queue 'default'",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "queue-timeout",
+  "cancelledBy": null
+ },
+ {
+  "name": "start failed tool",
+  "input": {
+   "endReason": "start-failed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "cannot start '/x/env': not found",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "tool-missing",
+  "cancelledBy": null
+ },
+ {
+  "name": "start failed other",
+  "input": {
+   "endReason": "start-failed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "something",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "start-failed",
+  "cancelledBy": null
+ },
+ {
+  "name": "mem limit",
+  "input": {
+   "endReason": "mem",
+   "started": true,
+   "exitCode": null,
+   "killReason": "exceeded mem",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-mem",
+  "cancelledBy": null
+ },
+ {
+  "name": "max time",
+  "input": {
+   "endReason": "max-time",
+   "started": true,
+   "exitCode": null,
+   "killReason": "exceeded max-time 00:45:00",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-max-time",
+  "cancelledBy": null
+ },
+ {
+  "name": "stall",
+  "input": {
+   "endReason": "stall",
+   "started": true,
+   "exitCode": null,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-stall",
+  "cancelledBy": null
+ },
+ {
+  "name": "reaped",
+  "input": {
+   "endReason": "reaped",
+   "started": true,
+   "exitCode": null,
+   "killReason": "runner died; orphan reaped",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "lost",
+  "cancelledBy": null
+ },
+ {
+  "name": "cannot record",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "tman can no longer record this run",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "lost",
+  "cancelledBy": null
+ },
+ {
+  "name": "moved by fleet-run",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "killed via tman kill: fleet-run: moved to a runner",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "moved",
+  "cancelledBy": "relocated"
+ },
+ {
+  "name": "requeued smaller",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "killed via tman kill: re-queued at a smaller booking",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "moved",
+  "cancelledBy": "relocated"
+ },
+ {
+  "name": "runner died queued",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "runner died while queued",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "caller-gone",
+  "cancelledBy": "system"
+ },
+ {
+  "name": "owner pid exited queued",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "owner pid 1188839 exited while queued",
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "caller-gone",
+  "cancelledBy": "system"
+ },
+ {
+  "name": "plain kill queued",
+  "input": {
+   "endReason": "killed",
+   "started": false,
+   "exitCode": null,
+   "killReason": "killed via tman kill",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "hold owner exited",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "child exit status unknown",
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "hold-owner-exited",
+  "cancelledBy": null
+ },
+ {
+  "name": "run exit unknown",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "child exit status unknown",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "exit-unknown",
+  "cancelledBy": null
+ },
+ {
+  "name": "kill running",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "killed via tman kill",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "interrupted",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "interrupted",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "exit 0",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 0,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "passed",
+  "cause": null,
+  "cancelledBy": null
+ },
+ {
+  "name": "generic exit 1",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 1,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "failed-verdict",
+  "cause": "exit-1",
+  "cancelledBy": null
+ },
+ {
+  "name": "generic exit 2",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 2,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "failed-verdict",
+  "cause": "exit-2",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk fail",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 1,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "failed-verdict",
+  "cause": "tests-failed",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk vacuous",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 4,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "failed-verdict",
+  "cause": "vacuous",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk unreadable",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 2,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "infra-failed",
+  "cause": "harness-unreadable",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk usage",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 3,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "infra-failed",
+  "cause": "usage",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk missing",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 5,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "infra-failed",
+  "cause": "missing",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk host busy",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 6,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "infra-failed",
+  "cause": "host-busy",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk report unreadable",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 7,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "infra-failed",
+  "cause": "report-unreadable",
+  "cancelledBy": null
+ },
+ {
+  "name": "tempfail 75",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 75,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "tempfail",
+  "cancelledBy": null
+ },
+ {
+  "name": "timeout 124",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 124,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "timeout",
+  "cancelledBy": null
+ },
+ {
+  "name": "not executable 126",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 126,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "tool-missing",
+  "cancelledBy": null
+ },
+ {
+  "name": "not found 127",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 127,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "tool-missing",
+  "cancelledBy": null
+ },
+ {
+  "name": "sigint 130",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 130,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "interrupted",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "sigterm 143",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 143,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "interrupted",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "sigkill 137",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 137,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "killed-sigkill",
+  "cancelledBy": null
+ },
+ {
+  "name": "abort 134",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 134,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "signal-6",
+  "cancelledBy": null
+ },
+ {
+  "name": "nothing",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "something odd",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "killed",
+  "cancelledBy": null
+ },
+ {
+  "name": "no exit no reason",
+  "input": {
+   "endReason": null,
+   "started": true,
+   "exitCode": null,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "unrecognised",
+  "cancelledBy": null
+ },
+ {
+  "name": "cancelled moved by fleet-run (tman 0.23)",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "killed via tman kill: fleet-run: moved to a runner",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "moved",
+  "cancelledBy": "relocated"
+ },
+ {
+  "name": "cancelled runner died (tman 0.23)",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "runner died while queued",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "caller-gone",
+  "cancelledBy": "system"
+ },
+ {
+  "name": "cancelled interrupted while queued",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "interrupted",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "culled other cap",
+  "input": {
+   "endReason": "culled",
+   "started": true,
+   "exitCode": null,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-culled",
+  "cancelledBy": null
+ }
+]

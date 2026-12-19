@@ -53,6 +53,10 @@ public class ListJsonTests : IDisposable
         Assert.Equal("exit", Str(run, "endReason"));
         Assert.Equal(3, run.GetProperty("exitCode").GetInt32());
         Assert.Equal(3, run.GetProperty("tmanExit").GetInt32());
+        // a program that exited nonzero on its own delivered a verdict: the fleet's success, not its fault
+        Assert.Equal("failed-verdict", Str(run, "outcome"));
+        Assert.Equal("exit-3", Str(run, "outcomeCause"));
+        Assert.True(IsNull(run, "cancelledBy"));
         Assert.False(run.GetProperty("killRequested").GetBoolean());
         Assert.True(IsNull(run, "queuedAt"));
         Assert.True(IsNull(run, "admittedAt"));
@@ -61,6 +65,43 @@ public class ListJsonTests : IDisposable
         Assert.True(ended >= started, $"ended {ended:O} before it started {started:O}");
         Assert.True(run.GetProperty("peakMemMb").GetInt64() >= 0);
         Assert.Equal("T1", run.GetProperty("labels").GetProperty("task").GetString());
+    }
+
+    [UnixFact("runs sh through the built tman")]
+    public async Task AnUnNestedInnerRun_NamesItsWrapper_AndItsOwnChildrenDoNot()
+    {
+        // the wrapper starts its work un-nested (TMAN_RUN_ID removed) and names itself; the inner
+        // run's own child starts a third tman un-nested too, which must not inherit the name
+        var inner = "env -u TMAN_RUN_ID \"$TMAN_BIN\" \"$TMAN_DLL\" run --no-queue --name third -- true";
+        var ran = await TmanProcess.Run(_home.Path, _cwd.Path,
+            new Dictionary<string, string>
+            {
+                ["TMAN_WRAPPER_RUN"] = "wrapper00000001",
+                ["TMAN_BIN"] = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+                ["TMAN_DLL"] = typeof(Tman.Program).Assembly.Location,
+            },
+            "run", "--no-queue", "--name", "inner", "--", "sh", "-c", inner);
+        Assert.Equal(0, ran.Exit);
+
+        var runs = await Runs("--all");
+        var innerRun = Assert.Single(runs, r => Str(r, "name") == "inner");
+        Assert.Equal("wrapper00000001", Str(innerRun, "wrapperId"));
+        Assert.True(IsNull(innerRun, "parentId"));
+        var third = Assert.Single(runs, r => Str(r, "name") == "third");
+        Assert.True(IsNull(third, "wrapperId"));
+    }
+
+    [UnixFact("runs true through the built tman")]
+    public async Task ANestedRun_IgnoresAWrapperName()
+    {
+        var ran = await TmanProcess.Run(_home.Path, _cwd.Path,
+            new Dictionary<string, string> { ["TMAN_RUN_ID"] = "outer0000000001", ["TMAN_WRAPPER_RUN"] = "wrapper00000001" },
+            "run", "--no-queue", "--name", "nested", "--", "true");
+        Assert.Equal(0, ran.Exit);
+
+        var run = Assert.Single(await Runs("--all"));
+        Assert.Equal("outer0000000001", Str(run, "parentId"));
+        Assert.True(IsNull(run, "wrapperId"));
     }
 
     [UnixFact("runs true through the built tman")]
@@ -90,6 +131,7 @@ public class ListJsonTests : IDisposable
         Assert.False(IsNull(live, "startedAt"));
         Assert.True(IsNull(live, "endedAt"));
         Assert.True(IsNull(live, "endReason"));
+        Assert.True(IsNull(live, "outcome"));
         Assert.True(IsNull(live, "tmanExit"));
 
         Assert.Equal(0, (await Tman("kill", Str(live, "id")!)).Exit);
@@ -98,6 +140,8 @@ public class ListJsonTests : IDisposable
         var killed = Assert.Single(await Runs("--all"));
         Assert.Equal("exited", Str(killed, "state"));
         Assert.Equal("killed", Str(killed, "endReason"));
+        Assert.Equal("cancelled", Str(killed, "outcome"));
+        Assert.Equal("owner", Str(killed, "cancelledBy"));
         Assert.True(killed.GetProperty("killRequested").GetBoolean());
         Assert.Equal(75, killed.GetProperty("tmanExit").GetInt32());
         Assert.True(IsNull(killed, "exitCode"), "a killed child did not exit with a code of its own");
@@ -120,6 +164,8 @@ public class ListJsonTests : IDisposable
         var run = Assert.Single(await Runs("--all"));
         Assert.Equal("exited", Str(run, "state"));
         Assert.Equal(reason, Str(run, "endReason"));
+        Assert.Equal("infra-failed", Str(run, "outcome"));
+        Assert.Equal("limit-" + reason, Str(run, "outcomeCause"));
         Assert.Equal(exit, run.GetProperty("tmanExit").GetInt32());
     }
 

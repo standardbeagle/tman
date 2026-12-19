@@ -1,0 +1,59 @@
+name: build
+
+# One release binary per platform: tested, published native, packaged, and kept as an artifact of the calling run.
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: 'JSON array of { rid, os, ext }'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: install linux AOT prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - name: test
+        shell: bash
+        run: |
+          set +e
+          dotnet test tests/Tman.Tests/Tman.Tests.csproj \
+            --logger trx --results-directory .test-results
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "----- failed tests -----"
+            bash .github/scripts/failed-tests.sh .test-results
+          fi
+          exit "$rc"
+      - name: publish native binary
+        run: dotnet publish -c Release -r ${{ matrix.rid }} --self-contained
+      - name: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUB="bin/Release/net10.0/${{ matrix.rid }}/publish"
+          mkdir -p artifacts
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            (cd "$PUB" && 7z a "$OLDPWD/artifacts/tman-${{ matrix.rid }}.zip" tman.exe)
+          else
+            (cd "$PUB" && tar -czf "$OLDPWD/artifacts/tman-${{ matrix.rid }}.tar.gz" tman)
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tman-${{ matrix.rid }}
+          path: artifacts/
+          retention-days: 1

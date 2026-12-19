@@ -30,6 +30,39 @@ public static class Runner
     public const string ParentIdEnvVar = "TMAN_RUN_ID";
 
     /// <summary>
+    /// Set by a wrapper on the tman it starts un-nested (TMAN_RUN_ID removed) to the wrapper's own run id:
+    /// <c>env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run ...</c>. Recorded as
+    /// <see cref="RunRecord.WrapperId"/>; read only when TMAN_RUN_ID is unset, and never passed on to a
+    /// run's child, which would otherwise name a wrapper that is not its own.
+    /// </summary>
+    public const string WrapperIdEnvVar = "TMAN_WRAPPER_RUN";
+
+    /// <summary>The wrapper this process's run names, or null: none named, nested (TMAN_RUN_ID is set), or not an id.</summary>
+    internal static string? WrapperIdFromEnvironment()
+    {
+        if (Environment.GetEnvironmentVariable(ParentIdEnvVar) is { Length: > 0 }) return null;
+        var id = Environment.GetEnvironmentVariable(WrapperIdEnvVar)?.Trim();
+        return id is { Length: > 0 and <= 64 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? id : null;
+    }
+
+    /// <summary>
+    /// Cores a tree used over <paramref name="seconds"/> between two samples of its summed CPU jiffies, one decimal, or null when the samples say
+    /// nothing about the interval: no time passed, or the sum went DOWN (a process of the tree ended between them and its CPU left the sum).
+    /// </summary>
+    internal static double? CoresBetween(long previousJiffies, long jiffies, double seconds, double jiffiesPerSecond)
+    {
+        if (seconds <= 0 || jiffies < previousJiffies) return null;
+        return Math.Round((jiffies - previousJiffies) / (seconds * jiffiesPerSecond), 1);
+    }
+
+    /// <summary>
+    /// A tree's CPU seconds after one more sample: what it had, plus the rise in its summed jiffies since the last sample. A fall (a process
+    /// of the tree ended and its CPU left the sum) adds nothing, and the rise after it is counted from the lower sum, not from the old peak.
+    /// </summary>
+    internal static double CpuSecondsAfter(double cpuSeconds, long previousJiffies, long jiffies, double jiffiesPerSecond) =>
+        jiffies > previousJiffies ? cpuSeconds + (jiffies - previousJiffies) / jiffiesPerSecond : cpuSeconds;
+
+    /// <summary>
     /// KillReason for a child that is gone without anyone reading its exit status. The one outcome
     /// tman may never paper over with a 0: a run it cannot vouch for is reported killed, whether the
     /// Runner lost the status or the Reaper found the child dead after the fact.
@@ -137,6 +170,7 @@ public static class Runner
             AgentSession = Scope.CurrentSession(),
             Group = group,
             ParentId = Environment.GetEnvironmentVariable(ParentIdEnvVar),
+            WrapperId = WrapperIdFromEnvironment(),
             Labels = labels,
             Caps = caps,
         };
@@ -167,6 +201,8 @@ public static class Runner
         };
         foreach (var a in record.Args) psi.ArgumentList.Add(a);
         psi.Environment[ParentIdEnvVar] = record.Id;
+        // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
+        psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
         if (record.Labels is { Count: > 0 } labels) psi.Environment[Labels.EnvVar] = Labels.Format(labels);
 
@@ -278,11 +314,12 @@ public static class Runner
         var lastProgress = startedAt;
         var prevOutputBytes = 0L;
         var haveSample = TrySample(sampler, record.Pid, out var prevSample);
-        var firstJiffies = haveSample ? prevSample.CpuJiffies : -1;
+        var lastJiffies = haveSample ? prevSample.CpuJiffies : -1;
         var prevSampleTick = prevTick;
         var sampleFailures = 0;
         var treeDiag = "unknown";
         var memPressure = new MemPressure();
+        var samples = RunSampler.ForRun();
         KnownError? unrecorded = null;
         long? heldSince = null;
         var saidHeld = false;
@@ -320,15 +357,20 @@ public static class Runner
                         // cpu of the whole tree, over the interval the two samples actually span —
                         // a missed tick in between is spread over its true elapsed, not the last tick
                         var sinceSample = clock.GetElapsedTime(prevSampleTick, now).TotalSeconds;
-                        if (sinceSample > 0)
-                            cpuPct = (sample.CpuJiffies - prevSample.CpuJiffies)
-                                / (sinceSample * JiffiesPerSecond * Host.MachineCpus) * 100.0;
-                        var cores = Math.Round(cpuPct * Host.MachineCpus / 100.0, 1);
-                        record.CurrentCores = cores;
-                        if (cores > record.PeakCores) record.PeakCores = cores;
+                        // a tree's jiffies are the sum over the processes alive at the sample: when one ends between two samples its CPU leaves
+                        // the sum, and the difference is negative (a finished record said CurrentCores -209.3, and bookings learn from it).
+                        // That is no reading of the interval, not a reading of nothing: the last one stands.
+                        if (CoresBetween(prevSample.CpuJiffies, sample.CpuJiffies, sinceSample, JiffiesPerSecond) is { } cores)
+                        {
+                            cpuPct = cores * 100.0 / Host.MachineCpus;
+                            record.CurrentCores = cores;
+                            if (cores > record.PeakCores) record.PeakCores = cores;
+                        }
                     }
-                    if (firstJiffies < 0) firstJiffies = sample.CpuJiffies;
-                    record.CpuSeconds = (sample.CpuJiffies - firstJiffies) / (double)JiffiesPerSecond;
+                    // never backwards: the sum loses what an exited process took with it, and the history's mean cores is this over the wall time.
+                    // Summed per interval, so a fall costs only its own interval: what the tree uses after it still counts.
+                    if (lastJiffies >= 0) record.CpuSeconds = CpuSecondsAfter(record.CpuSeconds, lastJiffies, sample.CpuJiffies, JiffiesPerSecond);
+                    lastJiffies = sample.CpuJiffies;
                     treeDiag = $"{sample.Procs} proc [{sample.States}]";
                     prevSample = sample;
                     prevSampleTick = now;
@@ -350,6 +392,7 @@ public static class Runner
                     record.ThrottledNow = throttle.Now;
                     if (throttle.Now && throttle.OwnCgroup) progressed = true;
                 }
+                samples?.Tick(record, record.WallSeconds ?? 0);
                 if (memPressure.Sample(record.Pid) is { } held)
                 {
                     record.MemHighEvents = held.HighEvents;
@@ -494,6 +537,12 @@ public static class Runner
             {
                 // the machine's ceiling, not the project's own limit: say so, and what to do instead
                 if (record.Ceiling is not null && record.CeilingAdvice is { } advice) verdict = $"{verdict}: {advice}";
+                else if (record.BookingLimit is not null && record.LimitMb is { } limitMb)
+                {
+                    // killed at the limit: at least this much, so the next booking of this work goes up by itself
+                    record.PeakMemMb = Math.Max(record.PeakMemMb, limitMb);
+                    verdict = BookingLimits.KillMessage(record);
+                }
                 Console.Error.WriteLine($"tman: pid {record.Pid} ended: {verdict}");
                 killReason = verdict;
                 killState = RunState.Culled;
@@ -503,6 +552,8 @@ public static class Runner
 
             record.HeartbeatUtc = Utc();
             record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
+            samples?.Finish(record);
+            BookingLimits.Finish(record);
             record.ThrottledNow = false;
             record.MemThrottledNow = false;
             if (killReason is not null && killRequested)
@@ -526,6 +577,10 @@ public static class Runner
                 record.KillReason = ExitStatusUnknownReason;
                 Console.Error.WriteLine($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
             }
+#if TMAN_STATEWALK_SEAMS
+            // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
+            Seams.Pause("runner.final");
+#endif
             Store.Save(record);
             // after the record is final: the digest reports the outcome, so it cannot be written
             // until the outcome is decided, and a killed run needs a digest as much as a failed one

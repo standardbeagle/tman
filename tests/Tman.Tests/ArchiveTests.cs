@@ -290,8 +290,11 @@ public class ArchiveTests : IDisposable
         {
             go.Wait();
             // each starter runs its sweep's move until the live directory has nothing left to move;
-            // a starter that finds the lock held moves nothing and tries again
-            for (var round = 0; round < 1000 && Directory.EnumerateFiles(RunsDir, "*.json").Any(); round++)
+            // a starter that finds the lock held moves nothing and tries again. Bounded by time, not by rounds: a starter that keeps
+            // losing the lock burns a round in a millisecond, and with a count every loser could give up while the holder fsynced its
+            // batch, leaving records unmoved (CI linux-x64: 275 of 300)
+            var until = DateTime.UtcNow.AddSeconds(90);
+            while (DateTime.UtcNow < until && Directory.EnumerateFiles(RunsDir, "*.json").Any())
             {
                 Interlocked.Add(ref moved, Store.ArchiveFinished(batch: 25));
                 Thread.Yield();

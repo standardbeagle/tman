@@ -1,0 +1,81 @@
+// tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk). `./test` runs the unit tier;
+// the models (~23 min), the race models (~25 min) and TLC run only when named: `./test --tier models`,
+// `./test --tier races`, `./test --tier tlc` (CI runs the models and the races: .github/workflows/models.yml). See "Testing tman" in README.md.
+
+// xUnit (VSTest), listed, ordered failure-first and retried alone on a failure by the built-in driver.
+tier "unit" {
+  driver "dotnet" "tests/Tman.Tests/Tman.Tests.csproj"
+  flake-retries 1
+}
+
+// Each model checked (its own search) and run: one test per scenario, against the Release tman built here.
+// The tier's builds run only when it runs, so `./test` (the unit tier) pays for none of them: the Release
+// tman, built apart from the unit tests' Debug build (which the dotnet driver makes when it lists them),
+// and the statewalk driver beside it. The `gen` nodes regenerate the scenarios the `run` nodes read on every
+// run (never committed), so a model change can never run against the scenarios of the model before it;
+// the build clears them first so a scenario a model no longer has is not run. The Release tman is built with the
+// race models' pause points (-p:TmanStatewalkSeams=true, Seams.cs), which no other build carries; nothing arms
+// them in the lifecycle models, so those run it as they would a plain build. TMAN_BIN is absolute
+// ({repo}, testwalk 0.2.2), so the driver can use it from every scenario's own working directory.
+// No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and
+// probing after every step lets one refusal that disagrees end every scenario reaching it.
+tier "models" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/run.kdl" "--out" ".statewalk/features/run"
+  statewalk "gen" "tests/Statewalk/models/also-queue.kdl" "--out" ".statewalk/features/also-queue"
+  statewalk "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold"
+  statewalk "gen" "tests/Statewalk/models/singleton.kdl" "--out" ".statewalk/features/singleton"
+  statewalk "gen" "tests/Statewalk/models/deadline.kdl" "--out" ".statewalk/features/deadline"
+  statewalk "check" "tests/Statewalk/models/run.kdl"
+  statewalk "check" "tests/Statewalk/models/also-queue.kdl"
+  statewalk "check" "tests/Statewalk/models/hold.kdl"
+  statewalk "check" "tests/Statewalk/models/singleton.kdl"
+  statewalk "check" "tests/Statewalk/models/deadline.kdl"
+  statewalk "run" "tests/Statewalk/models/run.kdl" ".statewalk/features/run" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/also-queue.kdl" ".statewalk/features/also-queue" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+// The race models (tests/Statewalk/models/race-*.kdl, README "Race models"): several tman processes racing for one
+// record or lock, each generated interleaving forced through real processes at the pause points the seamed build
+// carries. ~25 min, so a tier of its own, run only when named (`./test --tier races`); CI runs it beside the models
+// (.github/workflows/models.yml). Its builds are the models tier's, to the same paths.
+tier "races" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/race-outcome" ".statewalk/features/race-admit" ".statewalk/features/race-replace"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/race-outcome.kdl" "--out" ".statewalk/features/race-outcome"
+  statewalk "gen" "tests/Statewalk/models/race-admit.kdl" "--out" ".statewalk/features/race-admit"
+  statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace"
+  statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
+  statewalk "check" "tests/Statewalk/models/race-admit.kdl"
+  statewalk "check" "tests/Statewalk/models/race-replace.kdl"
+  statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
+  statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/race-admit.kdl" ".statewalk/features/race-admit" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+// TLC as a second opinion on each model. It runs in a container (statewalk's: --rm, --network none,
+// labelled with the tman run), so it needs docker and is run only when named: ./test --tier tlc.
+// It reads the models alone, so it builds nothing.
+tier "tlc" {
+  named-only
+  statewalk "tlc" "tests/Statewalk/models/run.kdl"
+  statewalk "tlc" "tests/Statewalk/models/also-queue.kdl"
+  statewalk "tlc" "tests/Statewalk/models/hold.kdl"
+  statewalk "tlc" "tests/Statewalk/models/singleton.kdl"
+  statewalk "tlc" "tests/Statewalk/models/deadline.kdl"
+  statewalk "tlc" "tests/Statewalk/models/race-outcome.kdl"
+  statewalk "tlc" "tests/Statewalk/models/race-admit.kdl"
+  statewalk "tlc" "tests/Statewalk/models/race-replace.kdl"
+  statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
+}

@@ -81,7 +81,7 @@ tman init --shims --gitignore
 | `tman run [flags] -- <cmd> [args]` | run a process under supervision |
 | `tman run --alias <name> [args]` / `tman <alias>` | run a `.tman.kdl` alias |
 | `tman list [--all] [--json] [--label K=V]...` | list live runs — running, and queued for a slot (pid `-`) — or all records; PROJECT is the run's project root, the scope `kill all` works within. `--label K=V` keeps only runs carrying every pair given. `--json` prints one document for another program — see [Reports for another program](#reports-for-another-program) |
-| `tman kill <id\|name\|all> [--reason <text>]` | kill run(s), queued ones included. `all` means *your* runs: the same project root (nearest `.tman.kdl` above the cwd, else the cwd) and, when both sides have one, the same agent session (`CLAUDE_CODE_SESSION_ID`); other projects' and sessions' runs are left alone and counted, so one agent cannot stop its siblings' runs. A run named by id or name is killed wherever it is, with its owner printed when that is outside your scope. `kill all --everywhere` lifts the scope but needs a controlling terminal (`/dev/tty`); without one it refuses with exit 77 and names the command a person runs — a queued run ends without ever starting its child; the killed run ends `killed: killed via tman kill` (`killed via tman kill: <text>` with `--reason <text>`, which says who is stopping it and why), its record carries `KillRequested: true`, and its `tman` exits 75 — its own code, so a supervisor tells a deploy's or an operator's kill from the run failing or a Ctrl+C (130) without reading the reason's words. `kill` leaves the reason in `~/.tman/runs/<id>.kill` before killing, and the run's own runner writes the outcome from it, so the two never race to save the record. An unknown flag refuses the command with exit 127 rather than being skipped; exits 1 when part of a run's tree could not be killed |
+| `tman kill <id\|name\|all> [--if-exists] [--reason <text>]` | kill run(s), queued ones included. `all` means *your* runs: the same project root (nearest `.tman.kdl` above the cwd, else the cwd) and, when both sides have one, the same agent session (`CLAUDE_CODE_SESSION_ID`); other projects' and sessions' runs are left alone and counted, so one agent cannot stop its siblings' runs. A run named by id or name is killed wherever it is, with its owner printed when that is outside your scope. `kill all --everywhere` lifts the scope but needs a controlling terminal (`/dev/tty`); without one it refuses with exit 77 and names the command a person runs — a queued run ends without ever starting its child; the killed run ends `killed: killed via tman kill` (`killed via tman kill: <text>` with `--reason <text>`, which says who is stopping it and why), its record carries `KillRequested: true`, and its `tman` exits 75 — its own code, so a supervisor tells a deploy's or an operator's kill from the run failing or a Ctrl+C (130) without reading the reason's words. `kill` leaves the reason in `~/.tman/runs/<id>.kill` before killing, and the run's own runner writes the outcome from it, so the two never race to save the record. An unknown flag refuses the command with exit 127 rather than being skipped; exits 1 when part of a run's tree could not be killed, and 3 when a run named by id, prefix or name matched no live run (it already ended, or never existed — a typo'd id no longer reads as killed); `--if-exists` makes that exit 0 for a caller that only wants the run gone. `all` matching nothing exits 0 |
 | `tman clean` | run the housekeeping sweep now and report what it did |
 | `tman status [id\|name\|id-prefix] [--json]` | summary counts and the host's unattributed load, or one run's detail |
 | `tman init [--shims] [--gitignore]` | scaffold `.tman.kdl` + shims (aliases it cannot detect are left commented out, so `./test` fails loudly instead of faking a pass); shims are named after the aliases in the config on disk, so re-running it in a project that already has one shims that file's aliases; `--gitignore` ignores `.tman/` and the shims, and skips an alias whose name is already a directory, so `/test` never hides a `test/` tree |
@@ -314,6 +314,21 @@ count before any of them has a record to be counted. A slot is given up when the
 which includes the runner dying and the kernel closing it. A run that is already inside a
 supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no slot of its own.
 
+#### Wrappers
+
+A wrapper that wants its real work to queue for a booking of its own starts it un-nested, with
+`TMAN_RUN_ID` removed. The two records are then one piece of work that nothing links, and a reader
+counting runs or failures counts it twice. The wrapper names itself in `TMAN_WRAPPER_RUN`:
+
+```sh
+env -u TMAN_RUN_ID TMAN_WRAPPER_RUN="$TMAN_RUN_ID" tman run --queue default --alias test-run -- ...
+```
+
+The inner run records it as `wrapperId` (`tman list --json`, `tman status`). It changes nothing about
+admission or booking. It is read only when `TMAN_RUN_ID` is unset, and tman removes it from every
+run's child, so a run further down never names a wrapper that is not its own. A tman older than 0.23
+ignores it.
+
 ### Named queues
 
 A bucket never sees another checkout, which is the point — until several projects compete for the
@@ -481,7 +496,15 @@ queue is the only limit they all share. A machine that declares no `default` que
 ### Reservations
 
 A queue fills gaps: a small run starts ahead of a larger waiting one when it fits, so on a busy host a
-large run can sit behind a stream of smaller ones that always fit, until it reaches the starvation bound.
+large run can sit behind a stream of smaller ones that always fit, until it has waited 15 minutes. From then on
+the queue drains for it. That time is the machine's to set, in `~/.tman/tman.kdl`:
+
+```kdl
+scheduler {
+    backfill-until "15m"   // the default; never less than the starvation bound, 5m
+}
+```
+
 `tman run --reserve` (or `tman hold --reserve`) makes a large run drain its queue at once:
 
 - **The reserver holds the queue's reservation from the moment it joins.** No later run is admitted
@@ -502,7 +525,7 @@ large run can sit behind a stream of smaller ones that always fit, until it reac
 ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
 duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
-the starvation bound — a run with no history, or behind admitted runs with none, waits. Past a plain
+`backfill-until` — a run with no history, or behind admitted runs with none, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
@@ -511,6 +534,9 @@ A blocked waiter says whose reservation it is behind, and the holder says what i
 tman: queued behind reservation by suite [agent-7] (9f2c41d0a1b2c3d4) (draining, ~12 min)
 tman: holding the reservation in 'default': draining, no later run starts ahead unless it ends first; waiting on 2 admitted run(s): build (a1...), test (b2...); ~12 min (lapses after 30m00s)
 ```
+
+A reservation does not pass an earlier run the queue already drains for. A holder that would fit but waits for such a
+run names it, and its estimate is then that run's (`reservation.behind` in the JSON).
 
 `tman list` shows the holder as `reserving #N` and prints a line per draining queue; `tman queue`
 names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining` and
@@ -533,6 +559,32 @@ queue "default" {
     slots 6          // may be combined with cores and memory: all three must fit
 }
 ```
+
+### One run in several queues: all or none
+
+`tman run --also-queue pg` (and `tman hold --also-queue pg`; repeatable, `pg=2` for two slots, at most four) books slots in other queues
+besides the run's own, for as long as it runs: a resource that is counted but is not cores or memory, such as a pool of databases or a
+card. The queue is declared like any other (`queue "pg" { slots 2 }`) and must count slots.
+
+- **All or none.** The run is admitted in every queue it names in one step, or it waits holding nothing in any of them. A run that waits for
+  a slot of `pg` owns no cores or memory meanwhile, and is not the head of its own line: the runs behind it that fit go ahead.
+- **How.** A pass for a queue takes the gates of the queues involved in one fixed order (their names, sorted), each with a bounded
+  wait, and gives back every gate if one is not got in time; the admission is one save of the run's record. Slots are counted from the
+  records of admitted runs, so a crash leaves the whole admission or none of it, and a run whose runner is gone gives every slot back as it
+  gives back its own queue's booking. A waiter wakes on events of all its queues and, because a pass that could not take its gates marks
+  nothing done, the next wake finds it still owed (at the latest within the ten-second backstop).
+- **Nested runs.** A run started inside another (or the work a hold booked) shares what its parent holds: it takes the parent's slots of the
+  named queue. A slot the parent does not hold it books itself, and says so in one line naming the parent and what it keeps while the nested
+  run waits. It cannot wait for ever on the parent once every holder of such a slot was admitted in all its queues at once (a holder
+  never waits for cores or memory while it holds one); that argument does not cover a holder that took the slot by another means, a lock
+  file for instance, which is why such a mix should be short.
+- **Reports.** `tman ls` says which other queues a run books and which it waits for; `--json` carries `alsoQueues` and `waitingForQueue`;
+  `tman queue pg` lists the runs that hold its slots (for their slots only, no cores) and the runs waiting for them.
+- **An older tman on the same store.** While a run waits in several queues its record is saved as a schema an older tman leaves
+  alone: it neither admits it on its own queue alone, counts, reaps nor lists it. When admitted it is saved as every record is, and the other
+  queues it books are carried in the reserved label `tman.also-queues` (`<run id>:pg=1;...`), which an older tman keeps when it rewrites a
+  record; the value names the run it was written for, so a label copied onto another run counts for nothing. The name is refused from
+  `--label`, dropped from an inherited `TMAN_LABELS`, and not passed on to children.
 
 A booking takes one slot of a queue that counts them unless it says otherwise (`tman run --slots N`,
 `tman hold --slots N`; `--slots 0` takes none), and none of a queue that does not. A queue that
@@ -564,6 +616,21 @@ no `physical-host`) keeps every declared budget exactly, even one larger than th
 beside its `declaredBudget`.
 
 ### Run ceiling
+
+`limits` in `~/.tman/tman.kdl` holds every run that was admitted with a booking to a multiple of it, whoever
+started it (a script, an agent, a bare `ssh host tman run`). It is off unless the block is there:
+
+```kdl
+limits { mode "record"; mem-max 2.5; mem-headroom "4g"; loose-ram 0.5; loose-factor 3; loose-headroom "10g"; cpu 1.5 }
+```
+
+In `record` mode a run is held only to the loose stop and its record says what `enforce` would have done
+(`tman show`: `limits`); in `enforce` mode it is held to `max(mem-max x booking, booking + mem-headroom)` with a
+and, with `cpu`, a CPU quota. There is no soft `memory.high` by default: below the max it
+throttles a run that cannot swap to a crawl instead of ending it, which keeps its booking and holds up everyone behind it. A run it ends reports what it used, booked and was held to, and counts as at least that
+much, so the next booking of that work rises by itself. Holds, services, nested runs and runs with their own
+`limit-mem` are left alone. Where the scope cannot be made (no user systemd session) the run goes on without the
+limit and says so.
 
 `run-ceiling` in `~/.tman/tman.kdl` is the most memory and CPU any one run on the machine may take,
 whatever its project's `.tman.kdl` or flags ask for. It is for a machine whose job is not building — an
@@ -604,6 +671,38 @@ affected.
 The override is the escape hatch for a run that genuinely belongs on the machine: started with the
 variable `override-env` names set to `1`, it is held to nothing but its own caps, says so on stderr,
 and is appended to `~/.tman/ceiling-overrides.jsonl` (time, command, args, cwd, agent session).
+
+### A struggling machine
+
+A machine that waits on its own memory, or switches between threads more than it works, gets slower with every job
+added. While any tman runs on a machine, one of them judges it every 5 seconds, and nothing new is started into trouble:
+
+```kdl
+scheduler {
+    pressure "observe"   // off | observe (the default) | on
+    floor "observe"
+}
+```
+
+`observe` changes nothing and logs to `~/.tman/pressure.jsonl` each time it would have closed, and each run that
+would have waited. `on` holds admission.
+
+| Switch | Closes when | Opens after |
+| --- | --- | --- |
+| `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
+| `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second | the same |
+| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`) | 30 s under 95% of that limit |
+
+What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
+nothing. High CPU use, full swap and large bookings are never reasons. A job stalled at its own limit is its own affair.
+
+**Opening is gradual:** one job, then two, then four, 30 seconds apart; trouble that returns starts this again. Closed for
+the CPU, one small job (1 core, 1 GB) is tried every 10 minutes. Nothing is paused or ended, a hold of work already
+running is always admitted, and the time a line was held does not count toward a waiter's starvation bound. If the
+watching tman dies another takes over, and a judgement older than 30 seconds closes nothing.
+
+On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
+shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
 
 ### One machine, two surfaces (WSL and Windows)
 
@@ -948,7 +1047,9 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 
 **Prediction (shipped).** Each figure comes from the key's last runs, once there are at least 3
 (`History.Predict`):
-- memory: the highest peak × the change factor (never below 1) × 1.25 headroom, rounded up to 256 MB;
+- memory: the p90 peak × the change factor (never below 1) × 1.1 headroom, rounded up to 256 MB. Under 10
+  runs the p90 is the highest peak. The latest run's peak is a floor under the p90, so a run that has just
+  grown is never booked under what it last needed;
 - cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;
 - duration and core-seconds: the p90 × the change factor, for ETA and placement, not admission.
 
@@ -966,7 +1067,7 @@ to know before it chooses a machine. `tman queue` adds a line under each run tha
 queued run says it on stderr too:
 
 ```text
-tman: predicted from history: 4.3G: highest peak 3.2G of 12 runs of this work × 1.0 × 1.25; 3.5 cores (p90 mean); ~6m; change × 1.0
+tman: predicted from history: 3.5G: p90 peak 3.2G of 12 runs of this work × 1.0 × 1.1; 3.5 cores (p90 mean); ~6m; change × 1.0
 ```
 
 **Change factor (shipped).** fleet-run computes the change's features and passes them as labels:
@@ -976,6 +1077,58 @@ the median `chg.tests` of the runs learned from, bounded to 0.5-2, and 1 when ei
 scales cores, time and (only upward) memory. A docs-only change keeps factor 1 and scales core-seconds
 and duration by 0.3. The other features are recorded for a later fit. The factor stays a ratio a
 person can check by hand.
+
+### What a run needed
+
+A run's resident peak is a poor size: it counts file cache, which fills whatever memory there is, and a crowded
+machine makes any run look slower. So each run is also sampled once a second for what it needed, and for whether it
+had room to show it. `tman list --json` reports this as `needs`, and it is kept in the run's history sample:
+
+| Field | Meaning |
+| --- | --- |
+| `memNeedMb` | most memory the kernel could not drop: private, shared, swapped out, unreclaimable kernel. Windows: commit |
+| `activeCacheMb` | median file cache in active use; `null` without a cgroup, and on a kernel with multi-generation LRU, which keeps no such list |
+| `memPeakMb` | the kernel's own peak for the run's cgroup, cache included |
+| `memGrowthMbPerMin` | the fastest `memNeedMb` grew, smoothed over 15 s |
+| `memLimitMb` | the tightest memory limit on the run's own cgroup |
+| `memStallSeconds`, `cpuStallSeconds` | time some task waited on memory, or for a CPU (Linux PSI) |
+| `cpuThrottledPct` | share of CPU quota periods the run's own cgroup was held back in |
+| `conditionsFrom` | `cgroup`: the stall is the run's own. `host`: the run has no cgroup, so it is the whole machine's |
+| `memClean` | stalled on memory under 1% of its time, and never over 95% of its limit |
+| `cpuClean` | waited for a CPU under 10% of its time, and held back by a quota in at most 5% of periods |
+
+A figure that cannot be measured is `null`, and so is the verdict that needs it: Windows has no stall figure, and macOS
+has none of these. **Nothing acts on them yet.** Switch them off with
+
+```kdl
+scheduler {
+    samples "off"    // off | observe (the default) | on (the same as observe)
+}
+```
+
+in `~/.tman/tman.kdl`. tman 0.17.0 and older refuse a file with a block they do not know, so upgrade every tman that
+reads the file first. Later versions ignore such a block and say so.
+
+## Sizes
+
+`scheduler { sizes "observe" }` works out what each run should book in memory from what the same command needed
+before, under any run name. `observe` (the default) books what was asked and keeps the size beside it in the run's
+summary (`AskedMemMb`, `SizedMemMb`), so it can be held against what the run then needed. `on` books the size. `off`
+does neither. It needs `samples`.
+
+- Nothing changes before 5 memory-clean runs. Then the size falls by a fifth, and by another after 5 more clean runs.
+- It stops at 1.15 × the highest need among the kept runs, plus the file cache in use, at most 1 GB. Where the kernel
+  does not say how much cache is in use, it assumes 512 MB and says so.
+- One run that comes within 5% of its size takes the last cut back at once. The size then rests for 7 days, and the
+  next cut is half as deep.
+- With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
+  what a run uses outside its own processes, such as a database in a container, which its history does not show.
+- `sizes-kinds "test" "build"` beside `sizes "on"` books the size only for runs whose `kind` label is one of those; every
+  other run is booked what it asked and observed, as under `observe`. It is for turning sizing on for the kinds whose
+  history has been clean, one kind at a time. A tman older than this ignores the line (with a warning) and would size
+  every run, so write it only where every tman reading the file knows it.
+
+Cores are not sized.
 
 ## Housekeeping
 
@@ -1132,10 +1285,11 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   "runs": [
     {
       "id": "0b2e5ee52c4f3a91", "name": "test", "alias": "test", "parentId": null,
-      "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
+      "wrapperId": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
-      "killReason": null, "killRequested": false, "culledBy": null, "ceiling": null,
+      "killReason": null, "outcome": "passed", "outcomeCause": null, "cancelledBy": null,
+      "killRequested": false, "culledBy": null, "ceiling": null,
       "queuedAt": "2026-10-26T14:02:11.52Z", "admittedAt": "2026-10-26T14:02:11.58Z",
       "startedAt": "2026-10-26T14:02:11.60Z", "endedAt": "2026-10-26T14:05:40.11Z",
       "heartbeatAt": "2026-10-26T14:05:40.11Z", "queue": "default", "position": null,
@@ -1153,9 +1307,31 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `state` is `queued` (no child yet; `pid` 0), `running`, or `exited` (over, for any reason).
 - `endReason`, `null` while the run is live: `exit` (the child exited; `exitCode` is its code),
   `max-time`, `stall`, `mem` (max-mem or limit-mem, named in `culledBy`), `cpu` (max-cpu culled it),
-  `queue-timeout`, `killed` (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an
-  exit status nobody read, named in `killReason`), `reaped` (its runner died and the orphan was
+  `queue-timeout`, `cancelled` (ended while still queued, before anything was started for it:
+  `tman kill` or `--replace` on a waiter, Ctrl+C, its caller or its runner gone — nothing ran, so a
+  reader counting failures leaves it out; tman before 0.23 reported it as `killed`), `killed`
+  (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an exit status nobody read,
+  named in `killReason`), `reaped` (its runner died and the orphan was
   killed), `start-failed`. `culled` is a cap kill recorded by a tman that did not name the cap.
+- `outcome`, `null` while the run is live, is what the end means for the machine that ran it — as
+  opposed to what it means for the work. A run that executed and delivered a verdict is a success for
+  the fleet: failing tests, a lint finding or a build error in the code are its result, not a fault.
+  `passed` (exit 0, or a hold released); `failed-verdict` (the work's code failed: any other exit of
+  1-125 a program made on its own, or testwalk's 1 and 4); `infra-failed` (the fleet's fault: a queue
+  timeout, a cap, a lost or reaped run, a program that could not start or exited 126/127, 75
+  `EX_TEMPFAIL`, 124 `timeout`, 137 `SIGKILL`, or testwalk's 2, 3, 5, 6 and 7); `cancelled` (ended on
+  purpose; `cancelledBy` says whose: `owner`, `system` — its caller or runner gone while it waited — or
+  `relocated` — fleet-run moved or re-queued it, and the work goes on elsewhere); `unknown` (an exit
+  nobody read, or a signal that may be the code's or the harness's). `outcomeCause` is a short word for
+  why (`tests-failed`, `queue-timeout`, `limit-mem`, `caller-gone`, `exit-1` …). Fleet health counts
+  only `infra-failed` and `cancelled` by `system`. testwalk's codes apply when the run's program is
+  testwalk (its command, or the command of the alias it ran). The rule is `Outcome.cs`, its contract
+  `tests/Tman.Tests/outcome-vectors.json`, which BeagleTerm's fleet stats and dev-setup's fleet-run
+  share to classify records an older tman wrote. The same three fields are in the record file and
+  `tman status --json` (`Outcome`, `OutcomeCause`, `CancelledBy`), and `tman status <id>` shows them.
+- `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
+  booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
+  [Wrappers](#wrappers) — and `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it
@@ -1266,6 +1442,30 @@ It is not a fleet scheduler. There is no cross-machine coordination, no central 
 here is tuned for dozens of simultaneous runs or for hosts that accumulate work indefinitely. If
 you are running an agent farm or a build fleet, you want a job scheduler, and tman under it is
 fine — but it will not be the thing keeping that fleet in order.
+
+## Testing tman
+
+```sh
+./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
+./test --tier models        # the statewalk models, ~23 min (named only; CI runs them on every PR and push to main)
+./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
+./test --tier unit,models   # several tiers
+./test --select <test id>   # the tests whose id contains it, in whichever tier holds them
+tman unit                   # the xUnit suite alone, as plain `dotnet test` (what the ci workflow runs)
+```
+
+`./test` runs [testwalk](https://github.com/standardbeagle/testwalk) on [testwalk.kdl](testwalk.kdl), under tman.
+It needs `testwalk` and `statewalk` on PATH (both .NET tools, installed on the fleet runners). The unit tier
+runs the xUnit tests failure-first (new, recently failed and changed-code tests before the rest) and runs a
+failed test again alone, labelling it a flake when it passes; the result is one JSON line on stdout, its
+`result` `pass` or why not. The models tier's builds (the Release tman, the statewalk driver) and its generated
+scenarios belong to that tier and run only when it does, so `./test` and `--tier unit` build nothing but the
+unit tests.
+
+The `models` tier (`.github/workflows/models.yml` runs it on the self-hosted `fleet-linux` runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
+`--also-queue`, named singletons and deadlines, with the bookings each queue must show: statewalk checks each
+model and drives the Release tman built from the checkout through every transition, pair and refusal, each
+scenario on a fresh `TMAN_HOME`. See [tests/Statewalk/README.md](tests/Statewalk/README.md).
 
 ## Docs + demo
 

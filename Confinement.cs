@@ -42,6 +42,12 @@ public sealed partial class Confinement : IDisposable
     /// </summary>
     public const string MemScopeEnvVar = "TMAN_MEM_SCOPE";
 
+    /// <summary>Set on a run's child: the memory ceiling (MB) its scope or leaf carries, so a wrapper that makes a scope of its own can hold the work to the same number.</summary>
+    public const string MemLimitEnvVar = "TMAN_MEM_LIMIT_MB";
+
+    /// <summary>Set beside <see cref="MemLimitEnvVar"/> when the ceiling is the machine's limits: the run's booking (MB).</summary>
+    public const string MemBookedEnvVar = "TMAN_MEM_BOOKED_MB";
+
     /// <summary>How long tman waits on systemctl when it asks what became of a run's scope.</summary>
     static readonly TimeSpan SystemctlTimeout = TimeSpan.FromSeconds(5);
 
@@ -75,6 +81,22 @@ public sealed partial class Confinement : IDisposable
     public static Confinement For(RunRecord record)
     {
         var caps = record.Caps;
+        long? memHighMb = null, bookedMb = null;
+        // the machine's limits as a factor of the booking: any admitted run, whoever started it. A scope that cannot be made
+        // is said, and the run goes on without the limit: a safety net never fails the work it is under
+        if (Config.MachineBookingLimits() is { } limits && limits.For(record, Host.MemMb) is { } derived)
+        {
+            if (Refusal(derived.Caps) is { } why)
+                Console.Error.WriteLine($"tman: this machine's limits are not applied to this run, which goes on without them: {why}");
+            else
+            {
+                caps = derived.Caps;
+                memHighMb = derived.HighMb;
+                (record.BookingLimit, record.LimitMb) = (derived.Note, derived.LimitMb);
+                bookedMb = record.AdmittedMemMb;
+                if (!limits.Enforce) record.LimitProposedMb = derived.ProposedMb;
+            }
+        }
         var limitsCpu = caps.MaxCpuPct is not null && !caps.KillsOnCpu();
         if (caps.LimitCpus is null && caps.LimitMemMb is null && !limitsCpu)
             return new Confinement(caps, null) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
@@ -90,7 +112,7 @@ public sealed partial class Confinement : IDisposable
             record.Cpus = cpus;
         }
 
-        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
+        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled, _memHighBytes = memHighMb is { } hm ? hm * 1024 * 1024 : null, _bookedMb = bookedMb };
         var cores = limitsCpu ? caps.MaxCpuPct!.Value / 100.0 * Host.MachineCpus : (double?)null;
         // a share at or above the whole machine is held by the machine itself
         if (cores >= Host.MachineCpus) { confinement._cpuHold = CpuHold.Machine; cores = null; }
@@ -116,6 +138,10 @@ public sealed partial class Confinement : IDisposable
     }
 
     double? _enclosingCpus;
+    /// <summary>The soft memory.high the run's scope carries (the machine's limits), or null.</summary>
+    long? _memHighBytes;
+    /// <summary>The booking the machine's limits were derived from (MB), or null.</summary>
+    long? _bookedMb;
 
     /// <summary>
     /// Linux: where the run's tree goes. limit-mem and max-cpu share one scope or one leaf. A run
@@ -404,7 +430,14 @@ public sealed partial class Confinement : IDisposable
     /// </summary>
     public Process Start(ProcessStartInfo psi)
     {
-        if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit);
+        // The ceiling this run's memory is held to, for a wrapper that starts a scope of its own inside the run (a second scope is
+        // a different cgroup: the work would leave this one's limit behind). It reads the number instead of computing it again.
+        if (_memMaxBytes is { } ceilingBytes && !OperatingSystem.IsWindows())
+        {
+            psi.Environment[MemLimitEnvVar] = (ceilingBytes / (1024 * 1024)).ToString(CultureInfo.InvariantCulture);
+            if (_bookedMb is { } booked) psi.Environment[MemBookedEnvVar] = booked.ToString(CultureInfo.InvariantCulture);
+        }
+        if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit, _memHighBytes);
         if (_leaf is not null) WrapInMemLeaf(psi, _leaf, _ownsMemLimit);
         if (OperatingSystem.IsWindows()) return StartInJob(psi);
         if (_cpus is null) return Process.Start(psi) ?? throw new InvalidOperationException("failed to start process");
@@ -423,7 +456,7 @@ public sealed partial class Confinement : IDisposable
     /// once asked; a scope with only a CPU quota has nothing to ask and is collected.
     /// </summary>
     /// <param name="ownsMem">The ceiling is the run's own limit-mem, so a nested run stays inside it.</param>
-    internal static void WrapInScope(ProcessStartInfo psi, string unit, long? memBytes, double? cpuCores, bool ownsMem)
+    internal static void WrapInScope(ProcessStartInfo psi, string unit, long? memBytes, double? cpuCores, bool ownsMem, long? highBytes = null)
     {
         var command = psi.FileName;
         var args = psi.ArgumentList.ToArray();
@@ -440,6 +473,7 @@ public sealed partial class Confinement : IDisposable
         if (memBytes is { } bytes)
             argv.AddRange([
                 "-p", $"MemoryMax={bytes}",
+                .. highBytes is { } high ? (string[])["-p", $"MemoryHigh={high}"] : [],
                 // a ceiling the tree can swap past is not a ceiling on what it takes from the machine
                 "-p", "MemorySwapMax=0",
                 // the default policy, DefaultOOMPolicy=stop, ends the tree too — but a host can

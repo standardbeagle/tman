@@ -126,8 +126,8 @@ Then smoke-test the built binary against a real project, not a mock, with a scra
 `TMAN_HOME` so the check cannot pass by reusing existing state.
 
 **A green local suite only proves Linux.** The `ci` workflow runs the tests, an AOT publish, and a
-binary smoke test on linux-x64, linux-arm64, win-x64, and osx-arm64 for every push to main — so
-confirm it is green on the release commit *before* tagging:
+binary smoke test on every platform for a pull request, and on Linux and Windows for the push to main
+that merges it — so confirm both are green *before* tagging:
 
 ```sh
 gh run watch "$(gh run list --workflow=ci.yml --branch main --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
@@ -162,9 +162,12 @@ gh run watch "$(gh run list --workflow=release.yml --limit 1 --json databaseId -
 
 ### When the release run fails
 
-The `release` job is gated on `needs: build`, so a build or test failure on **any** platform stops
-everything downstream — no GitHub release, no npm, no PyPI, no PSGallery. Check what actually
-published before deciding how to recover:
+A tag releases in two steps. When the Linux and Windows builds pass, the `prerelease` job publishes their three
+binaries as a **pre-release**: installable by naming the version, not "latest". When the macOS builds pass too, the
+`release` job adds their binaries, makes it the latest release, and npm, PyPI and PSGallery follow. So a Linux or
+Windows failure publishes nothing, and a macOS failure leaves a pre-release that no package or install script
+points at. For a macOS failure that is the runner's fault, rerun the failed jobs. Check what actually published before
+deciding how to recover:
 
 ```sh
 gh run view <run-id> --json jobs --jq '.jobs[] | "\(.name): \(.conclusion // .status)"'
@@ -175,7 +178,7 @@ gh api repos/standardbeagle/tman/actions/jobs/<job-id>/logs | grep -A 10 '\[FAIL
 - **Nothing published** (build failed, so the publish jobs never ran) — the tag points at a commit
   no artifact exists for. Delete it, fix, and re-tag the same version. Skipping to a new number
   leaves a permanent hole that readers of the changelog cannot explain.
-- **Anything published** — never move the tag. npm and PyPI reject republished versions, so a moved
+- **Anything published, the pre-release included** — never move the tag: somebody may have installed it. npm and PyPI reject republished versions, so a moved
   tag produces a release that can never be completed. Fix forward with a new patch version.
 
 Deleting a tag is only safe under the first case, and only for a tag you pushed minutes ago.

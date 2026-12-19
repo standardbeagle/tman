@@ -104,6 +104,9 @@ public class CpuLimitTests
     [InlineData(0.2, 20)]
     [InlineData(0.001, 1)]
     [InlineData(0.155, 16)]
+    // --max-cpu 1.666667 (a fifth of a core) on a 12-CPU machine: 0.20000004 cores, the noise of a percentage written with six decimals
+    [InlineData(1.666667 / 100 * 12, 20)]
+    [InlineData(0.2001, 21)]
     public void ScopeQuota_IsAWholePercentOfOneCpu_RoundedUp(double cores, long pct) =>
         Assert.Equal(pct, Confinement.ScopeQuotaPercent(cores));
 
@@ -112,6 +115,8 @@ public class CpuLimitTests
     [InlineData(4, 400000)]
     // below the kernel's 1 ms floor
     [InlineData(0.001, 1000)]
+    [InlineData(1.666667 / 100 * 12, 20000)]
+    [InlineData(0.200011, 20002)]
     public void CgroupQuota_IsMicrosPerPeriod(double cores, long micros) =>
         Assert.Equal(micros, Confinement.QuotaMicros(cores));
 

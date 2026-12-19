@@ -51,6 +51,21 @@ public static class JsonReport
     /// The budget the waiter's last attempt judged by — the queue's, cut to what the surface may book,
     /// as `tman queue --json` says "budget" — written only when given (`hold --wait --json`).
     /// </param>
+    /// <summary>The other queues the run books a slot in (`--also-queue`), and the one it waits on now; empty for a run of one queue.</summary>
+    internal static void AlsoQueues(Utf8JsonWriter w, RunRecord r)
+    {
+        w.WriteStartArray("alsoQueues");
+        foreach (var a in r.AlsoQueues ?? [])
+        {
+            w.WriteStartObject();
+            w.WriteString("name", a.Name);
+            w.WriteNumber("slots", a.Slots);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        String(w, "waitingForQueue", r.Waiting?.AlsoQueue);
+    }
+
     internal static string Event(string evt, RunRecord r, IReadOnlyCollection<RunRecord> all, long? rev, NamedQueue? budget = null) =>
         Line(w =>
         {
@@ -94,6 +109,7 @@ public static class JsonReport
         String(w, "name", r.Name);
         String(w, "alias", r.Alias);
         String(w, "parentId", r.ParentId);
+        String(w, "wrapperId", r.WrapperId);
         String(w, "cwd", r.Cwd);
         w.WriteString("projectRoot", Scope.RootOf(r));
         String(w, "agentSession", r.AgentSession);
@@ -109,6 +125,11 @@ public static class JsonReport
         Number(w, "exitCode", r.ExitCode);
         Number(w, "tmanExit", r.IsFinished ? Runner.ExitCodeFor(r) : null);
         String(w, "killReason", r.KillReason);
+        // what the end means for the fleet (RunOutcome): a failing test is a verdict delivered, not a fault
+        var outcome = RunOutcome.Of(r);
+        String(w, "outcome", outcome?.Outcome);
+        String(w, "outcomeCause", outcome?.Cause);
+        String(w, "cancelledBy", outcome?.CancelledBy);
         w.WriteBoolean("killRequested", r.KillRequested);
         String(w, "culledBy", r.CulledBy);
         // what the machine's run-ceiling lowered in the run's caps; null when nothing
@@ -124,6 +145,7 @@ public static class JsonReport
         Number(w, "admittedCores", r.AdmittedCores);
         Number(w, "admittedMemMb", r.AdmittedMemMb);
         Number(w, "admittedSlots", r.AdmittedSlots);
+        AlsoQueues(w, r);
         w.WriteBoolean("exclusive", r.Exclusive);
         w.WriteBoolean("reserve", r.Reserve);
         Time(w, "reservedAt", r.ReservedUtc);
@@ -133,16 +155,41 @@ public static class JsonReport
         w.WriteBoolean("released", r.Released);
         Owner(w, r);
         w.WriteBoolean("service", r.Service);
-        w.WriteNumber("peakMemMb", r.PeakMemMb);
-        w.WriteNumber("peakCores", r.PeakCores);
+        var used = HoldUsage.Reported(r);
+        w.WriteNumber("peakMemMb", used.PeakMemMb);
+        w.WriteNumber("peakCores", used.PeakCores);
         Number(w, "currentCores", r.CurrentCores);
         Number(w, "currentMemMb", r.CurrentMemMb);
-        w.WriteNumber("cpuSeconds", r.CpuSeconds);
+        w.WriteNumber("cpuSeconds", used.CpuSeconds);
         Number(w, "wallSeconds", r.WallSeconds);
+        Needs(w, r);
         CpuLimit(w, r);
         WaitingForOutside(w, r);
         QueueReport.Predicted(w, r);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// <c>needs</c>: what the run needed and the conditions it ran under (<see cref="RunSampler"/>), or null when nothing
+    /// was sampled. A figure that could not be measured here is null, and the two verdicts come once the run has ended.
+    /// </summary>
+    internal static void Needs(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.MemNeedMb is null && r.ConditionsFrom is null) { w.WriteNull("needs"); return; }
+        w.WriteStartObject("needs");
+        Number(w, "memNeedMb", r.MemNeedMb);
+        Number(w, "activeCacheMb", r.ActiveCacheMb);
+        Number(w, "memPeakMb", r.MemPeakMb);
+        Number(w, "memGrowthMbPerMin", r.MemGrowthMbPerMin);
+        Number(w, "memLimitMb", r.MemLimitMb);
+        Number(w, "memStallSeconds", r.MemStallSeconds);
+        Number(w, "cpuStallSeconds", r.CpuStallSeconds);
+        Number(w, "cpuThrottledPct", r.CpuThrottledPct);
+        Number(w, "pressureSeconds", r.PressureSeconds);
+        String(w, "conditionsFrom", r.ConditionsFrom);
+        if (r.MemClean is { } mem) w.WriteBoolean("memClean", mem); else w.WriteNull("memClean");
+        if (r.CpuClean is { } cpu) w.WriteBoolean("cpuClean", cpu); else w.WriteNull("cpuClean");
         w.WriteEndObject();
     }
 
@@ -195,6 +242,8 @@ public static class JsonReport
         Time(w, "queuedAt", info.Holder.QueuedUtc);
         Time(w, "reservedAt", info.Holder.ReservedUtc);
         Time(w, "lapsesAt", info.Holder.ReservedUtc + Admission.MaxReservationWait);
+        // the earlier waiter that keeps the holder back though it would fit; the eta is then that run's
+        String(w, "behind", info.Behind?.Id);
         w.WriteStartArray("waitingOn");
         foreach (var o in info.WaitingOn) w.WriteStringValue(o.Id);
         w.WriteEndArray();
@@ -268,9 +317,12 @@ public static class JsonReport
 
     /// <summary>
     /// Why a finished run ended, from the record's state and the fields set at the decision — never
-    /// from <see cref="RunRecord.KillReason"/>'s wording. Null while the run is live. "killed" is
-    /// every kill not named otherwise — `tman kill` (killRequested), Ctrl+C, an exit status nobody
-    /// read; "culled" is a cap kill recorded before tman named the cap.
+    /// from <see cref="RunRecord.KillReason"/>'s wording. Null while the run is live. "cancelled" is a
+    /// run that ended while still queued, before anything was started for it (withdrawn, interrupted,
+    /// its caller or runner gone — <see cref="RunRecord.Cancelled"/>); "killed" is every other kill not
+    /// named otherwise — `tman kill` (killRequested), Ctrl+C, an exit status nobody read; "culled" is a
+    /// cap kill recorded before tman named the cap. A reader that knows only the older values reads
+    /// "cancelled" as it read the "killed" it used to be.
     /// </summary>
     internal static string? EndReason(RunRecord r) => r.State switch
     {
@@ -286,6 +338,7 @@ public static class JsonReport
             _ => "culled",
         },
         RunState.Killed when r.QueueTimedOut => "queue-timeout",
+        RunState.Killed when r.Cancelled => "cancelled",
         RunState.Killed => "killed",
         RunState.Reaped => "reaped",
         RunState.StartFailed => "start-failed",
@@ -303,7 +356,7 @@ public static class JsonReport
     /// When the child started: null for a run that never had one — still queued, ended while
     /// queued, or unable to start. A hold starts nothing of its own; it is under way once admitted.
     /// </summary>
-    static DateTime? StartedAt(RunRecord r) =>
+    internal static DateTime? StartedAt(RunRecord r) =>
         r.State == RunState.Queued ? null
         : r.Hold ? r.AdmittedUtc
         : r.Pid == 0 ? null

@@ -75,6 +75,64 @@ public class KillFlagsTests : IDisposable
         Assert.Equal("killed via tman kill: fleet deploy of tman 0.7.6", Store.Load(r.Id)!.KillReason);
     }
 
+    /// <summary>Runs `tman kill` with stdout and stderr captured.</summary>
+    static async Task<(int Exit, string Out, string Err)> Kill(params string[] args)
+    {
+        var (prevOut, prevErr) = (Console.Out, Console.Error);
+        var (o, e) = (new StringWriter(), new StringWriter());
+        Console.SetOut(o);
+        Console.SetError(e);
+        try { return (await Program.Main(["kill", .. args]), o.ToString(), e.ToString()); }
+        finally { Console.SetOut(prevOut); Console.SetError(prevErr); }
+    }
+
+    [Fact]
+    public async Task KillingARunThatIsNotLive_Exits3_SoATypoNeverReadsAsKilled()
+    {
+        // It printed "no matching live runs" and exited 0, so a script could not tell killed from nothing
+        // to kill, while `tman release` of an ended hold already exited nonzero (found by the statewalk pilot).
+        var (exit, stdout, _) = await Kill("nosuchrun0001");
+
+        Assert.Equal(3, exit);
+        Assert.Contains("no matching live runs", stdout);
+    }
+
+    [Fact]
+    public async Task IfExists_MakesAnAbsentRunSuccess_ForACallerThatOnlyWantsItGone()
+    {
+        Assert.Equal(0, (await Kill("nosuchrun0001", "--if-exists")).Exit);
+        Assert.Equal(0, (await Kill("--if-exists", "nosuchrun0001", "--reason", "moved")).Exit);
+    }
+
+    [Fact]
+    public async Task KillAll_MatchingNothing_StillExits0_ItNamesNoRun()
+    {
+        Assert.Equal(0, (await Kill("all")).Exit);
+    }
+
+    [Fact]
+    public async Task IfExists_DoesNotGoWithQueued_WhoseExit3IsItsAnswer()
+    {
+        var (exit, _, err) = await Kill("nosuchrun0001", "--queued", "--if-exists");
+
+        Assert.Equal(Runner.ExitNotFound, exit);
+        Assert.Contains("--if-exists does not go with --queued", err);
+    }
+
+    [UnixFact("supervises the sleep binary")]
+    public async Task KillingALiveRunAndAnAbsentOne_KillsTheLiveOne_AndExits3NamingTheOther()
+    {
+        var run = Runner.RunAsync("sleep", ["30"], new Caps(), "victim", null);
+        var r = await Started();
+
+        var (exit, _, err) = await Kill(r.Id, "nosuchrun0001");
+
+        Assert.Equal(3, exit);
+        Assert.Contains("no live run matches 'nosuchrun0001'", err);
+        Assert.Equal(Runner.ExitStoppedByTman, await run.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Equal(RunState.Killed, Store.Load(r.Id)!.State);
+    }
+
     [Fact]
     public async Task KillWithAnUnknownFlag_RefusesRatherThanKillingEverythingElseNamed()
     {

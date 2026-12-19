@@ -40,6 +40,20 @@ public static class Host
         !string.Equals(Environment.GetEnvironmentVariable(LoadEnvVar), "off", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Memory in use alone, for a reader that comes every few seconds. <see cref="MeasureUsage"/> would also take the CPU
+    /// sample admission measures its window from, and cut that window to the reader's own pace. Null where it is not measured.
+    /// </summary>
+    internal static long? MemoryInUseMb()
+    {
+        if (!LoadMeasured) return null;
+        if (OperatingSystem.IsLinux())
+            return LinuxMeminfoMb("MemTotal:") is { } total && LinuxMeminfoMb("MemAvailable:") is { } available ? Math.Max(0, total - available) : null;
+        if (!OperatingSystem.IsWindows()) return null;
+        var m = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        return GlobalMemoryStatusEx(ref m) ? (long)((m.TotalPhys - m.AvailPhys) / (1024 * 1024)) : null;
+    }
+
+    /// <summary>
     /// Windows: what the host is using, measured the cheap way — busy cores from GetSystemTimes over
     /// the same shared sample window Linux uses, memory in use from GlobalMemoryStatusEx. It is read
     /// to publish this surface's load for a WSL peer (<see cref="HostLoad"/>), not for Windows'

@@ -50,6 +50,9 @@ public sealed record NamedQueue(
     /// </summary>
     public bool PeerBusy { get; init; }
 
+    /// <summary>The machine's `scheduler { backfill-until }`, or null when it does not say (<see cref="Admission.BackfillUntil"/>).</summary>
+    public TimeSpan? BackfillUntil { get; init; }
+
     /// <summary>
     /// Long, because a named queue exists to serialize heavy work across projects and its line can
     /// legitimately be hours deep; bounded, because an unbounded wait hides a queue that is wedged.
@@ -223,8 +226,53 @@ public static class Config
     static MachineConfig LoadMachine()
     {
         var path = MachineConfigPath;
-        return File.Exists(path) ? ParseMachine(File.ReadAllText(path), path) : Empty;
+        if (!File.Exists(path)) return Empty;
+        // The line's order and a run's limits ask for the machine config many times a pass, and a parse each time was thousands a second with
+        // twenty waiters. Kept by path and CONTENT: an edit of the same length inside one tick of the file's clock (0.5 to 0.6) must be
+        // seen, and nothing would correct a stale one later. A text that does not parse is never kept: it is refused each time.
+        var text = File.ReadAllText(path);
+        lock (s_machineLock)
+            if (s_machine is not null && s_machineSource == (path, text)) return s_machine;
+        MachineConfig parsed;
+        try { parsed = ParseMachine(text, path); }
+        catch (FormatException e) when (KeepsLastGood(path) is { } kept)
+        {
+            // A run already in line keeps the config it was judged by. A new tman writes settings an older one cannot read, and a rollout
+            // swaps the binary and the config while runs wait under the old binary: on build3 (2026-12-16) three such waiters re-read the
+            // new file at admission and failed to start on `mem-ceiling`. The new file is for the new binary's runs; this one finishes on
+            // what it had. Said once per process, so a bad edit is still seen.
+            if (System.Threading.Interlocked.Exchange(ref s_saidKept, 1) == 0)
+                Console.Error.WriteLine($"tman: {e.Message}; this run, already in line, keeps the machine config it was admitted by");
+            return kept;
+        }
+        lock (s_machineLock) { s_machineSource = (path, text); s_machine = parsed; }
+        return parsed;
     }
+
+    /// <summary>
+    /// Set once this process has a run in line (waiting for admission, or admitted and running): from then on a machine config that no
+    /// longer parses is met with the last one that did, at the same path, instead of failing the run. A command that only reads the
+    /// config (`tman queue`, a fresh `tman run` before it joins) still refuses a bad file. Flows with the run's own async context (set by
+    /// the command that joins the line, seen by its admission, its start and its monitor), so a test that runs a command in-process does not
+    /// carry it into the next one.
+    /// </summary>
+    internal static bool KeepLastGoodMachineConfig { get => s_keepLastGood.Value; set => s_keepLastGood.Value = value; }
+    static readonly System.Threading.AsyncLocal<bool> s_keepLastGood = new();
+
+    static MachineConfig? KeepsLastGood(string path)
+    {
+        if (!KeepLastGoodMachineConfig) return null;
+        lock (s_machineLock) return s_machine is not null && s_machineSource.Path == path ? s_machine : null;
+    }
+
+    static readonly object s_machineLock = new();
+    static (string Path, string Text) s_machineSource;
+    static MachineConfig? s_machine;
+    static int s_saidKept;
+
+    /// <summary>How many times the machine config has been parsed in this process (a test counts them across one admission pass).</summary>
+    internal static long MachineParsesForTest => System.Threading.Interlocked.Read(ref s_parses);
+    static long s_parses;
 
     /// <summary>The machine config of a machine that has no `tman.kdl`: no queues, nothing reserved.</summary>
     internal static readonly MachineConfig Empty = new(new Dictionary<string, NamedQueue>(StringComparer.Ordinal), null);
@@ -236,11 +284,15 @@ public static class Config
     /// </summary>
     internal static MachineConfig ParseMachine(string text, string path)
     {
+        System.Threading.Interlocked.Increment(ref s_parses);
         var queues = new Dictionary<string, NamedQueue>(StringComparer.Ordinal);
         string? cgroup = null;
         UserReserve? reserve = null;
         PhysicalHost? physical = null;
         RunCeiling? ceiling = null;
+        Switches? scheduler = null;
+        BookingLimits? limits = null;
+        QueuePriority? priority = null;
         List<KdlNode> nodes;
         try { nodes = Kdl.Parse(text); }
         catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
@@ -296,22 +348,136 @@ public static class Config
                     if (ceiling is not null) throw new FormatException($"{path}: run-ceiling is declared twice");
                     ceiling = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
                     break;
+                case "priority":
+                    if (priority is not null) throw new FormatException($"{path}: priority is declared twice");
+                    priority = QueuePriority.Read(n, $"{path}, priority");
+                    break;
+                case "limits":
+                    if (limits is not null) throw new FormatException($"{path}: limits is declared twice");
+                    limits = BookingLimits.Read(n, $"{path}, limits", ParseMem);
+                    break;
+                case "scheduler":
+                    if (scheduler is not null) throw new FormatException($"{path}: scheduler is declared twice");
+                    scheduler = ReadSwitches(n, $"{path}, scheduler");
+                    break;
                 default:
-                    throw new FormatException($"{path}: unknown node \"{n.Name}\" (expected queue, user-reserve, physical-host, run-ceiling or cgroup)");
+                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, limits, priority, scheduler or cgroup");
+                    break;
             }
         }
-        return new MachineConfig(queues, cgroup, reserve, physical, ceiling);
+        if (scheduler?.BackfillUntil is { } until)
+            foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { BackfillUntil = until };
+        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits, priority);
+    }
+
+    static readonly HashSet<string> s_ignored = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Says, once per process, that a setting of the machine config means nothing to this tman, and goes on. The
+    /// file is shared by every tman on the machine, and refusing it made a newer tman's setting stop every
+    /// older one: no run could start until all were upgraded. A setting tman does know is still read whole or
+    /// refused, and so is a project's `.tman.kdl`, where a skipped line is a bound its author believes in.
+    /// </summary>
+    static void Ignore(string where, string name, string known)
+    {
+        lock (s_ignored)
+            if (!s_ignored.Add($"{where}|{name}")) return;
+        Console.Error.WriteLine($"tman: {where}: ignoring \"{name}\", which this tman does not know (it knows {known}); a newer tman's setting, or a misspelt one");
     }
 
     internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
-        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null);
+        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null, BookingLimits? Limits = null, QueuePriority? Priority = null);
+
+    /// <summary>How far one part of the scheduler goes on this machine.</summary>
+    public enum Switch { Off, Observe, On }
+
+    /// <summary>`scheduler { samples "observe" }`: one switch per part, each observing until someone turns it on.</summary>
+    /// <param name="Sizes">Memory booked from what the same work needed before (<see cref="Sizing"/>); observing, each run's record says what it would have booked.</param>
+    /// <param name="Samples">What each run needed and the conditions it ran under (<see cref="RunSampler"/>). Nothing acts on them, so <c>on</c> is the same as <c>observe</c>.</param>
+    /// <param name="Pressure">Nothing new starts while the machine is struggling (<see cref="Watcher"/>).</param>
+    /// <param name="Floor">Nor while its memory in use, a minute from now, would not fit.</param>
+    /// <param name="BackfillUntil">How long a waiting run that does not fit is passed by later runs that do.</param>
+    /// <param name="SizesKinds">`sizes-kinds "test" "build"`: the `kind` labels `sizes "on"` books the size for; every other run
+    /// is observed only. Null (no line) is every run, as before.</param>
+    public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
+        Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null);
+
+    public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
+
+    /// <summary>Whether runs on this machine are sampled: unless the machine config says `samples "off"`.</summary>
+    public static bool MachineSamples() => MachineSwitches().Samples != Switch.Off;
+
+    /// <summary>Whether runs book what their history says they need. Nothing to learn from without samples.</summary>
+    public static Switch MachineSizes() =>
+        LoadMachine().Scheduler is { } s ? (s.Samples == Switch.Off ? Switch.Off : s.Sizes) : new Switches().Sizes;
+
+    /// <summary>The kinds `sizes "on"` books for (`sizes-kinds`), or null for every run.</summary>
+    public static IReadOnlySet<string>? MachineSizesKinds() => LoadMachine().Scheduler?.SizesKinds;
+
+    static Switches ReadSwitches(KdlNode n, string where)
+    {
+        if (n.Args.Count > 0) throw new FormatException($"{where}: takes a block, as in scheduler {{ samples \"observe\" }}");
+        var switches = new Switches();
+        var seen = new HashSet<string>();
+        foreach (var child in n.Children)
+        {
+            if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
+            // another part of the scheduler, which a newer tman has
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until")) { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds and backfill-until"); continue; }
+            if (child.Name == "sizes-kinds")
+            {
+                // one or more kind labels, each a plain word: a typo must fail loudly, never widen what is cut
+                if (child.Children.Count > 0 || child.Args.Count == 0)
+                    throw new FormatException($"{where}: sizes-kinds takes one or more kind labels, as in sizes-kinds \"test\" \"build\"");
+                var kinds = new HashSet<string>(StringComparer.Ordinal);
+                for (var i = 0; i < child.Args.Count; i++)
+                {
+                    var k = child.Arg(i);
+                    if (k is null || !System.Text.RegularExpressions.Regex.IsMatch(k, "^[a-z][a-z0-9_-]{0,31}$"))
+                        throw new FormatException($"{where}: bad sizes-kinds \"{k}\": a kind label is lower-case letters, digits, _ and -");
+                    kinds.Add(k);
+                }
+                switches = switches with { SizesKinds = kinds };
+                continue;
+            }
+            var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;
+            Switch Read() => value switch
+            {
+                "off" => Switch.Off,
+                "observe" => Switch.Observe,
+                "on" => Switch.On,
+                _ => throw new FormatException($"{where}: bad {child.Name} \"{value}\": expected off, observe or on"),
+            };
+            if (child.Name == "backfill-until")
+            {
+                switches = switches with
+                {
+                    BackfillUntil = Caps.ParseDuration(value) is { } t && t > TimeSpan.Zero ? t
+                        : throw new FormatException($"{where}: bad backfill-until \"{value}\": expected a duration above 0 such as 15m"),
+                };
+                continue;
+            }
+            switches = child.Name switch
+            {
+                "samples" => switches with { Samples = Read() },
+                "pressure" => switches with { Pressure = Read() },
+                "sizes" => switches with { Sizes = Read() },
+                _ => switches with { Floor = Read() },
+            };
+        }
+        return switches;
+    }
 
     /// <summary>The machine's user reserve, or null when the machine config declares none.</summary>
     public static UserReserve? MachineUserReserve() => LoadMachine().Reserve;
 
     /// <summary>The most any one run on this machine may take, or null when the machine config sets none.</summary>
     public static RunCeiling? MachineRunCeiling() => LoadMachine().Ceiling;
+    /// <summary>The machine's `limits` block, or null when it has none (the default: no run is limited by its booking).</summary>
+    public static BookingLimits? MachineBookingLimits() => LoadMachine().Limits;
+    /// <summary>The machine's `priority` block, or null (the default: the line is first come, first served).</summary>
+    public static QueuePriority? MachinePriority() => LoadMachine().Priority;
 
     /// <summary>The physical host this surface shares, or null when it declares none.</summary>
     public static PhysicalHost? MachinePhysicalHost() => LoadMachine().Physical;

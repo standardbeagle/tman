@@ -15,12 +15,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { rid: linux-x64,   os: ubuntu-latest }
-          - { rid: linux-arm64, os: ubuntu-24.04-arm }
-          - { rid: win-x64,     os: windows-latest }
-          - { rid: osx-arm64,   os: macos-15 }
-          - { rid: osx-x64,     os: macos-15-intel }
+        # A pull request runs on all five. The push to main that merges it leaves out macOS: hosted macOS machines are
+        # scarce, and that repeat kept the release of the same commit waiting 16 minutes for one (v0.18.4).
+        include: >-
+          ${{ fromJSON(github.event_name == 'push'
+          && '[{"rid":"linux-x64","os":"ubuntu-latest"},{"rid":"linux-arm64","os":"ubuntu-24.04-arm"},{"rid":"win-x64","os":"windows-latest"}]'
+          || '[{"rid":"linux-x64","os":"ubuntu-latest"},{"rid":"linux-arm64","os":"ubuntu-24.04-arm"},{"rid":"win-x64","os":"windows-latest"},{"rid":"osx-arm64","os":"macos-15"},{"rid":"osx-x64","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -58,3 +58,9 @@ jobs:
           "$BIN" list --all
           "$BIN" status smoke
           "$BIN" clean
+          # the statewalk race models' pause points (Seams.cs) are compiled only into the models tier's build;
+          # a release binary carrying one, even switched off, is a build that went wrong. Their names are string
+          # literals, so they would be in the binary as UTF-16 (SeamsCompiledOutTests checks the test build)
+          if [ "${{ runner.os }}" = "Linux" ] && LC_ALL=C strings -a -el "$BIN" | grep -q 'TMAN_SEAMS_DIR'; then
+            echo "::error::the published tman carries the statewalk seams (TMAN_SEAMS_DIR)"; exit 1
+          fi

@@ -43,8 +43,12 @@ public static class History
     public static readonly TimeSpan KeyTtl = TimeSpan.FromDays(30);
     /// <summary>Runs a key needs before its own history predicts; below that, the repository's pooled runs do.</summary>
     public const int MinRuns = 3;
-    /// <summary>Headroom over the highest measured peak: a run that outgrows its booking is slowed by reclaim.</summary>
-    public const double MemHeadroom = 1.25;
+    /// <summary>
+    /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. It was 1.25 over the
+    /// highest peak until 2026-12-17, when build3 booked 4.9× the core-hours its runs used and ran out of
+    /// memory with 14 cores idle.
+    /// </summary>
+    public const double MemHeadroom = 1.1;
     public const double FactorMin = 0.5, FactorMax = 2.0;
     /// <summary>A docs-only change runs the same suites faster: compile and test caches stay warm.</summary>
     public const double DocsOnlyTimeFactor = 0.3;
@@ -68,6 +72,19 @@ public static class History
         public int? Tests { get; set; }
         public bool Docs { get; set; }
         public int? ExitCode { get; set; }
+        /// <summary>What it needed and the conditions it ran under, as <see cref="RunRecord"/> has them. Kept, and used by nothing yet.</summary>
+        public long? MemNeedMb { get; set; }
+        public long? ActiveCacheMb { get; set; }
+        public long? MemPeakMb { get; set; }
+        public double? MemGrowthMbPerMin { get; set; }
+        public double? MemStallSeconds { get; set; }
+        public double? CpuStallSeconds { get; set; }
+        public double? CpuThrottledPct { get; set; }
+        public double? PressureSeconds { get; set; }
+        public long? MemLimitMb { get; set; }
+        public string? ConditionsFrom { get; set; }
+        public bool? MemClean { get; set; }
+        public bool? CpuClean { get; set; }
     }
 
     /// <summary>A run's predicted cost and where it came from.</summary>
@@ -129,6 +146,17 @@ public static class History
     static string FileOf(string key) =>
         Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
 
+    /// <summary>
+    /// The kept runs of the work a key names, under any run name: agents name each run their own way, and a size
+    /// takes the highest need of all of them. A bucket key's are its own. And where that work's size is kept.
+    /// </summary>
+    internal static (List<Entry> Runs, string SizePath) SizedBy(string key)
+    {
+        if (PoolOf(key) is not { } pool) return (Read(FileOf(key)), Path.ChangeExtension(FileOf(key), ".size"));
+        var stem = $"{Hash(pool)}-{Hash(ShapeOf(key)!)}";
+        return (Directory.Exists(Dir) ? ReadGlob(stem + "-*.jsonl") : [], Path.Combine(Dir, stem + ".size"));
+    }
+
     static List<Entry> ReadGlob(string pattern, Func<Entry, bool>? keep = null) =>
         Directory.EnumerateFiles(Dir, pattern).SelectMany(Read).Where(keep ?? (_ => true))
             .OrderByDescending(e => e.EndedUtc).Take(Depth * 4).ToList();
@@ -175,9 +203,22 @@ public static class History
             Tests = IntLabel(r.Labels, ChangeTests),
             Docs = r.Labels is not null && r.Labels.TryGetValue(ChangeDocs, out var d) && d == "1",
             ExitCode = r.ExitCode,
+            MemNeedMb = r.MemNeedMb,
+            ActiveCacheMb = r.ActiveCacheMb,
+            MemPeakMb = r.MemPeakMb,
+            MemGrowthMbPerMin = r.MemGrowthMbPerMin,
+            MemStallSeconds = r.MemStallSeconds,
+            CpuStallSeconds = r.CpuStallSeconds,
+            CpuThrottledPct = r.CpuThrottledPct,
+            PressureSeconds = r.PressureSeconds,
+            MemLimitMb = r.MemLimitMb,
+            ConditionsFrom = r.ConditionsFrom,
+            MemClean = r.MemClean,
+            CpuClean = r.CpuClean,
         };
         try { Append(entry); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        Sizing.Ran(key, r, DateTime.UtcNow);
     }
 
     internal static void Append(Entry entry)
@@ -212,9 +253,10 @@ public static class History
     /// What a run under <paramref name="labels"/> is predicted to use, or null when neither its key nor
     /// its pool has <see cref="MinRuns"/> runs. The figures:
     /// <list type="bullet">
-    ///   <item>memory: the highest peak × the change factor (never below 1) × <see cref="MemHeadroom"/>,
-    ///     rounded up to 256 MB. A factor under 1 never lowers memory, because overrunning memory stalls
-    ///     a run while overrunning cores only slows it.</item>
+    ///   <item>memory: the p90 peak, or the latest run's peak when that is higher, × the change factor
+    ///     (never below 1) × <see cref="MemHeadroom"/>, rounded up to 256 MB. Under 10 runs the p90 is the
+    ///     highest peak. A factor under 1 never lowers memory, because overrunning memory stalls a run while
+    ///     overrunning cores only slows it.</item>
     ///   <item>cores: the p90 of each run's mean cores × the change factor, capped at the highest peak.</item>
     ///   <item>duration and core-seconds: the p90 × the change factor, and × <see cref="DocsOnlyTimeFactor"/>
     ///     for a docs-only change. These are for placement and ETA, not admission.</item>
@@ -269,8 +311,13 @@ public static class History
         var factor = !docs && tests is { } t && median is > 0 ? Math.Clamp(t / median.Value, FactorMin, FactorMax) : 1.0;
         var timeFactor = docs ? DocsOnlyTimeFactor : factor;
 
+        // the p90 peak, not the highest: one outlier run no longer sizes every run after it. A pool is floored
+        // by this command's own few peaks; a key or shape by its latest run's, so a run that has just grown
+        // is never booked under what it last needed
         var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
-        var peak = pooled ? Math.Max((long)P90(entries.Select(e => (double)e.PeakMemMb)), ownPeak) : entries.Max(e => e.PeakMemMb);
+        var p90Peak = (long)P90(entries.Select(e => (double)e.PeakMemMb));
+        var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
+        var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
         var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
         var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
@@ -290,8 +337,8 @@ public static class History
             "shape" => $"{entries.Count} runs of this command under any run name",
             _ => $"{entries.Count} pooled runs of the repository's {ProgramOf(key)} commands (this command has under {MinRuns})",
         };
-        var peakIs = !pooled ? $"highest peak {g(peak)} of {from}"
-            : ownPeak >= peak && ownPeak > 0 ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
+        var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
+            : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"p90 peak {g(peak)} of {from}";
         var why = $"{g(memMb)}: {peakIs} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
@@ -371,6 +418,10 @@ public static class History
                 try { files[i].Delete(); removed++; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
+            // a size outlives the runs it was learned from only until it has been unused as long as they were
+            foreach (var size in Directory.EnumerateFiles(Dir, "*.size"))
+                if (at - File.GetLastWriteTimeUtc(size) >= KeyTtl)
+                    try { File.Delete(size); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             // a writer that died between its temp file and the rename
             foreach (var tmp in Directory.EnumerateFiles(Dir, "*.tmp"))
                 if (at - File.GetLastWriteTimeUtc(tmp) > TimeSpan.FromHours(1))

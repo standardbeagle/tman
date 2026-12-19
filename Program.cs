@@ -90,7 +90,7 @@ public static partial class Program
             RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
             queue: alias.NoQueue ? null : Join(alias.Queue ?? config.DefaultQueue, null, alias.Exclusive, alias.Service),
             expectedCores: alias.ExpectedCores ?? config.ExpectedCores, expectedMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb,
-            labels: Labels.ForNewRun(null), service: alias.Service);
+            projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: Labels.ForNewRun(null), service: alias.Service);
     }
 
     static async Task<int> CmdRun(string[] argv, string? _)
@@ -104,6 +104,7 @@ public static partial class Program
         double? cliCores = null;
         long? cliMemMb = null;
         int? cliSlots = null;
+        var alsoRaw = new List<string>();
         var cmdArgs = new List<string>();
         var i = 0;
         var sawDashDash = false;
@@ -138,6 +139,7 @@ public static partial class Program
                             ? fm : throw new FormatException("--mem takes a size above 0 (4096, 2g)");
                         break;
                     case "--slots": cliSlots = ParseSlotsFlag(Next()); break;
+                    case "--also-queue": alsoRaw.Add(Next()); break;
                     case "--max-time" or "--stall" or "--max-mem" or "--max-cpu" or "--max-cpu-action" or "--max-parallel" or "--limit-cpus"
                         or "--limit-mem" or "--queue-timeout":
                         cliCaps = Caps.With(cliCaps, a[2..], Next(), a);
@@ -160,6 +162,8 @@ public static partial class Program
             throw new FormatException("--slots is a queue's count; --no-queue and --slots cannot both be given");
         if (noQueue && reserve)
             throw new FormatException("--reserve drains a queue for the run; --no-queue and --reserve cannot both be given");
+        if (noQueue && alsoRaw.Count > 0)
+            throw new FormatException("--also-queue books a slot beside the run's own queue; --no-queue and --also-queue cannot both be given");
         // read before anything waits or is replaced: a scope tman cannot read refuses the run whole
         var labels = Labels.ForNewRun(cliLabels);
 
@@ -188,10 +192,10 @@ public static partial class Program
                 alias.Command, args, caps, name ?? alias.Name, alias.Name, replace,
                 RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
                 queue: noQueue || aliasNoQueue ? null : Join(queueName ?? alias.Queue ?? config.DefaultQueue,
-                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve),
+                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve, alsoRaw),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
-                labels: labels, service: alias.Service || service);
+                projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: labels, service: alias.Service || service);
         }
 
         if (cmdArgs.Count == 0) throw new FormatException("run requires a command");
@@ -201,9 +205,9 @@ public static partial class Program
             return await GatedRun(
                 cmdArgs[0], cmdArgs[1..].ToArray(), caps, name, null, replace,
                 RunKey.ScopeDir(config), config?.Dir,
-                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve),
+                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve, alsoRaw),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
-                labels: labels, service: service);
+                projectMemMb: config?.ExpectedMemMb, labels: labels, service: service);
         }
     }
 
@@ -219,7 +223,7 @@ public static partial class Program
     /// wait, and is no judge of a line shared across projects.
     /// </param>
     internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive, bool service = false, int? slots = null,
-        bool reserve = false)
+        bool reserve = false, IReadOnlyList<string>? alsoRaw = null)
     {
         // an exclusive run names its own queue, or joins the machine's "default": exclusivity is a
         // claim on the shared limit, and a run that holds a queue only if it happens to name one
@@ -237,7 +241,39 @@ public static partial class Program
         }
         var queue = Config.Queue(resolved);
         if (cliQueueTimeout is { } timeout) queue = queue with { Timeout = timeout };
-        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots, reserve);
+        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots, reserve, AlsoQueues(queue.Name, alsoRaw));
+    }
+
+    /// <summary>The most queues a run may book beside its own: a handful, so that taking their gates stays a short step.</summary>
+    internal const int MaxAlsoQueues = 4;
+
+    /// <summary>
+    /// `--also-queue name[=slots]`, repeatable: the other queues a run books a slot in for as long as it runs, taken with its own queue's
+    /// booking or not at all. Each must be declared by the machine, count slots (`slots N`), and differ from the run's own queue.
+    /// </summary>
+    internal static IReadOnlyList<AlsoQueue>? AlsoQueues(string own, IReadOnlyList<string>? raw)
+    {
+        if (raw is not { Count: > 0 }) return null;
+        if (raw.Count > MaxAlsoQueues) throw new FormatException($"--also-queue is given at most {MaxAlsoQueues} times");
+        var declared = Config.MachineQueues();
+        var result = new List<AlsoQueue>();
+        foreach (var item in raw)
+        {
+            var at = item.IndexOf('=');
+            var name = at < 0 ? item : item[..at];
+            var slots = 1;
+            if (at >= 0 && !(int.TryParse(item[(at + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out slots) && slots > 0))
+                throw new FormatException($"bad --also-queue \"{item}\": expected a queue name or name=slots, as in --also-queue pg=1");
+            if (name.Length == 0 || name.Contains('+') || name.Contains(',')) throw new FormatException($"bad --also-queue \"{item}\": expected a queue name");
+            if (name == own) throw new FormatException($"--also-queue {name} is the run's own queue: name another");
+            if (result.Any(a => a.Name == name)) throw new FormatException($"--also-queue {name} is given twice");
+            var queue = declared.FirstOrDefault(q => q.Name == name)
+                ?? throw new FormatException($"--also-queue {name}: the machine declares no queue of that name ({Config.MachineConfigPath})");
+            if (queue.Slots is null)
+                throw new FormatException($"--also-queue {name}: the queue does not count slots; declare `slots N` in it (as in queue \"{name}\" {{ slots 2 }})");
+            result.Add(new AlsoQueue { Name = name, Slots = slots });
+        }
+        return result;
     }
 
     /// <summary>`--slots N`: a whole count, 0 for a booking that takes none.</summary>
@@ -259,17 +295,20 @@ public static partial class Program
     const string ReplacedReason = "replaced by newer run";
 
     /// <summary>A queue a run joins, with the exclusivity it brings, or as a service that never ends.</summary>
-    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0, bool Reserve = false);
+    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0, bool Reserve = false, IReadOnlyList<AlsoQueue>? Also = null);
 
     /// <param name="queue">The queue this run joins after its bucket admits it, or null.</param>
     internal static async Task<int> GatedRun(
         string command, string[] args, Caps caps, string? name, string? alias, bool replace,
         string scopeDir, string? logDir = null, string? cwd = null, QueueJoin? queue = null,
-        double? expectedCores = null, long? expectedMemMb = null, SortedDictionary<string, string>? labels = null,
+        double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
         bool service = false)
     {
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot
         var nested = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not null;
+        // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork)
+        var sameWork = !nested && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
+        var booked = nested || sameWork is not null;
         // the machine's ceiling, before anything waits: a run it lowers queues as the run it will be.
         // A nested run is inside its parent's scope already, which the ceiling bounded at the top
         string? ceilingApplied = null, ceilingAdvice = null;
@@ -319,7 +358,10 @@ public static partial class Program
                 }
                 // killing the child does not release the name — the runner that holds it does, as
                 // it winds up. Waiting for that is what replaces the old run instead of joining it.
-                lockFile = await AwaitNameLock(group, queueTimeout);
+                // A holder with no record yet (between taking the name and saving its first record) was
+                // not found above, and nothing would have killed it: the replace waited for it to end on
+                // its own. So the wait kills whatever live run holds the name as it shows up.
+                lockFile = await AwaitNameLock(group, queueTimeout, killing: holder?.Id);
                 if (lockFile is null)
                 {
                     Console.Error.WriteLine($"tman: run '{name}' has not released its lock; not replacing it");
@@ -327,6 +369,10 @@ public static partial class Program
                 }
             }
 
+#if TMAN_STATEWALK_SEAMS
+            // the name is held and nothing says by whom yet: no record until the run is queued or started
+            Seams.Pause("run.named");
+#endif
             // the name can still be held by a runner that died leaving its child alive: the kernel
             // handed the name back, but the work it stood for is still running
             var existing = Reaper.FindLiveInGroup(group);
@@ -360,29 +406,57 @@ public static partial class Program
         Interrupt.Listen(onCancel);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
+        if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
+        // while it waits and while it runs, this process may be the one that watches the machine
+        using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
         try
         {
             // bucket first, then queue: a run held up in its own project must not sit on a slot of
             // a queue other projects are waiting for
-            if (!nested && caps.MaxParallel is { } maxPar && maxPar > 0)
+            if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0)
             {
                 slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
                 if (slotFile is null) return Runner.ExitCodeFor(record);
             }
-            if (!nested && queue is not null)
+            // A nested run, or the work of a hold, books nothing of its own: it is its parent's work, and takes the slots the parent holds. A slot the
+            // parent does not hold is booked by the nested run itself, and the parent keeps what it holds while this waits for it, so the warning
+            // names both. (It cannot wait for ever on the parent: every holder of such a slot was admitted in all its queues at once, so it
+            // never waits for cores or memory while it holds one.)
+            if (booked && queue?.Also is { Count: > 0 } wanted)
+            {
+                var parent = sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? "");
+                var missing = wanted.Where(a => parent?.AlsoQueues?.Any(h => h.Name == a.Name) != true).ToList();
+                if (missing.Count > 0)
+                {
+                    var holds = parent is null ? "something" : parent.Queue is null ? "its booking"
+                        : $"{parent.AdmittedCores ?? 0:0.#} cores and {Canon.Mem(parent.AdmittedMemMb ?? 0)} of '{parent.Queue}'";
+                    Console.Error.WriteLine(
+                        $"tman: this run is part of {(parent is null ? "its parent" : $"run {parent.Id}")}, which holds no slot of " +
+                        $"{string.Join(", ", missing.Select(m => $"'{m.Name}'"))}: it books its own, and the parent keeps {holds} while this run waits for it");
+                    var first = Config.MachineQueues().First(q => q.Name == missing[0].Name) with { Timeout = queue.Queue.Timeout };
+                    Config.KeepLastGoodMachineConfig = true;
+                    if (!await Admission.ClaimAdmission(record, first, new Admission.AdmissionCost(0, 0, missing[0].Slots), false, null, null,
+                            interrupt.Token, callerGone: () => Caller.Gone(), alsoQueues: missing.Skip(1).ToList()))
+                        return Runner.ExitCodeFor(record);
+                }
+            }
+            if (!booked && queue is not null)
             {
                 record.Service = queue.Service;
                 var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
+                cost = Sizing.Apply(record, cost, projectMemMb);
+                // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
+                Config.KeepLastGoodMachineConfig = true;
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
-                        reserve: queue.Reserve, callerGone: () => Caller.Gone()))
+                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: queue.Also))
                     return Runner.ExitCodeFor(record);
             }
 
             // the same reasoning as the slot: a nested run is the parent's work, and the parent is
             // already capturing it — a second log would carry the same output under another name
-            using var log = logDir is null || nested ? null : RunLog.Open(logDir, name, alias, command);
+            using var log = logDir is null || booked ? null : RunLog.Open(logDir, name, alias, command);
             return await Runner.Supervise(record, interrupt.Token, log: log);
         }
         finally
@@ -398,17 +472,33 @@ public static partial class Program
     /// Returns null when it is still held then — reporting that is the honest end of a replace that
     /// could not happen, where taking the name anyway is the unlink that let two runs share it.
     /// </summary>
-    static async Task<FileStream?> AwaitNameLock(string group, TimeSpan timeout)
+    static async Task<FileStream?> AwaitNameLock(string group, TimeSpan timeout, string? killing)
     {
         var waitingSince = Stopwatch.GetTimestamp();
+        var killed = new HashSet<string>(StringComparer.Ordinal);
+        if (killing is not null) killed.Add(killing);
+        var lastLook = 0L;
         while (true)
         {
             var claimed = Store.TryAcquireNameLock(group);
             if (claimed is not null) return claimed;
             if (Stopwatch.GetElapsedTime(waitingSince) >= timeout) return null;
+            // a look at the store every quarter second, not every retry: it is a read of every live record
+            if (Stopwatch.GetElapsedTime(lastLook) >= NameHolderLook)
+            {
+                lastLook = Stopwatch.GetTimestamp();
+                if (Reaper.FindLiveInGroup(group) is { } holder && killed.Add(holder.Id))
+                {
+                    Console.Error.WriteLine($"tman: replacing run '{holder.Name}' (pid {holder.Pid}, id {holder.Id})");
+                    if (!Reaper.KillRun(holder, ReplacedReason)) return null;
+                }
+            }
             await Task.Delay(50);
         }
     }
+
+    /// <summary>How often a replace that waits for the name looks for the run holding it.</summary>
+    static readonly TimeSpan NameHolderLook = TimeSpan.FromMilliseconds(250);
 
     static int CmdList(string[] argv)
     {
@@ -435,6 +525,12 @@ public static partial class Program
                 $"{StateLabel(r, records),-12}{Canon.Duration(now - r.StartedUtc),-8}" +
                 $"{Canon.Mem(r.PeakMemMb),-9}{Canon.CommandLine(r.Command, r.Args)}");
         }
+        // a run that books slots in other queues beside its own says which, and which one it waits for
+        foreach (var r in runs.Where(r => !r.IsFinished && r.AlsoQueues is { Count: > 0 }))
+            Console.WriteLine(
+                $"run {r.Id} also books {string.Join(", ", r.AlsoQueues!.Select(a => $"{a.Slots} slot(s) of '{a.Name}'"))}" +
+                (r.AdmittedUtc is null && r.Waiting?.AlsoQueue is { } waitsFor ? $"; waiting for a slot of '{waitsFor}'" : r.AdmittedUtc is null ? "; admitted in all of its queues at once or not at all" : ""));
+        if (PressureState.Current(now) is { } pressure && QueueReport.GateLines(pressure) is { Length: > 0 } gates) Console.WriteLine(gates);
         // a queue draining for a reservation says so under the list: its waiters are not stuck, they
         // are held behind the reserver until the runs it waits on end
         foreach (var queue in runs.Where(r => r.Queue is not null && Admission.Position(r, records) is not null)
@@ -464,7 +560,7 @@ public static partial class Program
     {
         if (argv.Length > 0 && argv[0] == "transfer") return HoldTransfer.Cmd(argv[1..]);
         const string usage =
-            "usage: tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label k=v]... " +
+            "usage: tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--also-queue <name>[=N]]... [--label k=v]... " +
             "[--wait] [--queue-timeout T] [--json] [--reserve]";
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cores = null;
@@ -473,6 +569,7 @@ public static partial class Program
         string? queueName = null;
         TimeSpan? queueTimeout = null;
         bool wait = false, json = false, running = false, reserve = false;
+        var alsoRaw = new List<string>();
         for (var i = 0; i < argv.Length; i++)
         {
             string Next() => ++i < argv.Length ? argv[i] : throw new FormatException(usage);
@@ -488,6 +585,7 @@ public static partial class Program
                     if (memMb is not (> 0)) throw new FormatException(usage);
                     break;
                 case "--slots": slots = ParseSlotsFlag(Next()); break;
+                case "--also-queue": alsoRaw.Add(Next()); break;
                 case "--pid":
                     pid = int.TryParse(Next(), out var p) && p > 0 ? p : throw new FormatException(usage);
                     break;
@@ -509,7 +607,7 @@ public static partial class Program
             throw new FormatException("a hold of work already running is admitted at once and waits for nothing; --running and --reserve cannot both be given");
         var labels = Labels.ForNewRun(cliLabels);
 
-        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots, reserve: reserve)
+        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots, reserve: reserve, alsoRaw: alsoRaw)
             ?? throw new FormatException("no machine queue to hold: declare one in the machine config, or pass --queue");
         // a cost not given is the queue's default — nothing, in a queue that only counts slots
         var cost = new Admission.AdmissionCost(cores ?? join.Queue.DefaultCores, memMb ?? join.Queue.DefaultMemMb, join.Slots);
@@ -602,8 +700,9 @@ public static partial class Program
                 // when the hold is admitted at once
                 Console.WriteLine(JsonReport.Event("added", record, [record], rev: null));
             }
+            Config.KeepLastGoodMachineConfig = true;
             var admitted = await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cost.Cores, cost.MemMb, watching.Token, waiting,
-                reserve: join.Reserve);
+                reserve: join.Reserve, alsoQueues: join.Also);
             watching.Cancel();
             await watcher;
             if (!admitted)
@@ -682,6 +781,7 @@ public static partial class Program
                 try { await Task.Delay(500, interrupt.Token); }
                 catch (OperationCanceledException) { break; }
                 record.HeartbeatUtc = DateTime.UtcNow;
+                HoldUsage.SampleOwn(record);
                 Store.Save(record);
             }
             if (interrupt.IsCancellationRequested && record.State == RunState.Running)
@@ -753,6 +853,7 @@ public static partial class Program
                 }
                 Store.RequestKill(r.Id, reason);
                 if (r.Queue is { } q) Store.TouchQueue(Admission.QueueKey(q));
+                foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
                 var since = Stopwatch.GetTimestamp();
                 while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
                     await Task.Delay(100);
@@ -902,13 +1003,18 @@ public static partial class Program
                 throw new FormatException("--reason needs the text to record with the kill");
             why = argv[++i];
         }
-        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued"));
+        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued" or "--if-exists"));
         if (unknown is not null) throw new FormatException($"unknown flag {unknown}");
         var everywhere = rest.Contains("--everywhere");
         var queuedOnly = rest.Contains("--queued");
-        var targets = rest.Where(a => a is not ("--everywhere" or "--queued")).ToList();
+        var ifExists = rest.Contains("--if-exists");
+        var targets = rest.Where(a => a is not ("--everywhere" or "--queued" or "--if-exists")).ToList();
         if (queuedOnly && (targets.Count != 1 || targets[0] == "all"))
             throw new FormatException("--queued takes one run by id or name: it answers whether that run was taken out of line");
+        // --queued already answers "nothing was taken out of line" with its own exit 3; tolerating that would
+        // make its exit 0 lie about the one thing it exists to say
+        if (queuedOnly && ifExists)
+            throw new FormatException("--if-exists does not go with --queued: its exit 3 already says nothing was taken out of line");
         // the requester says why, and the killed run's record keeps it: a supervisor reading the
         // record learns who stopped its run without guessing from the exit code alone
         var killReason = why is null ? KilledViaKill : $"{KilledViaKill}: {why}";
@@ -931,6 +1037,7 @@ public static partial class Program
         var callerSession = Scope.CurrentSession();
         var killed = 0;
         var failed = 0;
+        var absent = new List<string>();
         var spared = new List<RunRecord>();
         foreach (var target in targets)
         {
@@ -944,6 +1051,9 @@ public static partial class Program
             else matches = live.Where(r => r.Matches(target)).ToList();
 
             if (queuedOnly) return TakeOutOfLine(target, matches, killReason);
+            // `all` is a sweep of whatever is live, so an empty one has done all it was asked; a run named
+            // by id or name that matches nothing is a typo or a run that already ended, and says so
+            if (matches.Count == 0 && target != "all") absent.Add(target);
             foreach (var r in matches)
             {
                 // an id is deliberate, so it is honoured; the owner is named so it is never a surprise
@@ -960,9 +1070,19 @@ public static partial class Program
                 $"tman: left {spared.Count} live run(s) of other projects or sessions alone " +
                 "(see `tman list`; kill one by id, or a person can run `tman kill all --everywhere`)");
         if (killed == 0 && failed == 0) Console.WriteLine("no matching live runs");
+        else foreach (var t in absent) Console.Error.WriteLine($"tman: no live run matches '{t}'");
         // a run that is still partly alive is not killed, and a script checking the exit must see that
-        return failed == 0 ? 0 : 1;
+        if (failed > 0) return 1;
+        // "killed" and "there was nothing to kill" used to share exit 0, so a typo'd id read as done
+        return absent.Count > 0 && !ifExists ? ExitNothingToKill : 0;
     }
+
+    /// <summary>
+    /// `tman kill` named a run (by id, prefix or name) that matched no live run: it has already ended or never
+    /// existed. The same code `--queued` gives when nothing was taken out of line — in both, nothing was done.
+    /// `--if-exists` turns it back into 0 for a caller to whom an already-ended run is success.
+    /// </summary>
+    const int ExitNothingToKill = 3;
 
     /// <summary>
     /// `kill --queued`: ends one run only if it has not been admitted, for a caller that will start the same work
@@ -1073,6 +1193,9 @@ public static partial class Program
         Row("id", r.Id);
         Row("name", r.Name);
         Row("state", StateLabel(r.State) + (r.ExitCode is { } ec ? $" (exit {ec})" : ""));
+        Row("outcome", RunOutcome.Of(r) is { } o
+            ? o.Outcome + (o.Cause is { } why ? $" ({why}{(o.CancelledBy is { } by ? $", by {by}" : "")})" : "")
+            : null);
         Row("command", Canon.CommandLine(r.Command, r.Args, full: true));
         Row("cwd", r.Cwd);
         Row("bucket", r.Group);
@@ -1083,12 +1206,14 @@ public static partial class Program
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);
+        Row("wrapper", r.WrapperId);
         Row("pid", $"{PidLabel(r)} (runner {r.RunnerPid})");
         Row(r.State == RunState.Queued ? "waiting" : "started", $"{r.StartedUtc:u} ({Canon.Duration(now - r.StartedUtc)} ago)");
         Row("heartbeat", $"{r.HeartbeatUtc:u} ({Canon.Duration(now - r.HeartbeatUtc)} ago)");
         Row("peak mem", Canon.Mem(r.PeakMemMb));
         Row("caps", DescribeCaps(r.Caps));
         Row("ceiling", r.Ceiling is null ? null : $"{r.Ceiling} (the machine's run-ceiling)");
+        Row("limits", r.BookingLimit is null ? null : r.BookingLimit + (r.LimitWouldKill == true ? "; enforcing would have ended this run" : ""));
         Row("cpus", r.Cpus is null ? null : string.Join(",", r.Cpus));
         Row("cpu limit", CpuLimitLabel(r));
         Row("killed", r.KillReason);

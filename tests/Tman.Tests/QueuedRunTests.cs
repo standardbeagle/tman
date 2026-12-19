@@ -81,6 +81,9 @@ public class QueuedRunTests : IDisposable
         Assert.True(ended.KillRequested);
         Assert.Equal("killed via tman kill", ended.KillReason);
         Assert.Null(ended.ChildStartUtc);
+        // withdrawn before it started: nothing ran, so nothing failed
+        Assert.True(ended.Cancelled);
+        Assert.Equal("cancelled", JsonReport.EndReason(ended));
         // the holder was never touched
         Assert.False(holder.IsCompleted);
         Assert.Equal(RunState.Running, Store.Load(running.Id)!.State);
@@ -102,6 +105,9 @@ public class QueuedRunTests : IDisposable
         Assert.Null(ended.ChildStartUtc);
         Assert.True(ended.QueueTimedOut);
         Assert.InRange(ended.QueuedSeconds ?? 0, 1, 10);
+        // a queue-timeout is tman giving up on the run, not the run being withdrawn
+        Assert.False(ended.Cancelled);
+        Assert.Equal("queue-timeout", JsonReport.EndReason(ended));
     }
 
     [Fact]
@@ -120,7 +126,35 @@ public class QueuedRunTests : IDisposable
         var ended = Store.Load("deadwaiter01")!;
         Assert.Equal(RunState.Killed, ended.State);
         Assert.Equal("runner died while queued", ended.KillReason);
+        Assert.True(ended.Cancelled);
+        Assert.Equal("cancelled", JsonReport.EndReason(ended));
         Assert.DoesNotContain(Reaper.LiveRuns(), r => r.Id == "deadwaiter01");
+    }
+
+    [Fact]
+    public void AWaiterKilledAfterItsRunnerDied_IsCancelled_AndARunningRunKilledIsNot()
+    {
+        var now = DateTime.UtcNow;
+        Store.Save(new RunRecord
+        {
+            Id = "deadwaiter02", Command = "/bin/sleep", Args = [], State = RunState.Queued,
+            RunnerPid = 2147483645, RunnerStartUtc = now, StartedUtc = now, HeartbeatUtc = now,
+        });
+        Store.RequestKill("deadwaiter02", "moved by fleet-run");
+
+        Reaper.ReapOrphans(quiet: true);
+
+        var waiter = Store.Load("deadwaiter02")!;
+        Assert.True(waiter.KillRequested);
+        Assert.True(waiter.Cancelled);
+        Assert.Equal("cancelled", JsonReport.EndReason(waiter));
+        Assert.Equal(Runner.ExitStoppedByTman, Runner.ExitCodeFor(waiter));
+
+        // the same request on a run whose child had started is a kill, as it always was
+        var running = new RunRecord { Id = "running0001", Command = "/bin/sleep", Args = [], State = RunState.Running };
+        running.EndOnKillRequest("killed via tman kill");
+        Assert.False(running.Cancelled);
+        Assert.Equal("killed", JsonReport.EndReason(running));
     }
 
     [UnixFact("delivers SIGINT with `kill` to a queued tman apphost")]
@@ -155,6 +189,7 @@ public class QueuedRunTests : IDisposable
             Assert.Equal(RunState.Killed, ended.State);
             Assert.Equal(Admission.CancelledReason, ended.KillReason);
             Assert.Null(ended.ChildStartUtc);
+            Assert.Equal("cancelled", JsonReport.EndReason(ended));
         }
         finally
         {
