@@ -207,13 +207,31 @@ public static class Measured
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException) { return null; }
     }
 
-    /// <summary>The machine config's measured switch, and the margin: the tuner's, else the config's, else the default. Off where the file cannot be read.</summary>
+    /// <summary>
+    /// <c>{"measured": "on"}</c> in <see cref="TuningName"/>: a machine's "trust real use" switch, set without editing the shared machine config
+    /// (`fleet-run trust`); "observe" and "off" likewise. Anything else is ignored.
+    /// </summary>
+    internal static Config.Switch? TunedMode()
+    {
+        try
+        {
+            var path = Path.Combine(Store.Root, TuningName);
+            if (!File.Exists(path)) return null;
+            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path)).RootElement;
+            return d.TryGetProperty("measured", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.String
+                ? m.GetString() switch { "on" => Config.Switch.On, "observe" => Config.Switch.Observe, "off" => Config.Switch.Off, _ => null }
+                : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException) { return null; }
+    }
+
+    /// <summary>The measured switch (the tuning file's, else the machine config's) and the margin (the tuning file's, else the config's, else the default). Off where the file cannot be read.</summary>
     internal static (Config.Switch Mode, double Margin) Settings()
     {
         try
         {
             var s = Config.MachineSwitches();
-            return (s.Measured, TunedMargin() ?? s.MeasuredMargin ?? DefaultMargin);
+            return (TunedMode() ?? s.Measured, TunedMargin() ?? s.MeasuredMargin ?? DefaultMargin);
         }
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return (Config.Switch.Off, DefaultMargin); }
     }

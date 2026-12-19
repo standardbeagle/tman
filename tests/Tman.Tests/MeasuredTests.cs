@@ -163,6 +163,10 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(0.15, Measured.Settings().Margin);
         File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measuredMargin\": 0.9}");
         Assert.Equal(0.2, Measured.Settings().Margin);
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measured\": \"on\", \"measuredMargin\": 0.12}");
+        Assert.Equal((Config.Switch.On, 0.12), Measured.Settings());
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measured\": \"bogus\"}");
+        Assert.Equal(Config.Switch.Observe, Measured.Settings().Mode);
         File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "not json");
         Assert.Equal(0.2, Measured.Settings().Margin);
     }

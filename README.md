@@ -752,7 +752,8 @@ run started with the label `prio=N` has that priority until then. `tman queue --
 `startNowBy` and `waitingOn` on each waiter.
 
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
-`{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise.
+`{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
+there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off.
 
