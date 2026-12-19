@@ -911,8 +911,21 @@ public static class Admission
             try { priority = Config.MachinePriority(); }
             catch (FormatException) { priority = null; }
         }
-        return priority is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind ? at - p.HeadStart : at;
+        if (priority is { } p && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind) at -= p.HeadStart;
+        // the run's own priority (`tman prio`, or the `prio` label it was started with): aging too, PriorityStep a step, never a lane
+        return at - PriorityStep * PriorityOf(r);
     }
+
+    /// <summary>How much head start one step of a run's priority is worth.</summary>
+    public static readonly TimeSpan PriorityStep = TimeSpan.FromMinutes(5);
+    public const int MaxPriority = 9;
+    public const string PriorityLabel = "prio";
+
+    /// <summary>A run's priority: set while it waits, else its <c>prio</c> label, else 0; bounded to ±<see cref="MaxPriority"/>.</summary>
+    public static int PriorityOf(RunRecord r) =>
+        Math.Clamp(r.Priority ?? (r.Labels is { } l && l.TryGetValue(PriorityLabel, out var v)
+            && int.TryParse(v, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0),
+            -MaxPriority, MaxPriority);
 
     /// <summary>True when <paramref name="a"/> joined the line before <paramref name="b"/>, as <see cref="Position"/> orders it.</summary>
     static bool JoinedBefore(RunRecord a, RunRecord b) =>

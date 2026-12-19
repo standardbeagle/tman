@@ -31,7 +31,7 @@ namespace Tman;
 /// waiter is admitted, how much sooner that was. <c>on</c> admits them.
 /// </para>
 /// </summary>
-internal static class Measured
+public static class Measured
 {
     internal static readonly TimeSpan Warmup = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan HoldSettle = TimeSpan.FromMinutes(10);
@@ -114,7 +114,7 @@ internal static class Measured
     }
 
     /// <summary>The room measured admission judges by in one pass, taken from as the pass admits.</summary>
-    internal sealed class Room
+    public sealed class Room
     {
         public double BudgetCores { get; set; }
         public long BudgetMemMb { get; set; }

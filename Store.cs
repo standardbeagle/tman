@@ -139,6 +139,17 @@ public sealed class RunRecord
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
     /// </summary>
     public long[]? MemNeedCurve { get; set; }
+    /// <summary>
+    /// Its place in line, set while it waits (`tman prio`): each step is <see cref="Admission.PriorityStep"/> of head start, -9 to 9. Null: the
+    /// <c>prio</c> label it was started with, else 0.
+    /// </summary>
+    public int? Priority { get; set; }
+    /// <summary>
+    /// `tman start-now`: someone asked for this waiter to start now, past the line, on the room the machine really has (<see cref="Measured"/>);
+    /// the pressure watcher and the floor still stand. Who asked and why is in <see cref="StartNowBy"/>.
+    /// </summary>
+    public DateTime? StartNowUtc { get; set; }
+    public string? StartNowBy { get; set; }
     /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
     public DateTime? MeasuredSinceUtc { get; set; }
     /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>

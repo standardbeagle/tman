@@ -211,6 +211,11 @@ public static class QueueReport
                     JsonReport.WaitingForOutside(w, r);
                     // since when the room the machine really has would have started it (Measured), and how long that is
                     JsonReport.Time(w, "measuredSince", r.MeasuredSinceUtc);
+                    // its place in line (tman prio) and an override asked for it (tman start-now)
+                    w.WriteNumber("priority", Admission.PriorityOf(r));
+                    JsonReport.Time(w, "startNowAt", r.StartNowUtc);
+                    JsonReport.String(w, "startNowBy", r.StartNowBy);
+                    JsonReport.String(w, "waitingOn", r.Waiting?.Gate);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
                 }

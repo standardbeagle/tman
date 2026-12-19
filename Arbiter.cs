@@ -437,7 +437,25 @@ public static class Arbiter
             var real = Measured.CandidateCost(w, cost);
             Func<Admission.AdmissionCost, bool>? fitsRoom = room is null ? null : c => room.Fits(c == cost ? real : c);
             var byMeasure = false;
-            if (shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)
+            // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
+            // trouble (shut, a closed room) and another queue's slot still hold it
+            var forced = false;
+            if (w.StartNowUtc is not null && shut is null && alsoBlock is null)
+            {
+                var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now);
+                room ??= measuredMode == Config.Switch.Off ? null : r0;
+                if (r0.Fits(real) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective))
+                {
+                    forced = true;
+                    if (!ReferenceEquals(r0, room)) r0.Take(real);
+                    Measured.Log("start-now", w, measuredMode, r0, now, l =>
+                    {
+                        l["by"] = w.StartNowBy;
+                        l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
+                    });
+                }
+            }
+            if (!forced && shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)
                 && fitsRoom is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, fitsRoom))
             {
                 // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
@@ -453,11 +471,11 @@ public static class Arbiter
                     }
                 }
             }
-            if (shut is null && alsoBlock is null && (byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
+            if (shut is null && alsoBlock is null && (forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
             {
                 room?.Take(real);
                 if (byMeasure) w.MeasuredSinceUtc ??= now;
-                if (w.MeasuredSinceUtc is { } since)
+                if (w.MeasuredSinceUtc is { } since && !forced)
                     Measured.Log(byMeasure ? "started" : "admitted", w, measuredMode, room, now, l =>
                     {
                         l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
@@ -510,7 +528,9 @@ public static class Arbiter
                 BudgetCores = effective.Cores,
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
-                Gate = shut is null ? null : $"nothing new starts here now: {shut.Describe()}",
+                Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
+                    : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now)).Describe()}"
+                    : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
             };
             if (blocked == w.WaitingForOutside && note == w.Waiting && !changed.Contains(w)) continue;
@@ -546,6 +566,8 @@ public static class Arbiter
         mine.ReservedUtc = disk.ReservedUtc;
         mine.Waiting = disk.Waiting;
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
+        mine.Priority = disk.Priority;
+        (mine.StartNowUtc, mine.StartNowBy) = (disk.StartNowUtc, disk.StartNowBy);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
         return true;
     }
