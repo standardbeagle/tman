@@ -12,7 +12,8 @@ public sealed class MeasuredTests : IDisposable
 {
     readonly TempDir _home = new();
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
-    static readonly DateTime T0 = new(2026, 12, 19, 23, 0, 0, DateTimeKind.Utc);
+    // now, not a fixed date: admission reads the real clock, and a waiter "queued" hours ago is starving
+    static readonly DateTime T0 = DateTime.UtcNow;
     static readonly NamedQueue Box = new("q", Cores: 31, MemMb: 26 * 1024, TimeSpan.FromHours(1), 1, 1024);
 
     public MeasuredTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
