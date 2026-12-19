@@ -129,19 +129,20 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
-    public void AWaiterTheBookingsRefuse_IsAdmittedByTheRoom_InLineOrder()
+    public void AWaiterTheBookingsRefuse_IsAdmittedByTheRoom_AndTheNextIsJudgedBesideIt()
     {
         // build3 on paper: 25GB of 26 booked, mostly old holds; in use 9GB
         var holds = Enumerable.Range(0, 5).Select(i => Admitted($"h{i}", 0.5, 5000, TimeSpan.FromHours(3), hold: true)).ToList();
         var first = Waiter("w1", 4, 4096, 120);
-        var second = Waiter("w2", 4, 4096, 60);
+        var second = Waiter("w2", 4, 6000, 60);
         var all = holds.Concat([first, second]).ToList();
         var room = Measured.RoomOf(Box, holds, Calm(), new Host.Usage(3, 9000), 0.1, T0);
         var cost = Admission.CostOf(first);
         Assert.False(Admission.Admits(first, Box, cost, false, all, holds, null), "the bookings leave no room");
         Assert.True(Admission.Admits(first, Box, cost, false, all, holds, null, room.Fits));
-        // the second keeps its place behind the first, which fits: it does not pass it
-        Assert.False(Admission.Admits(second, Box, cost, false, all, holds, null, room.Fits));
+        // as the pass admits the first it takes from the room, and the next is judged beside it
+        room.Take(cost);
+        Assert.False(Admission.Admits(second, Box, Admission.CostOf(second), false, all, [.. holds, first], null, room.Fits));
     }
 
     [Fact]
