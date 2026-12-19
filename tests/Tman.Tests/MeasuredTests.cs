@@ -48,6 +48,15 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
+    public void AFreshRunWithAPrediction_MayTakeItsPredictedPeak_NotAFloorBookedOverIt()
+    {
+        var r = Admitted("a", 4, 6144, TimeSpan.FromSeconds(10), need: 150, p: new History.Prediction { MemMb = 1280 });
+        Assert.Equal(1130, Measured.ToComeMb(r, T0));
+        // and the memory floor reads it the same way
+        Assert.Equal(1000 + 1130, Watcher.Expected(1000, [r], T0));
+    }
+
+    [Fact]
     public void AWarmRunWithNoPrediction_MayStillTakeItsBooking_ButOneWithAPrediction_OnlyThePredictedPeak()
     {
         var bare = Admitted("a", 4, 6000, TimeSpan.FromMinutes(5), need: 1000, curCores: 1);

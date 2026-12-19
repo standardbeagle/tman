@@ -57,11 +57,19 @@ public static class Measured
             return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
         }
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
-        if (need is not { } n || age < Warmup) return Math.Max(0, booked - (need ?? 0));
+        if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
         var growth = n + (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
         var peak = RestPeak(r, age) ?? booked;
         return Math.Max(0, Math.Max(growth, peak) - n);
     }
+
+    /// <summary>
+    /// What a run too new to have shown its use may still take: its booking, cut to its history's predicted peak where it has one. A
+    /// fleet-run floor booked over the prediction is a claim, not a need: on build3 (2026-12-19) three runs admitted in one minute
+    /// booked 15 GB and used 4.5, and the memory floor read the machine as full for that minute.
+    /// </summary>
+    internal static long FreshClaim(RunRecord r) =>
+        r.Prediction is { MemMb: > 0 } p ? Math.Min(r.AdmittedMemMb ?? 0, p.MemMb) : r.AdmittedMemMb ?? 0;
 
     /// <summary>The most the run is predicted to hold from <paramref name="age"/> on; null when nothing predicts it.</summary>
     internal static long? RestPeak(RunRecord r, TimeSpan age)

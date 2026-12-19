@@ -389,7 +389,8 @@ public sealed class Watcher : IDisposable
         {
             if (r.AdmittedUtc is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
             var growth = Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Ahead.TotalMinutes;
-            var toCome = now - admitted < Ahead ? (r.AdmittedMemMb ?? 0) - (r.MemNeedNowMb ?? 0) : 0;
+            // a new run may take what it is predicted to need (Measured.FreshClaim), not a floor booked over it
+            var toCome = now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
             ahead += Math.Max(growth, toCome);
         }
         return usedMb + (long)ahead;
