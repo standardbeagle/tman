@@ -66,8 +66,8 @@ tier "races" {
 
 // The admission models (tests/Statewalk/models/admission.kdl and admission_lane.kdl, README "The admission models"): measured
 // admission, start-now, prio, the light lane, an exclusive run and the guard, on numbers replayed from build3's traces
-// (tests/Statewalk/replay/admission.json). Named only (`./test --tier admission`); CI runs it as a job of its own
-// (.github/workflows/models.yml). Their scenarios are walks the models' own scripts write, not statewalk gen's, whose one
+// (tests/Statewalk/replay/admission.json). Named only (`./test --tier admission,admission-lane`); CI runs each
+// as a job of its own (.github/workflows/models.yml). Their scenarios are walks the models' own scripts write, not statewalk gen's, whose one
 // refusal scenario per reachable world is days of running; the scripts also refuse a .kdl that is not what they write.
 // --refusals: the only refusal here is start-now or prio with nobody waiting. Its builds are the models tier's, to the same paths.
 tier "admission" {
@@ -78,8 +78,18 @@ tier "admission" {
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   env "SW_ADMISSION_REPLAY" "{repo}/tests/Statewalk/replay/admission.json"
   statewalk "check" "tests/Statewalk/models/admission.kdl"
-  statewalk "check" "tests/Statewalk/models/admission_lane.kdl"
   statewalk "run" "tests/Statewalk/models/admission.kdl" ".statewalk/features/admission/admission.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
+}
+
+// The light lane's model, a tier of its own so CI can run the two side by side: together they took over two hours on a 2-core runner.
+tier "admission-lane" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "sh" "tests/Statewalk/models/admission-walks.sh" ".statewalk/features/admission"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  env "SW_ADMISSION_REPLAY" "{repo}/tests/Statewalk/replay/admission.json"
+  statewalk "check" "tests/Statewalk/models/admission_lane.kdl"
   statewalk "run" "tests/Statewalk/models/admission_lane.kdl" ".statewalk/features/admission/admission_lane.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
 }
 
