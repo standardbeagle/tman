@@ -17,8 +17,8 @@ namespace Tman;
 /// </para>
 /// <para>
 /// Bounds: at most <see cref="MaxConcurrent"/> light runs admitted per queue at once; each is booked at no more than the lane's
-/// size, so it holds back almost nothing behind it; and the guard still stands (the pressure watcher and the memory floor refuse
-/// it as they refuse any new work).
+/// size, so it holds back almost nothing behind it; the guard still stands (the pressure watcher and the memory floor refuse
+/// it as they refuse any new work); and it waits for an admitted exclusive run, which holds the queue until it exits.
 /// </para>
 /// </summary>
 public static class LightLane
@@ -37,6 +37,18 @@ public static class LightLane
             && p.MemMb > 0 && p.MemMb <= MaxMemMb && p.Cores <= MaxCores && p.WallSeconds > 0 && p.WallSeconds <= MaxWallSeconds)
             return "history";
         return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="run"/> claims no bucket slot (`max-parallel`) before it joins <paramref name="join"/>: work of a
+    /// program the machine config names. A bucket slot is held while its run waits in line, so two notices waiting there kept a
+    /// third out of the queue, where the lane could not see it, for as long as they waited, up to its queue timeout (2026-12-20). The lane's
+    /// own limit takes the slot's place. Only the config's list: a run's history is not read yet here.
+    /// </summary>
+    internal static bool SkipsBucket(RunRecord run, Program.QueueJoin? join)
+    {
+        if (join is null or { Exclusive: true } or { Reserve: true } or { Slots: > 0 } or { Also.Count: > 0 }) return false;
+        return Why(run, Arbiter.LightPrograms()) == "config";
     }
 
     /// <summary>How many runs the lane has admitted in this queue that are still live.</summary>

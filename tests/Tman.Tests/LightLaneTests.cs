@@ -121,6 +121,61 @@ public sealed class LightLaneTests : IDisposable
         Assert.Null(Store.Load(w.Id)!.AdmittedUtc);
     }
 
+    [UnixFact("identifies runners through /proc and ps")]
+    public void TheLane_NeverStartsARunBesideAnAdmittedExclusiveRun()
+    {
+        var exclusive = Rec("exclusive001", RunState.Running, 500);
+        exclusive.Exclusive = true;
+        Store.Save(exclusive);
+        var w = Rec("light0000001", RunState.Queued, 1024, command: "beaglectl");
+        Store.Save(w);
+        Calm();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        var after = Store.Load(w.Id)!;
+        Assert.Null(after.AdmittedUtc);
+        Assert.NotEqual(true, after.OnLightLane);
+    }
+
+    [UnixFact("runs sleep")]
+    public async Task AProgramTheConfigNames_WaitsForNoBucketSlot()
+    {
+        // two of one bucket (the same command in the same directory), one slot: the second would end at its queue timeout
+        _home.WriteFile("tman.kdl", "queue \"default\" { cores 4; mem \"4g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; light \"sleep\" }\n");
+        using var cwd = new TempDir();
+        var first = TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--max-parallel", "1", "--", "sleep", "60");
+        for (var i = 0; i < 300 && !Store.LoadLive().Any(r => r.State == RunState.Running); i++) await Task.Delay(100);
+        var running = Assert.Single(Store.LoadLive(), r => r.State == RunState.Running);
+        Assert.True(running.OnLightLane);
+        Assert.Equal((LightLane.MaxCores, LightLane.MaxMemMb), (running.AdmittedCores, running.AdmittedMemMb));
+        var second = await TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--max-parallel", "1", "--queue-timeout", "3s", "--", "sleep", "0")
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(0, await Program.Main(["kill", running.Id]));
+        await first.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(second.Exit == 0, second.Err);
+    }
+
+    [UnixFact("runs sleep")]
+    public async Task TheLanesLimit_CountsTheRunsAlreadyStarted()
+    {
+        // four light runs fill a one-core queue at the lane's size; the fifth, started after them, waits for an ordinary booking
+        _home.WriteFile("tman.kdl", "queue \"default\" { cores 1; mem \"4g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; light \"sleep\" }\n");
+        using var cwd = new TempDir();
+        List<RunRecord> Live(RunState state) => Store.LoadLive().Where(r => r.State == state).ToList();
+        async Task Until(Func<bool> done) { for (var i = 0; i < 300 && !done(); i++) await Task.Delay(100); Assert.True(done()); }
+        var runs = new List<Task>();
+        for (var n = 1; n <= LightLane.MaxConcurrent; n++)
+        {
+            runs.Add(TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--", "sleep", "120"));
+            await Until(() => Live(RunState.Running).Count == n);
+        }
+        Assert.All(Live(RunState.Running), r => Assert.True(r.OnLightLane));
+        runs.Add(TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--", "sleep", "120"));
+        await Until(() => Store.LoadLive().Any(r => r.State == RunState.Queued && r.Waiting is not null));
+        Assert.Equal(LightLane.MaxConcurrent, Live(RunState.Running).Count);
+        foreach (var r in Live(RunState.Queued).Concat(Live(RunState.Running))) await Program.Main(["kill", r.Id]);
+        await Task.WhenAll(runs).WaitAsync(TimeSpan.FromSeconds(60));
+    }
+
     [Fact]
     public void AHoldOrAnExclusiveRun_NeverTakesTheLane()
     {
