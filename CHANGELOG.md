@@ -9,9 +9,20 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
 - **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
   figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
   while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.
+
+### Changed
+
+- The change factor (a change's test projects over the history's median) scales nothing: no longer a prediction's cores or duration. A
+  run's mean cores is CPU-seconds over wall time, and more test projects make a run longer, not wider: one runner booked a test gate 4.7
+  cores at 4 test projects and 7.1 at 6 for a 3.5-core p90 mean, its test phase measured at 0.77. Replayed over two runners' 10038
+  runs, the 566 with a factor other than 1 went from a p90 of 1.78 to 1.14 used over booked cores, and their duration was predicted
+  better without it (median |ln(used / predicted)| 1.16 → 0.94). The factor is still reported (`predicted.factor`). A docs-only change
+  keeps its time factor.
 
 ## [0.27.0] - 2026-12-20
 

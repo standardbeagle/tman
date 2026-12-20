@@ -1126,14 +1126,13 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 - memory: the p90 peak × 1.1 headroom, rounded up to 256 MB. Under 10
   runs the p90 is the highest peak. The latest run's peak is a floor under the p90, so a run that has just
   grown is never booked under what it last needed;
-- cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;
-- duration and core-seconds: the p90 × the change factor, for ETA and placement, not admission.
+- cores: the p90 of each run's mean cores, capped at the highest peak;
+- duration and core-seconds: the p90, for ETA and placement, not admission.
 
 With fewer than 3 runs of the key, the figures come from the same command under any run name (agents
 name each run their own way, and `./test` is the same suite whoever runs it), then from the repository's
 runs on this host class that run the same program (the shape's first word, up to 128 of them): a pool
-across commands sized `echo hi` by the repository's test suites. The change factor never scales a pooled
-prediction, whose median is other commands'.
+across commands sized `echo hi` by the repository's test suites.
 
 A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
 called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
@@ -1172,10 +1171,16 @@ tman: predicted from history: 3.5G: p90 peak 3.2G of 12 runs of this work × 1.1
 **Change factor (shipped).** fleet-run computes the change's features and passes them as labels:
 `chg.files`, `chg.lines`, `chg.tests` (test projects or test packages touched), `chg.testfiles`,
 `chg.newtests` and `chg.docs` (`1` when only documentation changed). The factor is `chg.tests` over
-the median `chg.tests` of the runs learned from, bounded to 0.5-2, and 1 when either is unknown. It
-scales cores, time and (only upward) memory. A docs-only change keeps factor 1 and scales core-seconds
-and duration by 0.3. The other features are recorded for a later fit. The factor stays a ratio a
-person can check by hand.
+the median `chg.tests` of the runs learned from, bounded to 0.5-2, and 1 when either is unknown. It is
+reported (`predicted.factor`, and "N test projects vs median M" in the prediction's reason) and scales nothing. It
+used to scale memory (until 0.27), cores and duration (until 0.28). A run's mean cores is its CPU-seconds over its
+wall time, and a change that touches more test projects runs more tests one after another, so both grow and the mean
+stays: on one runner a test gate was booked 4.7 cores at 4 test projects and 7.1 at 6 for a 3.5-core p90 mean, while
+its test phase measured 0.77. Replayed over two runners' histories (10038 runs, 566 with a factor other than 1),
+dropping it from cores took those 566 runs' p90 of used over booked cores from 1.78 to 1.14, and dropping it from
+duration predicted their duration better (median |ln(used / predicted)| 1.16 → 0.94; for the 60 gate runs with a
+factor, 1.22 → 0.82). A docs-only change still scales core-seconds and duration by 0.3. The other features are
+recorded for a later fit.
 
 ### What a run needed
 
