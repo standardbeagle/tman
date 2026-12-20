@@ -152,7 +152,7 @@ public sealed class WorkIdentityTests : IDisposable
         History.Record(Run(clone, "n", ["--all", "--slow"], 9000));
         var p = History.Predict(null, RunKey.For("n2", "build-and-test.sh", clone), Run(clone, "n2", ["--all", "--slow"], 0))!;
         Assert.Equal("pooled", p.Source);
-        Assert.Equal(9984, p.MemMb); // its own run's 9000 over the pool's p90 1000: 9900 -> 9984
+        Assert.Equal(11264, p.MemMb); // its own run's 9000 over the pool's p90 1000: x 1.25 = 11250 -> 11264
         Assert.Contains("repository's build-and-test.sh commands", p.Why);
     }
 
