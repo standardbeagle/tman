@@ -4,6 +4,7 @@ using Xunit;
 namespace Tman.Tests;
 
 /// <summary>Who may pass a waiter past backfill-until (Admission.KeepsTheHeadsStart; model tests/Statewalk/models/backfill.kdl).</summary>
+[Collection("cwd")] // reads Admission.StarvationBound, which tests of that collection change
 public class BackfillTests
 {
     static readonly NamedQueue Box = new("q", 16, 24 * 1024, TimeSpan.FromHours(8), 1, 1024);
