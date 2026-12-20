@@ -420,16 +420,17 @@ public static class History
     /// </param>
     /// <param name="program">The program a pooled prediction pooled; the key's when null.</param>
     /// <param name="split">
-    /// When the key's runs are two kinds of work and this run's kind is known (<see cref="HistorySplit"/>): split by memory, every figure
-    /// comes from this kind's runs; split by duration, time and cores do and memory stays the key's.
+    /// When the key's runs are two kinds of work and this run's kind is known (<see cref="HistorySplit"/>): split by memory, the
+    /// memory is its cluster's highest peak; split by duration, it stays the key's. Time and cores come from the split's subset.
     /// </param>
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
         IReadOnlyList<Entry>? own = null, string? program = null, HistorySplit.Result? split = null)
     {
         var pooled = source == "pooled";
         var all = entries.Count;
-        if (split is { Dimension: "memory" }) entries = split.Subset;
-        var timed = split is { Dimension: "duration" } ? split.Subset : entries;
+        var byMemory = split is { Dimension: "memory" };
+        if (byMemory) entries = split!.Cluster;
+        var timed = split?.Subset ?? entries;
         // the change factor scales this work by how much of it the change touches, against the same work's
         // own runs. A pool is other commands: its median says nothing about this one, and scaling a pool's
         // peak by it doubled a 6G p90 to the 12.8G head that blocked build3's queue (2026-12-07)
@@ -442,7 +443,8 @@ public static class History
         // by this command's own few peaks; a key or shape by its latest run's, so a run that has just grown
         // is never booked under what it last needed
         var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
-        var p90Peak = (long)P90(entries.Select(e => (double)e.PeakMemMb));
+        // a cluster is already free of the other kind's runs, so its highest peak stands: booked under it, a run of this kind could stall
+        var p90Peak = byMemory ? entries.Max(e => e.PeakMemMb) : (long)P90(entries.Select(e => (double)e.PeakMemMb));
         var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
         var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
         var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
@@ -467,9 +469,9 @@ public static class History
         };
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
-            : $"p90 peak {g(peak)} of {from}";
+            : $"{(byMemory ? "highest" : "p90")} peak {g(peak)} of {from}";
         var splitWhy = split is null ? ""
-            : $"; {(split.Dimension == "memory" ? "" : "time and cores from ")}the {split.Subset.Count} runs of {all} with {split.Feature} {split.Value} " +
+            : $"; split from {all} runs by {split.Feature} {split.Value}, time and cores from {split.Subset.Count} of them " +
               $"(the key's {split.Dimension} is two kinds of work, {(split.Upper ? "this the larger" : "this the smaller")})";
         var why = $"{g(memMb)}: {peakIs} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}{splitWhy}";

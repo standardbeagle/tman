@@ -51,7 +51,7 @@ public sealed class HistorySplitTests : IDisposable
             History.Record(Run(["-c", "x"], 12000 + i * 100, 900, at: t = t.AddMinutes(10)));
         }
         var filtered = History.Predict(Figma, "g", Run(["-c", "x", "--select", "tests/B.cs"], 0, 0))!;
-        Assert.Equal(2304, filtered.MemMb); // 1860 x 1.1 = 2046 -> 2304: the filtered runs, not 13G
+        Assert.Equal(2048, filtered.MemMb); // 1860 x 1.1 = 2046 -> 2048: the filtered runs, not 13G
         Assert.Equal(60, filtered.WallSeconds);
         Assert.StartsWith("memory args=", filtered.Split);
         Assert.Contains("this the smaller", filtered.Why);
@@ -64,6 +64,19 @@ public sealed class HistorySplitTests : IDisposable
         var unknown = History.Predict(Figma, "g")!;
         Assert.Null(unknown.Split);
         Assert.Equal(13568, unknown.MemMb);
+    }
+
+    [Fact]
+    public void ASplitNeverBooksUnderWhatARunOfTheClusterNeeded_ThoughThisRunsOwnValueNeededLess()
+    {
+        var t = DateTime.UtcNow.AddHours(-5);
+        for (var i = 0; i < 12; i++) History.Record(Run(["-c", "x", "--select", "unit/A.cs"], 1000, 30, at: t = t.AddMinutes(5)));
+        for (var i = 0; i < 3; i++) History.Record(Run(["-c", "x", "--select", "e2e/a.ts"], 1900, 90, at: t = t.AddMinutes(5)));
+        for (var i = 0; i < 4; i++) History.Record(Run(["-c", "x"], 12000, 900, at: t = t.AddMinutes(5)));
+        var p = History.Predict(Figma, "g", Run(["-c", "x", "--select", "unit/B.cs"], 0, 0))!;
+        Assert.StartsWith("memory args=", p.Split);
+        Assert.Equal(2304, p.MemMb); // the cluster's highest, 1900 x 1.1 = 2090 -> 2304, not the unit runs' 1000
+        Assert.Equal(30, p.WallSeconds); // time is the unit runs'
     }
 
     [Fact]

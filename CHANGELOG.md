@@ -21,10 +21,11 @@ below 1.0, behavior changes land in minor releases.
 - A key whose runs are two kinds of work is split automatically. When its own peaks (or durations) form two clusters at least 2x
   apart, with two runs on each side, and the runs' argument detail (each value cut to its lead: `--select e2e/` vs
   `--select tests/`, a filter vs none) tells which cluster a run is in, judged leave-one-out over the key's runs, a run is
-  predicted from the runs that share its detail (or its cluster's, when those are under 3). A split by duration takes time and
-  cores from them and keeps the key's memory. A value seen on both sides, or a run whose kind is unknown, keeps the p90 over both.
-  History lines also keep `argDetail` and the change's `files` and `lines`. Replayed over the runs it splits (318 of 5,259):
-  memory used/predicted p50 0.21 -> 0.48 (p90 0.89 -> 0.90, outgrew 4.4% -> 5.7%), duration p50 0.13 -> 0.75 (p90 1.03 -> 1.18).
+  predicted from its own kind: memory from the cluster's highest peak, time and cores from the runs that share its detail (or the
+  cluster's, when those are under 3). A split by duration keeps the key's memory. A value seen on both sides, or a run whose kind
+  is unknown, keeps the p90 over both. History lines also keep `argDetail` and the change's `files` and `lines`. Replayed over the
+  runs it splits (318 of 5,259): memory used/predicted p50 0.21 -> 0.36 (p90 0.89 -> 0.89, outgrew 4.4% -> 4.7%), duration p50
+  0.13 -> 0.75 (p90 1.03 -> 1.18).
 - `tman-replay predict` (tests/Tman.Replay): replays machines' histories through the prediction, each run predicted from the runs
   that ended before it started, and reports use over prediction for memory, duration and cores.
 

@@ -3,11 +3,13 @@ using System.Globalization;
 namespace Tman;
 
 /// <summary>
-/// A key whose runs are two kinds of work. <c>agnt|figma-n|bash_.figma-n.sh|32c</c> was predicted 13G over three runs and used 1.9G: one
-/// key held tiny filtered runs and full suites, and a p90 over both books every run as a full suite. When a key's own peaks (or
+/// A key whose runs are two kinds of work: tiny filtered runs and full suites under one key, where a p90 over both books every run as a
+/// full suite. When a key's own peaks (or
 /// durations) form two well-separated clusters (<see cref="Clusters"/>), and a feature of the runs tells which cluster a run is in
-/// (<see cref="Separates"/>), the run is predicted from the runs that share its value, or its cluster's runs when those are too few.
-/// When no feature tells them apart the key keeps its p90 over both, so a run of unknown kind is booked as the larger.
+/// (<see cref="Separates"/>), the run's memory is predicted from its cluster's highest peak, so it is never booked under what a recent run
+/// of its kind needed, and its time and cores from the runs that share its value, or its cluster's when those are too few.
+/// When no feature tells them apart the key keeps its p90 over both, so a run of unknown kind is booked as the larger:
+/// <c>agnt|figma-n|bash_.figma-n.sh|32c</c>, whose recorded runs peaked at 0.2G and 1.4G under one same command, is such a key.
 /// <para>
 /// The feature is the run's argument detail (<see cref="WorkIdentity.ArgDetail"/>): a filter or a selection is in the arguments. Whether
 /// it separates a key is decided from the key's own runs each time; there is no list of keys or commands. The others recorded of each run
@@ -35,7 +37,6 @@ public static class HistorySplit
     /// <summary>The measures a key may be split on; the replay narrows it.</summary>
     internal static string[] Dimensions = ["memory", "duration"];
 
-
     /// <summary>One run's value of a feature; null when the run did not record it.</summary>
     internal static string? ValueOf(string feature, History.Entry e) => feature switch
     {
@@ -53,8 +54,10 @@ public static class HistorySplit
     internal static string? Bucket(int? n) => n is { } v and >= 0 ? ((int)Math.Floor(Math.Log2(v + 1))).ToString(CultureInfo.InvariantCulture) : null;
 
     /// <summary>How a key was split for one run.</summary>
-    /// <param name="Dimension">"memory" (the subset predicts everything) or "duration" (it predicts time and cores; memory stays the key's).</param>
-    public sealed record Result(string Dimension, string Feature, string Value, IReadOnlyList<History.Entry> Subset, bool Upper, double Threshold);
+    /// <param name="Dimension">"memory" (the cluster predicts memory) or "duration" (memory stays the key's); either way the subset predicts time and cores.</param>
+    /// <param name="Cluster">Every run of this run's cluster.</param>
+    /// <param name="Subset">The cluster's runs with this run's value, or all of it when those are under <see cref="History.MinRuns"/>.</param>
+    public sealed record Result(string Dimension, string Feature, string Value, IReadOnlyList<History.Entry> Cluster, IReadOnlyList<History.Entry> Subset, bool Upper, double Threshold);
 
     /// <summary>
     /// The runs of <paramref name="entries"/> to predict this run from, when the key is two kinds of work and a feature says which
@@ -82,8 +85,8 @@ public static class HistorySplit
             // the run's own kind must be one cluster only: a value seen on both sides says nothing about this run
             if (same.Count < MinCluster || same.Select(Upper).Distinct().Count() != 1) continue;
             var upper = Upper(same[0]);
-            var subset = same.Count >= History.MinRuns ? same : entries.Where(e => Upper(e) == upper).ToList();
-            return new Result(dimension, feature, value, subset, upper, threshold);
+            var cluster = entries.Where(e => Upper(e) == upper).ToList();
+            return new Result(dimension, feature, value, cluster, same.Count >= History.MinRuns ? same : cluster, upper, threshold);
         }
         return null;
     }

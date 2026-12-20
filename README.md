@@ -1141,7 +1141,20 @@ runs and each booked the queue default (1 core, 1G) while using up to 6.8 cores.
 so it has no such fallback.
 
 With fewer than 3 runs at every level, admission falls back on the bucket's run records as before, then on the
-queue's default. `--cores` and `--mem` (and an alias's
+queue's default.
+
+**Two kinds of work under one key (shipped, `HistorySplit`).** A key can hold filtered runs and full suites, and a p90 over
+both books every run as the larger. When the key's own peaks, or else its durations, form two clusters at least 2x apart with two
+runs on each side, and the runs' argument detail tells the clusters apart, a run is predicted from its own kind. The detail is the
+argument shape with each value cut to its lead (`--select e2e/` and `--select tests/` differ; a filter and no filter differ). It must
+guess each kept run's cluster from the others with its detail, right 90% of the time over at least 4 runs from both clusters, and the
+run's own detail must have been seen in one cluster only. Split by memory, the booking is the cluster's highest peak, so it is never
+under what a kept run of that kind needed; split by duration, memory stays the key's. Time and cores come from the runs with this
+run's detail, or from the whole cluster while those are under 3. A run whose detail is unknown (`tman predict` has no run) or tells
+nothing keeps the p90 over both. So does a key whose runs differ in what a script does and not in its arguments. The prediction's
+`why` says when and how a key was split.
+
+`--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
 
 Every prediction says where it came from. `tman predict --label …` prints it, for a placer that wants
