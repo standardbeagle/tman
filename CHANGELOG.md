@@ -9,11 +9,25 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-20
+
+### Added
+
+- A run without size labels (keyed by its bucket) with too few runs of its own is predicted from its repository's runs of the
+  same command and argument shape under any run name or clone (source `work`), then from the repository's runs of the same
+  program (`pooled`). The repository is read from the scope directory's git files (origin URL, a borrowed object store's
+  origin, or the git directory), and each history line now keeps its argument shape (`argShape`) and, for a bucket key, its
+  repository (`repo`). worktrack's hardset arms, each with its own run name and clone, never reached 3 runs of a key and booked
+  the queue default (1 core, 1G) while using up to 6.8 cores. Replayed over four runners' histories (5,259 runs, 2026-12-17 to
+  20), 1,076 runs that had no prediction get one (memory used/predicted p50 0.43, p90 0.87, 2.4% outgrew it).
+- `tman-replay predict` (tests/Tman.Replay): replays machines' histories through the prediction, each run predicted from the runs
+  that ended before it started, and reports use over prediction for memory, duration and cores.
+
 ### Fixed
 
 - No run starts beside an admitted exclusive run by `tman start-now` or by the light lane (0.25.0): both pass the line, and neither asked whether an exclusive run held the queue.
 - A light run keeps the lane's booking and its mark once it starts. It went back to the size it asked for (1 core, 1 GB by default), and the lane's limit of 4 at once counted none of the runs already started.
-- A run of a program the light lane names waits for no `max-parallel` slot. Two notices waiting in line held both slots of their bucket, and a third never reached the queue and was dropped at the queue timeout (5 minutes).
+- A run of a program the light lane names waits for no `max-parallel` slot. Two notices waiting in line held both slots of their bucket, so a third could not reach the queue and would have been dropped at the queue timeout (5 minutes).
 - `tman start-now` with measured admission observing is judged on the room the machine really has. Waiters only logged as `would-start` took from that room, so a run asked to start now could wait for room nothing used.
 
 ## [0.25.0] - 2026-12-20

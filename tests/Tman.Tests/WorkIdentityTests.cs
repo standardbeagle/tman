@@ -1,0 +1,175 @@
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// An unlabelled run's repository and argument shape (<see cref="WorkIdentity"/>), and the fallback they give a bucket key with too
+/// few runs of its own (<see cref="History.Predict"/>): worktrack's hardset gives every attempt its own run name and its own clone.
+/// </summary>
+[Collection("cwd")]
+public sealed class WorkIdentityTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly TempDir _tree = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+
+    public WorkIdentityTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        _home.Dispose();
+        _tree.Dispose();
+    }
+
+    [Theory]
+    [InlineData("git@github.com:standardbeagle/BifrostQL.git", "github.com/standardbeagle/bifrostql")]
+    [InlineData("https://github.com/standardbeagle/track", "github.com/standardbeagle/track")]
+    [InlineData("ssh://git@github.com/standardbeagle/track.git/", "github.com/standardbeagle/track")]
+    [InlineData("/srv/git/track.git", "/srv/git/track")]
+    public void AnOriginHasOneSpellingPerRepository(string url, string expected) =>
+        Assert.Equal(expected, WorkIdentity.NormaliseUrl(url));
+
+    [Theory]
+    [InlineData(new[] { "test", "tests/X.Test", "--no-build", "--filter", "FullyQualifiedName~Y" }, "dotnet test tests/X.Test --no-build --filter *")]
+    [InlineData(new[] { "test", "tests/X.Test", "--filter", "FullyQualifiedName~Z|FullyQualifiedName~W" }, "dotnet test tests/X.Test --filter *")]
+    [InlineData(new[] { "test", "-f", "net10.0" }, "dotnet test -f *")]
+    [InlineData(new[] { "build", "--tier=db" }, "dotnet build --tier=*")]
+    public void AnArgumentShapeKeepsSubcommandsPathsAndFlags_AndDropsValues(string[] args, string expected) =>
+        Assert.Equal(expected, WorkIdentity.ArgShape("/usr/bin/dotnet", args));
+
+    [Fact]
+    public void AFilteredScriptRunIsOneShape_AndTheBareRunAnother()
+    {
+        var script = "/home/u/wt/task/arm/build-and-test.sh";
+        Assert.Equal("build-and-test.sh", WorkIdentity.ArgShape(script, []));
+        Assert.Equal("build-and-test.sh *", WorkIdentity.ArgShape(script, ["FullyQualifiedName~Worktrack.Tests.Lease"]));
+        Assert.Equal("build-and-test.sh *", WorkIdentity.ArgShape(script, ["A_halt_whose_row_wins_the_race"]));
+        Assert.Equal("sh tests/postgres/admit-test.sh * --select *",
+            WorkIdentity.ArgShape("/usr/bin/sh", ["tests/postgres/admit-test.sh", "2", "--select", "tests/A.cs", "tests/B.cs"]));
+        Assert.Equal("bash scripts/x.sh", WorkIdentity.ArgShape("/bin/bash", ["/home/u/wt/scripts/x.sh"], "/home/u/wt"));
+    }
+
+    void Git(string dir, string config)
+    {
+        Directory.CreateDirectory(Path.Combine(dir, ".git"));
+        File.WriteAllText(Path.Combine(dir, ".git", "config"), config);
+    }
+
+    const string Core = "[core]\n\trepositoryformatversion = 0\n";
+
+    [Fact]
+    public void ARepositoryIsItsOrigin_ASubdirectoryIsMarked_AndALinkedWorktreeReadsTheCommonConfig()
+    {
+        var main = Path.Combine(_tree.Path, "track");
+        Git(main, Core + "[remote \"upstream\"]\n\turl = https://example.com/fork\n[remote \"origin\"]\n\turl = git@github.com:sb/track.git\n");
+        Directory.CreateDirectory(Path.Combine(main, "v2", "src"));
+        Assert.Equal("github.com/sb/track", WorkIdentity.RepoOf(main));
+        Assert.Equal("github.com/sb/track#v2", WorkIdentity.RepoOf(Path.Combine(main, "v2")));
+
+        var linked = Path.Combine(_tree.Path, "track.tasks", "t1");
+        Directory.CreateDirectory(linked);
+        var gitDir = Path.Combine(main, ".git", "worktrees", "t1");
+        Directory.CreateDirectory(gitDir);
+        File.WriteAllText(Path.Combine(gitDir, "commondir"), "../..\n");
+        File.WriteAllText(Path.Combine(linked, ".git"), "gitdir: " + gitDir + "\n");
+        Assert.Equal("github.com/sb/track", WorkIdentity.RepoOf(linked));
+    }
+
+    [Fact]
+    public void ACloneWithItsRemoteRemovedIsTheRepositoryItBorrowsObjectsFrom()
+    {
+        var src = Path.Combine(_tree.Path, "src", "bifrost");
+        Git(src, Core + "[remote \"origin\"]\n\turl = git@github.com:sb/BifrostQL.git\n");
+        Directory.CreateDirectory(Path.Combine(src, ".git", "objects"));
+        foreach (var arm in new[] { "a1", "a2" })
+        {
+            var clone = Path.Combine(_tree.Path, "wt", "task", arm);
+            Git(clone, Core);
+            Directory.CreateDirectory(Path.Combine(clone, ".git", "objects", "info"));
+            File.WriteAllText(Path.Combine(clone, ".git", "objects", "info", "alternates"), Path.Combine(src, ".git", "objects") + "\n");
+            Assert.Equal("github.com/sb/bifrostql", WorkIdentity.RepoOf(clone));
+        }
+        var lone = Path.Combine(_tree.Path, "lone");
+        Git(lone, Core);
+        Assert.Equal("dir:" + Canon.Dir(Path.Combine(lone, ".git")), WorkIdentity.RepoOf(lone));
+        Assert.Null(WorkIdentity.RepoOf(Path.GetPathRoot(_tree.Path)));
+    }
+
+    RunRecord Run(string clone, string name, string[] args, long peakMb, double cpuSeconds = 400, double wall = 100) => new()
+    {
+        Id = Guid.NewGuid().ToString("N")[..12], Name = name, Command = Path.Combine(clone, "build-and-test.sh"), Args = args,
+        Cwd = clone, ProjectRoot = clone, Group = RunKey.For(name, "build-and-test.sh", clone), State = RunState.Exited,
+        PeakMemMb = peakMb, CpuSeconds = cpuSeconds, WallSeconds = wall, PeakCores = 8, HeartbeatUtc = DateTime.UtcNow, ExitCode = 0,
+    };
+
+    string Arm(string arm)
+    {
+        var clone = Path.Combine(_tree.Path, "wt", arm);
+        Git(clone, Core + "[remote \"origin\"]\n\turl = https://github.com/sb/track\n");
+        return clone;
+    }
+
+    [Fact]
+    public void ABucketKeyWithFewRunsFallsBackOnTheSameCommandShapeInTheSameRepository_UnderAnyNameOrClone()
+    {
+        // hardset: each attempt its own name and clone, so each key has a run or two and booked the queue's default
+        for (var i = 0; i < 3; i++)
+        {
+            var clone = Arm("arm" + i);
+            History.Record(Run(clone, $"hardset-task-arm{i}", ["FullyQualifiedName~Lease"], 2000 + i * 100));
+            History.Record(Run(clone, $"hardset-task-arm{i}", [], 6000, cpuSeconds: 680, wall: 300));
+        }
+        var other = Path.Combine(_tree.Path, "elsewhere");
+        Git(other, Core + "[remote \"origin\"]\n\turl = https://github.com/sb/other\n");
+        for (var i = 0; i < 3; i++) History.Record(Run(other, "o", ["FullyQualifiedName~Lease"], 30000));
+
+        var fresh = Arm("arm9");
+        var filtered = History.Predict(null, RunKey.For("hardset-task-arm9", "build-and-test.sh", fresh), Run(fresh, "hardset-task-arm9", ["FullyQualifiedName~Store"], 0))!;
+        Assert.Equal("work", filtered.Source);
+        Assert.Equal(3, filtered.Runs);
+        Assert.Equal(2560, filtered.MemMb); // 2200 x 1.1 = 2420 -> 2560: the filtered runs only, not the full suites or the other repository
+        Assert.Contains("3 runs of this command in this repository under any run name or clone", filtered.Why);
+
+        var full = History.Predict(null, RunKey.For("hardset-task-arm9", "build-and-test.sh", fresh), Run(fresh, "hardset-task-arm9", [], 0))!;
+        Assert.Equal("work", full.Source);
+        Assert.Equal(6656, full.MemMb); // 6000 x 1.1 = 6600 -> 6656
+        Assert.Equal(2.3, full.Cores); // 680 / 300
+
+        // without the run (`tman predict`), or with no repository, a bucket key has nothing to fall back on
+        Assert.Null(History.Predict(null, RunKey.For("hardset-task-arm9", "build-and-test.sh", fresh)));
+        var bare = Path.Combine(_tree.Path, "bare");
+        Directory.CreateDirectory(bare);
+        Assert.Null(History.Predict(null, RunKey.For("x", "build-and-test.sh", bare), Run(bare, "x", [], 0)));
+    }
+
+    [Fact]
+    public void ANewArgumentShapeFallsBackOnTheRepositorysRunsOfTheSameProgram_FlooredByItsOwnFewRuns()
+    {
+        for (var i = 0; i < 9; i++) History.Record(Run(Arm("a" + i), "h" + i, ["FullyQualifiedName~X"], 1000));
+        var clone = Arm("new");
+        History.Record(Run(clone, "n", ["--all", "--slow"], 9000));
+        var p = History.Predict(null, RunKey.For("n2", "build-and-test.sh", clone), Run(clone, "n2", ["--all", "--slow"], 0))!;
+        Assert.Equal("pooled", p.Source);
+        Assert.Equal(9984, p.MemMb); // its own run's 9000 over the pool's p90 1000: 9900 -> 9984
+        Assert.Contains("repository's build-and-test.sh commands", p.Why);
+    }
+
+    [Fact]
+    public void ABucketKeysRunsFromBeforeTheRepositoryNamedItsFileMoveIntoTheRepositorysFile()
+    {
+        var clone = Arm("legacy");
+        var group = RunKey.For("legacy", "build-and-test.sh", clone);
+        var key = History.KeyFor(null, group);
+        // as tman 0.24 filed it: <key hash>.jsonl, no shape, no repository
+        History.Append(new History.Entry { Key = key, EndedUtc = DateTime.UtcNow.AddHours(-1), PeakMemMb = 1500, WallSeconds = 10, MeanCores = 1 });
+        History.Append(new History.Entry { Key = key, EndedUtc = DateTime.UtcNow.AddHours(-1), PeakMemMb = 1600, WallSeconds = 10, MeanCores = 1 });
+        Assert.Single(Directory.GetFiles(History.Dir, "*.jsonl"));
+        History.Record(Run(clone, "legacy", [], 1700));
+        var file = Assert.Single(Directory.GetFiles(History.Dir, "*.jsonl"));
+        Assert.StartsWith("r", Path.GetFileName(file));
+        Assert.Equal(3, File.ReadAllLines(file).Length);
+        Assert.Equal("key", History.Predict(null, group)!.Source);
+    }
+}
