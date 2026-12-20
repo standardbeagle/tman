@@ -338,6 +338,33 @@
      }
     ]
    },
+   "light": {
+    "predictedMemMb": 256,
+    "predictedCores": 0.2,
+    "history": [
+     {
+      "peakMemMb": 187,
+      "meanCores": 0.21,
+      "peakCores": 1,
+      "cpuSeconds": 3.6,
+      "wallSeconds": 17.2
+     },
+     {
+      "peakMemMb": 172,
+      "meanCores": 0.21,
+      "peakCores": 1,
+      "cpuSeconds": 3.5,
+      "wallSeconds": 17.2
+     },
+     {
+      "peakMemMb": 225,
+      "meanCores": 0.21,
+      "peakCores": 1,
+      "cpuSeconds": 3.6,
+      "wallSeconds": 17.2
+     }
+    ]
+   },
    "rooms": {
     "Busy": {
      "inUseMb": 13149,

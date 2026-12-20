@@ -34,8 +34,6 @@ model "tman-admission"
 fixture "admission-replay"
 
 actor "agent" role="caller"
-actor "arbiter" role="arbiter"
-actor "machine" role="machine"
 
 // The measured switch, as tuning.json says it ({"measured": ..., "measuredMargin": build3's}); the machine config says
 // `measured "observe"; measured-margin 0.3`, so the rooms below hold only if the tuning file wins.
@@ -44,9 +42,9 @@ machine "Mode" {
     state "Observe" observe="measured.mode observe, measured.margin the tuning file's"
     state "On" observe="measured.mode on, measured.margin the tuning file's"
     instance "mode"
-    action "observe" environment=#true { move from="Off" to="Observe"; move from="On" to="Observe"; roles "machine"; }
-    action "on" environment=#true { move from="Off" to="On"; move from="Observe" to="On"; roles "machine"; }
-    action "off" environment=#true { move from="Observe" to="Off"; move from="On" to="Off"; roles "machine"; }
+    action "observe" environment=#true { move from="Off" to="Observe"; move from="On" to="Observe"; roles "caller"; }
+    action "on" environment=#true { move from="Off" to="On"; move from="Observe" to="On"; roles "caller"; }
+    action "off" environment=#true { move from="Observe" to="Off"; move from="On" to="Off"; roles "caller"; }
 }
 
 // What the pressure watcher judged (pressure.json; the driver stands in for the watcher with build3's own judgements).
@@ -59,18 +57,18 @@ machine "Guard" {
     state "Reopening" observe="pressure gate reopening, one job this step"
     state "Used" observe-as="Reopening" observe="the same, its one admission taken"
     instance "guard"
-    action "trouble" environment=#true { move from="Calm" to="Short"; roles "machine"; }
-    action "fill" environment=#true { move from="Calm" to="Full"; roles "machine"; }
-    action "notice" environment=#true { move from="Calm" to="Noticed"; roles "machine"; }
-    action "lose" environment=#true { move from="Calm" to="Unwatched"; roles "machine"; }
-    action "reopen" environment=#true { move from="Short" to="Reopening"; roles "machine"; }
+    action "trouble" environment=#true { move from="Calm" to="Short"; roles "caller"; }
+    action "fill" environment=#true { move from="Calm" to="Full"; roles "caller"; }
+    action "notice" environment=#true { move from="Calm" to="Noticed"; roles "caller"; }
+    action "lose" environment=#true { move from="Calm" to="Unwatched"; roles "caller"; }
+    action "reopen" environment=#true { move from="Short" to="Reopening"; roles "caller"; }
     action "settle" environment=#true {
         move from="Full" to="Calm"
         move from="Noticed" to="Calm"
         move from="Unwatched" to="Calm"
         move from="Reopening" to="Calm"
         move from="Used" to="Calm"
-        roles "machine"
+        roles "caller"
     }
 }
 
@@ -81,8 +79,8 @@ machine "Room" {
     state "One" observe="measured.inUseMb the One moment's"
     state "Two" observe="measured.inUseMb the Two moment's"
     instance "room"
-    action "quieter" environment=#true { move from="Busy" to="One"; move from="One" to="Two"; roles "machine"; }
-    action "busier" environment=#true { move from="Two" to="One"; move from="One" to="Busy"; roles "machine"; }
+    action "quieter" environment=#true { move from="Busy" to="One"; move from="One" to="Two"; roles "caller"; }
+    action "busier" environment=#true { move from="Two" to="One"; move from="One" to="Busy"; roles "caller"; }
 }
 
 // The line's order: w1 joined first; `tman prio <w2> 3` places w2 fifteen minutes earlier in line, ahead of it.
@@ -111,7 +109,7 @@ machine "Waiter" {
     instance "w2"
     action "arrive" environment=#true description="tman run --queue q at the replayed work's booking: joins while the room fits nobody" {
         move from="Absent" to="Waiting"
-        roles "machine"
+        roles "caller"
         requires "room is Busy and (self == w1 or not (w1 is Absent))" bound=#true
     }
     action "startNow" description="tman start-now --label sw=<w>" {
@@ -122,7 +120,7 @@ machine "Waiter" {
         roles "caller"
         refusal "not-waiting" from="Absent,Running,Done" reason="state" text="no waiting run matches"
     }
-    action "exit" environment=#true { move from="Running" to="Done"; roles "machine"; }
+    action "exit" environment=#true { move from="Running" to="Done"; roles "caller"; }
 }
 
 // A hold of work already running (tman hold --running, a real container hold's booking): admitted at once, whatever
@@ -131,7 +129,7 @@ machine "Working" {
     state "Absent" initial=#true observe="no record carries its label"
     state "Held" observe="state running (a hold)"
     instance "hr"
-    action "hold" environment=#true { move from="Absent" to="Held"; roles "machine"; requires "room is Busy" bound=#true; }
+    action "hold" environment=#true { move from="Absent" to="Held"; roles "caller"; requires "room is Busy" bound=#true; }
 }
 
 // One admission pass over q's line (`tman _arbitrate q`). Exactly one of these is enabled in every world, and none in
@@ -142,12 +140,12 @@ machine "Arbiter" {
     instance "q"
     action "passIdle" environment=#true description="nothing to admit or note: the guard is shut, the room fits nobody, or no waiter may go past the bookings" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "not (guard in (Calm, Reopening)) or (room is Busy or (room is One and count(Waiter, Running) >= 1) or count(Waiter, Running) >= 2) or (not ((w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) or (mode is Observe and w1 in (Waiting, Noted))) and not ((w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) or (mode is Observe and w2 in (Waiting, Noted))))" bound=#true
     }
     action "passAdmitsW1" environment=#true description="w1 is admitted (start-now, or measured admission in mode on); w2 is not" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard in (Calm, Reopening) and (w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or ((room is Two and count(Waiter, Running) == 0) and (guard is Reopening or not ((w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) or (mode is Observe and w2 in (Waiting, Noted))))))) or (line is W2First and guard in (Calm, Reopening) and not ((w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) or (mode is Observe and w2 in (Waiting, Noted))) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))))" bound=#true
         effect instance="w1" from="Waiting" to="Running"
         effect instance="w1" from="Noted" to="Running"
@@ -157,7 +155,7 @@ machine "Arbiter" {
     }
     action "passAdmitsW2" environment=#true description="w2 is admitted; w1 is not" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard in (Calm, Reopening) and not ((w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) or (mode is Observe and w1 in (Waiting, Noted))) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted)))) or (line is W2First and guard in (Calm, Reopening) and (w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or ((room is Two and count(Waiter, Running) == 0) and (guard is Reopening or not ((w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) or (mode is Observe and w1 in (Waiting, Noted)))))))" bound=#true
         effect instance="w2" from="Waiting" to="Running"
         effect instance="w2" from="Noted" to="Running"
@@ -167,7 +165,7 @@ machine "Arbiter" {
     }
     action "passAdmitsBoth" environment=#true description="both are admitted: the room fits two and the guard lets both in" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard is Calm and (room is Two and count(Waiter, Running) == 0) and (w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) and (w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted)))) or (line is W2First and guard is Calm and (room is Two and count(Waiter, Running) == 0) and (w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) and (w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))))" bound=#true
         effect instance="w1" from="Waiting" to="Running"
         effect instance="w1" from="Noted" to="Running"
@@ -181,19 +179,19 @@ machine "Arbiter" {
     }
     action "passNotesW1" environment=#true description="observe: w1 would have started (measuredSince); the room it would take is taken for the rest of the pass" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard in (Calm, Reopening) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (mode is Observe and w1 in (Waiting, Noted)) and not w2 in (Asked, AskedNoted)) or (line is W2First and guard in (Calm, Reopening) and not ((w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) or (mode is Observe and w2 in (Waiting, Noted))) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (mode is Observe and w1 in (Waiting, Noted)))" bound=#true
         effect instance="w1" from="Waiting" to="Noted"
     }
     action "passNotesW2" environment=#true description="observe: w2 would have started" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard in (Calm, Reopening) and not ((w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) or (mode is Observe and w1 in (Waiting, Noted))) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (mode is Observe and w2 in (Waiting, Noted))) or (line is W2First and guard in (Calm, Reopening) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (mode is Observe and w2 in (Waiting, Noted)) and not w1 in (Asked, AskedNoted))" bound=#true
         effect instance="w2" from="Waiting" to="Noted"
     }
     action "passAdmitsW1NotesW2" environment=#true description="w1 is admitted, and w2 would have started" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard is Calm and (room is Two and count(Waiter, Running) == 0) and (w1 in (Asked, AskedNoted) or (mode is On and w1 in (Waiting, Noted))) and (mode is Observe and w2 in (Waiting, Noted))) or (line is W2First and guard in (Calm, Reopening) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (mode is Observe and w2 in (Waiting, Noted)) and w1 in (Asked, AskedNoted))" bound=#true
         effect instance="w1" from="Waiting" to="Running"
         effect instance="w1" from="Noted" to="Running"
@@ -204,7 +202,7 @@ machine "Arbiter" {
     }
     action "passAdmitsW2NotesW1" environment=#true description="w2 is admitted, and w1 would have started" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "(line is W1First and guard in (Calm, Reopening) and (((room is One and count(Waiter, Running) == 0) or (room is Two and count(Waiter, Running) == 1)) or (room is Two and count(Waiter, Running) == 0)) and (mode is Observe and w1 in (Waiting, Noted)) and w2 in (Asked, AskedNoted)) or (line is W2First and guard is Calm and (room is Two and count(Waiter, Running) == 0) and (w2 in (Asked, AskedNoted) or (mode is On and w2 in (Waiting, Noted))) and (mode is Observe and w1 in (Waiting, Noted)))" bound=#true
         effect instance="w2" from="Waiting" to="Running"
         effect instance="w2" from="Noted" to="Running"

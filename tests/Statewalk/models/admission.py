@@ -155,21 +155,21 @@ def outcome(w):
 
 def succ(w):
     for name, to in (("observe", "Observe"), ("on", "On"), ("off", "Off")):
-        if w.mode != to: yield name, "mode", "machine", to, w._replace(mode=to)
-    for name, to in GUARD_MOVES[w.guard]: yield name, "guard", "machine", to, w._replace(guard=to)
+        if w.mode != to: yield name, "mode", "agent", to, w._replace(mode=to)
+    for name, to in GUARD_MOVES[w.guard]: yield name, "guard", "agent", to, w._replace(guard=to)
     for name, to in {"Busy": [("quieter", "One")], "One": [("quieter", "Two"), ("busier", "Busy")], "Two": [("busier", "One")]}[w.room]:
-        yield name, "room", "machine", to, w._replace(room=to)
+        yield name, "room", "agent", to, w._replace(room=to)
     if w.w2 in WAIT: yield "prio", "line", "agent", "W2First", w._replace(line="W2First")
     for i in ("w1", "w2"):
         s = getattr(w, i)
-        if s == "Absent" and w.room == "Busy" and (i == "w1" or w.w1 != "Absent"): yield "arrive", i, "machine", "Waiting", w._replace(**{i: "Waiting"})
+        if s == "Absent" and w.room == "Busy" and (i == "w1" or w.w1 != "Absent"): yield "arrive", i, "agent", "Waiting", w._replace(**{i: "Waiting"})
         if s in WAIT:
             to = "Asked" if s in ("Waiting", "Asked") else "AskedNoted"
             yield "startNow", i, "agent", to, w._replace(**{i: to})
-        if s == "Running": yield "exit", i, "machine", "Done", w._replace(**{i: "Done"})
-    if w.hr == "Absent" and w.room == "Busy": yield "hold", "hr", "machine", "Held", w._replace(hr="Held")
+        if s == "Running": yield "exit", i, "agent", "Done", w._replace(**{i: "Done"})
+    if w.hr == "Absent" and w.room == "Busy": yield "hold", "hr", "agent", "Held", w._replace(hr="Held")
     name, to = outcome(w)
-    yield name, "q", "arbiter", "Ready", to
+    yield name, "q", "agent", "Ready", to
 
 def targets(w, e):
     """Every transition, and for a pass its kind: what it decided, and what it decided on."""
@@ -218,7 +218,7 @@ def main():
     for name in OUTCOMES:  # passIdle is written in BODY
         acts_kdl.append(f'''    action "{name}" environment=#true description="{said[name]}" {{
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "{gs[name]}" bound=#true
 {chr(10).join(effects[name])}{spent if "Admits" in name else ""}
     }}''')
@@ -262,8 +262,6 @@ BODY = '''model "tman-admission"
 fixture "admission-replay"
 
 actor "agent" role="caller"
-actor "arbiter" role="arbiter"
-actor "machine" role="machine"
 
 // The measured switch, as tuning.json says it ({"measured": ..., "measuredMargin": build3's}); the machine config says
 // `measured "observe"; measured-margin 0.3`, so the rooms below hold only if the tuning file wins.
@@ -272,9 +270,9 @@ machine "Mode" {
     state "Observe" observe="measured.mode observe, measured.margin the tuning file's"
     state "On" observe="measured.mode on, measured.margin the tuning file's"
     instance "mode"
-    action "observe" environment=#true { move from="Off" to="Observe"; move from="On" to="Observe"; roles "machine"; }
-    action "on" environment=#true { move from="Off" to="On"; move from="Observe" to="On"; roles "machine"; }
-    action "off" environment=#true { move from="Observe" to="Off"; move from="On" to="Off"; roles "machine"; }
+    action "observe" environment=#true { move from="Off" to="Observe"; move from="On" to="Observe"; roles "caller"; }
+    action "on" environment=#true { move from="Off" to="On"; move from="Observe" to="On"; roles "caller"; }
+    action "off" environment=#true { move from="Observe" to="Off"; move from="On" to="Off"; roles "caller"; }
 }
 
 // What the pressure watcher judged (pressure.json; the driver stands in for the watcher with build3's own judgements).
@@ -287,18 +285,18 @@ machine "Guard" {
     state "Reopening" observe="pressure gate reopening, one job this step"
     state "Used" observe-as="Reopening" observe="the same, its one admission taken"
     instance "guard"
-    action "trouble" environment=#true { move from="Calm" to="Short"; roles "machine"; }
-    action "fill" environment=#true { move from="Calm" to="Full"; roles "machine"; }
-    action "notice" environment=#true { move from="Calm" to="Noticed"; roles "machine"; }
-    action "lose" environment=#true { move from="Calm" to="Unwatched"; roles "machine"; }
-    action "reopen" environment=#true { move from="Short" to="Reopening"; roles "machine"; }
+    action "trouble" environment=#true { move from="Calm" to="Short"; roles "caller"; }
+    action "fill" environment=#true { move from="Calm" to="Full"; roles "caller"; }
+    action "notice" environment=#true { move from="Calm" to="Noticed"; roles "caller"; }
+    action "lose" environment=#true { move from="Calm" to="Unwatched"; roles "caller"; }
+    action "reopen" environment=#true { move from="Short" to="Reopening"; roles "caller"; }
     action "settle" environment=#true {
         move from="Full" to="Calm"
         move from="Noticed" to="Calm"
         move from="Unwatched" to="Calm"
         move from="Reopening" to="Calm"
         move from="Used" to="Calm"
-        roles "machine"
+        roles "caller"
     }
 }
 
@@ -309,8 +307,8 @@ machine "Room" {
     state "One" observe="measured.inUseMb the One moment's"
     state "Two" observe="measured.inUseMb the Two moment's"
     instance "room"
-    action "quieter" environment=#true { move from="Busy" to="One"; move from="One" to="Two"; roles "machine"; }
-    action "busier" environment=#true { move from="Two" to="One"; move from="One" to="Busy"; roles "machine"; }
+    action "quieter" environment=#true { move from="Busy" to="One"; move from="One" to="Two"; roles "caller"; }
+    action "busier" environment=#true { move from="Two" to="One"; move from="One" to="Busy"; roles "caller"; }
 }
 
 // The line's order: w1 joined first; `tman prio <w2> 3` places w2 fifteen minutes earlier in line, ahead of it.
@@ -339,7 +337,7 @@ machine "Waiter" {
     instance "w2"
     action "arrive" environment=#true description="tman run --queue q at the replayed work's booking: joins while the room fits nobody" {
         move from="Absent" to="Waiting"
-        roles "machine"
+        roles "caller"
         requires "room is Busy and (self == w1 or not (w1 is Absent))" bound=#true
     }
     action "startNow" description="tman start-now --label sw=<w>" {
@@ -350,7 +348,7 @@ machine "Waiter" {
         roles "caller"
         refusal "not-waiting" from="Absent,Running,Done" reason="state" text="no waiting run matches"
     }
-    action "exit" environment=#true { move from="Running" to="Done"; roles "machine"; }
+    action "exit" environment=#true { move from="Running" to="Done"; roles "caller"; }
 }
 
 // A hold of work already running (tman hold --running, a real container hold's booking): admitted at once, whatever
@@ -359,7 +357,7 @@ machine "Working" {
     state "Absent" initial=#true observe="no record carries its label"
     state "Held" observe="state running (a hold)"
     instance "hr"
-    action "hold" environment=#true { move from="Absent" to="Held"; roles "machine"; requires "room is Busy" bound=#true; }
+    action "hold" environment=#true { move from="Absent" to="Held"; roles "caller"; requires "room is Busy" bound=#true; }
 }
 
 // One admission pass over q's line (`tman _arbitrate q`). Exactly one of these is enabled in every world, and none in
@@ -370,7 +368,7 @@ machine "Arbiter" {
     instance "q"
     action "passIdle" environment=#true description="nothing to admit or note: the guard is shut, the room fits nobody, or no waiter may go past the bookings" {
         move from="Ready" to="Ready"
-        roles "arbiter"
+        roles "caller"
         requires "@IDLE@" bound=#true
     }
 @PASSES@

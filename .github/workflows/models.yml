@@ -1,8 +1,8 @@
 name: models
 
-# The statewalk models (testwalk.kdl's `models` tier, ~23 min), race models (its `races` tier, ~25 min) and the admission model (its `admission` tier):
+# The statewalk models (testwalk.kdl's `models` tier, ~23 min), race models (its `races` tier, ~25 min) and the admission models (its `admission` tier):
 # every model checked and every generated scenario run against the Release tman built from the commit, the
-# race models' with the pause points only that build carries. Two jobs, so each fits its own timeout: 90 min, since the
+# race models' with the pause points only that build carries. A job each, so each fits its own timeout: 90 min, since the
 # 2-core fleet-linux runners take 39-52 min for either (2026-12-18); a 60-min limit cancelled a passing run. It is named-only, so `./test` (the unit tier)
 # leaves it out; this job is where it runs on every push to main, and on every pull request that touches a file
 # they can be affected by (the `changes` job below).
@@ -120,8 +120,8 @@ jobs:
         shell: bash
         run: ./test --tier races
 
-  # The admission model (testwalk.kdl `admission` tier): measured admission, start-now, prio and the guard, replayed from
-  # build3's traces. A job of its own so neither of the other two nears its timeout.
+  # The admission models (testwalk.kdl `admission` tier): measured admission, start-now, prio, the light lane and the guard,
+  # replayed from build3's traces. A job of its own so neither of the other two nears its timeout.
   admission:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
@@ -137,7 +137,7 @@ jobs:
             [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && PATH="$d:$PATH"
           done
           missing=()
-          for tool in dotnet tman testwalk statewalk; do
+          for tool in dotnet tman testwalk statewalk python3; do
             command -v "$tool" >/dev/null || missing+=("$tool")
           done
           if [ ${#missing[@]} -gt 0 ]; then

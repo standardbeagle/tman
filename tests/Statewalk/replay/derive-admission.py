@@ -16,11 +16,12 @@ time leaves this script.
   - the holder: the admitted work at those moments, as one run that books what kept the waiters out by bookings and
     is charged the least of the moments' still-to-come; what the moment had still to come beyond that is reported
     as in use, so tman's free room at each moment is the moment's own;
+  - the light work (LightLane): the real history key with the most runs that tman would call tiny by its history;
   - a running hold: the smallest real container hold in the snapshot;
   - the guard's judgements: real pressure.jsonl events (memory pressure closed, the floor closed, reopening), whose
     figures the driver writes into the pressure state it stands in for the watcher with.
 
-Durations are set to an hour: the driver cannot move tman's clock, and a charge that decays as a run ages
+Durations are set to an hour, except the light work's, which is part of what makes it light: the driver cannot move tman's clock, and a charge that decays as a run ages
 (Measured.ToComeMb, unit-tested in MeasuredTests) would move a room's band during a scenario.
 """
 import json, math, os, sys
@@ -78,6 +79,21 @@ def judgements(d):
                 out[name] = {"why": e["why"], "expectedMb": e.get("expectedMb"), "limitMb": e.get("limitMb"),
                              "bookedMb": e.get("bookedMb"), "reading": reading(e.get("reading"))}
     return out
+
+def light(d):
+    """The key with the most runs whose own history makes it light: LightLane's 256 MB, 0.25 cores and 30 s, over 3 runs."""
+    best = []
+    hdir = os.path.join(d, "hist")
+    for f in sorted(os.listdir(hdir)):
+        if not f.endswith(".jsonl") or f.count("-") != 2: continue
+        es = sorted(lines(os.path.join(hdir, f)), key=lambda e: e["endedUtc"])
+        if len(es) < 3 or any(e.get("peakMemMb", 0) <= 0 or e.get("wallSeconds", 0) <= 0 for e in es): continue
+        mem, cores = predict(es)
+        if mem <= 256 and cores <= 0.25 and round(p90([e["wallSeconds"] for e in es])) <= 30 and len(es) > len(best): best = es
+    if not best: return None
+    mem, cores = predict(best)
+    return {"predictedMemMb": mem, "predictedCores": cores,
+            "history": [{k: e[k] for k in ("peakMemMb", "meanCores", "peakCores", "cpuSeconds", "wallSeconds")} for e in best[-32:]]}
 
 def derive(host, d):
     q = json.load(open(os.path.join(d, "queue.json")))
@@ -146,6 +162,7 @@ def derive(host, d):
         "waiter": {"bookedMemMb": bw, "bookedCores": 1, "predictedMemMb": pw, "predictedCores": pc,
                    "history": [{"peakMemMb": e["peakMemMb"], "meanCores": e["meanCores"], "peakCores": e["peakCores"],
                                 "cpuSeconds": round(e["meanCores"] * WALL, 1), "wallSeconds": WALL} for e in es[-32:]]},
+        "light": light(d),
         "rooms": rooms,
         "guard": judgements(d),
     }
