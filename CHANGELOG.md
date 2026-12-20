@@ -9,10 +9,12 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-20
+
 ### Changed
 
 - A run past `backfill-until` no longer holds back a later run that fits beside it. Such a run passes when the waiter is projected, by the
-  bookings or the measured room, to start no later with it running for ever; before, only a run that would end first passed. On one runner
+  bookings and by the measured room alike, to start no later with it running for ever, beside the runs that passed before it; before, only a run that would end first passed. On one runner
   28 runs waited behind one of 7.9 GB with 4.8 GB free.
 - The change factor (a change's test projects over the history's median) no longer scales a prediction's memory, only its duration and
   cores. Over 196 recorded runs with a factor above 1 it booked 55 GB-hours for work that peaked at 25.
