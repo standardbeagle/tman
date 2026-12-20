@@ -599,6 +599,9 @@ public static class Arbiter
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
         mine.Priority = disk.Priority;
         (mine.StartNowUtc, mine.StartNowBy) = (disk.StartNowUtc, disk.StartNowBy);
+        // the light lane's booking and mark are the arbiter's: without them the run books what it asked for, and is not counted in its lane
+        if (disk.OnLightLane == true)
+            (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
         return true;
     }

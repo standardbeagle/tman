@@ -146,11 +146,34 @@ public sealed class LightLaneTests : IDisposable
         for (var i = 0; i < 300 && !Store.LoadLive().Any(r => r.State == RunState.Running); i++) await Task.Delay(100);
         var running = Assert.Single(Store.LoadLive(), r => r.State == RunState.Running);
         Assert.True(running.OnLightLane);
+        Assert.Equal((LightLane.MaxCores, LightLane.MaxMemMb), (running.AdmittedCores, running.AdmittedMemMb));
         var second = await TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--max-parallel", "1", "--queue-timeout", "3s", "--", "sleep", "0")
             .WaitAsync(TimeSpan.FromSeconds(45));
         Assert.Equal(0, await Program.Main(["kill", running.Id]));
         await first.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(second.Exit == 0, second.Err);
+    }
+
+    [UnixFact("runs sleep")]
+    public async Task TheLanesLimit_CountsTheRunsAlreadyStarted()
+    {
+        // four light runs fill a one-core queue at the lane's size; the fifth, started after them, waits for an ordinary booking
+        _home.WriteFile("tman.kdl", "queue \"default\" { cores 1; mem \"4g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; light \"sleep\" }\n");
+        using var cwd = new TempDir();
+        List<RunRecord> Live(RunState state) => Store.LoadLive().Where(r => r.State == state).ToList();
+        async Task Until(Func<bool> done) { for (var i = 0; i < 300 && !done(); i++) await Task.Delay(100); Assert.True(done()); }
+        var runs = new List<Task>();
+        for (var n = 1; n <= LightLane.MaxConcurrent; n++)
+        {
+            runs.Add(TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--", "sleep", "120"));
+            await Until(() => Live(RunState.Running).Count == n);
+        }
+        Assert.All(Live(RunState.Running), r => Assert.True(r.OnLightLane));
+        runs.Add(TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--", "sleep", "120"));
+        await Until(() => Store.LoadLive().Any(r => r.State == RunState.Queued && r.Waiting is not null));
+        Assert.Equal(LightLane.MaxConcurrent, Live(RunState.Running).Count);
+        foreach (var r in Live(RunState.Queued).Concat(Live(RunState.Running))) await Program.Main(["kill", r.Id]);
+        await Task.WhenAll(runs).WaitAsync(TimeSpan.FromSeconds(60));
     }
 
     [Fact]
