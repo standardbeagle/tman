@@ -99,6 +99,23 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
+    public void AHold_MayStillTakeTheCoresItBooked_ANewOneAllOfThem()
+    {
+        Assert.Equal(2, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromMinutes(1), hold: true), T0));
+        Assert.Equal(0.5, Measured.ToComeCores(Admitted("h2", 2, 5120, TimeSpan.FromHours(2), hold: true), T0));
+    }
+
+    [Fact]
+    public void WorkBookedHereThatRunsOnThePeer_IsChargedItsWholeBooking()
+    {
+        var peer = Admitted("p", 6, 8000, TimeSpan.FromHours(1), need: 10);
+        peer.Labels = new SortedDictionary<string, string> { ["on"] = "peer" };
+        var room = Measured.RoomOf(Box, [peer], Calm(), new Host.Usage(1, 1000), 0.1, T0);
+        Assert.Equal(8000, room.ToComeMb);
+        Assert.Equal(6, room.ToComeCores);
+    }
+
+    [Fact]
     public void TheRoom_IsTheBudgetLessUseLessWhatIsToComeLessTheMargin()
     {
         var admitted = new List<RunRecord> { Admitted("a", 4, 6000, TimeSpan.FromSeconds(5)) };

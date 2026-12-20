@@ -727,7 +727,8 @@ history: every run now records the most memory it needed in each tenth of its li
 for each tenth, the p90 of what runs of the same work still needed from there to the end (`restPeakMb`), so a build whose peak is
 behind it is not charged for it again. Without a curve it is the whole predicted peak until the run has gone 1.5 × its median
 duration; with no prediction at all, its booking. A hold of running work is in use already: after ten minutes it may grow by a
-quarter of what it booked over what it was measured to use. A waiter is judged at its prediction where it has one, not at a
+quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). Work booked here
+that runs on the other surface (`on=peer`) is charged its whole booking: neither side measures it. A waiter is judged at its prediction where it has one, not at a
 flag or floor booked over it.
 
 It never outranks trouble: with no fresh judgement of the machine (the watcher of [A struggling machine](#a-struggling-machine)),

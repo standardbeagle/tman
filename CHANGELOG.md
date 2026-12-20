@@ -9,6 +9,12 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Measured admission counts the cores a hold may still use (it counted none: on beagle-ab five quiet holds booked 15 cores, and
+  measured admission started work into a load of 32 on 12 cores), and charges work booked here that runs on the peer surface
+  (`on=peer`) its whole booking instead of nothing. Found by the fleet's first Opus state review.
+
 ## [0.24.0] - 2026-12-19
 
 ### Added
