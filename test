@@ -1,3 +1,5 @@
 #!/usr/bin/env sh
+# `./test all` is the full suite: every tier, the models, race models and TLC included (~1 h; needs docker).
 # testwalk on testwalk.kdl (by default its unit tier; ./test --tier models for the models), under tman (the "test" alias in .tman.kdl runs testwalk).
+[ "${1:-}" != all ] || { shift; set -- --tier unit,models,races,tlc "$@"; }
 exec tman run --alias test -- "$@"

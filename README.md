@@ -1539,6 +1539,7 @@ fine — but it will not be the thing keeping that fleet in order.
 ./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers
+./test all                  # the full suite: every tier
 ./test --select <test id>   # the tests whose id contains it, in whichever tier holds them
 tman unit                   # the xUnit suite alone, as plain `dotnet test` (what the ci workflow runs)
 ```
