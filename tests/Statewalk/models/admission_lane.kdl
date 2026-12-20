@@ -8,7 +8,7 @@
 //
 // The fixture: queue q at build3's budget, booked out by the holder, so nothing here starts by bookings while it runs. The
 // line is w1 (ordinary work), then l1 (light by its own history, a real key of build3's), then l2 (light because the machine
-// config names its program). Both light runs ask for 512 MB: on the lane they are booked at its 256.
+// config names its program). Both light runs ask for 640 MB: on the lane they are booked at its 256.
 //
 // What a pass must do, as the guards of the pass actions say it:
 //   - a light run starts whoever waits ahead of it, whatever the measured switch says, also where trouble is judged and
@@ -103,10 +103,10 @@ machine "Light" {
     state "Absent" initial=#true observe="no record carries its label"
     state "Waiting" observe="state queued"
     state "InLane" observe="admitted at the lane's 256 MB"
-    state "Beside" observe="admitted at the 512 MB it asked for"
+    state "Beside" observe="admitted at the 640 MB it asked for"
     instance "l1"
     instance "l2"
-    action "arrive" environment=#true description="tman run --queue q --mem 512m" {
+    action "arrive" environment=#true description="tman run --queue q --mem 640m" {
         move from="Absent" to="Waiting"
         roles "caller"
         requires "self == l1 or not (l1 is Absent)" bound=#true

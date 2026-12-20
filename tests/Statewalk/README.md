@@ -117,7 +117,7 @@ The lane's model adds, at the room that fits two waiters, so nothing there waits
 
 | machine | stands for | driven by |
 |---|---|---|
-| `Light` l1, l2 | light runs that ask for 512 MB: l1 by its own history, l2 by the machine config's `light` | `tman run`; booked at 256 MB it is on the lane, at 512 it is not |
+| `Light` l1, l2 | light runs that ask for 640 MB: l1 by its own history, l2 by the machine config's `light` | `tman run`; booked at 256 MB it is on the lane, at 640 it is not |
 | `Seats` | three more light runs, which take three of the four seats | three `tman run`s, admitted by their own joining passes |
 | `Booker` | who books the queue: the holder, an exclusive run of the same size, nobody | the holder's exit, `tman run --exclusive` |
 

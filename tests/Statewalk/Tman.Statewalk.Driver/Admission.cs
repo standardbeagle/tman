@@ -22,8 +22,11 @@ sealed partial class TmanDriver
     /// <summary>The light lane's model (admission_lane.kdl): the same replay at the room that fits two waiters.</summary>
     const string LaneFixture = "admission-lane-replay";
     static readonly string[] AdmissionMachines = ["Mode", "Guard", "Room", "Line", "Waiter", "Working", "Arbiter", "Booker", "Seats", "Light"];
-    /// <summary>What a light run asks for, over the lane's 256 MB: what it is booked at says whether the lane admitted it.</summary>
-    const int LightAskedMb = 512, LaneMb = 256;
+    /// <summary>
+    /// What a light run asks for, over the lane's 256 MB: what it is booked at says whether the lane admitted it. Beside the holder and a
+    /// full lane it is over the budget, so a run with no seat starts on the measured room or not at all.
+    /// </summary>
+    const int LightAskedMb = 640, LaneMb = 256;
     /// <summary>The program the machine config names light (l2's): /bin/sh under another name.</summary>
     const string LightProgram = "sw-light";
 
