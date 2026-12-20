@@ -85,9 +85,23 @@ public static class Measured
         return p.MemMb > 0 ? p.MemMb : null;
     }
 
-    /// <summary>Cores an admitted run may still add: a run too new to have a sample, its booking; otherwise none.</summary>
-    internal static double ToComeCores(RunRecord r, DateTime now) =>
-        r.Hold || (r.CurrentCores is not null && r.AdmittedUtc is { } a && now - a >= Warmup) ? 0 : r.AdmittedCores ?? 0;
+    /// <summary>
+    /// Cores an admitted run may still add. A run too new to have a sample: its booking. A hold, which is never sampled for its current
+    /// cores: what it booked over the most it was seen to use, in full while new, a quarter once its work has run ten minutes — a quiet hold
+    /// whose job has not started computing yet is not idle cores (beagle-ab, 2026-12-20: five holds booked 15 cores, counted none, and
+    /// measured admission started work into a load of 32 on 12 cores). Otherwise none: the host's busy cores show it.
+    /// </summary>
+    internal static double ToComeCores(RunRecord r, DateTime now)
+    {
+        var booked = r.AdmittedCores ?? 0;
+        var age = r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero;
+        if (r.Hold)
+        {
+            var rest = Math.Max(0, booked - HoldUsage.Reported(r).PeakCores);
+            return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
+        }
+        return r.CurrentCores is not null && age >= Warmup ? 0 : booked;
+    }
 
     /// <summary>
     /// What a waiter is judged at: its booking, cut to its history's prediction where it has one — a flag or floor booked over
@@ -102,9 +116,12 @@ public static class Measured
     internal static Room RoomOf(NamedQueue budget, IEnumerable<RunRecord> admitted, PressureState? pressure, Host.Usage? host, double margin, DateTime now)
     {
         var room = new Room { Margin = margin, BudgetCores = budget.Cores, BudgetMemMb = budget.MemMb };
+        // work booked here that runs on the peer surface (Capacity.RunsOnPeer: a WSL hold for a Windows CI job or E2E run) is in neither this
+        // host's use nor, by design, the peer's outside load: it is charged at its whole booking, never measured as nothing
         var mine = admitted.Where(r => !Capacity.RunsOnPeer(r)).ToList();
-        room.ToComeMb = mine.Sum(r => ToComeMb(r, now));
-        room.ToComeCores = Math.Round(mine.Sum(r => ToComeCores(r, now)), 2);
+        var peers = admitted.Where(Capacity.RunsOnPeer).ToList();
+        room.ToComeMb = mine.Sum(r => ToComeMb(r, now)) + peers.Sum(r => r.AdmittedMemMb ?? 0);
+        room.ToComeCores = Math.Round(mine.Sum(r => ToComeCores(r, now)) + peers.Sum(r => r.AdmittedCores ?? 0), 2);
         room.MarginMb = (long)(margin * budget.MemMb);
         if (host is { } h)
         {

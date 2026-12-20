@@ -212,6 +212,12 @@ public static class QueueReport
                     // since when the room the machine really has would have started it (Measured), and how long that is
                     JsonReport.Time(w, "measuredSince", r.MeasuredSinceUtc);
                     // its place in line (tman prio) and an override asked for it (tman start-now)
+                    // when it is predicted to start: when the admitted runs' predicted ends free room for it and for every waiter ahead of
+                    // it together (an estimate for an ETA, never a promise; null when nothing ahead is predictable)
+                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
+                        .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
+                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _));
+                    JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
                     JsonReport.String(w, "startNowBy", r.StartNowBy);
