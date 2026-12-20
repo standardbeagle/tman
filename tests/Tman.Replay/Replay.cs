@@ -80,6 +80,7 @@ public static class Simulator
         var waits = new List<Wait>();
         Fullness = default;
         HeadWaits = [];
+        (Capped, CappedExtraHours) = (0, 0);
         (string? Id, DateTime Since) front = (null, default);
         var source = Clock.Source;
         DateTime now = default, passDue = DateTime.MinValue;
@@ -121,7 +122,7 @@ public static class Simulator
                 foreach (var r in Pass(queue, live, now, measured, byId))
                 {
                     var item = byId[r.Id];
-                    At(now + item.Ran, Kind.End, item);
+                    At(now + item.Ran * Slowdown(item.Recorded, r), Kind.End, item);
                     if (!item.AtOnce && item.Recorded.QueuedUtc >= from)
                         waits.Add(new Wait(item.Recorded, item.Recorded.AdmittedUtc!.Value - item.Recorded.QueuedUtc!.Value,
                             now - r.QueuedUtc!.Value, now));
@@ -181,7 +182,16 @@ public static class Simulator
                 }
                 return need.MemMb <= m0 && need.Cores <= c0 + 1e-9 ? at : null;
             };
-            if (!Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts)) continue;
+            if (!Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts))
+            {
+                // CPU-capped admission, as the arbiter makes it (Admission.CoreCapped)
+                if (!CpuCapped || Admission.CoreCapped(w, queue, cost, live, admitted, null, margin is null ? null : freeCores,
+                        margin is null ? null : (cand, c) => Measured.CandidateCost(cand, c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9,
+                        starts) is not { } cap) continue;
+                (w.AdmittedCores, w.CappedFromCores) = (cap.Cost.Cores, cost.Cores);
+                real = Measured.CandidateCost(w, cap.Cost);
+                Capped++;
+            }
             (freeCores, freeMem) = (freeCores - real.Cores, freeMem - real.MemMb);
             w.AdmittedUtc = now;
             w.State = RunState.Running;
@@ -189,6 +199,27 @@ public static class Simulator
             started.Add(w);
         }
         return started;
+    }
+
+    /// <summary>Whether the replay makes CPU-capped admissions (<see cref="Admission.CoreCapped"/>); off replays the rule before it.</summary>
+    public static bool CpuCapped;
+    /// <summary>How many runs the last replay admitted capped, and the hours their stretch added to their runs.</summary>
+    public static int Capped;
+    public static double CappedExtraHours;
+
+    /// <summary>
+    /// How much longer a run took replayed than recorded: a capped run is slowed only as far as its recorded mean cores exceed its grant
+    /// (a run whose work never used its prediction loses nothing to the cap), never sped up; an uncapped run as recorded. The duration the
+    /// planning projects is the prediction stretched in full (Admission.Stretch); this is what the work would really have done.
+    /// </summary>
+    internal static double Slowdown(RunRecord recorded, RunRecord live)
+    {
+        if (live.CappedFromCores is null || live.AdmittedCores is not > 0 and var _) return 1;
+        var wall = recorded.WallSeconds ?? (recorded.IsFinished ? (recorded.HeartbeatUtc - recorded.AdmittedUtc!.Value).TotalSeconds : 0);
+        var mean = wall > 0 && recorded.CpuSeconds > 0 ? recorded.CpuSeconds / wall : live.CappedFromCores.Value;
+        var slow = Math.Max(1, mean / live.AdmittedCores!.Value);
+        if (recorded.IsFinished && recorded.AdmittedUtc is { } at) CappedExtraHours += (recorded.HeartbeatUtc - at).TotalHours * (slow - 1);
+        return slow;
     }
 
     /// <summary>A hold that has been level for <see cref="HoldUsage.LevelAfter"/> is charged its peak alone (the live rule reads when it last rose; the record does not say).</summary>
