@@ -39,6 +39,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `singleton.kdl` | `--name`: a second start is refused while the name is held; `--replace` kills the holder |
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 | `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |
+| `admission.kdl`, `admission_lane.kdl` | admission past the bookings, replayed from build3's own traces: see "The admission models" below |
 
 ### Race models
 
@@ -81,6 +82,76 @@ at most); `<point>.off` switches a point off.
 | `run.named` | `Program.GatedRun`, name lock taken, before any record | a named run that holds the name and has no record |
 | `arbiter.request` (off) | `Arbiter.Request` | every waiter's own passes, so the driver's pass is the only one (fixture `q-slots-1-driver-passes`) |
 
+### The admission models
+
+Two models of what starts past the bookings, and of what still holds it, on numbers replayed from a real host:
+
+- `admission.kdl`: measured admission, `tman start-now`, `tman prio` and the guard (the pressure watcher and the memory floor),
+  for two waiters over three sizes of room;
+- `admission_lane.kdl`: the light lane and its four seats beside an exclusive run, start-now, measured admission and the guard;
+  and an exclusive waiter, asked to start now or not, which starts once no admitted run that ends by itself is left. It is here and
+  not in `admission.kdl` because only here the holder can end, so both halves of that rule show.
+
+They are the `admission` tier of testwalk.kdl (named only: `./test --tier admission`; `.github/workflows/models.yml` runs it
+as a job of its own, on every push to main, and on a pull request that touches a file a pass reads), and their TLC runs in the `tlc` tier.
+
+statewalk's guards read states only, so each model is written by a script of its name (`admission.py`, `admission_lane.py`),
+which first evaluates every pass guard in every world a pass reads against an oracle of `Arbiter.PassHeld`, and refuses to
+write a model in which a world enables no outcome, two, or another than the oracle's. Edit the script, then
+`python3 tests/Statewalk/models/admission.py > tests/Statewalk/models/admission.kdl`.
+
+Their scenarios are the scripts' too (`admission-walks.sh`, `walks.py`), not `statewalk gen`'s: gen writes a refusal scenario
+for every reachable world, 8,352 of them here. The walks make every transition and every kind of pass (what it decides, under
+which guard, mode and room, for which waiters in which order), each going on from where the last target left it. `statewalk run`
+replays every step on the .kdl as well as on tman, so a walk that disagrees with the model is an error.
+
+| machine | stands for | driven by |
+|---|---|---|
+| `Mode` | the measured switch and margin | `tuning.json` (`measured`, `measuredMargin`), over a machine config that says `observe` and a margin that would break every room |
+| `Guard` | Calm, Short (memory, enforced), Full (the floor, enforced), Noticed (judged, not enforced), Unwatched (no fresh judgement), Reopening (one job) | `pressure.json`, written as the watcher writes it, with the replayed host's own judgements' figures |
+| `Room` | what the host has in use: Busy fits no waiter, One fits one, Two fits two | the seam `host.usage` |
+| `Line` | the order of w1 and w2 | `tman prio --label sw=w2 3` |
+| `Waiter` w1, w2 | two runs of one real work, booked and predicted alike | `tman run --queue q`, `tman start-now`, its command's exit |
+| `Working` hr | a hold of work already running | `tman hold --running` |
+| `Arbiter` q | one admission pass, one action per outcome | `tman _arbitrate q` (the waiters' own passes are switched off) |
+
+The lane's model adds, at the room that fits two waiters, so nothing there waits for want of room:
+
+| machine | stands for | driven by |
+|---|---|---|
+| `Light` l1, l2 | light runs that ask for 640 MB: l1 by its own history, l2 by the machine config's `light` | `tman run`; booked at 256 MB it is on the lane, at 640 it is not |
+| `Seats` | three more light runs, which take three of the four seats | three `tman run`s, admitted by their own joining passes |
+| `Booker` | who books the queue: the holder, an exclusive run of the same size, nobody | the holder's exit, `tman run --exclusive` |
+| `Sole` e | an exclusive waiter, last in line | `tman run --exclusive`, `tman start-now` |
+
+There a waiter joins with the memory floor shut for the length of its own joining pass, so the pass that admits it is the model's.
+
+**Replayed data.** `tests/Statewalk/replay/admission.json` is numbers only, derived by `derive-admission.py` from traces
+copied read-only off the runners (`~/.tman/measured.jsonl`, `pressure.jsonl`, `history/`, `tman queue default --json`) on
+2026-12-19: the queue's budget and margin; for each room a real moment of measured admission (memory in use, memory still
+to come); the waiters' work (a real history key's peaks and cores, which the driver files in the store so tman predicts
+from them); the holder, which stands for the work admitted at those moments (it books what kept the waiters out by
+bookings, and is charged the least of the moments' still-to-come; the rest of each moment's to-come is reported as in use,
+so tman's free room at each moment is the moment's own); a real container hold's booking; and the guard's judgements.
+The light work is a real key too, with its own durations. Other durations are set to an hour, since a charge that decays as a run ages would move a room's band mid-scenario and the CLI
+cannot move tman's clock (`MeasuredTests` holds the decay). Only build3's moments span all three rooms; the others' are kept
+for their judgements, with the range they did span (`why`). The driver checks the premises as it goes: tman must predict
+the holder and the waiters as the replay did, and every admitted run's charge must stay what the replay assumed; a premise
+that breaks is a driver fault (the tier is unreadable), never a verdict. Nothing loads a real machine: every number is
+recorded.
+
+By design, not a gap: a guard that only observes closes nothing. The models' `Noticed` closes the measured room because memory trouble
+is judged now; a pressure gate still closed or reopening in observe mode after the trouble has passed leaves the room open. (The
+memory floor's gate is read by the room itself, so a floor that is not open closes it.)
+
+Not modelled: work that joins behind an exclusive waiter, reservations, the starvation bound and backfill (unit tests), cores (the
+replay's are checked never to decide), and `--also-queue`.
+
+#### `host.usage`
+
+The admission models' seam (`Seams.ReplayHostUsage`, compiled only under `TMAN_STATEWALK_SEAMS`, like the pause points):
+`host.usage` in `TMAN_SEAMS_DIR` holds `<busy cores> <memory in use, MB>`, and `Admission.MeasureHost` answers with it.
+
 ## The driver
 
 `Tman.Statewalk.Driver` speaks statewalk's driver protocol v1 itself (no Statewalk.DriverKit, so the repo
@@ -99,6 +170,6 @@ bookkeeping, not a tman rule.
 
 ## Not modelled
 
-Exclusive runs, reservations, starvation, backfill and
-history-based costs are not modelled: they are about ordering and arithmetic over many runs, which stay
+Reservations, starvation, backfill and history-based costs are not modelled, nor exclusive runs outside the
+admission models: they are about ordering and arithmetic over many runs, which stay
 unit tests.

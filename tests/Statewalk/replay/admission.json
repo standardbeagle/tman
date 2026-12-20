@@ -1,0 +1,434 @@
+{
+ "schema": 1,
+ "about": "numbers replayed by tests/Statewalk/models/admission.kdl; derived by derive-admission.py",
+ "hosts": {
+  "beagle-ab": {
+   "budget": {
+    "cores": 9.42,
+    "memMb": 43357
+   },
+   "margin": 0.1,
+   "rooms": null,
+   "guard": {},
+   "why": "no history key and recorded moments give all three rooms (free memory ranged 18019-31660 MB over 18 moments)"
+  },
+  "beagle-ab2": {
+   "budget": {
+    "cores": 5.37,
+    "memMb": 14397
+   },
+   "margin": 0.1,
+   "rooms": null,
+   "guard": {
+    "full": {
+     "why": "memory in use and still growing would not fit in a minute",
+     "expectedMb": 10210,
+     "limitMb": 9852,
+     "bookedMb": 8864,
+     "reading": {
+      "memStallPct": 0.1,
+      "queuePerCpu": 0.3,
+      "switchesPerBusyCpuSecond": 15480.0
+     }
+    }
+   },
+   "why": "no history key and recorded moments give all three rooms (free memory ranged 4883-10770 MB over 9 moments)"
+  },
+  "build1": {
+   "budget": {
+    "cores": 6,
+    "memMb": 20883
+   },
+   "margin": 0.1,
+   "rooms": null,
+   "guard": {
+    "short": {
+     "why": "this machine is switching between threads more than it works",
+     "expectedMb": 2989,
+     "limitMb": 15843,
+     "bookedMb": 1632,
+     "reading": {
+      "memStallPct": 0.0,
+      "queuePerCpu": 2.2,
+      "switchesPerBusyCpuSecond": 6747.0
+     }
+    },
+    "reopening": {
+     "why": "this machine is switching between threads more than it works",
+     "expectedMb": 3291,
+     "limitMb": 15843,
+     "bookedMb": 1632,
+     "reading": {
+      "memStallPct": 0.0,
+      "queuePerCpu": 0.3,
+      "switchesPerBusyCpuSecond": 5077.0
+     }
+    }
+   },
+   "why": "no history key and recorded moments give all three rooms (free memory ranged 8474-8474 MB over 1 moments)"
+  },
+  "build3": {
+   "budget": {
+    "cores": 31,
+    "memMb": 26298
+   },
+   "margin": 0.1,
+   "hold": {
+    "kind": "container",
+    "memMb": 32,
+    "cores": 0.05
+   },
+   "holder": {
+    "bookedMemMb": 24762,
+    "bookedCores": 1,
+    "predictedMemMb": 9472,
+    "history": [
+     {
+      "peakMemMb": 8610,
+      "meanCores": 0.5,
+      "peakCores": 1,
+      "cpuSeconds": 1800.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 8610,
+      "meanCores": 0.5,
+      "peakCores": 1,
+      "cpuSeconds": 1800.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 8610,
+      "meanCores": 0.5,
+      "peakCores": 1,
+      "cpuSeconds": 1800.0,
+      "wallSeconds": 3600
+     }
+    ]
+   },
+   "waiter": {
+    "bookedMemMb": 1792,
+    "bookedCores": 1,
+    "predictedMemMb": 1792,
+    "predictedCores": 1.8,
+    "history": [
+     {
+      "peakMemMb": 20,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 21,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 67,
+      "meanCores": 0.01,
+      "peakCores": 0.3,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 19,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 20,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 20,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 19,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 20,
+      "meanCores": 0,
+      "peakCores": 0.3,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 20,
+      "meanCores": 0.01,
+      "peakCores": 0.4,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 18,
+      "meanCores": 0.01,
+      "peakCores": 0.5,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 8086,
+      "meanCores": 2.33,
+      "peakCores": 19,
+      "cpuSeconds": 8388.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 530,
+      "meanCores": 0.01,
+      "peakCores": 2.5,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1675,
+      "meanCores": 0.08,
+      "peakCores": 26.1,
+      "cpuSeconds": 288.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1147,
+      "meanCores": 0.04,
+      "peakCores": 2.9,
+      "cpuSeconds": 144.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1649,
+      "meanCores": 0.05,
+      "peakCores": 21.2,
+      "cpuSeconds": 180.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 96,
+      "meanCores": 0,
+      "peakCores": 0.4,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1586,
+      "meanCores": 0.78,
+      "peakCores": 22.2,
+      "cpuSeconds": 2808.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 482,
+      "meanCores": 0.19,
+      "peakCores": 2.6,
+      "cpuSeconds": 684.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 469,
+      "meanCores": 0.07,
+      "peakCores": 2.7,
+      "cpuSeconds": 252.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 93,
+      "meanCores": 0.01,
+      "peakCores": 0.2,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 95,
+      "meanCores": 0.01,
+      "peakCores": 0.5,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 21,
+      "meanCores": 0.01,
+      "peakCores": 0.2,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1610,
+      "meanCores": 0.07,
+      "peakCores": 20.8,
+      "cpuSeconds": 252.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 99,
+      "meanCores": 0.01,
+      "peakCores": 0.4,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 87,
+      "meanCores": 0.01,
+      "peakCores": 0.4,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 113,
+      "meanCores": 0.1,
+      "peakCores": 0.2,
+      "cpuSeconds": 360.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1547,
+      "meanCores": 1.81,
+      "peakCores": 22.4,
+      "cpuSeconds": 6516.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 967,
+      "meanCores": 0.09,
+      "peakCores": 2.9,
+      "cpuSeconds": 324.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 20,
+      "meanCores": 0,
+      "peakCores": 0.2,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 65,
+      "meanCores": 0,
+      "peakCores": 0.2,
+      "cpuSeconds": 0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 93,
+      "meanCores": 0.01,
+      "peakCores": 0.4,
+      "cpuSeconds": 36.0,
+      "wallSeconds": 3600
+     },
+     {
+      "peakMemMb": 1220,
+      "meanCores": 4.66,
+      "peakCores": 24.5,
+      "cpuSeconds": 16776.0,
+      "wallSeconds": 3600
+     }
+    ]
+   },
+   "light": {
+    "predictedMemMb": 256,
+    "predictedCores": 0.2,
+    "history": [
+     {
+      "peakMemMb": 187,
+      "meanCores": 0.21,
+      "peakCores": 1,
+      "cpuSeconds": 3.6,
+      "wallSeconds": 17.2
+     },
+     {
+      "peakMemMb": 172,
+      "meanCores": 0.21,
+      "peakCores": 1,
+      "cpuSeconds": 3.5,
+      "wallSeconds": 17.2
+     },
+     {
+      "peakMemMb": 225,
+      "meanCores": 0.21,
+      "peakCores": 1,
+      "cpuSeconds": 3.6,
+      "wallSeconds": 17.2
+     }
+    ]
+   },
+   "rooms": {
+    "Busy": {
+     "inUseMb": 13149,
+     "busyCores": 3.5,
+     "freeMemMb": 1048,
+     "moment": {
+      "inUseMb": 8831,
+      "toComeMb": 13790
+     }
+    },
+    "One": {
+     "inUseMb": 11561,
+     "busyCores": 3.5,
+     "freeMemMb": 2636,
+     "moment": {
+      "inUseMb": 11197,
+      "toComeMb": 9836
+     }
+    },
+    "Two": {
+     "inUseMb": 10357,
+     "busyCores": 3.5,
+     "freeMemMb": 3840,
+     "moment": {
+      "inUseMb": 10115,
+      "toComeMb": 9714
+     }
+    }
+   },
+   "guard": {
+    "full": {
+     "why": "memory in use and still growing would not fit in a minute",
+     "expectedMb": 28312,
+     "limitMb": 27172,
+     "bookedMb": 26272,
+     "reading": {
+      "memStallPct": 0.1,
+      "queuePerCpu": 0.4,
+      "switchesPerBusyCpuSecond": 4896.0
+     }
+    },
+    "short": {
+     "why": "jobs here are waiting on memory",
+     "expectedMb": 49437,
+     "limitMb": 27172,
+     "bookedMb": 26816,
+     "reading": {
+      "memStallPct": 22.8,
+      "queuePerCpu": 1.5,
+      "switchesPerBusyCpuSecond": 3805.0
+     }
+    },
+    "reopening": {
+     "why": "jobs here are waiting on memory",
+     "expectedMb": 17871,
+     "limitMb": 27172,
+     "bookedMb": 23744,
+     "reading": {
+      "memStallPct": 0.0,
+      "queuePerCpu": 0.2,
+      "switchesPerBusyCpuSecond": 8108.0
+     }
+    }
+   }
+  }
+ }
+}

@@ -14,6 +14,10 @@ namespace Tman;
 /// An unarmed point costs a failed rename. A point waits two minutes at most, then goes on, so a driver that
 /// died never wedges a store.
 /// </para>
+/// <para>
+/// One more stand-in, for the admission model: <c>host.usage</c> in the same directory is what the host has in use
+/// (<see cref="ReplayHostUsage"/>).
+/// </para>
 /// </summary>
 static class Seams
 {
@@ -39,5 +43,28 @@ static class Seams
 
     /// <summary>True while the driver has switched <paramref name="point"/> off (<c>&lt;point&gt;.off</c> exists).</summary>
     internal static bool Off(string point) => Dir is { } dir && File.Exists(Path.Combine(dir, point + ".off"));
+
+    /// <summary>
+    /// What the host has in use, as the driver says it: <c>host.usage</c> in the seams directory holds "&lt;busy cores&gt;
+    /// &lt;memory in use, MB&gt;" (the admission model replays recorded moments through it, tests/Statewalk/models/admission.kdl).
+    /// Read on every measurement, so a step that rewrites it is seen by the next pass. Without the file, the host is
+    /// measured as it would be (with TMAN_HOST_LOAD=off, which the driver sets, not at all).
+    /// </summary>
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void ReplayHostUsage()
+    {
+        var measured = Admission.MeasureHost;
+        Admission.MeasureHost = () =>
+        {
+            if (Dir is not { } dir) return measured();
+            string text;
+            try { text = File.ReadAllText(Path.Combine(dir, "host.usage")); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return measured(); }
+            var f = text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return f.Length == 2 && double.TryParse(f[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cores)
+                   && long.TryParse(f[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var mem)
+                ? new Host.Usage(cores, mem) : measured();
+        };
+    }
 }
 #endif
