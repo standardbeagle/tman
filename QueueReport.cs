@@ -77,12 +77,14 @@ public static class QueueReport
         {
             Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now,
         };
-        var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside);
         // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now);
-        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits);
+        (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
+        Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
+        var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);
+        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits, startOf);
         var admits = mode == Config.Switch.On ? byRoom : booked0;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
         var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);

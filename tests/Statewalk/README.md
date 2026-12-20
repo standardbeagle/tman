@@ -37,6 +37,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `also-queue.kdl` | `--also-queue`: a joint run books its cores in q and its slot in pg once each; one waiting for pg books nothing anywhere; a plain run that fits goes past it |
 | `hold.kdl` | `tman hold --wait`: held, waiting, released (exit 0; 75 for a waiter), killed (held) or cancelled (waiting), owner gone; release or kill of an ended hold is refused |
 | `hold-idle.kdl` | a hold whose work does nothing for two hours is charged no cores, and its booking again at the first CPU seen; work tman cannot see is never idle. check and TLC only: the CLI cannot move the clock |
+| `backfill.kdl` | a later run passes a waiter past `backfill-until` only when that one is projected to start no later for it: it ends first, or fits beside it. check and TLC only: `BackfillTests.cs` has the projection |
 | `singleton.kdl` | `--name`: a second start is refused while the name is held; `--replace` kills the holder |
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 | `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |

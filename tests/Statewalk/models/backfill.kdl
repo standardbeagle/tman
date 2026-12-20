@@ -1,0 +1,190 @@
+// A large run waits at the head of the line past `backfill-until`; smaller ones behind it would fit now. May they pass?
+// Until 0.26 only one whose history said it would END before the head could start: one that would fit BESIDE the head was held
+// too. On build3 (2026-12-20) 28 runs waited behind one of 7.9 GB while 4.8 GB stood free.
+//
+// The rule (Admission.KeepsTheHeadsStart): take the passer as running for ever; it may pass when the head is still projected to
+// start no later than without it, in memory, cores and slots alike, beside everyone admitted already, earlier passers included. A
+// head whose start nobody can project (it waits for a run with no history) is never passed.
+//
+// Checked: one admitted run, whose end the head waits for; beside the head there is then room for one more unit of memory, one of
+// cores and one slot. Two passers, each taking one unit of one of them (Mem, Cores, Slot), or more than there is (Wide), and each
+// Short (predicted to end before the admitted run) or Long. A passer that ends is followed by the next one: they come without end.
+// An earlier passer counts as staying whatever its history says (Admission.PassedIt). A measured and a booked projection are one here:
+// the passer may move neither.
+// Not modelled: the projection's arithmetic and the measured room (BackfillTests.cs), and a run that uses more than it booked:
+// the head then no longer has a projected start beside it, so nobody passes until it has started.
+model "backfill"
+fixture "past-backfill-until"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Admitted" {
+    state "Runs" initial=#true observe="admitted; the head waits for its end"
+    state "Ended" terminal=#true observe="its room is free"
+    instance "a"
+    action "ends" environment=#true description="after every passer that is predicted to end before it" {
+        requires "not (p1 is Passed and len1 is Short) and not (p2 is Passed and len2 is Short)"
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Projection" {
+    state "Known" initial=#true terminal=#true observe="the admitted run has a predicted end"
+    state "Unknown" terminal=#true observe="it has none"
+    instance "start"
+    action "isUnknown" environment=#true {
+        requires "p1 is Behind and p2 is Behind"
+        move from="Known" to="Unknown"
+        roles "work"
+    }
+}
+
+machine "Head" {
+    state "Waits" initial=#true observe="past backfill-until; does not fit while the admitted run runs"
+    state "Started" terminal=#true observe="admitted"
+    instance "h"
+    action "headStarts" description="first in line, so judged before everyone behind it" {
+        requires "a is Ended and not (p1 is Passed and take1 is Wide) and not (p2 is Passed and take2 is Wide) and not (p1 is Passed and p2 is Passed and ((take1 is Mem and take2 is Mem) or (take1 is Cores and take2 is Cores) or (take1 is Slot and take2 is Slot)))"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Passer1" {
+    state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
+    state "Passed" observe="admitted ahead of the head"
+    instance "p1"
+    action "passes1" {
+        requires "h is Waits and a is Runs and start is Known and (len1 is Short or (not (take1 is Wide) and not (p2 is Passed and ((take1 is Mem and take2 is Mem) or (take1 is Cores and take2 is Cores) or (take1 is Slot and take2 is Slot)))))"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends1" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Takes1" {
+    state "Mem" initial=#true terminal=#true observe="as much memory as is left beside the head"
+    state "Cores" terminal=#true observe="as many cores as are left beside it"
+    state "Slot" terminal=#true observe="the slot that is left beside it"
+    state "Wide" terminal=#true observe="more than is left"
+    instance "take1"
+    action "takesMem1" environment=#true {
+        requires "p1 is Behind"
+        move from="Cores" to="Mem"
+        move from="Slot" to="Mem"
+        move from="Wide" to="Mem"
+        roles "work"
+    }
+    action "takesCores1" environment=#true {
+        requires "p1 is Behind"
+        move from="Mem" to="Cores"
+        move from="Slot" to="Cores"
+        move from="Wide" to="Cores"
+        roles "work"
+    }
+    action "takesSlot1" environment=#true {
+        requires "p1 is Behind"
+        move from="Mem" to="Slot"
+        move from="Cores" to="Slot"
+        move from="Wide" to="Slot"
+        roles "work"
+    }
+    action "takesWide1" environment=#true {
+        requires "p1 is Behind"
+        move from="Mem" to="Wide"
+        move from="Cores" to="Wide"
+        move from="Slot" to="Wide"
+        roles "work"
+    }
+}
+
+machine "Length1" {
+    state "Long" initial=#true terminal=#true observe="may outlive the admitted run, or nothing predicts it"
+    state "Short" terminal=#true observe="predicted to end before the admitted run"
+    instance "len1"
+    action "isShort1" environment=#true {
+        requires "p1 is Behind"
+        move from="Long" to="Short"
+        roles "work"
+    }
+    action "isLong1" environment=#true {
+        requires "p1 is Behind"
+        move from="Short" to="Long"
+        roles "work"
+    }
+}
+
+machine "Passer2" {
+    state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
+    state "Passed" observe="admitted ahead of the head"
+    instance "p2"
+    action "passes2" {
+        requires "h is Waits and a is Runs and start is Known and (len2 is Short or (not (take2 is Wide) and not (p1 is Passed and ((take1 is Mem and take2 is Mem) or (take1 is Cores and take2 is Cores) or (take1 is Slot and take2 is Slot)))))"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends2" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Takes2" {
+    state "Mem" initial=#true terminal=#true observe="as much memory as is left beside the head"
+    state "Cores" terminal=#true observe="as many cores as are left beside it"
+    state "Slot" terminal=#true observe="the slot that is left beside it"
+    state "Wide" terminal=#true observe="more than is left"
+    instance "take2"
+    action "takesMem2" environment=#true {
+        requires "p2 is Behind"
+        move from="Cores" to="Mem"
+        move from="Slot" to="Mem"
+        move from="Wide" to="Mem"
+        roles "work"
+    }
+    action "takesCores2" environment=#true {
+        requires "p2 is Behind"
+        move from="Mem" to="Cores"
+        move from="Slot" to="Cores"
+        move from="Wide" to="Cores"
+        roles "work"
+    }
+    action "takesSlot2" environment=#true {
+        requires "p2 is Behind"
+        move from="Mem" to="Slot"
+        move from="Cores" to="Slot"
+        move from="Wide" to="Slot"
+        roles "work"
+    }
+    action "takesWide2" environment=#true {
+        requires "p2 is Behind"
+        move from="Mem" to="Wide"
+        move from="Cores" to="Wide"
+        move from="Slot" to="Wide"
+        roles "work"
+    }
+}
+
+machine "Length2" {
+    state "Long" initial=#true terminal=#true observe="may outlive the admitted run, or nothing predicts it"
+    state "Short" terminal=#true observe="predicted to end before the admitted run"
+    instance "len2"
+    action "isShort2" environment=#true {
+        requires "p2 is Behind"
+        move from="Long" to="Short"
+        roles "work"
+    }
+    action "isLong2" environment=#true {
+        requires "p2 is Behind"
+        move from="Short" to="Long"
+        roles "work"
+    }
+}
+
+invariant "no-passer-keeps-the-head-out" "not (h is Waits and a is Ended) or (not (p1 is Passed and take1 is Wide) and not (p2 is Passed and take2 is Wide))"
+invariant "nor-do-several-together" "not (h is Waits and a is Ended) or not (p1 is Passed and p2 is Passed and ((take1 is Mem and take2 is Mem) or (take1 is Cores and take2 is Cores) or (take1 is Slot and take2 is Slot)))"
+invariant "nobody-passes-a-head-without-a-projected-start" "not (h is Waits) or start is Known or (not (p1 is Passed) and not (p2 is Passed))"

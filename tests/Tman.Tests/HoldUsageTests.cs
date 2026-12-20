@@ -186,4 +186,46 @@ public class HoldUsageTests : IDisposable
         Assert.Equal(1, calls);
         Assert.Equal(100, r.PeakMemMb);
     }
+
+    static RunRecord JobHold(string id, string runner, long peak, DateTime at, string kind = "ci") => new()
+    {
+        Id = id, Name = "hold", Command = "hold", Args = [], Hold = true, Detached = true, HeldRunning = false, State = RunState.Exited,
+        Labels = new SortedDictionary<string, string> { ["kind"] = kind, ["agent"] = $"{kind}:{runner}:acme/app:Checks/frontend" },
+        AdmittedMemMb = 5376, AdmittedCores = 3, AdmittedUtc = at, HeartbeatUtc = at.AddMinutes(4), PeakMemMb = peak, OwnerPid = 1,
+    };
+
+    [Fact]
+    public void ACiJobsHoldIsTakenAtWhatThatJobHasUsedOnAnyRunner()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Null(History.PredictJob(JobHold("n", "r1", 0, T0), 5376));
+            History.RecordJob(JobHold("h" + i, "r" + i, 2000 + 200 * i, T0.AddMinutes(i * 10)));
+        }
+        var now = T0.AddHours(1);
+        var fresh = JobHold("f", "r9", 0, now);
+        fresh.State = RunState.Running; fresh.HeartbeatUtc = now;
+        fresh.Prediction = History.PredictJob(fresh, 5376);
+        Assert.Equal(3000, fresh.Prediction!.MemMb);                             // 2400 x 1.25
+        Assert.Equal(3000, Measured.ToComeMb(fresh, now.AddMinutes(1)));         // not the 5376 it booked
+        Assert.Equal(20_000, History.PredictJob(fresh, 80_000)!.MemMb);          // a quarter of the booking at least
+        Assert.Null(History.PredictJob(JobHold("a", "r1", 0, now, kind: "agent"), 5376));
+    }
+
+    [Fact]
+    public void AHoldWhoseMemoryIsLevelForAnHourGrowsNoMoreUntilItRisesAgain()
+    {
+        var r = JobHold("c", "x", 0, T0, kind: "container");
+        (r.State, r.HeldRunning, r.AdmittedMemMb) = (RunState.Running, true, 2000);
+        HoldUsage.Sampler = _ => Tree(1_000, 1_000);
+        for (var m = 0; m <= 55; m += 5) HoldUsage.Sample(r, T0.AddMinutes(m));
+        Assert.Equal(250, Measured.ToComeMb(r, T0.AddMinutes(55)));              // a quarter of the 1000 it has not used
+        HoldUsage.Sampler = _ => Tree(1_000, 1_060);                             // a few MB more is level still
+        HoldUsage.Sample(r, T0.AddMinutes(60));
+        Assert.Equal(0, Measured.ToComeMb(r, T0.AddMinutes(60)));
+        Assert.Equal(235, Measured.ToComeMb(r, T0.AddMinutes(75)));              // no fresh sample: not known to be level
+        HoldUsage.Sampler = _ => Tree(1_000, 1_400);
+        HoldUsage.Sample(r, T0.AddMinutes(76));
+        Assert.Equal(150, Measured.ToComeMb(r, T0.AddMinutes(76)));
+    }
 }

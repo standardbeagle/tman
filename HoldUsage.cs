@@ -51,6 +51,7 @@ internal static class HoldUsage
                 UsageJiffies = d.TryGetProperty("jiffies", out var j) && j.ValueKind == System.Text.Json.JsonValueKind.Number ? j.GetInt64() : null,
                 UsageAtUtc = d.TryGetProperty("at", out var at) && at.TryGetDateTime(out var t) ? t : null,
                 UsageBusyUtc = d.TryGetProperty("busyAt", out var b) && b.ValueKind == System.Text.Json.JsonValueKind.String && b.TryGetDateTime(out var bt) ? bt : null,
+                UsagePeakUtc = d.TryGetProperty("peakAt", out var pk) && pk.ValueKind == System.Text.Json.JsonValueKind.String && pk.TryGetDateTime(out var pt) ? pt : null,
             };
         }
         catch (Exception e) when (e is IOException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException) { return null; }
@@ -63,7 +64,7 @@ internal static class HoldUsage
         // written by hand: tman is published native AOT, where reflection-based serialization is off
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         File.WriteAllText(tmp, string.Create(inv,
-            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":\"{(u.UsageAtUtc ?? DateTime.UtcNow).ToString("o", inv)}\",\"busyAt\":\"{(u.UsageBusyUtc ?? DateTime.UtcNow).ToString("o", inv)}\"}}"));
+            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":\"{(u.UsageAtUtc ?? DateTime.UtcNow).ToString("o", inv)}\",\"busyAt\":\"{(u.UsageBusyUtc ?? DateTime.UtcNow).ToString("o", inv)}\",\"peakAt\":\"{(u.UsagePeakUtc ?? DateTime.UtcNow).ToString("o", inv)}\"}}"));
         StoreRename.Replace(tmp, path);
     }
 
@@ -93,6 +94,19 @@ internal static class HoldUsage
         if (!r.Hold || r.AdmittedUtc is null || r.IsFinished || r.OwnerPid is null || Capacity.RunsOnPeer(r)) return null;
         var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
         return u is { UsageAtUtc: { } at, UsageBusyUtc: { } busy } && now - at <= IdleFresh && now - busy >= IdleAfter ? busy : null;
+    }
+
+    /// <summary>How long a hold's highest memory has not risen before nothing more of its booking is taken to be on its way.</summary>
+    internal static readonly TimeSpan LevelAfter = TimeSpan.FromHours(1);
+    internal const double LevelWithin = 0.05;
+    internal const long LevelSlackMb = 32;
+
+    /// <summary>True when the work behind an admitted hold has been at its highest memory for <see cref="LevelAfter"/>; false whenever tman cannot tell.</summary>
+    internal static bool Level(RunRecord r, DateTime now)
+    {
+        if (!r.Hold || r.AdmittedUtc is null || r.OwnerPid is null || Capacity.RunsOnPeer(r)) return false;
+        var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
+        return u is { PeakMemMb: > 0, UsageAtUtc: { } at, UsagePeakUtc: { } rose } && now - at <= IdleFresh && now - rose >= LevelAfter;
     }
 
     /// <summary>
@@ -153,6 +167,7 @@ internal static class HoldUsage
     internal static void ForgetOnEnd(RunRecord r)
     {
         if (!r.Hold || !r.IsFinished) return;
+        if (File.Exists(SideFile(r.Id))) History.RecordJob(r);
         try { File.Delete(SideFile(r.Id)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
@@ -169,6 +184,8 @@ internal static class HoldUsage
     internal static bool Sample(RunRecord r, DateTime now)
     {
         if (r.OwnerPid is not { } pid || Sampler(pid) is not { } s) return false;
+        // a rise of a few MB is a level hold still: only one past LevelWithin starts the clock again
+        if (r.UsagePeakUtc is null || s.RssMb > r.PeakMemMb * (1 + LevelWithin) + LevelSlackMb) r.UsagePeakUtc = now;
         if (s.RssMb > r.PeakMemMb) r.PeakMemMb = s.RssMb;
         r.UsageBusyUtc ??= now;
         if (r.UsageJiffies is { } before && r.UsageAtUtc is { } at)

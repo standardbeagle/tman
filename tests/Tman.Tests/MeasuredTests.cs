@@ -220,10 +220,10 @@ public sealed class MeasuredTests : IDisposable
     {
         History.Entry E(params long[] c) => new() { MemNeedCurve = c };
         var entries = new[] { E(1, 9, 3, 3, 3, 3, 3, 3, 3, 1), E(1, 8, 2, 2, 2, 2, 2, 2, 2, 1), E(1, 10, 4, 4, 4, 4, 4, 4, 4, 1) };
-        var rest = History.RestPeak(entries, 1)!;
+        var rest = History.RestPeak(entries)!;
         Assert.Equal(11, rest[0]);   // 10 x 1.1, rounded up
         Assert.Equal(5, rest[2]);    // 4 x 1.1
         Assert.Equal(2, rest[9]);    // 1 x 1.1
-        Assert.Null(History.RestPeak(entries[..2], 1));
+        Assert.Null(History.RestPeak(entries[..2]));
     }
 }

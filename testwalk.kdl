@@ -60,6 +60,7 @@ tier "races" {
   statewalk "check" "tests/Statewalk/models/race-replace.kdl"
   statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
+  statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-admit.kdl" ".statewalk/features/race-admit" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
@@ -99,6 +100,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-replace.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
+  statewalk "tlc" "tests/Statewalk/models/backfill.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission_lane.kdl"
 }

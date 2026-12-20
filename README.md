@@ -1121,7 +1121,7 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 
 **Prediction (shipped).** Each figure comes from the key's last runs, once there are at least 3
 (`History.Predict`):
-- memory: the p90 peak × the change factor (never below 1) × 1.1 headroom, rounded up to 256 MB. Under 10
+- memory: the p90 peak × 1.25, rounded up to 256 MB. Under 10
   runs the p90 is the highest peak. The latest run's peak is a floor under the p90, so a run that has just
   grown is never booked under what it last needed;
 - cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;

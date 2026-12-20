@@ -458,6 +458,9 @@ public static class Arbiter
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
             Func<Admission.AdmissionCost, bool>? fitsRoom = judged is null ? null : c => judged.Fits(c == cost ? real : c);
+            // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
+            Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
+            var starts = measuredMode == Config.Switch.On ? startOf : null;
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
             // trouble (shut, a closed room), another queue's slot and an exclusive run still hold it
@@ -480,8 +483,8 @@ public static class Arbiter
                     });
                 }
             }
-            if (!forced && !light && shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)
-                && fitsRoom is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, fitsRoom))
+            if (!forced && !light && shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts)
+                && fitsRoom is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, fitsRoom, startOf))
             {
                 // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
                 if (measuredMode == Config.Switch.On) byMeasure = true;
@@ -496,7 +499,7 @@ public static class Arbiter
                     }
                 }
             }
-            if (shut is null && alsoBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
+            if (shut is null && alsoBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts)))
             {
                 room?.Take(real);
                 shadow?.Take(real);

@@ -658,7 +658,8 @@ public static class Admission
     /// </summary>
     internal static bool Admits(
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null)
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null,
+        Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
         var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
@@ -746,13 +747,15 @@ public static class Admission
                     // a run that fits a gap an earlier, larger waiter cannot take may take it only if
                     // its history says it ends before that waiter could start anyway (BackfillEndsFirst).
                     // A waiter that drains the queue — a reservation, a starving run — is passed only so:
-                    // with no history to say so, nothing passes it. A plain waiter is passed as before
+                    // or if that waiter is projected to start no later with the newcomer running for ever beside it
+                    // (KeepsTheHeadsStart); with no history to say either, nothing passes it. A plain waiter is passed as before
                     // unless both histories say the newcomer would still be running when it could start
                     var drainers = earlier.Where(Drains).ToList();
                     if (drainers.Count > 0)
                     {
                         foreach (var d in drainers)
-                            if (BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is not true) return false;
+                            if (BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is not true
+                                && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
                     }
                     else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
                         return false;
@@ -951,6 +954,41 @@ public static class Admission
         return now + TimeSpan.FromSeconds(p.WallSeconds) <= eta;
     }
 
+    /// <summary>Off only in a replay of the rule before it (tests/Tman.Replay).</summary>
+    internal static bool PassBeside = true;
+
+    /// <summary>
+    /// True when <paramref name="head"/> is projected to start no later with <paramref name="candidate"/> admitted, taken to run for ever, than
+    /// without it: it then fits beside the head, and may pass it however long it runs. There are two projections, the bookings' and, where
+    /// measured admission is on, the measured room's (<paramref name="measuredStart"/>), and the head starts by either: the newcomer may
+    /// move neither, so a measured room that closes later costs the head nothing. Runs that passed the head before
+    /// (<see cref="PassedIt"/>) are taken to stay as well, or a later one would be let in on room an earlier one was only expected to free.
+    /// False when the head's start cannot be projected. Before, only a run that would END first passed: on build3 (2026-12-20) 28 runs waited behind
+    /// one of 7.9 GB with 4.8 GB free. Model: tests/Statewalk/models/backfill.kdl.
+    /// </summary>
+    internal static bool KeepsTheHeadsStart(RunRecord candidate, RunRecord head, List<RunRecord> admitted, AdmissionCost? outside,
+        NamedQueue queue, DateTime now, Func<RunRecord, RunRecord?, DateTime?>? measuredStart)
+    {
+        if (!PassBeside) return false;
+        DateTime? Booked(List<RunRecord> beside) => StartEta(CostOf(head), beside, outside, queue, now, out _, out var fits, r => PassedIt(r, head, queue, now)) is { } eta && fits ? eta : null;
+        static bool NoLater(DateTime? without, DateTime? with) => without is null || with <= without;
+        var booked = Booked(admitted);
+        var measured = measuredStart?.Invoke(head, null);
+        // slots are never measured: a newcomer that takes one the head may need is judged by the bookings
+        if (booked is null && (measured is null || CompetesForSlots(head, CostOf(candidate), queue))) return false;
+        // a hold is projected never to end
+        var stays = new RunRecord
+        {
+            Id = candidate.Id, Command = candidate.Command, Args = [], Hold = true, AdmittedUtc = now,
+            AdmittedCores = candidate.AdmittedCores, AdmittedMemMb = candidate.AdmittedMemMb, AdmittedSlots = candidate.AdmittedSlots,
+        };
+        return NoLater(booked, Booked([.. admitted, stays])) && (measured is null || NoLater(measured, measuredStart!(head, candidate)));
+    }
+
+    /// <summary>True when <paramref name="run"/> was admitted while <paramref name="head"/> already waited past <c>backfill-until</c>.</summary>
+    internal static bool PassedIt(RunRecord run, RunRecord head, NamedQueue queue, DateTime now) =>
+        run.AdmittedUtc is { } at && PastBackfill(head, queue, now) && at >= now - (InLine(head, now) - BackfillUntil(queue));
+
     /// <summary>
     /// When an admitted run is predicted to end: its admission plus its median duration, or, once that has passed, plus its
     /// p90; null when unknown. A run past its p90 has outrun its history, so its end is unknown too: taken as "any moment",
@@ -976,7 +1014,7 @@ public static class Admission
     /// runs to end — in which case the ETA is the last of their ends, a floor under the real start.
     /// </summary>
     internal static DateTime? StartEta(AdmissionCost need, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue,
-        DateTime now, out List<RunRecord> waitingOn, out bool fits)
+        DateTime now, out List<RunRecord> waitingOn, out bool fits, Func<RunRecord, bool>? stays = null)
     {
         var remaining = admitted.ToList();
         bool FitsBeside()
@@ -990,7 +1028,7 @@ public static class Admission
         waitingOn = [];
         fits = FitsBeside();
         if (fits) return now;
-        var finite = admitted.Where(r => !Undrainable(r))
+        var finite = admitted.Where(r => !Undrainable(r) && stays?.Invoke(r) is not true)
             .Select(r => (Run: r, End: PredictedEnd(r, now)))
             .OrderBy(e => e.End ?? DateTime.MaxValue).ThenBy(e => e.Run.Id, StringComparer.Ordinal)
             .ToList();
