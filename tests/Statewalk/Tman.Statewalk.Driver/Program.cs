@@ -69,7 +69,7 @@ static class Program
     }
 }
 
-sealed class TmanDriver : IAsyncDisposable
+sealed partial class TmanDriver : IAsyncDisposable
 {
     /// <summary>How long a step may take to show its effect before the driver hands over to observe.</summary>
     static readonly TimeSpan Settle = TimeSpan.FromSeconds(double.Parse(Environment.GetEnvironmentVariable("SW_SETTLE_SECONDS") ?? "10"));
@@ -86,12 +86,15 @@ sealed class TmanDriver : IAsyncDisposable
         // the race models': q-slots-1 with every waiter's own admission passes switched off, so the driver's
         // `tman _arbitrate q` is the only pass (seam "arbiter.request", see Seams.cs)
         ["q-slots-1-driver-passes"] = "queue \"q\" { slots 1; }\n",
+        // the admission model's: written at reset from the replayed host's numbers (Admission.cs)
+        [AdmissionFixture] = "",
     };
 
     /// <summary>The seams each fixture switches off for the whole scenario (a file `&lt;point&gt;.off` in the seams directory).</summary>
     static readonly Dictionary<string, string[]> FixtureSeamsOff = new()
     {
         ["q-slots-1-driver-passes"] = ["arbiter.request"],
+        [AdmissionFixture] = ["arbiter.request"],
     };
 
     // An absolute path (testwalk.kdl's tier env names it from {repo}): each scenario runs tman in its own work dir.
@@ -124,12 +127,15 @@ sealed class TmanDriver : IAsyncDisposable
         foreach (var point in FixtureSeamsOff.GetValueOrDefault(fixture, []))
             await File.WriteAllTextAsync(Path.Combine(_seams, point + ".off"), "");
         await File.WriteAllTextAsync(Path.Combine(_home, "tman.kdl"), config);
+        _replay = null;
+        if (fixture == AdmissionFixture) return await ResetAdmissionAsync();
         return Reply.Ok();
     }
 
     async Task TearDownAsync()
     {
         _listCache = null;
+        _queueCache = null;
         // nothing armed may pause the teardown's own tman calls, and nothing paused may outlive the scenario
         if (_seams.Length > 0 && Directory.Exists(_seams))
             foreach (var f in Directory.EnumerateFiles(_seams)) File.Delete(f);
@@ -177,6 +183,7 @@ sealed class TmanDriver : IAsyncDisposable
         _listCache = null;
         var machine = r.Machine!; var action = r.Action!; var inst = r.Instance!;
         var expect = r.Expect ?? [];
+        if (await AdmissionStepAsync(machine, action, inst, expect) is { } admission) return admission;
         if (await RaceStepAsync(machine, action, inst, expect) is { } raced) return raced;
         switch (action)
         {
@@ -406,6 +413,7 @@ sealed class TmanDriver : IAsyncDisposable
             _ when text.Contains("already active") => "name-taken",
             _ when text.Contains("no live hold") || text.Contains("no matching live runs") => "not-live",
             _ when text.Contains("is a run, not a hold") => "not-a-hold",
+            _ when text.Contains("no waiting run matches") => "not-waiting",
             _ => $"exit-{res.Code}",
         };
         return Reply.Refused(code, text);
@@ -507,6 +515,7 @@ sealed class TmanDriver : IAsyncDisposable
 
     public async Task<Reply> ObserveAsync(string machine, string inst)
     {
+        if (await ObserveAdmissionAsync(machine, inst) is { } admission) return admission;
         if (machine == "Queue")
         {
             var res = await TmanAsync(["queue", inst, "--json"]);

@@ -1,6 +1,6 @@
 name: models
 
-# The statewalk models (testwalk.kdl's `models` tier, ~23 min) and race models (its `races` tier, ~25 min):
+# The statewalk models (testwalk.kdl's `models` tier, ~23 min), race models (its `races` tier, ~25 min) and the admission model (its `admission` tier):
 # every model checked and every generated scenario run against the Release tman built from the commit, the
 # race models' with the pause points only that build carries. Two jobs, so each fits its own timeout: 90 min, since the
 # 2-core fleet-linux runners take 39-52 min for either (2026-12-18); a 60-min limit cancelled a passing run. It is named-only, so `./test` (the unit tier)
@@ -119,3 +119,32 @@ jobs:
       - name: races
         shell: bash
         run: ./test --tier races
+
+  # The admission model (testwalk.kdl `admission` tier): measured admission, start-now, prio and the guard, replayed from
+  # build3's traces. A job of its own so neither of the other two nears its timeout.
+  admission:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: [self-hosted, Linux, X64, fleet-linux]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        shell: bash
+        run: |
+          # Where dev-setup installs them; a runner service's PATH may not carry a login shell's.
+          for d in "$HOME/.local/bin" "$HOME/.dotnet/tools" "$HOME/.dotnet"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && PATH="$d:$PATH"
+          done
+          missing=()
+          for tool in dotnet tman testwalk statewalk; do
+            command -v "$tool" >/dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::this runner ($RUNNER_NAME) lacks ${missing[*]}: install it with the fleet's dev-setup deploy script, not from CI"
+            exit 1
+          fi
+          testwalk --version; statewalk --version; tman --version
+      - name: admission
+        shell: bash
+        run: ./test --tier admission

@@ -64,6 +64,23 @@ tier "races" {
   statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
+// The admission model (tests/Statewalk/models/admission.kdl, README "The admission model"): measured admission, start-now,
+// prio and the guard, on numbers replayed from build3's traces (tests/Statewalk/replay/admission.json). Named only
+// (`./test --tier admission`); CI runs it as a job of its own (.github/workflows/models.yml). Its transitions and refusals
+// are run; its pairs are generated (statewalk gen writes them) and left out, hours of scenarios. Its builds are the models
+// tier's, to the same paths; its seam (host.usage) is the seamed build's.
+tier "admission" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/admission"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  env "SW_ADMISSION_REPLAY" "{repo}/tests/Statewalk/replay/admission.json"
+  statewalk "gen" "tests/Statewalk/models/admission.kdl" "--out" ".statewalk/features/admission"
+  statewalk "check" "tests/Statewalk/models/admission.kdl"
+  statewalk "run" "tests/Statewalk/models/admission.kdl" ".statewalk/features/admission/transitions.feature" ".statewalk/features/admission/refusals.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
 // TLC as a second opinion on each model. It runs in a container (statewalk's: --rm, --network none,
 // labelled with the tman run), so it needs docker and is run only when named: ./test --tier tlc.
 // It reads the models alone, so it builds nothing.
@@ -78,4 +95,5 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-admit.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-replace.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
+  statewalk "tlc" "tests/Statewalk/models/admission.kdl"
 }
