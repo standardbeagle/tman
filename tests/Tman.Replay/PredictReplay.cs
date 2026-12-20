@@ -11,7 +11,7 @@ namespace Tman.Replay;
 /// <list type="bullet">
 ///   <item>the history dir is a copy of a machine's <c>~/.tman/history</c>; its entries are the runs replayed;</item>
 ///   <item>the runs dir is a copy of its <c>~/.tman/runs/done</c> (records and <c>index.jsonl</c>): an entry joined to its record
-///     (same key, ended within 2 s) gets the command, arguments and scope a run had, which the history did not keep before 0.25;</item>
+///     (same key, ended within 2 s) gets the command, arguments and scope a run had, which the history did not keep before this rule;</item>
 ///   <item>repos.tsv maps a scope dir to its repository as <see cref="WorkIdentity.RepoOf"/> reads it on that machine.</item>
 /// </list>
 /// Each variant (<see cref="Variants"/>) is the prediction with some of its rules switched; "old" is the prediction as it was
@@ -161,7 +161,7 @@ static class PredictReplay
         return outcomes;
     }
 
-    /// <summary>Files a replayed run as tman 0.25 would have: with its argument shape and, for a bucket key, its repository.</summary>
+    /// <summary>Files a replayed run as this tman would have: with its argument shape and, for a bucket key, its repository.</summary>
     static void Append(Run run)
     {
         var e = run.Entry;
