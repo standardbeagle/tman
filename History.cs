@@ -44,6 +44,14 @@ public static class History
     /// <summary>Runs a key needs before its own history predicts; below that, the repository's pooled runs do.</summary>
     public const int MinRuns = 3;
     /// <summary>
+    /// Runs of its own a command needs to book its memory from when it has under <see cref="MinRuns"/> and no pool (source "few"). Not one:
+    /// replayed over build3's and beagle-ab's histories (2026-12-07 to 20), one past run books 15% of the next ones under what they need,
+    /// against 7% at the default that was booked then; two book 10% under, against 13%, with 18% less memory.
+    /// </summary>
+    public const int FewRuns = 2;
+    /// <summary>Headroom over the highest peak of so few runs (the user's decision, 2026-12-20).</summary>
+    public const double FewHeadroom = 1.25;
+    /// <summary>
     /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. It was 1.25 over the
     /// highest peak until 2026-12-17, when build3 booked 4.9× the core-hours its runs used and ran out of
     /// memory with 14 cores idle.
@@ -105,7 +113,7 @@ public static class History
         /// <summary>
         /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
         /// argument shape in the same repository, under any run name or clone), "pooled" (the repository's runs of the same program on
-        /// this machine class).
+        /// this machine class), "few" (this command's own two runs, with no pool: memory and duration only, <see cref="Cores"/> is 0).
         /// </summary>
         public string Source { get; set; } = "";
         public int Runs { get; set; }
@@ -374,10 +382,32 @@ public static class History
                     source = "pooled";
                 }
             }
-            if (entries.Count < MinRuns) return null;
+            if (entries.Count < MinRuns) return FromFew(key, own);
         }
         return From(key, source, entries, IntLabel(labels, ChangeTests),
             labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own, program);
+    }
+
+    /// <summary>
+    /// A command with nothing to predict it but its own runs, when there are <see cref="FewRuns"/>: their highest peak ×
+    /// <see cref="FewHeadroom"/>, never the median, so it is not booked under what it has needed. Cores stay what they were
+    /// without a prediction: so few runs say little of a mean.
+    /// </summary>
+    static Prediction? FromFew(string key, IReadOnlyList<Entry> own)
+    {
+        // the bucket's runs and the same work's in this repository can be the same lines, read twice
+        var runs = own.DistinctBy(e => (e.EndedUtc, e.PeakMemMb, e.WallSeconds)).ToList();
+        if (runs.Count < FewRuns || runs.Max(e => e.PeakMemMb) is not (> 0 and var peak)) return null;
+        var memMb = (long)Math.Ceiling(peak * FewHeadroom / 256.0) * 256;
+        var wall = runs.Max(e => e.WallSeconds);
+        var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
+        return new Prediction
+        {
+            Key = key, Source = "few", Runs = runs.Count, MemMb = memMb, WallSeconds = Math.Round(wall),
+            MedianWallSeconds = Math.Round(Median(runs.Select(e => e.WallSeconds).ToList())), CpuSeconds = Math.Round(runs.Max(e => e.CpuSeconds)),
+            Why = $"{g(memMb)}: highest peak {g(peak)} of this command's {runs.Count} runs × {FewHeadroom.ToString(CultureInfo.InvariantCulture)} (under {MinRuns}, and nothing like it here to pool); "
+                + $"~{Canon.Duration(TimeSpan.FromSeconds(wall))}{(runs.Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "")}",
+        };
     }
 
     /// <param name="own">
