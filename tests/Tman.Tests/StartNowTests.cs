@@ -117,6 +117,30 @@ public sealed class StartNowTests : IDisposable
         Assert.Contains("exclusive run holds the queue", after.Waiting?.Gate);
     }
 
+    [UnixFact("identifies runners through /proc and ps")]
+    public void StartNow_OnAnExclusiveRun_PassesTheLine_AndStillWaitsToRunAlone()
+    {
+        Store.Save(Rec("hold00000001", RunState.Running, 500, hold: true));
+        var running = Rec("running00001", RunState.Running, 1000);
+        Store.Save(running);
+        Store.Save(Rec("earlier00001", RunState.Queued, 100_000, queuedMinutesAgo: 2)); // ahead in line, and too big to start
+        var w = Rec("exclusive001", RunState.Queued, 1000);
+        (w.Exclusive, w.StartNowUtc, w.StartNowBy) = (true, DateTime.UtcNow, "test");
+        Store.Save(w);
+        Admission.MeasureHost = () => new Host.Usage(1, 2000);
+        Calm();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        var after = Store.Load(w.Id)!;
+        Assert.Null(after.AdmittedUtc);
+        Assert.Contains("it runs alone", after.Waiting?.Gate);
+
+        var ended = Store.Load(running.Id)!;
+        ended.State = RunState.Exited;
+        Store.Save(ended);
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.NotNull(Store.Load(w.Id)!.AdmittedUtc); // a hold never ends, so it waits for none
+    }
+
     [Fact]
     public void APriority_PlacesARunEarlierInLine_ByFiveMinutesAStep_AndALabelSetsItsStart()
     {

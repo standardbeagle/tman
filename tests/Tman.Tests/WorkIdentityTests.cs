@@ -226,10 +226,18 @@ public sealed class WorkIdentityTests : IDisposable
     [Fact]
     public void RunsThatMakeTheKeyAtOnceAgreeOnIt()
     {
-        var hashes = new string?[16];
-        Parallel.For(0, hashes.Length, i => hashes[i] = HistoryKey.Digest("x"));
-        Assert.NotNull(hashes[0]);
-        Assert.Single(hashes.Distinct());
+        for (var round = 0; round < 50; round++)
+        {
+            File.Delete(HistoryKey.File);
+            var hashes = new string?[8];
+            using var start = new Barrier(hashes.Length);
+            var makers = Enumerable.Range(0, hashes.Length)
+                .Select(i => new Thread(() => { start.SignalAndWait(); hashes[i] = HistoryKey.Digest("x"); })).ToList();
+            makers.ForEach(t => t.Start());
+            makers.ForEach(t => t.Join());
+            Assert.NotNull(hashes[0]);
+            Assert.Single(hashes.Distinct());
+        }
         Assert.Single(Directory.GetFiles(_home.Path, "history.key*"));
     }
 }
