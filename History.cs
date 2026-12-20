@@ -52,11 +52,12 @@ public static class History
     /// <summary>Headroom over the highest peak of so few runs (the user's decision, 2026-12-20).</summary>
     public const double FewHeadroom = 1.25;
     /// <summary>
-    /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. "Past use plus 25%" is the user's
-    /// decision for default bookings (2026-12-20). Not over the highest peak, as until 2026-12-17: one outlier then sized every later
-    /// run, and memory ran out on build3 with 14 cores idle. Over 4,531 replayed runs × 1.25 books 4% more than the × 1.1 between.
+    /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. 1.25 over the highest peak until
+    /// 2026-12-17: build3 then booked 4.9× the core-hours its runs used and ran out of memory with 14 cores idle. 1.25 over the p90 was
+    /// played over the fleet's recorded days (2026-12-20, tests/Tman.Replay sim): runs waited 14 to 40% longer than with 1.1 and the
+    /// machines were no less full.
     /// </summary>
-    public const double MemHeadroom = 1.25;
+    public const double MemHeadroom = 1.1;
     public const double FactorMin = 0.5, FactorMax = 2.0;
     /// <summary>A docs-only change runs the same suites faster: compile and test caches stay warm.</summary>
     public const double DocsOnlyTimeFactor = 0.3;
@@ -361,7 +362,7 @@ public static class History
     /// What a run under <paramref name="labels"/> is predicted to use, or null when neither its key nor
     /// its pool has <see cref="MinRuns"/> runs. The figures:
     /// <list type="bullet">
-    ///   <item>memory: the p90 peak × <see cref="MemHeadroom"/>, or the latest run's peak when that is higher, rounded up to 256 MB.
+    ///   <item>memory: the p90 peak, or the latest run's peak when that is higher, × <see cref="MemHeadroom"/>, rounded up to 256 MB.
     ///     Under 10 runs the p90 is the highest peak. The change factor does not scale it: more test projects run longer, not larger.
     ///     On build3's records (2026-12-07..20) runs with factor 2 peaked at a median 0.74 of their past p90, runs with factor 1 at 0.82;
     ///     the factor booked 55 GB-hours for work that peaked at 25.</item>
@@ -476,10 +477,8 @@ public static class History
         var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
         var p90Peak = (long)P90(entries.Select(e => (double)e.PeakMemMb));
         var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
-        // past use plus a quarter; the latest run's peak is a floor with no headroom of its own
-        var peak = pooled ? Math.Max(p90Peak, ownPeak) : p90Peak;
-        var latestRules = latestPeak > peak * MemHeadroom;
-        var memMb = (long)Math.Ceiling(Math.Max(peak * MemHeadroom, latestPeak) / 256.0) * 256;
+        var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
+        var memMb = (long)Math.Ceiling(peak * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
         var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
         var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
@@ -500,9 +499,9 @@ public static class History
             _ => $"{entries.Count} pooled runs of the repository's {program ?? ProgramOf(key)} commands (this command has under {MinRuns})",
         };
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
-            : latestRules ? $"latest run's peak {g(latestPeak)} (over the p90 peak {g(p90Peak)} × {MemHeadroom} of {from})"
+            : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"p90 peak {g(peak)} of {from}";
-        var why = $"{g(memMb)}: {peakIs}{(latestRules ? "" : $" × {MemHeadroom}")}; " +
+        var why = $"{g(memMb)}: {peakIs} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
         return new Prediction
         {

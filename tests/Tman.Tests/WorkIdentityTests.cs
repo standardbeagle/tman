@@ -129,12 +129,12 @@ public sealed class WorkIdentityTests : IDisposable
         var filtered = History.Predict(null, RunKey.For("hardset-task-arm9", "build-and-test.sh", fresh), Run(fresh, "hardset-task-arm9", ["FullyQualifiedName~Store"], 0))!;
         Assert.Equal("work", filtered.Source);
         Assert.Equal(3, filtered.Runs);
-        Assert.Equal(2816, filtered.MemMb); // 2200 x 1.25 = 2750 -> 2816: the filtered runs only, not the full suites or the other repository
+        Assert.Equal(2560, filtered.MemMb); // 2200 x 1.1 = 2420 -> 2560: the filtered runs only, not the full suites or the other repository
         Assert.Contains("3 runs of this command in this repository under any run name or clone", filtered.Why);
 
         var full = History.Predict(null, RunKey.For("hardset-task-arm9", "build-and-test.sh", fresh), Run(fresh, "hardset-task-arm9", [], 0))!;
         Assert.Equal("work", full.Source);
-        Assert.Equal(7680, full.MemMb); // 6000 x 1.25 = 7500 -> 7680
+        Assert.Equal(6656, full.MemMb); // 6000 x 1.1 = 6600 -> 6656
         Assert.Equal(2.3, full.Cores); // 680 / 300
 
         // without the run (`tman predict`), or with no repository, a bucket key has nothing to fall back on
@@ -152,7 +152,7 @@ public sealed class WorkIdentityTests : IDisposable
         History.Record(Run(clone, "n", ["--all", "--slow"], 9000));
         var p = History.Predict(null, RunKey.For("n2", "build-and-test.sh", clone), Run(clone, "n2", ["--all", "--slow"], 0))!;
         Assert.Equal("pooled", p.Source);
-        Assert.Equal(11264, p.MemMb); // its own run's 9000 over the pool's p90 1000: x 1.25 = 11250 -> 11264
+        Assert.Equal(9984, p.MemMb); // its own run's 9000 over the pool's p90 1000: 9900 -> 9984
         Assert.Contains("repository's build-and-test.sh commands", p.Why);
     }
 

@@ -18,7 +18,6 @@ below 1.0, behavior changes land in minor releases.
   28 runs waited behind one of 7.9 GB with 4.8 GB free.
 - The change factor (a change's test projects over the history's median) no longer scales a prediction's memory, only its duration and
   cores. Over 196 recorded runs with a factor above 1 it booked 55 GB-hours for work that peaked at 25.
-- A predicted memory is the p90 peak × 1.25, no longer × 1.1, with the latest run's peak as a floor (it had the headroom on top before).
 - Measured admission expects a CI job's hold to use what that job's past holds used (p90 × 1.25, on any runner, after 3 of them), not its
   whole booking, and nothing more from a hold whose memory has not risen for an hour. No booking changes.
 - A command with no prediction (under 3 runs of it, and no pool) but 2 runs of its own books its memory from them: their highest peak
