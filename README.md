@@ -746,8 +746,9 @@ same bookings as before.
 each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted run.
 
 **Overrides.** `tman start-now <id|name|--label K=V> [--reason R]` starts a waiting run at the next pass, past the line and
-the bookings, if the measured room fits it — whatever the `measured` switch says; the pressure watcher, the floor and slot
-budgets still stand, and it is logged (`start-now`, with who asked). `tman prio <id|name|--label K=V> <n>` sets a waiting run's
+the bookings, if the measured room fits it — whatever the `measured` switch says, and in `observe` on the room itself, never
+less what a would-start was logged as taking; the pressure watcher, the floor, slot budgets and an admitted exclusive run
+(which holds the queue until it exits) still stand, and it is logged (`start-now`, with who asked). `tman prio <id|name|--label K=V> <n>` sets a waiting run's
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
@@ -763,7 +764,7 @@ scheduler { light "beaglectl" "notify-send" }   // program file names; history q
 
 BeagleTerm runs every operation's command under `tman run`, so a notice posted from a timer waited in the hub's two-core queue
 behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take slots or wait in a second queue never take the
-lane, nor does a pooled prediction (other work). The pressure watcher and the memory floor still hold it. Each light start is
+lane, nor does a pooled prediction (other work). A program the config names waits for no `max-parallel` slot either. The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
 logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
 
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
@@ -1139,6 +1140,10 @@ value into `*`: `dotnet test tests/X.Test --filter FullyQualifiedName~Y` is `dot
 that gives each attempt its own name and clone (worktrack's hardset arms) made every bucket key new, so none reached 3
 runs and each booked the queue default (1 core, 1G) while using up to 6.8 cores. `tman predict --label …` has no run,
 so it has no such fallback.
+
+A shape can still hold text from the command line (`login hunter2`, `mysql -pSECRET`), and matching needs only equality. So the
+history line keeps the program's name and a hash of the shape, keyed by `~/.tman/history.key` (made on first use, readable by its
+owner only). Deleting the key costs the matches with the lines filed under it.
 
 With fewer than 3 runs at every level, admission falls back on the bucket's run records as before, then on the
 queue's default.

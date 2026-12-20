@@ -196,7 +196,7 @@ static class PredictReplay
         if (run.Record is { } r)
         {
             var scope = WorkIdentity.ScopeOf(r);
-            copy.ArgShape = WorkIdentity.ArgShape(r.Command, r.Args, scope);
+            copy.ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope));
             copy.ArgDetail = WorkIdentity.ArgDetail(r.Command, r.Args, scope);
             copy.Files = IntLabel(r.Labels, History.ChangeFiles);
             copy.Lines = IntLabel(r.Labels, History.ChangeLines);

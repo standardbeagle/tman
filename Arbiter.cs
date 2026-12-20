@@ -414,6 +414,9 @@ public static class Arbiter
         // the room the machine really has, taken from as this pass admits (Measured); off: none
         var (measuredMode, margin) = Measured.Settings();
         var room = measuredMode == Config.Switch.Off ? null : Measured.RoomOf(effective, admitted, pressure, host, margin, now);
+        // observing, the would-start log takes from a room of its own, as `on` would have admitted: a waiter it only notes is
+        // not admitted, so the room a real admission (start-now) is judged by must not lose what that waiter would have taken
+        var shadow = measuredMode == Config.Switch.Observe ? Measured.RoomOf(effective, admitted, pressure, host, margin, now) : null;
         var lightPrograms = LightPrograms();
         foreach (var w in line)
         {
@@ -435,10 +438,13 @@ public static class Arbiter
             // a hold of work already running is not new work: refusing it would only hide load that is there
             var working = w is { Hold: true, HeldRunning: true };
             var shut = working ? null : pressure?.Refusing(cost, all, now);
+            // an admitted exclusive run holds the queue until it exits: neither way past the line (the light lane, start-now) starts
+            // a run beside it; a hold may start, as the line lets it
+            var behindExclusive = !w.Hold && Admission.ExclusiveHeld(queueName, all);
             // the light lane (LightLane): tiny control work starts past the line and the bookings, a few runs at a time, booked at no
-            // more than the lane's size; the guard (shut) and another queue's slot still hold it
+            // more than the lane's size; the guard (shut), another queue's slot and an exclusive run still hold it
             var light = false;
-            if (shut is null && alsoBlock is null && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
+            if (shut is null && alsoBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
             {
                 light = true;
                 cost = LightLane.Cost(cost);
@@ -450,12 +456,13 @@ public static class Arbiter
                 });
             }
             var real = Measured.CandidateCost(w, cost);
-            Func<Admission.AdmissionCost, bool>? fitsRoom = room is null ? null : c => room.Fits(c == cost ? real : c);
+            var judged = shadow ?? room;
+            Func<Admission.AdmissionCost, bool>? fitsRoom = judged is null ? null : c => judged.Fits(c == cost ? real : c);
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
-            // trouble (shut, a closed room) and another queue's slot still hold it
+            // trouble (shut, a closed room), another queue's slot and an exclusive run still hold it
             var forced = false;
-            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null)
+            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && !behindExclusive)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
@@ -477,18 +484,19 @@ public static class Arbiter
                 if (measuredMode == Config.Switch.On) byMeasure = true;
                 else
                 {
-                    room!.Take(real);
+                    shadow!.Take(real);
                     if (w.MeasuredSinceUtc is null)
                     {
                         w.MeasuredSinceUtc = now;
                         changed.Add(w);
-                        Measured.Log("would-start", w, measuredMode, room, now);
+                        Measured.Log("would-start", w, measuredMode, shadow, now);
                     }
                 }
             }
             if (shut is null && alsoBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
             {
                 room?.Take(real);
+                shadow?.Take(real);
                 if (byMeasure) w.MeasuredSinceUtc ??= now;
                 if (w.MeasuredSinceUtc is { } since && !forced && !light)
                     Measured.Log(byMeasure ? "started" : "admitted", w, measuredMode, room, now, l =>
@@ -544,6 +552,7 @@ public static class Arbiter
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
+                    : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now)).Describe()}"
                     : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
@@ -565,7 +574,7 @@ public static class Arbiter
     }
 
     /// <summary>The machine config's light programs (<see cref="LightLane"/>); none when the file cannot be read, which never stops a pass.</summary>
-    static IReadOnlySet<string>? LightPrograms()
+    internal static IReadOnlySet<string>? LightPrograms()
     {
         try { return Config.MachineSwitches().Light; }
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
@@ -590,6 +599,9 @@ public static class Arbiter
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
         mine.Priority = disk.Priority;
         (mine.StartNowUtc, mine.StartNowBy) = (disk.StartNowUtc, disk.StartNowBy);
+        // the light lane's booking and mark are the arbiter's: without them the run books what it asked for, and is not counted in its lane
+        if (disk.OnLightLane == true)
+            (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
         return true;
     }
