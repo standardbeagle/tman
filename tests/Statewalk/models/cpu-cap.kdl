@@ -1,0 +1,161 @@
+// CPU-capped admission (Admission.CoreCapped). A run whose memory fits, but which waits only on cores, starts at the cores that are
+// free, held to them by a CPU quota, its memory booked in full, its predicted duration stretched by predicted ÷ granted cores. On one runner
+// (2026-12-20) a filtered `dotnet test` predicted at 5.3 cores waited behind 6.9 cores of bookings in a 6-core queue, with 3.3 cores busy
+// and 7.9 GB free, and its caller gave up on it 73 times; about 2 cores would have run it.
+//
+// What protects whom:
+// - a waiter ahead that drains the queue (it holds the reservation, or waited past backfill-until) is passed only as any run is: when
+//   it is projected to start no later with the capped run beside it for ever (Admission.KeepsTheHeadsStart), or the capped run to end
+//   first on its STRETCHED duration. Judged at full cores, a run that ends first at full speed may not end first when held to fewer.
+// - never at a sliver: under the floor (Admission.CapFloor) it waits;
+// - only for cores: a run that fits in full is admitted in full, and memory is never cut, so memory short keeps it waiting.
+//
+// Checked: one admitted run "a" whose end the head waits for; the head "h", which joins ahead of the waiter while it waits; the waiter "w",
+// whose free cores (Sliver: under the floor; Some: the floor or more, not all it asked for; Plenty), memory (Fits / Short), place
+// beside the head when the head starts (Beside / InTheWay) and length (Short: ends before the head could start even stretched;
+// FullSpeed: only at full cores; Long) the environment sets while it waits. "a" ends only after a waiter predicted to end before it has.
+// A run admitted in full stretches nothing, so for it FullSpeed is Short.
+// Not modelled: the arithmetic (CpuCapTests.cs), the measured room (it only raises the free cores), the quota itself (Confinement).
+// Each protection was checked taken out, and fails (tests/Statewalk/models/cpu-cap-unprotected.sh).
+model "cpu-cap"
+fixture "cores-short"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Admitted" {
+    state "Runs" initial=#true terminal=#true observe="admitted; the head waits for its end"
+    state "Ended" terminal=#true observe="its room is free"
+    instance "a"
+    action "ends" environment=#true description="after a waiter admitted ahead of the head that is predicted to end before it" {
+        requires "not (w is Full and h is Waits and (len is Short or len is FullSpeed)) and not (w is Capped and h is Waits and len is Short)"
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Head" {
+    state "Absent" initial=#true terminal=#true observe="no waiter ahead drains the queue"
+    state "Waits" observe="ahead in line, draining the queue (a reservation, or past backfill-until); fits once a has ended"
+    state "Started" terminal=#true observe="admitted"
+    instance "h"
+    action "joinsAhead" environment=#true description="a reservation is taken, or a waiter ahead passes backfill-until" {
+        requires "w is Waits"
+        move from="Absent" to="Waits"
+        roles "work"
+    }
+    action "headStarts" description="first in line, so judged before the waiter" {
+        requires "a is Ended and not ((w is Full or w is Capped) and fit is InTheWay)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Waiter" {
+    state "Waits" initial=#true observe="queued; the bookings keep it waiting at what it asked for"
+    state "Full" observe="admitted at the cores it asked for"
+    state "Capped" observe="admitted at the free cores, held to them, memory booked in full, its duration stretched"
+    state "Done" terminal=#true observe="ended"
+    instance "w"
+    action "admitFull" {
+        requires "cores is Plenty and mem is Fits and (not (h is Waits) or (a is Runs and (fit is Beside or len is Short or len is FullSpeed)))"
+        move from="Waits" to="Full"
+        roles "pass"
+    }
+    action "admitCapped" description="Admission.CoreCapped: the rule judges it at the free cores, through the stretched duration" {
+        requires "cores is Some and mem is Fits and (not (h is Waits) or (a is Runs and (fit is Beside or len is Short)))"
+        move from="Waits" to="Capped"
+        roles "pass"
+    }
+    action "wEnds" environment=#true {
+        move from="Full" to="Done"
+        move from="Capped" to="Done"
+        roles "work"
+    }
+}
+
+machine "Cores" {
+    state "Sliver" initial=#true terminal=#true observe="free cores under the floor"
+    state "Some" terminal=#true observe="the floor or more, short of what it asked for"
+    state "Plenty" terminal=#true observe="all it asked for"
+    instance "cores"
+    action "freeSliver" environment=#true {
+        requires "w is Waits"
+        move from="Some" to="Sliver"
+        move from="Plenty" to="Sliver"
+        roles "work"
+    }
+    action "freeSome" environment=#true {
+        requires "w is Waits"
+        move from="Sliver" to="Some"
+        move from="Plenty" to="Some"
+        roles "work"
+    }
+    action "freePlenty" environment=#true {
+        requires "w is Waits"
+        move from="Sliver" to="Plenty"
+        move from="Some" to="Plenty"
+        roles "work"
+    }
+}
+
+machine "Memory" {
+    state "Fits" initial=#true terminal=#true observe="its whole booking fits"
+    state "Short" terminal=#true observe="it does not"
+    instance "mem"
+    action "memShort" environment=#true {
+        requires "w is Waits"
+        move from="Fits" to="Short"
+        roles "work"
+    }
+    action "memFits" environment=#true {
+        requires "w is Waits"
+        move from="Short" to="Fits"
+        roles "work"
+    }
+}
+
+machine "Beside" {
+    state "InTheWay" initial=#true terminal=#true observe="running beside the head it would keep it out"
+    state "Beside" terminal=#true observe="the head still fits beside it once a has ended"
+    instance "fit"
+    action "fitsBeside" environment=#true {
+        requires "w is Waits"
+        move from="InTheWay" to="Beside"
+        roles "work"
+    }
+    action "inTheWay" environment=#true {
+        requires "w is Waits"
+        move from="Beside" to="InTheWay"
+        roles "work"
+    }
+}
+
+machine "Length" {
+    state "Long" initial=#true terminal=#true observe="may outlive a, or nothing predicts it"
+    state "FullSpeed" terminal=#true observe="predicted to end before a at the cores it asked for, not once stretched"
+    state "Short" terminal=#true observe="predicted to end before a even stretched"
+    instance "len"
+    action "isShort" environment=#true {
+        requires "w is Waits"
+        move from="Long" to="Short"
+        move from="FullSpeed" to="Short"
+        roles "work"
+    }
+    action "isFullSpeed" environment=#true {
+        requires "w is Waits"
+        move from="Long" to="FullSpeed"
+        move from="Short" to="FullSpeed"
+        roles "work"
+    }
+    action "isLong" environment=#true {
+        requires "w is Waits"
+        move from="Short" to="Long"
+        move from="FullSpeed" to="Long"
+        roles "work"
+    }
+}
+
+invariant "no-admission-keeps-a-draining-head-out" "not (h is Waits and a is Ended and (w is Full or w is Capped) and fit is InTheWay)"
+invariant "never-at-a-sliver" "not (w is Capped and cores is Sliver)"
+invariant "capped-only-for-cores" "not (w is Capped and cores is Plenty)"
+invariant "memory-in-full" "not ((w is Full or w is Capped) and mem is Short)"
