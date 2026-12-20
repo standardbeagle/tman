@@ -31,6 +31,9 @@ below 1.0, behavior changes land in minor releases.
   more than was asked. It took up to seven steps of 5 runs each before, down to × 1.15 plus a file-cache allowance. A run within 5%
   of its size still gives the cut back, now until 5 clean runs at the asked figure have shown the need, not for 7 days.
 
+- `tman queue --json` says when a run would start here: `expectedStartAt` on `probe` (the size asked about) and on each waiter, so that a
+  scheduler over several machines can send a run where it ends first.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

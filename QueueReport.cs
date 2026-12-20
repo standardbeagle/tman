@@ -37,7 +37,8 @@ public static class QueueReport
         Measured.Room? Room = null,
         bool MeasuredAdmitsProbe = false,
         bool BookedAdmitsProbe = false,
-        Config.Switch MeasuredMode = Config.Switch.Off);
+        Config.Switch MeasuredMode = Config.Switch.Off,
+        DateTime? ProbeStart = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -93,7 +94,7 @@ public static class QueueReport
         admits &= !refused;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
-            room, byRoom && !refused, booked0 && !refused, mode);
+            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, now));
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
@@ -141,6 +142,8 @@ public static class QueueReport
                 // the two verdicts apart: by bookings alone, and by the room the machine really has (whichever mode is set)
                 w.WriteBoolean("bookedAdmitsNow", q.BookedAdmitsProbe);
                 w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
+                // when such a run is expected to start here, the waiters counted as ahead of it (Measured.ExpectedStart): what a scheduler over several machines compares
+                JsonReport.Time(w, "expectedStartAt", q.ProbeStart);
                 w.WriteEndObject();
                 if (q.Room is { } room)
                 {
@@ -221,6 +224,7 @@ public static class QueueReport
                     var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
                     JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _));
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, now) : null);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
@@ -333,6 +337,7 @@ public static class QueueReport
         w.WriteNumber("cores", p.Cores);
         w.WriteNumber("memMb", p.MemMb);
         w.WriteNumber("wallSeconds", p.WallSeconds);
+        w.WriteNumber("medianWallSeconds", p.MedianWallSeconds);
         w.WriteNumber("cpuSeconds", p.CpuSeconds);
         w.WriteNumber("runs", p.Runs);
         w.WriteNumber("factor", p.Factor);

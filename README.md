@@ -754,7 +754,9 @@ less what a would-start was logged as taking; the pressure watcher, the floor, s
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
-for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration).
+for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
+on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside every other
+waiter, each run taken to last its p90; null when nothing can be said.
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
