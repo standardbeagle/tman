@@ -524,8 +524,10 @@ scheduler {
 **Backfill by predicted duration.** When a large run waits, a smaller later run that fits the gap starts
 ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
-duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
-`backfill-until` — a run with no history, or behind admitted runs with none, waits. Past a plain
+duration from admission (`tman predict` shows both). An admitted run with no history, or past its p90, is
+expected to take its age again (at least 2 minutes), and a CI job's hold to last as long as that job has (its
+p90); other holds and services never end. Past a draining waiter — a reservation or a run past
+`backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:

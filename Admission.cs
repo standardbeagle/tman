@@ -809,6 +809,23 @@ public static class Admission
     internal static bool Undrainable(RunRecord run) => run.Hold || run.Service;
 
     /// <summary>
+    /// Whether a projection of when a waiter starts may count on <paramref name="run"/> ending: every run, and a CI job's hold whose job has a
+    /// recorded duration. Other holds and services are projected to stay.
+    /// </summary>
+    internal static bool Projected(RunRecord run) => !run.Service && (!run.Hold || UnknownTakesItsAge && JobHoldsEnd && run.Prediction is { Source: "job", WallSeconds: > 0 });
+
+    /// <summary>The rule of 0.27.1 (<see cref="PredictedEnd"/>); off only in a replay that compares it with the rule before.</summary>
+    internal static bool UnknownTakesItsAge = true;
+
+    /// <summary>A run with no history, or past its p90, is expected to take its age again, and at least <see cref="AgainAtLeast"/>.</summary>
+    internal static TimeSpan Again(TimeSpan age) => age > AgainAtLeast ? age : AgainAtLeast;
+
+    internal static TimeSpan AgainAtLeast = TimeSpan.FromMinutes(2);
+
+    /// <summary>Whether a CI job's hold is projected to end as its job has; off only in a replay that compares the parts.</summary>
+    internal static bool JobHoldsEnd = true;
+
+    /// <summary>
     /// True when <paramref name="waiter"/> and a booking costing <paramref name="cost"/> both take
     /// slots of a queue that counts them, so admitting the booking can take the waiter's slot.
     /// </summary>
@@ -991,12 +1008,16 @@ public static class Admission
 
     /// <summary>
     /// When an admitted run is predicted to end: its admission plus its median duration, or, once that has passed, plus its
-    /// p90; null when unknown. A run past its p90 has outrun its history, so its end is unknown too: taken as "any moment",
-    /// it kept every later run that fitted waiting until it ended, however long that was (build3, 2026-12-15: 3.9 GB and 19
-    /// cores idle behind a 6 minute build in its tenth minute).
+    /// p90. A run with no history, or past its p90, is expected to take its age again (<see cref="Again"/>): taken as unknown, it
+    /// let nobody pass a waiter behind it, however much was free (build3, 2026-12-20: 20 runs waited behind a 10 GB run, 28 cores
+    /// idle, because a 4 GB run of no history stood in its way). A CI job's hold ends as its job has; other holds and services
+    /// never (null).
     /// </summary>
     internal static DateTime? PredictedEnd(RunRecord r, DateTime now)
     {
+        if (!Projected(r)) return null;
+        if (UnknownTakesItsAge && r.AdmittedUtc is { } admitted && (r.Prediction is not { MedianWallSeconds: > 0 } || admitted + TimeSpan.FromSeconds(r.Prediction.WallSeconds) <= now))
+            return now + Again(now - admitted);
         if (r.AdmittedUtc is not { } at || r.Prediction is not { MedianWallSeconds: > 0 } p) return null;
         var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds);
         if (median > now) return median;
@@ -1028,7 +1049,7 @@ public static class Admission
         waitingOn = [];
         fits = FitsBeside();
         if (fits) return now;
-        var finite = admitted.Where(r => !Undrainable(r) && stays?.Invoke(r) is not true)
+        var finite = admitted.Where(r => Projected(r) && stays?.Invoke(r) is not true)
             .Select(r => (Run: r, End: PredictedEnd(r, now)))
             .OrderBy(e => e.End ?? DateTime.MaxValue).ThenBy(e => e.Run.Id, StringComparer.Ordinal)
             .ToList();

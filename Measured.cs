@@ -164,7 +164,7 @@ public static class Measured
             (cores, mem) = (cores - b.Cores, mem - b.MemMb);
         }
         var at = now;
-        foreach (var (run, end) in admitted.Where(r => !Admission.Undrainable(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
+        foreach (var (run, end) in admitted.Where(r => Admission.Projected(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
         {
             if (need.MemMb <= mem && need.Cores <= cores + 1e-9) return at;
             if (end is not { } e) return null;
@@ -179,7 +179,8 @@ public static class Measured
     /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
     /// until its p90 and each other waiter as if it started now. What a scheduler over several machines compares, an estimate and never a
     /// promise: the line's own rules decide who starts. A run past its p90, or with no history, is expected to take its age again. Null when the
-    /// room is closed or a hold, a service or a waiter of unknown length stands in its way for good.
+    /// room is closed or a hold, a service or a waiter of unknown length stands in its way for good; a CI job's hold ends as its job has
+    /// (<see cref="Admission.Projected"/>).
     /// </summary>
     internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> waiting, IEnumerable<RunRecord> admitted, DateTime now)
     {
@@ -187,13 +188,13 @@ public static class Measured
         var need = CandidateCost(run, Admission.CostOf(run));
         var (cores, mem) = (room.FreeCores, room.FreeMemMb);
         var ends = new List<(DateTime At, double Cores, long MemMb)>();
-        foreach (var r in admitted.Where(r => !Admission.Undrainable(r)))
+        foreach (var r in admitted.Where(Admission.Projected))
             ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + ToComeMb(r, now)));
         foreach (var w in waiting.Where(w => w.Id != run.Id))
         {
             var c = CandidateCost(w, Admission.CostOf(w));
             (cores, mem) = (cores - c.Cores, mem - c.MemMb);
-            if (!Admission.Undrainable(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds), c.Cores, c.MemMb));
+            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds), c.Cores, c.MemMb));
         }
         bool Fits() => need.MemMb <= mem && need.Cores <= cores + 1e-9;
         if (Fits()) return now;

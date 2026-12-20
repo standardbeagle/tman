@@ -48,4 +48,12 @@ public class ExpectedStartTests
         closed.Closed = "jobs here are waiting on memory";
         Assert.Null(Minutes(closed, Run("r", 4, 4096), []));
     }
+
+    [Fact]
+    public void ACiJobsHoldEndsAsItsJobHasLasted()
+    {
+        var hold = Run("ci", 4, 4096, admittedMinutes: 4, hold: true);
+        hold.Prediction = new History.Prediction { Source = "job", MemMb = 4096, MedianWallSeconds = 300, WallSeconds = 600 };
+        Assert.Equal(6, Minutes(Room(0, 0), Run("r", 4, 4096), [], hold));
+    }
 }

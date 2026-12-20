@@ -47,6 +47,13 @@ below 1.0, behavior changes land in minor releases.
   the repository's runs of the same program and first word (`go vet`, `dotnet test`) when there are 3, before the whole pool (source `stem`).
   Replayed on build3 and beagle-ab, the 129 runs it serves were booked 33 GB-h for 23 used, against 37 before.
 
+- **A run with no history no longer makes the line's start unprojectable.** A waiter whose start could not be projected was passed by
+  nobody, and an admitted run with no history, or past its p90, made any start unprojectable: on build3, 20 runs waited behind a 10 GB
+  run with 28 cores idle because a 4 GB run of no history stood in its way. Such a run is now expected to take its age again, at least
+  2 minutes, and a CI job's hold to last as long as that job has (its p90, now kept with the job's memory). Other holds and services still
+  never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
+  every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

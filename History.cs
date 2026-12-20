@@ -388,7 +388,10 @@ public static class History
         var runs = KeyRuns(key);
         if (runs.Count < MinRuns) return null;
         var memMb = Math.Max((long)Math.Ceiling(P90(runs.Select(e => (double)e.PeakMemMb)) * JobHeadroom), bookedMb / 4);
-        return new Prediction { Key = key, Source = "job", Runs = runs.Count, MemMb = memMb, Why = $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
+        // how long the job has lasted, so that a run waiting behind its hold can be projected to start (Admission.ProjectedEnd)
+        var walls = runs.Where(e => e.WallSeconds > 0).Select(e => e.WallSeconds).ToList();
+        return new Prediction { Key = key, Source = "job", Runs = runs.Count, MemMb = memMb,
+            WallSeconds = walls.Count > 0 ? Math.Round(P90(walls)) : 0, MedianWallSeconds = walls.Count > 0 ? Math.Round(Median(walls)) : 0, Why = $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
     }
 
     internal static void Append(Entry entry)
