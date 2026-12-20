@@ -197,19 +197,23 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
-    public void TheChangeFactorIsTestProjectsOverTheHistoryMedian_BoundedHalfToTwo()
+    public void TheChangeFactorIsTestProjectsOverTheHistoryMedian_BoundedHalfToTwo_AndScalesNothing()
     {
         for (var i = 0; i < 4; i++) History.Record(Finished(Work(tests: "4"), 2000, 400, 100));
         var wide = History.Predict(Work(tests: "40"), "g")!;
         Assert.Equal(2.0, wide.Factor);
-        Assert.Equal(200, wide.WallSeconds);
-        Assert.Equal(8, wide.Cores);   // 4 mean x 2, under the peak of 8
+        // nor duration: it predicted duration worse than the runs' own p90 (History.FactorOnTime)
+        Assert.Equal(100, wide.WallSeconds);
+        // cores are never scaled: more test projects run one after another, longer, not wider. One runner (2026-12-20) booked a
+        // test gate 4.7 cores at 4 test projects and 7.1 at 6 for a 3.5-core p90 mean, its test phase measured at 0.77
+        Assert.Equal(4, wide.Cores);
         Assert.Equal(2304, wide.MemMb); // memory is never scaled: 2000 x 1.1 = 2200 -> 2304
         var narrow = History.Predict(Work(tests: "1"), "g")!;
         Assert.Equal(0.5, narrow.Factor);
-        Assert.Equal(50, narrow.WallSeconds);
+        Assert.Equal(100, narrow.WallSeconds);
+        Assert.Equal(4, narrow.Cores);
         Assert.Equal(2304, narrow.MemMb);
-        Assert.Contains("1 test projects vs median 4", narrow.Why);
+        Assert.Contains("1 test projects vs median 4, which scales nothing", narrow.Why);
         Assert.Equal(1.0, History.Predict(Work(), "g")!.Factor);
     }
 
