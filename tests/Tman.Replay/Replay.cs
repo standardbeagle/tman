@@ -78,6 +78,9 @@ public static class Simulator
         var live = new List<RunRecord>();
         var byId = items.ToDictionary(i => i.Live.Id);
         var waits = new List<Wait>();
+        Fullness = default;
+        HeadWaits = [];
+        (string? Id, DateTime Since) front = (null, default);
         var source = Clock.Source;
         DateTime now = default, passDue = DateTime.MinValue;
         Clock.Source = () => now;
@@ -85,6 +88,14 @@ public static class Simulator
         {
             while (events.TryDequeue(out var e, out var key) && key.At <= horizon)
             {
+                if (now != default && key.At > now && now >= from)
+                {
+                    var held = MeasuredBaselineMb + live.Where(r => r.AdmittedUtc is not null).Sum(r => byId[r.Id].Recorded is var x ? x.MemNeedMb ?? x.PeakMemMb : 0);
+                    var hours = (key.At - now).TotalHours;
+                    if (held > line.MemMb) Fullness.OverBudget += hours;
+                    if (held > HostMemMb) Fullness.OverHost += hours;
+                    Fullness.WorstMb = Math.Max(Fullness.WorstMb, held);
+                }
                 now = key.At;
                 switch (e.Kind)
                 {
@@ -114,6 +125,12 @@ public static class Simulator
                     if (!item.AtOnce && item.Recorded.QueuedUtc >= from)
                         waits.Add(new Wait(item.Recorded, item.Recorded.AdmittedUtc!.Value - item.Recorded.QueuedUtc!.Value,
                             now - r.QueuedUtc!.Value, now));
+                }
+                var firstNow = live.Where(r => r.AdmittedUtc is null && !r.Hold).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault()?.Id;
+                if (firstNow != front.Id)
+                {
+                    if (front.Id is not null && now >= from) HeadWaits.Add((now - front.Since).TotalHours);
+                    front = (firstNow, now);
                 }
                 if (passDue <= now && live.Any(r => r.AdmittedUtc is null))
                 {
@@ -150,7 +167,21 @@ public static class Simulator
             var real = Measured.CandidateCost(w, cost);
             Func<Admission.AdmissionCost, bool>? fits = margin is null ? null
                 : c => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
-            if (!Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits)) continue;
+            Func<RunRecord, RunRecord?, DateTime?>? starts = margin is null ? null : (head, beside) =>
+            {
+                var need = Measured.CandidateCost(head, Admission.CostOf(head));
+                var taken = beside is null ? default : Measured.CandidateCost(beside, Admission.CostOf(beside));
+                var (c0, m0, at) = (freeCores - taken.Cores, freeMem - taken.MemMb, now);
+                foreach (var (run, end) in admitted.Where(r => !Admission.Undrainable(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (r, Admission.PredictedEnd(r, now))).OrderBy(e => e.Item2 ?? DateTime.MaxValue))
+                {
+                    if (need.MemMb <= m0 && need.Cores <= c0 + 1e-9) return at;
+                    if (end is not { } e) return null;
+                    var (c, mem) = MeasuredCharge(byId[run.Id].Recorded, run, now);
+                    (c0, m0, at) = (c0 + c, m0 + mem, e);
+                }
+                return need.MemMb <= m0 && need.Cores <= c0 + 1e-9 ? at : null;
+            };
+            if (!Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts)) continue;
             (freeCores, freeMem) = (freeCores - real.Cores, freeMem - real.MemMb);
             w.AdmittedUtc = now;
             w.State = RunState.Running;
@@ -159,6 +190,18 @@ public static class Simulator
         }
         return started;
     }
+
+    /// <summary>A hold that has been level for <see cref="HoldUsage.LevelAfter"/> is charged its peak alone (the live rule reads when it last rose; the record does not say).</summary>
+    public static bool LevelHolds = true;
+
+    /// <summary>
+    /// How full the machine would have been: hours of the last replay in which the recorded peaks of everything admitted, plus the baseline,
+    /// came over the queue's budget and over <see cref="HostMemMb"/>. Too high by as much as peaks do not fall together, alike in every replay.
+    /// </summary>
+    public static (double OverBudget, double OverHost, long WorstMb) Fullness;
+    public static long HostMemMb = 29220;
+    /// <summary>How long each run of the last replay stood first in line, in hours.</summary>
+    public static List<double> HeadWaits = [];
 
     /// <summary>What work tman did not start is taken to hold, in a measured replay.</summary>
     public const long MeasuredBaselineMb = 2048;
@@ -172,6 +215,10 @@ public static class Simulator
     {
         var age = now - live.AdmittedUtc!.Value;
         var booked = (live.AdmittedCores ?? 0, live.AdmittedMemMb ?? 0);
+        if (live.Hold && live.Prediction is { Source: "job" } job && age < Measured.HoldSettle)
+            return (booked.Item1, Math.Min(booked.Item2, job.MemMb));
+        if (live.Hold && LevelHolds && age >= Measured.HoldSettle + HoldUsage.LevelAfter && recorded.PeakMemMb > 0)
+            return (Math.Min(booked.Item1, Math.Max(0.1, recorded.PeakCores)), Math.Min(booked.Item2, recorded.PeakMemMb));
         if (live.Hold)
             return age < Measured.HoldSettle || recorded.PeakMemMb <= 0 ? booked
                 : (Math.Min(booked.Item1, Math.Max(0.1, recorded.PeakCores)), Math.Min(booked.Item2, (long)(recorded.PeakMemMb * 1.25) + 256));

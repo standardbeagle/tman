@@ -44,9 +44,18 @@ public static class History
     /// <summary>Runs a key needs before its own history predicts; below that, the repository's pooled runs do.</summary>
     public const int MinRuns = 3;
     /// <summary>
-    /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. It was 1.25 over the
-    /// highest peak until 2026-12-17, when build3 booked 4.9× the core-hours its runs used and ran out of
-    /// memory with 14 cores idle.
+    /// Runs of its own a command needs to book its memory from when it has under <see cref="MinRuns"/> and no pool (source "few"). Not one:
+    /// replayed over build3's and beagle-ab's histories (2026-12-07 to 20), one past run books 15% of the next ones under what they need,
+    /// against 7% at the default that was booked then; two book 10% under, against 13%, with 18% less memory.
+    /// </summary>
+    public const int FewRuns = 2;
+    /// <summary>Headroom over the highest peak of so few runs (the user's decision, 2026-12-20).</summary>
+    public const double FewHeadroom = 1.25;
+    /// <summary>
+    /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. 1.25 over the highest peak until
+    /// 2026-12-17: build3 then booked 4.9× the core-hours its runs used and ran out of memory with 14 cores idle. 1.25 over the p90 was
+    /// played over the fleet's recorded days (2026-12-20, tests/Tman.Replay sim): runs waited 14 to 40% longer than with 1.1 and the
+    /// machines were no less full.
     /// </summary>
     public const double MemHeadroom = 1.1;
     public const double FactorMin = 0.5, FactorMax = 2.0;
@@ -105,7 +114,8 @@ public static class History
         /// <summary>
         /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
         /// argument shape in the same repository, under any run name or clone), "pooled" (the repository's runs of the same program on
-        /// this machine class).
+        /// this machine class), "few" (this command's own two runs, with no pool: memory and duration only, <see cref="Cores"/> is 0), "job" (a CI job's hold, from that
+        /// job's past holds: memory only).
         /// </summary>
         public string Source { get; set; } = "";
         public int Runs { get; set; }
@@ -270,6 +280,46 @@ public static class History
         Sizing.Ran(key, r, DateTime.UtcNow);
     }
 
+    /// <summary>Over the p90 peak of a job's past holds: their peaks are read every few seconds, not kept by the kernel.</summary>
+    internal const double JobHeadroom = 1.25;
+
+    /// <summary>
+    /// The key a CI job's holds are filed under: its repository, workflow and job, on any runner (`agent` is "ci:runner:repository:workflow/job").
+    /// Null for any other hold: one container's or agent's hold says nothing of the next.
+    /// </summary>
+    static string? JobKey(RunRecord r) =>
+        r.Hold && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == "ci" && l.TryGetValue("agent", out var agent)
+        && !Capacity.RunsOnPeer(r) && agent.Split(':', 3) is ["ci", _, var job] ? $"bucket|ci:{job}|{HostClass}" : null;
+
+    /// <summary>Files what an ended CI job's hold was measured to use. Never throws: it loses one sample.</summary>
+    internal static void RecordJob(RunRecord r)
+    {
+        if (JobKey(r) is not { } key || r.PeakMemMb <= 0 || r.AdmittedUtc is not { } at) return;
+        try
+        {
+            Append(new Entry
+            {
+                Key = key, EndedUtc = r.HeartbeatUtc, PeakMemMb = r.PeakMemMb, PeakCores = r.PeakCores, CpuSeconds = Math.Round(r.CpuSeconds, 1),
+                WallSeconds = Math.Round((r.HeartbeatUtc - at).TotalSeconds, 1), BookedMemMb = r.AdmittedMemMb,
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// What a CI job's hold will need, from that job's past holds: their p90 peak × <see cref="JobHeadroom"/>, and never under a quarter of
+    /// its booking, since a job's containers are dockerd's and its tree does not show them. It changes no booking: measured admission
+    /// reads it. On build3 (2026-12-17..20) the jobs' bookings were twice this, and 32 of 933 holds went over it, by 839 MB at most.
+    /// </summary>
+    internal static Prediction? PredictJob(RunRecord r, long bookedMb)
+    {
+        if (JobKey(r) is not { } key) return null;
+        var runs = KeyRuns(key);
+        if (runs.Count < MinRuns) return null;
+        var memMb = Math.Max((long)Math.Ceiling(P90(runs.Select(e => (double)e.PeakMemMb)) * JobHeadroom), bookedMb / 4);
+        return new Prediction { Key = key, Source = "job", Runs = runs.Count, MemMb = memMb, Why = $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
+    }
+
     internal static void Append(Entry entry)
     {
         Directory.CreateDirectory(Dir);
@@ -312,10 +362,10 @@ public static class History
     /// What a run under <paramref name="labels"/> is predicted to use, or null when neither its key nor
     /// its pool has <see cref="MinRuns"/> runs. The figures:
     /// <list type="bullet">
-    ///   <item>memory: the p90 peak, or the latest run's peak when that is higher, × the change factor
-    ///     (never below 1) × <see cref="MemHeadroom"/>, rounded up to 256 MB. Under 10 runs the p90 is the
-    ///     highest peak. A factor under 1 never lowers memory, because overrunning memory stalls a run while
-    ///     overrunning cores only slows it.</item>
+    ///   <item>memory: the p90 peak, or the latest run's peak when that is higher, × <see cref="MemHeadroom"/>, rounded up to 256 MB.
+    ///     Under 10 runs the p90 is the highest peak. The change factor does not scale it: more test projects run longer, not larger.
+    ///     On build3's records (2026-12-07..20) runs with factor 2 peaked at a median 0.74 of their past p90, runs with factor 1 at 0.82;
+    ///     the factor booked 55 GB-hours for work that peaked at 25.</item>
     ///   <item>cores: the p90 of each run's mean cores × the change factor, capped at the highest peak.</item>
     ///   <item>duration and core-seconds: the p90 × the change factor, and × <see cref="DocsOnlyTimeFactor"/>
     ///     for a docs-only change. These are for placement and ETA, not admission.</item>
@@ -374,10 +424,32 @@ public static class History
                     source = "pooled";
                 }
             }
-            if (entries.Count < MinRuns) return null;
+            if (entries.Count < MinRuns) return FromFew(key, own);
         }
         return From(key, source, entries, IntLabel(labels, ChangeTests),
             labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own, program);
+    }
+
+    /// <summary>
+    /// A command with nothing to predict it but its own runs, when there are <see cref="FewRuns"/>: their highest peak ×
+    /// <see cref="FewHeadroom"/>, never the median, so it is not booked under what it has needed. Cores stay what they were
+    /// without a prediction: so few runs say little of a mean.
+    /// </summary>
+    static Prediction? FromFew(string key, IReadOnlyList<Entry> own)
+    {
+        // the bucket's runs and the same work's in this repository can be the same lines, read twice
+        var runs = own.DistinctBy(e => (e.EndedUtc, e.PeakMemMb, e.WallSeconds)).ToList();
+        if (runs.Count < FewRuns || runs.Max(e => e.PeakMemMb) is not (> 0 and var peak)) return null;
+        var memMb = (long)Math.Ceiling(peak * FewHeadroom / 256.0) * 256;
+        var wall = runs.Max(e => e.WallSeconds);
+        var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
+        return new Prediction
+        {
+            Key = key, Source = "few", Runs = runs.Count, MemMb = memMb, WallSeconds = Math.Round(wall),
+            MedianWallSeconds = Math.Round(Median(runs.Select(e => e.WallSeconds).ToList())), CpuSeconds = Math.Round(runs.Max(e => e.CpuSeconds)),
+            Why = $"{g(memMb)}: highest peak {g(peak)} of this command's {runs.Count} runs × {FewHeadroom.ToString(CultureInfo.InvariantCulture)} (under {MinRuns}, and nothing like it here to pool); "
+                + $"~{Canon.Duration(TimeSpan.FromSeconds(wall))}{(runs.Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "")}",
+        };
     }
 
     /// <param name="own">
@@ -406,7 +478,7 @@ public static class History
         var p90Peak = (long)P90(entries.Select(e => (double)e.PeakMemMb));
         var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
         var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
-        var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
+        var memMb = (long)Math.Ceiling(peak * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
         var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
         var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
@@ -429,13 +501,13 @@ public static class History
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"p90 peak {g(peak)} of {from}";
-        var why = $"{g(memMb)}: {peakIs} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
+        var why = $"{g(memMb)}: {peakIs} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
         return new Prediction
         {
             Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
             MemMb = memMb, Cores = cores, WallSeconds = wall, MedianWallSeconds = medianWall, CpuSeconds = cpu, Why = why,
-            RestPeakMb = pooled ? null : RestPeak(entries, Math.Max(1, factor)),
+            RestPeakMb = pooled ? null : RestPeak(entries),
         };
     }
 
@@ -486,7 +558,7 @@ public static class History
     /// The p90, at each tenth of a run's life, of the most a run of this work still needed from there on (<see cref="Prediction.RestPeakMb"/>).
     /// A curve is of memory the kernel cannot drop; null with under <see cref="MinRuns"/> curves.
     /// </summary>
-    internal static long[]? RestPeak(IReadOnlyList<Entry> entries, double factor)
+    internal static long[]? RestPeak(IReadOnlyList<Entry> entries)
     {
         var curves = entries.Select(e => e.MemNeedCurve).Where(c => c is { Length: RunSampler.CurveTenths }).Select(c => c!).ToList();
         if (curves.Count < MinRuns) return null;
@@ -495,7 +567,7 @@ public static class History
         {
             var at = d;
             var p90 = P90(curves.Select(c => (double)c.Skip(at).Max()));
-            rest[d] = (long)Math.Ceiling(p90 * factor * CurveHeadroom);
+            rest[d] = (long)Math.Ceiling(p90 * CurveHeadroom);
         }
         return rest;
     }

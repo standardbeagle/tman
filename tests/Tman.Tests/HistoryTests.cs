@@ -64,11 +64,11 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
-    public void UnderThreeRuns_ThereIsNoPrediction_ThenItIsTheP90PeakTimesHeadroom()
+    public void UnderTwoRuns_ThereIsNoPrediction_AndFromThreeItIsTheP90PeakTimesHeadroom()
     {
         History.Record(Finished(Work(), 3000, 400, 100));
-        History.Record(Finished(Work(), 3300, 200, 100));
         Assert.Null(History.Predict(Work(), "g"));
+        History.Record(Finished(Work(), 3300, 200, 100));
         History.Record(Finished(Work(), 2000, 300, 120));
         var p = History.Predict(Work(), "g")!;
         Assert.Equal("key", p.Source);
@@ -78,7 +78,7 @@ public sealed class HistoryTests : IDisposable
         // p90 of mean cores 4, 2, 2.5 is 4
         Assert.Equal(4, p.Cores);
         Assert.Equal(120, p.WallSeconds);
-        Assert.Contains("3.8G: p90 peak 3.2G of 3 runs of this work × 1.0 × 1.1;", p.Why);
+        Assert.Contains("3.8G: p90 peak 3.2G of 3 runs of this work × 1.1;", p.Why);
     }
 
     [Fact]
@@ -91,13 +91,13 @@ public sealed class HistoryTests : IDisposable
         var p = History.Predict(Work(), "g")!;
         // peaks 2000..2180 and 9000: the nearest-rank p90 of twenty is the 18th, 2170. 2170 x 1.1 = 2387 -> 2560
         Assert.Equal(2560, p.MemMb);
-        Assert.Contains("2.5G: p90 peak 2.1G of 20 runs of this work × 1.0 × 1.1;", p.Why);
+        Assert.Contains("2.5G: p90 peak 2.1G of 20 runs of this work × 1.1;", p.Why);
 
         // the latest run grew past the p90: it is never booked under what it last needed
         History.Record(Finished(Work(), 7000, 400, 100));
         var grown = History.Predict(Work(), "g")!;
         Assert.Equal(7936, grown.MemMb); // 7000 x 1.1 = 7700 -> 7936
-        Assert.Contains("latest run's peak 6.8G (over the p90 peak 2.1G of 21 runs of this work) × 1.0 × 1.1", grown.Why);
+        Assert.Contains("latest run's peak 6.8G (over the p90 peak 2.1G of 21 runs of this work) × 1.1", grown.Why);
     }
 
     [Fact]
@@ -110,6 +110,36 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(2304, p.MemMb); // 2048 x 1.1 = 2252.8 -> 2304
         Assert.Contains("p90 peak 2.0G of 3 pooled runs of the repository's dotnet commands", p.Why);
         Assert.Null(History.Predict(Work("dotnet format", repo: "third"), "g"));
+    }
+
+    [Fact]
+    public void ACommandWithTwoRunsAndNoPool_BooksItsHighestPeakPlusAQuarter_AndNoCores()
+    {
+        Assert.Null(History.Predict(Work(), "g"));
+        History.Record(Finished(Work(), 4000, 400, 100));
+        Assert.Null(History.Predict(Work(), "g")); // one run says too little: the default stands
+        History.Record(Finished(Work(), 1000, 300, 60));
+        var p = History.Predict(Work(), "g")!;
+        Assert.Equal(("few", 2), (p.Source, p.Runs));
+        Assert.Equal(5120, p.MemMb); // 4000 x 1.25 = 5000 -> 5120: the highest, not the latest or the median
+        Assert.Equal((0, 100), (p.Cores, p.WallSeconds));
+        Assert.Contains("highest peak 3.9G of this command's 2 runs × 1.25", p.Why);
+
+        History.Record(Finished(Work(), 1000, 300, 60));
+        Assert.Equal("key", History.Predict(Work(), "g")!.Source); // the third: predicted as any other work
+    }
+
+    [Fact]
+    public void TwoRunsBookMemory_AndTheCoresStayTheDefaults()
+    {
+        History.Record(Finished(Work(), 4000, 400, 100));
+        History.Record(Finished(Work(), 3000, 400, 100));
+        var queue = new NamedQueue("q", Cores: 16, MemMb: 32 * 1024, TimeSpan.FromHours(1), 3, 1024);
+        var run = Finished(Work(), 0, 0, 0);
+        run.State = RunState.Queued;
+        Assert.Equal(new Admission.AdmissionCost(3, 5120), Admission.ExpectedCost(run, queue, null, null));
+        Assert.Equal("few", run.Prediction!.Source);
+        Assert.Equal(new Admission.AdmissionCost(3, 8192), Admission.ExpectedCost(run, queue, null, 8192)); // an alias's mem is a floor, as under any prediction
     }
 
     [Fact]
@@ -174,11 +204,11 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(2.0, wide.Factor);
         Assert.Equal(200, wide.WallSeconds);
         Assert.Equal(8, wide.Cores);   // 4 mean x 2, under the peak of 8
-        Assert.Equal(4608, wide.MemMb); // 2000 x 2 x 1.1 = 4400 -> 4608
+        Assert.Equal(2304, wide.MemMb); // memory is never scaled: 2000 x 1.1 = 2200 -> 2304
         var narrow = History.Predict(Work(tests: "1"), "g")!;
         Assert.Equal(0.5, narrow.Factor);
         Assert.Equal(50, narrow.WallSeconds);
-        Assert.Equal(2304, narrow.MemMb); // memory is never scaled down: 2000 x 1.1 = 2200 -> 2304
+        Assert.Equal(2304, narrow.MemMb);
         Assert.Contains("1 test projects vs median 4", narrow.Why);
         Assert.Equal(1.0, History.Predict(Work(), "g")!.Factor);
     }

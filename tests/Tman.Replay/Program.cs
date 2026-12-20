@@ -17,6 +17,9 @@ var lines = new List<Line>();
 DateTime from = DateTime.MinValue, to = DateTime.MaxValue;
 var caps = new List<(string Key, string Value, long MemMb)>();
 double? measured = null;
+// which of the rules of 2026-12-20 the replay has: factor (a prediction's memory without the change factor), headroom (its p90 peak x 1.25, not x 1.1), beside (a run that fits beside the
+// head may pass it), jobs (a CI job's hold at what that job has used), level (a hold level for an hour grows no more). Default: none.
+HashSet<string> rules = new(StringComparer.Ordinal);
 for (var i = 0; i < args.Length; i++)
 {
     DateTime Time(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -25,6 +28,7 @@ for (var i = 0; i < args.Length; i++)
         case "--from": from = Time(args[++i]); break;
         case "--to": to = Time(args[++i]); break;
         case "--measured": measured = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--rules": rules = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal); break;
         case "--cap-mem":
             var cap = args[++i].Split('=', ':');
             caps.Add((cap[0], cap[1], long.Parse(cap[2], CultureInfo.InvariantCulture)));
@@ -40,16 +44,55 @@ for (var i = 0; i < args.Length; i++)
 Console.WriteLine($"{"machine",-14} {"waits",6}  {"p50 rec",8} {"p50 sim",8} {"",6}  {"p90 rec",8} {"p90 sim",8} {"",6}  {"hours rec",9} {"hours sim",9}");
 var everyone = new List<Wait>();
 var ok = true;
+Admission.PassBeside = rules.Contains("beside");
+Simulator.LevelHolds = rules.Contains("level");
 foreach (var line in lines)
 {
+    if (rules.Contains("factor") || rules.Contains("headroom"))
+        foreach (var r in line.Runs) Rebook(r, withoutFactor: rules.Contains("factor"), headroom: rules.Contains("headroom") ? 1.25 / 1.1 : 1);
+    if (rules.Contains("jobs")) Jobs(line.Runs);
     var runs = line.Runs.Where(r => r.QueuedUtc < to).ToList();
     var waits = Simulator.Run(line with { Runs = runs }, caps.Count == 0 ? null : Sized, from, measured);
     everyone.AddRange(waits);
     ok &= Report(line.Name, waits, judged: waits.Count >= JudgedFrom);
+    var over5 = waits.Count(w => w.Replayed.TotalMinutes >= 5);
+    Console.WriteLine($"  waited 5 minutes or more: {over5}; longest {waits.Max(w => w.Replayed).TotalMinutes:0} min; full by peaks: {Simulator.Fullness.OverBudget:0.0} h over the budget, {Simulator.Fullness.OverHost:0.0} h over the host, worst {Simulator.Fullness.WorstMb} MB");
+    Console.WriteLine($"  first in line: {Simulator.HeadWaits.Count} runs waited there, {Simulator.HeadWaits.Sum():0.0} h in all, longest {(Simulator.HeadWaits.Count == 0 ? 0 : Simulator.HeadWaits.Max() * 60):0} min; waited in all by booked size: "
+        + string.Join(", ", new (string, long, long)[] { ("under 2G", 0, 2048), ("2-5G", 2048, 5120), ("5G and more", 5120, long.MaxValue) }.Select(b =>
+            $"{b.Item1} {waits.Where(w => (w.Run.AdmittedMemMb ?? 0) >= b.Item2 && (w.Run.AdmittedMemMb ?? 0) < b.Item3).Sum(w => w.Replayed.TotalHours):0.0} h")));
 }
 if (lines.Count > 1) ok &= Report("all", everyone, judged: true);
 Console.WriteLine(ok ? $"reproduced within {Tolerance:P0}" : $"NOT reproduced within {Tolerance:P0}");
 return ok ? 0 : 1;
+
+// a booking that was the prediction shrinks with it; one the caller or a floor set higher stays
+static void Rebook(RunRecord r, bool withoutFactor, double headroom)
+{
+    if (r.Hold || r.Prediction is not { MemMb: > 0, Source: not "few" } p) return;
+    var mem = (long)Math.Ceiling(p.MemMb / (withoutFactor ? Math.Max(1, p.Factor) : 1) * headroom / 256.0) * 256;
+    if (r.AdmittedMemMb == p.MemMb) r.AdmittedMemMb = mem;
+    else if (r.AdmittedMemMb is { } booked) r.AdmittedMemMb = Math.Max(booked, mem);
+    p.MemMb = mem;
+}
+
+// History.PredictJob, from the records: each job's hold is predicted from that job's holds that had ended by then
+static void Jobs(IReadOnlyList<RunRecord> runs)
+{
+    var past = new Dictionary<string, List<(DateTime Ended, long Peak)>>(StringComparer.Ordinal);
+    foreach (var r in runs.Where(r => r.Hold && r.QueuedUtc is not null && r.Labels is not null && r.Labels.TryGetValue("kind", out var k) && k == "ci").OrderBy(r => r.QueuedUtc))
+    {
+        if (!r.Labels!.TryGetValue("agent", out var agent) || agent.Split(':', 3) is not ["ci", _, var job]) continue;
+        if (!past.TryGetValue(job, out var all)) past[job] = all = [];
+        var known = all.Where(x => x.Ended <= r.QueuedUtc).Select(x => (double)x.Peak).TakeLast(History.Depth).Order().ToList();
+        if (known.Count >= History.MinRuns)
+            r.Prediction = new History.Prediction
+            {
+                Source = "job", Runs = known.Count,
+                MemMb = Math.Max((long)Math.Ceiling(known[(int)Math.Ceiling(0.9 * known.Count) - 1] * 1.25), (r.AdmittedMemMb ?? 0) / 4),
+            };
+        if (r.IsFinished && r.PeakMemMb > 0) all.Add((r.HeartbeatUtc, r.PeakMemMb));
+    }
+}
 
 (double, long) Sized(RunRecord r)
 {

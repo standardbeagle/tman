@@ -99,6 +99,16 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
+    public void AContainersHold_IsSettledWhenItIsMade()
+    {
+        // booked from days of what that container used, and booked anew at each restart: ten minutes of "still to come" each time
+        var c = Admitted("h1", 2, 2640, TimeSpan.FromSeconds(5), hold: true);
+        c.Labels = new SortedDictionary<string, string> { ["kind"] = "container" };
+        Assert.Equal(660, Measured.ToComeMb(c, T0));
+        Assert.Equal(0.5, Measured.ToComeCores(c, T0));
+    }
+
+    [Fact]
     public void AHold_MayStillTakeTheCoresItBooked_ANewOneAllOfThem()
     {
         Assert.Equal(2, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromMinutes(1), hold: true), T0));
@@ -210,10 +220,10 @@ public sealed class MeasuredTests : IDisposable
     {
         History.Entry E(params long[] c) => new() { MemNeedCurve = c };
         var entries = new[] { E(1, 9, 3, 3, 3, 3, 3, 3, 3, 1), E(1, 8, 2, 2, 2, 2, 2, 2, 2, 1), E(1, 10, 4, 4, 4, 4, 4, 4, 4, 1) };
-        var rest = History.RestPeak(entries, 1)!;
+        var rest = History.RestPeak(entries)!;
         Assert.Equal(11, rest[0]);   // 10 x 1.1, rounded up
         Assert.Equal(5, rest[2]);    // 4 x 1.1
         Assert.Equal(2, rest[9]);    // 1 x 1.1
-        Assert.Null(History.RestPeak(entries[..2], 1));
+        Assert.Null(History.RestPeak(entries[..2]));
     }
 }

@@ -9,6 +9,27 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-20
+
+### Changed
+
+- A run past `backfill-until` no longer holds back a later run that fits beside it. Such a run passes when the waiter is projected, by the
+  bookings and by the measured room alike, to start no later with it running for ever, beside the runs that passed before it; before, only a run that would end first passed. On one runner
+  28 runs waited behind one of 7.9 GB with 4.8 GB free.
+- The change factor (a change's test projects over the history's median) no longer scales a prediction's memory, only its duration and
+  cores. Over 196 recorded runs with a factor above 1 it booked 55 GB-hours for work that peaked at 25.
+- Measured admission expects a CI job's hold to use what that job's past holds used (p90 × 1.25, on any runner, after 3 of them), not its
+  whole booking, and nothing more from a hold whose memory has not risen for an hour. No booking changes.
+- A command with no prediction (under 3 runs of it, and no pool) but 2 runs of its own books its memory from them: their highest peak
+  × 1.25 (source `few`), no longer the queue's default. Its cores are booked as before, and `predicted.cores` is 0. Replayed over
+  two runners' histories (2026-12-07 to 20, 70 such runs): 172G booked instead of 210G, and 7 runs outgrew it instead of 9. With one
+  past run the default stays: 15% of the next runs would have been booked under what they need, against 7%.
+- A hold whose work has used no CPU for two hours is charged no cores, only its memory, until it uses CPU again; `tman queue --json`
+  says since when (`idleSince`). Work tman cannot see (`on=peer`, no owner pid, no fresh sample) keeps its whole booking.
+- Measured admission no longer expects a container's hold (`kind=container`) to grow to its whole booking for its first 10 minutes. Such a
+  hold is made anew at each restart of the container, from what the container has used for days: on one runner, containers that used
+  1.6 GB kept up to 5 GB more from the runs that waited.
+
 ## [0.26.1] - 2026-12-20
 
 ### Fixed

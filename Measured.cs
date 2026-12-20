@@ -18,7 +18,8 @@ namespace Tman;
 /// memory curve (<see cref="History.Prediction.RestPeakMb"/>, the p90 peak of what is left of runs of the same work at the same point)
 /// when there is one, else its whole predicted peak until it has run 1.5 × its median duration. A run with no prediction may still
 /// take its booking. A hold of running work is in use already; one older than <see cref="HoldSettle"/> may grow by a quarter of what it
-/// booked over what it was measured to use.
+/// booked over what it was measured to use, and one whose memory has been level for <see cref="HoldUsage.LevelAfter"/> by nothing. A CI job's
+/// hold is taken at what that job's past holds used (<see cref="History.PredictJob"/>), not at its booking.
 /// </para>
 /// <para>
 /// IT NEVER OUTRANKS TROUBLE. With no fresh judgement of the machine (<see cref="PressureState"/>), while the machine is struggling for
@@ -52,9 +53,10 @@ public static class Measured
         if (r.Hold)
         {
             var seen = HoldUsage.Reported(r).PeakMemMb;
-            var rest = Math.Max(0, booked - seen);
-            // a hold of work already running is in use already; a new one may not have started its work yet
-            return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
+            if (HoldUsage.Level(r, now)) return 0;
+            // a hold of work already running is in use already; a new one may not have started its work yet, and takes what its job has taken before
+            var rest = Math.Max(0, (r.Prediction is { Source: "job", MemMb: > 0 } job ? Math.Min(booked, job.MemMb) : booked) - seen);
+            return Settled(r, age) ? rest / 4 : rest;
         }
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
@@ -62,6 +64,14 @@ public static class Measured
         var peak = RestPeak(r, age) ?? booked;
         return Math.Max(0, Math.Max(growth, peak) - n);
     }
+
+    /// <summary>
+    /// True when a hold's booking is no longer work about to start. A container's never was: container-holds books it from what that container
+    /// has used for days, and books it anew whenever it restarts or its size moves, so each new hold read as 10 minutes of growth to come.
+    /// On build3 (2026-12-20) containers that used 1.6 GB kept up to 5 GB of it from fourteen minutes of waiting runs.
+    /// </summary>
+    static bool Settled(RunRecord r, TimeSpan age) =>
+        r.HeldRunning && (age >= HoldSettle || r.Labels is not null && r.Labels.TryGetValue("kind", out var kind) && kind == "container");
 
     /// <summary>
     /// What a run too new to have shown its use may still take: its booking, cut to its history's predicted peak where it has one. A
@@ -98,7 +108,7 @@ public static class Measured
         if (r.Hold)
         {
             var rest = Math.Max(0, booked - HoldUsage.Reported(r).PeakCores);
-            return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
+            return HoldUsage.IdleSince(r, now) is not null ? 0 : Settled(r, age) ? rest / 4 : rest;
         }
         return r.CurrentCores is not null && age >= Warmup ? 0 : booked;
     }
@@ -108,7 +118,7 @@ public static class Measured
     /// what the work has needed is a claim, not a need. Slots are counted by the bookings alone.
     /// </summary>
     internal static Admission.AdmissionCost CandidateCost(RunRecord w, Admission.AdmissionCost booked) =>
-        w.Prediction is { MemMb: > 0 } p && !w.Hold
+        w.Prediction is { MemMb: > 0 } p && (!w.Hold || p.Source == "job")
             ? booked with { MemMb = Math.Min(booked.MemMb, p.MemMb), Cores = p.Cores > 0 ? Math.Min(booked.Cores, p.Cores) : booked.Cores }
             : booked;
 
@@ -136,6 +146,33 @@ public static class Measured
             : pressure.Floor.State != Gate.Phase.Open ? "the memory floor is not open"
             : null;
         return room;
+    }
+
+    /// <summary>
+    /// When <paramref name="head"/> would fit the room the machine really has, with <paramref name="beside"/> admitted and never ending: the
+    /// admitted finite runs end in predicted order and give back what they use and may still take. Null when the room is closed, or a run it
+    /// must wait for has no predicted end. As <see cref="Admission.StartEta"/> by the bookings.
+    /// </summary>
+    internal static DateTime? StartEta(Room room, RunRecord head, RunRecord? beside, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
+    {
+        if (room.Closed is not null) return null;
+        var need = CandidateCost(head, Admission.CostOf(head));
+        var (cores, mem) = (room.FreeCores, room.FreeMemMb);
+        if (beside is not null)
+        {
+            var b = CandidateCost(beside, Admission.CostOf(beside));
+            (cores, mem) = (cores - b.Cores, mem - b.MemMb);
+        }
+        var at = now;
+        foreach (var (run, end) in admitted.Where(r => !Admission.Undrainable(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
+        {
+            if (need.MemMb <= mem && need.Cores <= cores + 1e-9) return at;
+            if (end is not { } e) return null;
+            mem += (run.MemNeedNowMb ?? run.CurrentMemMb ?? 0) + ToComeMb(run, now);
+            cores += (run.CurrentCores ?? 0) + ToComeCores(run, now);
+            at = e;
+        }
+        return need.MemMb <= mem && need.Cores <= cores + 1e-9 ? at : null;
     }
 
     /// <summary>The room measured admission judges by in one pass, taken from as the pass admits.</summary>

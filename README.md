@@ -881,6 +881,11 @@ is gone, so a reused pid never keeps it. `tman kill <id>` and `tman release <id>
 touch nothing else; the owner is never signalled. Holds are named by id, since every hold is named
 `hold`.
 
+A hold whose work has used no CPU for two hours (under 2% of a core in every sample) is charged its memory and no cores, so the
+next in line can have them, until a sample shows CPU again. `tman queue --json` says since when in its `idleSince`. tman must be
+able to see the work for that: a hold labelled `on=peer`, one with no owner pid and one without a fresh sample keep their whole
+booking.
+
 A `--wait` hold can change owner without being given back. A supervisor replaced by a successor
 while the work it booked keeps running — a daemon's live upgrade that hands its terminals to the
 new daemon — moves the booking instead of releasing it and booking again, which left a moment in
@@ -1116,7 +1121,7 @@ one: a fleet-run worktree's path, and so its bucket, differs per run name.
 
 **Prediction (shipped).** Each figure comes from the key's last runs, once there are at least 3
 (`History.Predict`):
-- memory: the p90 peak × the change factor (never below 1) × 1.1 headroom, rounded up to 256 MB. Under 10
+- memory: the p90 peak × 1.1 headroom, rounded up to 256 MB. Under 10
   runs the p90 is the highest peak. The latest run's peak is a floor under the p90, so a run that has just
   grown is never booked under what it last needed;
 - cores: the p90 of each run's mean cores × the change factor, capped at the highest peak;
@@ -1145,7 +1150,11 @@ A shape can still hold text from the command line (`login hunter2`, `mysql -pSEC
 history line keeps the program's name and a hash of the shape, keyed by `~/.tman/history.key` (made on first use, readable by its
 owner only). Deleting the key costs the matches with the lines filed under it.
 
-With fewer than 3 runs at every level, admission falls back on the bucket's run records as before, then on the
+With fewer than 3 runs at every level but 2 of the command's own, its memory is their highest peak × 1.25 (`few`: no cores, reported
+as 0, so those stay the floor's or the default's). Two and not one: replayed over two runners' histories, a single past run books twice as many of the
+next ones under what they need as the default did.
+
+With fewer still, admission falls back on the bucket's run records as before, then on the
 queue's default. `--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
 
@@ -1155,7 +1164,7 @@ to know before it chooses a machine. `tman queue` adds a line under each run tha
 queued run says it on stderr too:
 
 ```text
-tman: predicted from history: 3.5G: p90 peak 3.2G of 12 runs of this work × 1.0 × 1.1; 3.5 cores (p90 mean); ~6m; change × 1.0
+tman: predicted from history: 3.5G: p90 peak 3.2G of 12 runs of this work × 1.1; 3.5 cores (p90 mean); ~6m; change × 1.0
 ```
 
 **Change factor (shipped).** fleet-run computes the change's features and passes them as labels:

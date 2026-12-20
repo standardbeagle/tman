@@ -696,6 +696,7 @@ public static partial class Program
                 Console.WriteLine(JsonReport.Event("waiting", record, Store.LoadLive(), rev: null, budget));
             };
             record.Queue = join.Queue.Name;
+            record.Prediction = History.PredictJob(record, cost.MemMb);
             if (json)
             {
                 // said before the first attempt, so the caller learns the id it can release even
