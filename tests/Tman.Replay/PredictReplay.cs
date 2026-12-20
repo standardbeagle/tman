@@ -28,7 +28,7 @@ static class PredictReplay
 
     sealed record Outcome(string Host, Run Run, Dictionary<string, History.Prediction?> By);
 
-    public static int Run(string[] args)
+    public static int Replay(string[] args)
     {
         var since = DateTime.MinValue;
         var hosts = new List<(string Name, string Cpus, string History, string Runs, string? Repos)>();
