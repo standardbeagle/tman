@@ -160,6 +160,16 @@ public static class WorkIdentity
         return shape.Length <= MaxShapeChars ? shape : shape[..MaxShapeChars];
     }
 
+    /// <summary>
+    /// <see cref="ArgShape"/> as the history files and compares it: the program, and a keyed hash (<see cref="HistoryKey"/>) of the rest. A
+    /// shape still holds words of the command line (a path, a lower-case word, <c>-pSECRET</c>). Null when it cannot be hashed.
+    /// </summary>
+    public static string? FiledShape(string shape)
+    {
+        var program = ProgramOf(shape);
+        return shape == program ? program : HistoryKey.Digest(shape) is { } hash ? program + " " + hash : null;
+    }
+
     static string? KeptPositional(string arg, string? scopeDir)
     {
         if (arg.Length is 0 or > 160) return null;

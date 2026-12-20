@@ -172,4 +172,64 @@ public sealed class WorkIdentityTests : IDisposable
         Assert.Equal(3, File.ReadAllLines(file).Length);
         Assert.Equal("key", History.Predict(null, group)!.Source);
     }
+
+    [Fact]
+    public void AHistoryLineHoldsNoArgumentText_AndRunsOfOneShapeStillMatch()
+    {
+        var clone = Arm("vault");
+        (string Command, string[] Args)[] runs =
+        [
+            ("/usr/bin/login", ["login", "hunter2secret"]),
+            ("/usr/bin/mysql", ["-pSECRETpw", "db"]),
+            ("/usr/bin/mysql", ["--password=SECRETpw", "--token", "SECRETtoken"]),
+            ("/usr/bin/cat", ["/home/u/SECRETdir/key.pem"]),
+        ];
+        var labels = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            [History.RepoLabel] = "r", [History.FamilyLabel] = "f", [History.ShapeLabel] = "s",
+        };
+        foreach (var (command, args) in runs)
+            foreach (var l in new[] { null, labels })
+                for (var i = 0; i < 3; i++)
+                {
+                    var r = Run(clone, "n" + i, args, 1000);
+                    (r.Command, r.Labels, r.Group) = (command, l, RunKey.For("n" + i, command, clone));
+                    History.Record(r);
+                }
+        var filed = string.Join('\n', Directory.GetFiles(History.Dir).Select(File.ReadAllText));
+        Assert.Equal(24, filed.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Contains("\"argShape\":\"mysql ", filed); // the program is readable, for the pool by program
+        foreach (var (command, args) in runs)
+        {
+            foreach (var secret in new[] { "hunter2", "SECRET", "key.pem", "password" }) Assert.DoesNotContain(secret, filed, StringComparison.OrdinalIgnoreCase);
+            var next = Run(clone, "fresh", args, 0);
+            next.Command = command;
+            var p = History.Predict(null, RunKey.For("fresh", command, clone), next)!;
+            Assert.Equal(("work", 3), (p.Source, p.Runs));
+            Assert.DoesNotContain("SECRET", System.Text.Json.JsonSerializer.Serialize(p), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("hunter2", p.Why);
+        }
+    }
+
+    [Fact]
+    public void AShapeIsHashedUnderThisMachinesKey_WhichOnlyItsOwnerReads()
+    {
+        var shape = WorkIdentity.FiledShape("login *")!;
+        Assert.Equal(shape, WorkIdentity.FiledShape("login *"));
+        Assert.Equal("login", WorkIdentity.FiledShape("login"));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(HistoryKey.File));
+        File.Delete(HistoryKey.File);
+        Assert.NotEqual(shape, WorkIdentity.FiledShape("login *")); // another key, another hash: a guess needs the key
+    }
+
+    [Fact]
+    public void RunsThatMakeTheKeyAtOnceAgreeOnIt()
+    {
+        var hashes = new string?[16];
+        Parallel.For(0, hashes.Length, i => hashes[i] = HistoryKey.Digest("x"));
+        Assert.NotNull(hashes[0]);
+        Assert.Single(hashes.Distinct());
+        Assert.Single(Directory.GetFiles(_home.Path, "history.key*"));
+    }
 }

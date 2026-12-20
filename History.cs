@@ -92,7 +92,7 @@ public static class History
         public long? PredictedMemMb { get; set; }
         public double? PredictedWallSeconds { get; set; }
         public string? PredictedSource { get; set; }
-        /// <summary>The command and its arguments reduced to their shape (<see cref="WorkIdentity.ArgShape"/>); null before it was kept.</summary>
+        /// <summary>The command and its arguments reduced to their shape, as filed (<see cref="WorkIdentity.FiledShape"/>); null before it was kept.</summary>
         public string? ArgShape { get; set; }
         /// <summary>A bucket-keyed run's repository (<see cref="WorkIdentity.RepoOf"/>); null for a labelled run, and when none was found.</summary>
         public string? Repo { get; set; }
@@ -262,7 +262,7 @@ public static class History
             PredictedMemMb = r.Prediction?.MemMb,
             PredictedWallSeconds = r.Prediction?.WallSeconds,
             PredictedSource = r.Prediction?.Source,
-            ArgShape = WorkIdentity.ArgShape(r.Command, r.Args, scope),
+            ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope)),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
         };
         try { Append(entry); }
@@ -362,9 +362,10 @@ public static class History
                 if (run is null || WorkIdentity.RepoOf(WorkIdentity.ScopeOf(run)) is not { } repo) return null;
                 var shape = WorkIdentity.ArgShape(run.Command, run.Args, WorkIdentity.ScopeOf(run));
                 program = WorkIdentity.ProgramOf(shape);
+                var filed = WorkIdentity.FiledShape(shape);
                 var mine = ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program);
                 own = entries;
-                entries = mine.Where(e => e.ArgShape == shape).ToList();
+                entries = mine.Where(e => e.ArgShape == filed).ToList();
                 source = "work";
                 if (entries.Count < MinRuns)
                 {

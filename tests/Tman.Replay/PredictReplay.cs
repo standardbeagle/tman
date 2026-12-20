@@ -169,7 +169,7 @@ static class PredictReplay
         if (run.Record is { } r)
         {
             var scope = WorkIdentity.ScopeOf(r);
-            copy.ArgShape = WorkIdentity.ArgShape(r.Command, r.Args, scope);
+            copy.ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope));
             copy.Repo = e.Key.StartsWith("bucket|", StringComparison.Ordinal) ? WorkIdentity.RepoOf(scope) : null;
         }
         History.Append(copy);

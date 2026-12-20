@@ -1140,6 +1140,10 @@ that gives each attempt its own name and clone (worktrack's hardset arms) made e
 runs and each booked the queue default (1 core, 1G) while using up to 6.8 cores. `tman predict --label …` has no run,
 so it has no such fallback.
 
+A shape can still hold text from the command line (`login hunter2`, `mysql -pSECRET`), and matching needs only equality. So the
+history line keeps the program's name and a hash of the shape, keyed by `~/.tman/history.key` (made on first use, readable by its
+owner only). Deleting the key costs the matches with the lines filed under it.
+
 With fewer than 3 runs at every level, admission falls back on the bucket's run records as before, then on the
 queue's default. `--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
