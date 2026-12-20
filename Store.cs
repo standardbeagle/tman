@@ -352,6 +352,8 @@ public sealed class RunRecord
     public long? UsageJiffies { get; set; }
     /// <summary>When <see cref="HoldUsage"/> last sampled this hold's owner tree.</summary>
     public DateTime? UsageAtUtc { get; set; }
+    /// <summary>When a sample last showed a hold's work using CPU (its first sample counts): what <see cref="HoldUsage.IdleSince"/> reads.</summary>
+    public DateTime? UsageBusyUtc { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
     public DateTime? OwnerStartUtc { get; set; }
     /// <summary>Linux: the owner's start in clock ticks after boot. See <see cref="ChildStartTicks"/>.</summary>

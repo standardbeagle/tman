@@ -165,6 +165,8 @@ public static class QueueReport
                     w.WriteNumber("cores", Math.Round(charge.Cores, 1));
                     w.WriteNumber("memMb", charge.MemMb);
                     w.WriteEndObject();
+                    // a hold whose work has done nothing for hours: since when; its cores are charged to nobody
+                    JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
                     if (Admission.OverBooking(r) is { } over)
                     {
                         w.WriteStartObject("overBooking");

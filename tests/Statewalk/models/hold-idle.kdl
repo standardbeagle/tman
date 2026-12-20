@@ -1,0 +1,82 @@
+// What a hold is charged while its work does nothing (README "Holds", HoldUsage.IdleSince, Admission.ChargeOf). A hold books cores
+// for work tman did not start, for as long as that work lives. Work that has used no CPU for two hours keeps its memory charged, and
+// its cores go to the next in line; the first sample that shows CPU charges them again.
+//
+// Only a hold that tman measures can be idle. Work on the other surface of the machine (on=peer), a hold with no owner pid, and one
+// whose last sample is over ten minutes old show nothing, and nothing seen is not nothing done: they keep their whole booking.
+//
+// Not driven: two hours of quiet, on a clock the CLI cannot move. check and TLC only; HoldUsageTests holds the times.
+model "tman-hold-idle"
+fixture "none"
+
+actor "tman" role="process"
+
+machine "Queue" {
+    state "Open" initial=#true
+    field "charged" type="int" initial=2 bound=4 observe="the holds' cores in free.cores of tman queue --json: 1 for each hold charged its booking"
+    instance "q"
+}
+
+machine "Hold" {
+    state "Working" observe="idleSince null: a sample in the last two hours showed CPU"
+    state "Idle" observe="idleSince set: every sample for two hours showed under 2% of a core, and the newest is under ten minutes old"
+    state "Unseen" observe="idleSince null: tman has no fresh sample of its work"
+    state "Elsewhere" observe="idleSince null: tman cannot measure its work (on=peer, or no owner pid)"
+    state "Ended" observe="released, killed, or its owner exited"
+    state "EndedElsewhere" observe="the same, for work tman could not measure"
+    field "cores" type="int" initial=1 bound=1 observe="charged.cores of its line in tman queue --json: 1 its booking, 0 nothing"
+    instance "measured" initial="Working"
+    instance "peer" initial="Elsewhere"
+
+    action "quietTwoHours" description="two hours of samples without CPU: its cores are given up" {
+        move from="Working" to="Idle"
+        roles "process"
+        set "cores" "0"
+        add "q.charged" "-1"
+    }
+    action "wake" description="a sample shows CPU: charged its booking again, whatever started meanwhile" {
+        move from="Idle" to="Working"
+        roles "process"
+        set "cores" "1"
+        add "q.charged" "1"
+    }
+    action "readingLost" environment=#true description="no fresh sample: an idle hold is charged its booking again" {
+        move from="Working" to="Unseen"
+        move from="Idle" to="Unseen" {
+            set "cores" "1"
+            add "q.charged" "1"
+        }
+        roles "process"
+    }
+    action "readingBack" environment=#true {
+        move from="Unseen" to="Working"
+        roles "process"
+    }
+    action "end" {
+        move from="Working" to="Ended" {
+            set "cores" "0"
+            add "q.charged" "-1"
+        }
+        move from="Unseen" to="Ended" {
+            set "cores" "0"
+            add "q.charged" "-1"
+        }
+        move from="Elsewhere" to="EndedElsewhere" {
+            set "cores" "0"
+            add "q.charged" "-1"
+        }
+        move from="Idle" to="Ended"
+        roles "process"
+    }
+    action "holdAgain" environment=#true description="the next hold of the same work: charged its booking until two quiet hours show otherwise" {
+        move from="Ended" to="Working"
+        move from="EndedElsewhere" to="Elsewhere"
+        roles "process"
+        set "cores" "1"
+        add "q.charged" "1"
+    }
+}
+
+invariant "an-idle-hold-keeps-no-cores" "measured in (Working, Unseen, Elsewhere, Ended) or measured.cores == 0"
+invariant "a-working-hold-is-charged" "measured in (Idle, Unseen, Elsewhere, Ended) or measured.cores == 1"
+invariant "unseen-work-is-charged" "(measured in (Working, Idle, Elsewhere, Ended) or measured.cores == 1) and (peer is EndedElsewhere or peer.cores == 1)"

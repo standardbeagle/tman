@@ -54,6 +54,64 @@ public class HoldUsageTests : IDisposable
         Assert.Null(r.CurrentMemMb);                                   // a hold keeps being charged what it booked
     }
 
+    /// <summary>Samples <paramref name="r"/> every five minutes for <paramref name="minutes"/>, its tree's jiffies given by <paramref name="jiffies"/>.</summary>
+    static DateTime SampleFor(RunRecord r, int minutes, Func<int, long> jiffies)
+    {
+        var m = 0;
+        HoldUsage.Sampler = _ => Tree(jiffies(m), 300);
+        for (; m <= minutes; m += 5) HoldUsage.Sample(r, T0.AddMinutes(m));
+        return T0.AddMinutes(minutes);
+    }
+
+    [Fact]
+    public void AHoldWhoseWorkDidNothingForTwoHours_IsIdle_AndOneSampleOfCpuEndsThat()
+    {
+        var r = Hold();
+        Assert.Null(HoldUsage.IdleSince(r, SampleFor(r, 115, _ => 1_000)));
+        Assert.Null(HoldUsage.IdleSince(r, T0.AddMinutes(119)));
+        // 300 jiffies in five minutes is 1% of a core: a process that only wakes to look around
+        r = Hold();
+        var now = SampleFor(r, 125, m => 1_000 + m * 60);
+        Assert.Equal(T0, HoldUsage.IdleSince(r, now));
+        HoldUsage.Sampler = _ => Tree(60_000, 300);
+        HoldUsage.Sample(r, now.AddMinutes(1));
+        Assert.Null(HoldUsage.IdleSince(r, now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void WorkTmanCannotSee_IsNeverIdle()
+    {
+        var r = Hold();
+        var now = SampleFor(r, 180, _ => 1_000);
+        Assert.NotNull(HoldUsage.IdleSince(r, now));
+        Assert.Null(HoldUsage.IdleSince(r, now.AddMinutes(11)));       // no fresh sample
+        r.Labels = new SortedDictionary<string, string> { ["on"] = "peer" };
+        Assert.Null(HoldUsage.IdleSince(r, now));                      // its work runs on the other surface
+        r.Labels = null;
+        r.OwnerPid = null;
+        Assert.Null(HoldUsage.IdleSince(r, now));
+    }
+
+    [Fact]
+    public void AnIdleHold_IsChargedItsMemoryAndNoCores_AlsoFromItsSideFile()
+    {
+        HoldUsage.Sampler = _ => Tree(100, 250);
+        var h = Hold();
+        Store.Save(h);
+        HoldUsage.SampleDetached([h]);
+        Assert.Equal(1, Admission.ChargeOf(h).Cores);
+        var side = Store.MarkerPath($"hold-usage.{h.Id}.use");
+        var busy = DateTime.UtcNow.AddHours(-3);
+        File.WriteAllText(side, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(side), "\"busyAt\":\"[^\"]*\"", $"\"busyAt\":\"{busy:o}\""));
+        Assert.Equal(busy, HoldUsage.IdleSince(h, DateTime.UtcNow));
+        Assert.Equal(0, Admission.ChargeOf(h).Cores);
+        Assert.Equal(512, Admission.ChargeOf(h).MemMb);
+        Assert.Null(Admission.OverBooking(h));
+        // a side file from before this kept no busyAt: not idle until two hours of samples say so
+        File.WriteAllText(side, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(side), ",\"busyAt\":\"[^\"]*\"", ""));
+        Assert.Null(HoldUsage.IdleSince(h, DateTime.UtcNow));
+    }
+
     [Fact]
     public void AnIntervalWhereTheTreesJiffiesFell_AndAnOwnerThatIsGone_ChangeNothing()
     {

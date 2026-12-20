@@ -63,10 +63,11 @@ public static class Admission
     /// cores and memory each. A run over its booking takes the room it really holds, and the overage is
     /// counted against it rather than as unattributed load, which the user's reserve absorbed first: on
     /// build3 (2026-12-06) one run booked 8G and held 12.9G, and 17 runs queued behind the room it hid.
-    /// A run with no sample yet is charged its booking. Slots are never measured.
+    /// A run with no sample yet is charged its booking. Slots are never measured. A hold whose work has used no CPU for two hours is
+    /// charged no cores (<see cref="HoldUsage.IdleSince"/>); its memory and slots stay.
     /// </summary>
     internal static AdmissionCost ChargeOf(RunRecord r) => new(
-        Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
+        r.AdmittedCores > 0 && HoldUsage.IdleSince(r, Clock.UtcNow) is not null ? 0 : Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
         Math.Max(r.AdmittedMemMb ?? 0, r.CurrentMemMb ?? 0),
         r.AdmittedSlots ?? 0);
 
@@ -151,9 +152,10 @@ public static class Admission
     static AdmissionCost Uncapped(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
     {
         // the work's own history first (History.Predict): the declared cost is a floor under it
-        if (History.Predict(record.Labels, record.Group, record) is { } predicted)
+        var predicted = History.Predict(record.Labels, record.Group, record);
+        record.Prediction = predicted ?? record.Prediction;
+        if (predicted is { Cores: > 0 })
         {
-            record.Prediction = predicted;
             var pc = Math.Max(predicted.Cores, aliasCores ?? 0);
             var pm = Math.Max(predicted.MemMb, aliasMemMb ?? 0);
             return new AdmissionCost(pc > 0 ? pc : queue.DefaultCores, pm > 0 ? pm : queue.DefaultMemMb);
@@ -165,7 +167,8 @@ public static class Admission
             .Take(HistoryDepth)
             .ToList();
         var cores = Math.Max(Percentile(history.Select(r => BookedCores(r, queue)).Where(v => v > 0).ToList()), aliasCores ?? 0);
-        var memMb = Math.Max(Percentile(history.Select(r => (double)r.PeakMemMb).Where(v => v > 0).ToList()), aliasMemMb ?? 0);
+        // two runs of the work book its memory, and no cores (History.FromFew)
+        var memMb = Math.Max(Math.Max(Percentile(history.Select(r => (double)r.PeakMemMb).Where(v => v > 0).ToList()), predicted?.MemMb ?? 0), aliasMemMb ?? 0);
         return new AdmissionCost(
             cores > 0 ? cores : queue.DefaultCores,
             memMb > 0 ? (long)Math.Ceiling(memMb) : queue.DefaultMemMb);

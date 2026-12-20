@@ -99,6 +99,16 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
+    public void AContainersHold_IsSettledWhenItIsMade()
+    {
+        // booked from days of what that container used, and booked anew at each restart: ten minutes of "still to come" each time
+        var c = Admitted("h1", 2, 2640, TimeSpan.FromSeconds(5), hold: true);
+        c.Labels = new SortedDictionary<string, string> { ["kind"] = "container" };
+        Assert.Equal(660, Measured.ToComeMb(c, T0));
+        Assert.Equal(0.5, Measured.ToComeCores(c, T0));
+    }
+
+    [Fact]
     public void AHold_MayStillTakeTheCoresItBooked_ANewOneAllOfThem()
     {
         Assert.Equal(2, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromMinutes(1), hold: true), T0));

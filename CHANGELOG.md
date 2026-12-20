@@ -9,6 +9,18 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- A command with no prediction (under 3 runs of it, and no pool) but 2 runs of its own books its memory from them: their highest peak
+  × 1.25 (source `few`), no longer the queue's default. Its cores are booked as before, and `predicted.cores` is 0. Replayed over
+  two runners' histories (2026-12-07 to 20, 70 such runs): 172G booked instead of 210G, and 7 runs outgrew it instead of 9. With one
+  past run the default stays: 15% of the next runs would have been booked under what they need, against 7%.
+- A hold whose work has used no CPU for two hours is charged no cores, only its memory, until it uses CPU again; `tman queue --json`
+  says since when (`idleSince`). Work tman cannot see (`on=peer`, no owner pid, no fresh sample) keeps its whole booking.
+- Measured admission no longer expects a container's hold (`kind=container`) to grow to its whole booking for its first 10 minutes. Such a
+  hold is made anew at each restart of the container, from what the container has used for days: on one runner, containers that used
+  1.6 GB kept up to 5 GB more from the runs that waited.
+
 ## [0.26.1] - 2026-12-20
 
 ### Fixed

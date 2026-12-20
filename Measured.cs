@@ -54,7 +54,7 @@ public static class Measured
             var seen = HoldUsage.Reported(r).PeakMemMb;
             var rest = Math.Max(0, booked - seen);
             // a hold of work already running is in use already; a new one may not have started its work yet
-            return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
+            return Settled(r, age) ? rest / 4 : rest;
         }
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
@@ -62,6 +62,14 @@ public static class Measured
         var peak = RestPeak(r, age) ?? booked;
         return Math.Max(0, Math.Max(growth, peak) - n);
     }
+
+    /// <summary>
+    /// True when a hold's booking is no longer work about to start. A container's never was: container-holds books it from what that container
+    /// has used for days, and books it anew whenever it restarts or its size moves, so each new hold read as 10 minutes of growth to come.
+    /// On build3 (2026-12-20) containers that used 1.6 GB kept up to 5 GB of it from fourteen minutes of waiting runs.
+    /// </summary>
+    static bool Settled(RunRecord r, TimeSpan age) =>
+        r.HeldRunning && (age >= HoldSettle || r.Labels is not null && r.Labels.TryGetValue("kind", out var kind) && kind == "container");
 
     /// <summary>
     /// What a run too new to have shown its use may still take: its booking, cut to its history's predicted peak where it has one. A
@@ -98,7 +106,7 @@ public static class Measured
         if (r.Hold)
         {
             var rest = Math.Max(0, booked - HoldUsage.Reported(r).PeakCores);
-            return r.HeldRunning && age >= HoldSettle ? rest / 4 : rest;
+            return HoldUsage.IdleSince(r, now) is not null ? 0 : Settled(r, age) ? rest / 4 : rest;
         }
         return r.CurrentCores is not null && age >= Warmup ? 0 : booked;
     }
