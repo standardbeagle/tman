@@ -92,13 +92,21 @@ public static class History
         public long? PredictedMemMb { get; set; }
         public double? PredictedWallSeconds { get; set; }
         public string? PredictedSource { get; set; }
+        /// <summary>The command and its arguments reduced to their shape (<see cref="WorkIdentity.ArgShape"/>); null before it was kept.</summary>
+        public string? ArgShape { get; set; }
+        /// <summary>A bucket-keyed run's repository (<see cref="WorkIdentity.RepoOf"/>); null for a labelled run, and when none was found.</summary>
+        public string? Repo { get; set; }
     }
 
     /// <summary>A run's predicted cost and where it came from.</summary>
     public sealed class Prediction
     {
         public string Key { get; set; } = "";
-        /// <summary>"key" (this work's own runs), "shape" (the same command under any run name), "pooled" (the repository's runs on this machine class).</summary>
+        /// <summary>
+        /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
+        /// argument shape in the same repository, under any run name or clone), "pooled" (the repository's runs of the same program on
+        /// this machine class).
+        /// </summary>
         public string Source { get; set; } = "";
         public int Runs { get; set; }
         public double Factor { get; set; } = 1;
@@ -119,7 +127,10 @@ public static class History
         public string Why { get; set; } = "";
     }
 
-    public static string HostClass => $"{Host.MachineCpus}c";
+    public static string HostClass => HostClassOverride ?? $"{Host.MachineCpus}c";
+
+    /// <summary>The replay's machine class, which is the recorded machine's rather than the one replaying (tests/Tman.Replay).</summary>
+    internal static string? HostClassOverride;
 
     /// <summary>The key <paramref name="labels"/> name; the bucket's when the caller supplied no shape.</summary>
     public static string KeyFor(IReadOnlyDictionary<string, string>? labels, string? group)
@@ -153,10 +164,28 @@ public static class History
 
     /// <summary>
     /// The file of <paramref name="key"/>: its pool's hash, then its shape's, then its own, so the pool and the
-    /// shape are each one glob.
+    /// shape are each one glob. A bucket key's is its repository's hash (<see cref="RepoPoolOf"/>) and its own, so the repository's
+    /// unlabelled runs are one glob too; <c>&lt;key hash&gt;.jsonl</c> without a repository, as every bucket key's was before.
     /// </summary>
-    static string FileOf(string key) =>
-        Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
+    static string FileOf(string key, string? repo = null) =>
+        Path.Combine(Dir, PoolOf(key) is { } pool ? $"{Hash(pool)}-{Hash(ShapeOf(key)!)}-{Hash(key)}.jsonl"
+            : repo is not null ? $"{RepoPoolOf(repo)}-{Hash(key)}.jsonl" : $"{Hash(key)}.jsonl");
+
+    /// <summary>The file-name prefix of a repository's unlabelled runs on this machine class.</summary>
+    static string RepoPoolOf(string repo) => "r" + Hash(repo + "|" + HostClass);
+
+    /// <summary>
+    /// The kept runs of <paramref name="key"/>. A bucket key's may be in two files: the one named by its repository, and the
+    /// <c>&lt;key hash&gt;.jsonl</c> written before the repository was part of the name (or with none found).
+    /// </summary>
+    static List<Entry> KeyRuns(string key)
+    {
+        if (!Directory.Exists(Dir)) return [];
+        if (PoolOf(key) is not null) return Read(FileOf(key));
+        var files = Directory.EnumerateFiles(Dir, "*" + Hash(key) + ".jsonl").ToList();
+        if (files.Count == 1) return Read(files[0]);
+        return files.SelectMany(Read).OrderBy(e => e.EndedUtc).TakeLast(Depth).ToList();
+    }
 
     /// <summary>
     /// The kept runs of the work a key names, under any run name: agents name each run their own way, and a size
@@ -164,7 +193,7 @@ public static class History
     /// </summary>
     internal static (List<Entry> Runs, string SizePath) SizedBy(string key)
     {
-        if (PoolOf(key) is not { } pool) return (Read(FileOf(key)), Path.ChangeExtension(FileOf(key), ".size"));
+        if (PoolOf(key) is not { } pool) return (KeyRuns(key), Path.ChangeExtension(FileOf(key), ".size"));
         var stem = $"{Hash(pool)}-{Hash(ShapeOf(key)!)}";
         return (Directory.Exists(Dir) ? ReadGlob(stem + "-*.jsonl") : [], Path.Combine(Dir, stem + ".size"));
     }
@@ -202,6 +231,7 @@ public static class History
         var wall = r.WallSeconds ?? 0;
         if (wall <= 0 || r.PeakMemMb <= 0) return;
         var key = KeyFor(r.Labels, r.Group);
+        var scope = WorkIdentity.ScopeOf(r);
         var entry = new Entry
         {
             Key = key,
@@ -232,6 +262,8 @@ public static class History
             PredictedMemMb = r.Prediction?.MemMb,
             PredictedWallSeconds = r.Prediction?.WallSeconds,
             PredictedSource = r.Prediction?.Source,
+            ArgShape = WorkIdentity.ArgShape(r.Command, r.Args, scope),
+            Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
@@ -241,13 +273,23 @@ public static class History
     internal static void Append(Entry entry)
     {
         Directory.CreateDirectory(Dir);
-        var file = FileOf(entry.Key);
+        var file = FileOf(entry.Key, entry.Repo);
         var lines = File.Exists(file) ? File.ReadAllLines(file).Where(l => l.Length > 0).ToList() : [];
+        // a bucket key's runs from before its file was named by its repository move into it, so the repository's glob finds them
+        var legacy = FileOf(entry.Key);
+        if (legacy != file && File.Exists(legacy))
+        {
+            try { lines.InsertRange(0, File.ReadAllLines(legacy).Where(l => l.Length > 0)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { legacy = file; }
+        }
+        else legacy = file;
         lines.Add(JsonSerializer.Serialize(entry, HistoryJson.Default.Entry));
         if (lines.Count > Depth) lines = lines[^Depth..];
         var tmp = file + "." + Environment.ProcessId + ".tmp";
         File.WriteAllLines(tmp, lines);
         File.Move(tmp, file, overwrite: true);
+        if (legacy != file)
+            try { File.Delete(legacy); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     static List<Entry> Read(string file)
@@ -282,32 +324,59 @@ public static class History
     /// the runs learned from, bounded to [<see cref="FactorMin"/>, <see cref="FactorMax"/>]. It is 1 when
     /// either side is unknown, and 1 for a docs-only change, whose time factor stands alone.
     /// </summary>
-    public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group)
+    /// <param name="run">
+    /// The run, when there is one: an unlabelled run with too few runs of its bucket falls back on the runs of its repository
+    /// (<see cref="WorkIdentity.RepoOf"/>) with the same command and argument shape, then on that repository's runs of the same
+    /// program, as a labelled run falls back on its shape and its pool.
+    /// </param>
+    public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run = null)
     {
         var key = KeyFor(labels, group);
-        var entries = Directory.Exists(Dir) ? Read(FileOf(key)) : [];
+        var entries = KeyRuns(key);
         var source = "key";
         List<Entry> own = [];
+        string? program = null;
         // too few runs of this key: the same work under any run name (an agent names each run its own way,
         // and `./test` is the same suite whoever runs it), then the repository's runs of any work
         if (entries.Count < MinRuns)
         {
-            if (PoolOf(key) is not { } pool || !Directory.Exists(Dir)) return null;
-            entries = ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl");
-            source = "shape";
-            if (entries.Count < MinRuns)
+            if (!Directory.Exists(Dir)) return null;
+            if (PoolOf(key) is { } pool)
             {
-                // the repository's runs of the same program only: a pool across commands sized `echo hi` by
-                // the repository's test suites (7.8G on beagle-ab, 2026-12-07), and a lint by its release tier
+                entries = ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl");
+                source = "shape";
+                if (entries.Count < MinRuns)
+                {
+                    // the repository's runs of the same program only: a pool across commands sized `echo hi` by
+                    // the repository's test suites (7.8G on beagle-ab, 2026-12-07), and a lint by its release tier
+                    own = entries;
+                    program = ProgramOf(key);
+                    entries = ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program);
+                    source = "pooled";
+                }
+            }
+            else
+            {
+                // a bucket key is new whenever its name or its clone is: hardset gives every attempt both, so its keys never reached
+                // MinRuns and every run booked the queue's default (1 core, 1G) while using up to 6.8 cores (build3, 2026-12-19)
+                if (run is null || WorkIdentity.RepoOf(WorkIdentity.ScopeOf(run)) is not { } repo) return null;
+                var shape = WorkIdentity.ArgShape(run.Command, run.Args, WorkIdentity.ScopeOf(run));
+                program = WorkIdentity.ProgramOf(shape);
+                var mine = ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program);
                 own = entries;
-                var program = ProgramOf(key);
-                entries = ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program);
-                source = "pooled";
+                entries = mine.Where(e => e.ArgShape == shape).ToList();
+                source = "work";
+                if (entries.Count < MinRuns)
+                {
+                    own = [.. own, .. entries];
+                    entries = mine;
+                    source = "pooled";
+                }
             }
             if (entries.Count < MinRuns) return null;
         }
         return From(key, source, entries, IntLabel(labels, ChangeTests),
-            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own);
+            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own, program);
     }
 
     /// <param name="own">
@@ -316,8 +385,9 @@ public static class History
     /// own peaks, however few, are a floor under it (bifrost's release tier peaked at 13G in a pool whose p90
     /// is 5G).
     /// </param>
+    /// <param name="program">The program a pooled prediction pooled; the key's when null.</param>
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
-        IReadOnlyList<Entry>? own = null)
+        IReadOnlyList<Entry>? own = null, string? program = null)
     {
         var pooled = source == "pooled";
         // the change factor scales this work by how much of it the change touches, against the same work's
@@ -352,7 +422,8 @@ public static class History
         {
             "key" => $"{entries.Count} runs of this work",
             "shape" => $"{entries.Count} runs of this command under any run name",
-            _ => $"{entries.Count} pooled runs of the repository's {ProgramOf(key)} commands (this command has under {MinRuns})",
+            "work" => $"{entries.Count} runs of this command in this repository under any run name or clone",
+            _ => $"{entries.Count} pooled runs of the repository's {program ?? ProgramOf(key)} commands (this command has under {MinRuns})",
         };
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"

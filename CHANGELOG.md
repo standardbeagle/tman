@@ -9,6 +9,18 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- A run without size labels (keyed by its bucket) with too few runs of its own is predicted from its repository's runs of the
+  same command and argument shape under any run name or clone (source `work`), then from the repository's runs of the same
+  program (`pooled`). The repository is read from the scope directory's git files (origin URL, a borrowed object store's
+  origin, or the git directory), and each history line now keeps its argument shape (`argShape`) and, for a bucket key, its
+  repository (`repo`). worktrack's hardset arms, each with its own run name and clone, never reached 3 runs of a key and booked
+  the queue default (1 core, 1G) while using up to 6.8 cores. Replayed over four runners' histories (5,259 runs, 2026-12-17 to
+  20), 1,076 runs that had no prediction get one (memory used/predicted p50 0.43, p90 0.87, 2.4% outgrew it).
+- `tman-replay predict` (tests/Tman.Replay): replays machines' histories through the prediction, each run predicted from the runs
+  that ended before it started, and reports use over prediction for memory, duration and cores.
+
 ## [0.24.1] - 2026-12-20
 
 ### Added
