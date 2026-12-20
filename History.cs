@@ -119,6 +119,7 @@ public static class History
         /// </summary>
         public string Source { get; set; } = "";
         public int Runs { get; set; }
+        /// <summary>This change's test projects over the median of the runs learned from (see <see cref="From"/>): reported, and scales nothing.</summary>
         public double Factor { get; set; } = 1;
         public long MemMb { get; set; }
         public double Cores { get; set; }
@@ -141,6 +142,24 @@ public static class History
 
     /// <summary>The replay's machine class, which is the recorded machine's rather than the one replaying (tests/Tman.Replay).</summary>
     internal static string? HostClassOverride;
+
+    /// <summary>
+    /// Whether the change factor scales a prediction's cores. It does not: a run's mean cores is CPU-seconds over its wall time, and a
+    /// change with more test projects runs more tests one after another, so its CPU-seconds and its wall time grow together. On one runner
+    /// (2026-12-20) a test gate (p90 mean 3.5 cores, each run's own build included) was booked 4.7 cores at 4 test projects and
+    /// 7.1 at 6 for a test phase measured at 0.77 cores. Replayed over two runners' runs (10038, 566 of them with a factor
+    /// other than 1), the p90 of used over booked cores of those 566 went from 1.78 to 1.14. On only in a replay of the old rule
+    /// (tests/Tman.Replay predict).
+    /// </summary>
+    internal static bool FactorOnCores;
+
+    /// <summary>
+    /// Whether the change factor scales a prediction's duration and core-seconds. It does not: in the same replay it predicted duration
+    /// worse than the runs' own p90 did (median |ln(used / predicted)| 1.16 with it, 0.94 without, over the 566; 1.22 against 0.82 over
+    /// the 60 gate runs with a factor), since how many test projects a change touches says little about how long its tests run.
+    /// A docs-only change keeps its time factor (<see cref="DocsOnlyTimeFactor"/>). On only in a replay of the old rule.
+    /// </summary>
+    internal static bool FactorOnTime;
 
     /// <summary>The key <paramref name="labels"/> name; the bucket's when the caller supplied no shape.</summary>
     public static string KeyFor(IReadOnlyDictionary<string, string>? labels, string? group)
@@ -366,13 +385,14 @@ public static class History
     ///     Under 10 runs the p90 is the highest peak. The change factor does not scale it: more test projects run longer, not larger.
     ///     On build3's records (2026-12-07..20) runs with factor 2 peaked at a median 0.74 of their past p90, runs with factor 1 at 0.82;
     ///     the factor booked 55 GB-hours for work that peaked at 25.</item>
-    ///   <item>cores: the p90 of each run's mean cores × the change factor, capped at the highest peak.</item>
-    ///   <item>duration and core-seconds: the p90 × the change factor, and × <see cref="DocsOnlyTimeFactor"/>
-    ///     for a docs-only change. These are for placement and ETA, not admission.</item>
+    ///   <item>cores: the p90 of each run's mean cores, capped at the highest peak. The change factor does not scale them either
+    ///     (<see cref="FactorOnCores"/>).</item>
+    ///   <item>duration and core-seconds: the p90, × <see cref="DocsOnlyTimeFactor"/> for a docs-only change; the change factor does not
+    ///     scale them (<see cref="FactorOnTime"/>). These are for placement and ETA, not admission.</item>
     /// </list>
     /// The change factor is this change's test projects (<see cref="ChangeTests"/>) over the median of
     /// the runs learned from, bounded to [<see cref="FactorMin"/>, <see cref="FactorMax"/>]. It is 1 when
-    /// either side is unknown, and 1 for a docs-only change, whose time factor stands alone.
+    /// either side is unknown, and 1 for a docs-only change. It is reported (<see cref="Prediction.Factor"/>) and scales nothing.
     /// </summary>
     /// <param name="run">
     /// The run, when there is one: an unlabelled run with too few runs of its bucket falls back on the runs of its repository
@@ -469,7 +489,7 @@ public static class History
         var known = pooled ? [] : entries.Where(e => e.Tests is not null).Select(e => (double)e.Tests!.Value).ToList();
         var median = known.Count > 0 ? Median(known) : (double?)null;
         var factor = !docs && tests is { } t && median is > 0 ? Math.Clamp(t / median.Value, FactorMin, FactorMax) : 1.0;
-        var timeFactor = docs ? DocsOnlyTimeFactor : factor;
+        var timeFactor = docs ? DocsOnlyTimeFactor : FactorOnTime ? factor : 1;
 
         // the p90 peak, not the highest: one outlier run no longer sizes every run after it. A pool is floored
         // by this command's own few peaks; a key or shape by its latest run's, so a run that has just grown
@@ -480,7 +500,8 @@ public static class History
         var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
         var memMb = (long)Math.Ceiling(peak * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
-        var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
+        // the change factor never scales cores: more test projects make a run longer, not wider (FactorOnCores)
+        var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * (FactorOnCores ? factor : 1), peakCores > 0 ? peakCores : double.MaxValue), 1);
         var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
         var walls = entries.Select(e => e.WallSeconds).Where(v => v > 0).ToList();
         var medianWall = walls.Count > 0 ? Math.Round(Median(walls) * timeFactor) : 0;
@@ -489,7 +510,8 @@ public static class History
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
         var held = (pooled ? own ?? [] : entries).Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "";
         var change = docs ? $"docs-only change, time × {DocsOnlyTimeFactor:0.0#}"
-            : tests is { } tt && median is > 0 ? $"change × {factor:0.0#} ({tt} test projects vs median {median:0.#})"
+            : tests is { } tt && median is > 0
+                ? FactorOnTime || FactorOnCores ? $"change × {factor:0.0#} ({tt} test projects vs median {median:0.#})" : $"{tt} test projects vs median {median:0.#}, which scales nothing"
             : "change × 1.0";
         var from = source switch
         {
