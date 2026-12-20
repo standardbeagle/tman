@@ -79,6 +79,44 @@ public sealed class StartNowTests : IDisposable
         Assert.Contains("asked to start now", after.Waiting?.Gate);
     }
 
+    [UnixFact("identifies runners through /proc and ps")]
+    public void StartNow_InObserveMode_IsJudgedOnTheRealRoom_NotOnWhatAWouldStartLogTookFromIt()
+    {
+        // observe: w1, ahead in line, is only noted as one the room would have started; the room fits one waiter, so a
+        // would-start that took from the room start-now is judged by kept w2 waiting, where `off` would have started it
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 8; mem \"8g\" }\nscheduler { measured \"observe\"; pressure \"observe\"; floor \"observe\" }\n");
+        Store.Save(Rec("hold00000001", RunState.Running, 7000, hold: true));
+        var w1 = Rec("waiter000001", RunState.Queued, 3000, queuedMinutesAgo: 2);
+        var w2 = Rec("waiter000002", RunState.Queued, 3000, queuedMinutesAgo: 1);
+        (w2.StartNowUtc, w2.StartNowBy) = (DateTime.UtcNow, "test");
+        Store.Save(w1);
+        Store.Save(w2);
+        // free = 8192 - 2000 in use - 1750 the settled hold may add - 819 margin = 3623: one waiter, not two
+        Admission.MeasureHost = () => new Host.Usage(1, 2000);
+        Calm();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.Null(Store.Load(w1.Id)!.AdmittedUtc);
+        Assert.NotNull(Store.Load(w1.Id)!.MeasuredSinceUtc);   // still logged as one that would have started
+        Assert.NotNull(Store.Load(w2.Id)!.AdmittedUtc);
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void StartNow_NeverStartsARunBesideAnAdmittedExclusiveRun()
+    {
+        var exclusive = Rec("exclusive001", RunState.Running, 1000);
+        exclusive.Exclusive = true;
+        Store.Save(exclusive);
+        var w = Rec("waiter000001", RunState.Queued, 1000);
+        (w.StartNowUtc, w.StartNowBy) = (DateTime.UtcNow, "test");
+        Store.Save(w);
+        Admission.MeasureHost = () => new Host.Usage(1, 2000);
+        Calm();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        var after = Store.Load(w.Id)!;
+        Assert.Null(after.AdmittedUtc);
+        Assert.Contains("exclusive run holds the queue", after.Waiting?.Gate);
+    }
+
     [Fact]
     public void APriority_PlacesARunEarlierInLine_ByFiveMinutesAStep_AndALabelSetsItsStart()
     {
