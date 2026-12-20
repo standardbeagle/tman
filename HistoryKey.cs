@@ -23,7 +23,9 @@ static class HistoryKey
 
     static byte[] Key()
     {
-        if (Read() is { } key) return key;
+        // Windows refuses a read while the key is being renamed into place: read again under the lock, where nobody renames it
+        try { if (Read() is { } key) return key; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         Directory.CreateDirectory(Store.Root);
         // one maker at a time: File.Move without overwrite looks and then renames on Unix, so of two runs ending at once each could
         // rename its own key into place, and the first had hashed its line under a key that was gone
