@@ -170,6 +170,6 @@ bookkeeping, not a tman rule.
 
 ## Not modelled
 
-Exclusive runs, reservations, starvation, backfill and
-history-based costs are not modelled: they are about ordering and arithmetic over many runs, which stay
+Reservations, starvation, backfill and history-based costs are not modelled, nor exclusive runs outside the
+admission models: they are about ordering and arithmetic over many runs, which stay
 unit tests.
