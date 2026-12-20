@@ -7,11 +7,13 @@ namespace Tman.Replay;
 /// <summary>
 /// Replays machines' run histories through <see cref="History.Predict"/>: each run is predicted, at the moment it started, from
 /// the runs that had ended by then, and its prediction set against what it used. A developer's tool, run as
-/// <c>tman-replay predict &lt;name&gt;:&lt;cpus&gt;:&lt;history dir&gt;:&lt;runs dir&gt;[:&lt;repos.tsv&gt;] ... [--since T]</c>.
+/// <c>tman-replay predict &lt;name&gt;:&lt;cpus&gt;:&lt;history dir&gt;:&lt;runs dir&gt;[:&lt;repos.tsv&gt;] ... [--since T] [--until T] [--train-until T]</c>.
+/// <c>--train-until T</c> is a held-out check: the history stops at the runs ended by T, and only runs started after it are evaluated.
 /// <list type="bullet">
 ///   <item>the history dir is a copy of a machine's <c>~/.tman/history</c>; its entries are the runs replayed;</item>
 ///   <item>the runs dir is a copy of its <c>~/.tman/runs/done</c> (records and <c>index.jsonl</c>): an entry joined to its record
 ///     (same key, ended within 2 s) gets the command, arguments and scope a run had, which the history did not keep before this rule;</item>
+///   <item>a record the history no longer holds (it keeps 32 lines a key) is replayed as the entry it would have been;</item>
 ///   <item>repos.tsv maps a scope dir to its repository as <see cref="WorkIdentity.RepoOf"/> reads it on that machine.</item>
 /// </list>
 /// Each variant (<see cref="Variants"/>) is the prediction with some of its rules switched; "old" is the prediction as it was
@@ -38,12 +40,16 @@ static class PredictReplay
 
     public static int Replay(string[] args)
     {
-        var since = DateTime.MinValue;
+        var (since, until) = (DateTime.MinValue, DateTime.MaxValue);
+        TrainUntil = DateTime.MaxValue;
+        static DateTime Time(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
         var hosts = new List<(string Name, string Cpus, string History, string Runs, string? Repos)>();
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--variants") { var keep = args[++i].Split(','); Variants = Variants.Where(v => keep.Contains(v.Name)).ToArray(); continue; }
-            if (args[i] == "--since") { since = DateTime.Parse(args[++i], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); continue; }
+            if (args[i] == "--since") { since = Time(args[++i]); continue; }
+            if (args[i] == "--until") { until = Time(args[++i]); continue; }
+            if (args[i] == "--train-until") { TrainUntil = Time(args[++i]); continue; }
             var p = args[i].Split(':');
             if (p.Length < 4) { Console.Error.WriteLine("usage: tman-replay predict <name>:<cpus>:<history dir>:<runs dir>[:<repos.tsv>]... [--since T]"); return 2; }
             hosts.Add((p[0], p[1], p[2], p[3], p.Length > 4 ? p[4] : null));
@@ -52,7 +58,7 @@ static class PredictReplay
         foreach (var h in hosts)
         {
             var outcomes = ReplayHost(h.Name, h.Cpus, h.History, h.Runs, h.Repos);
-            all.AddRange(outcomes.Where(o => o.Run.Entry.EndedUtc >= since));
+            all.AddRange(outcomes.Where(o => o.Run.Entry.EndedUtc >= since && o.Run.Entry.EndedUtc < until && (TrainUntil == DateTime.MaxValue || o.Run.StartUtc >= TrainUntil)));
         }
         Console.WriteLine($"runs evaluated: {all.Count} (joined to a record: {all.Count(o => o.Run.Record is not null)})");
         Header();
@@ -69,7 +75,10 @@ static class PredictReplay
         Console.WriteLine();
         Console.WriteLine($"runs {Lead} split (HistorySplit), and the rest:");
         Header();
-        Report("split", all.Where(o => o.By[Lead]?.Split is not null).ToList());
+        var splitRuns = all.Where(o => o.By[Lead]?.Split is not null).ToList();
+        Report("split", splitRuns);
+        Console.WriteLine($"split runs: {splitRuns.Count}, over {splitRuns.Select(o => (o.Host, o.By[Lead]!.Key)).Distinct().Count()} keys on {splitRuns.Select(o => o.Host).Distinct().Count()} hosts; outgrew their memory: "
+            + string.Join(", ", Variants.Select(v => $"{v.Name} {splitRuns.Count(o => o.By[v.Name] is { } p && o.Run.Entry.PeakMemMb > p.MemMb)}")));
         Report("not split", all.Where(o => o.By[Lead] is { Split: null }).ToList());
         foreach (var g in all.Where(o => o.By[Lead]?.Split is not null).GroupBy(o => o.By[Lead]!.Split!.Split(' ')[0] + " " + o.By[Lead]!.Split!.Split(' ')[1].Split('=')[0]))
             Report(g.Key, g.ToList());
@@ -81,6 +90,8 @@ static class PredictReplay
         if (hosts.Count > 1) Report("all", filled);
         return 0;
     }
+
+    static DateTime TrainUntil = DateTime.MaxValue;
 
     static readonly History.Prediction Default = new() { Source = "default", MemMb = 1024, Cores = 1 };
 
@@ -134,6 +145,21 @@ static class PredictReplay
             foreach (var l in File.ReadLines(reposFile))
                 if (l.Split('\t') is [var dir, var id, ..] && id.Length > 0) repos[dir] = id;
 
+        var held = entries.GroupBy(e => e.Key).ToDictionary(g => g.Key, g => g.Select(e => e.EndedUtc).ToList(), StringComparer.Ordinal);
+        foreach (var (key, list) in records)
+            foreach (var r in list)
+                if (r.WallSeconds is > 0 and var wall && r.PeakMemMb > 0
+                    && !(held.TryGetValue(key, out var ends) && ends.Any(t => Math.Abs((t - r.HeartbeatUtc).TotalSeconds) <= 2)))
+                    entries.Add(new History.Entry
+                    {
+                        Key = key, EndedUtc = r.HeartbeatUtc, PeakMemMb = r.PeakMemMb, PeakCores = r.PeakCores,
+                        MeanCores = Math.Round(r.CpuSeconds > 0 ? r.CpuSeconds / wall : r.PeakCores, 2),
+                        CpuSeconds = Math.Round(r.CpuSeconds, 1), WallSeconds = Math.Round(wall, 1),
+                        Held = r.State == RunState.Culled, ExitCode = r.ExitCode,
+                        Tests = IntLabel(r.Labels, History.ChangeTests),
+                        Docs = r.Labels is not null && r.Labels.TryGetValue(History.ChangeDocs, out var docs) && docs == "1",
+                    });
+
         var runs = entries.Select(e =>
         {
             RunRecord? rec = null;
@@ -165,7 +191,7 @@ static class PredictReplay
             var next = 0;
             foreach (var run in runs.OrderBy(r => r.StartUtc))
             {
-                while (next < byEnd.Count && byEnd[next].Entry.EndedUtc <= run.StartUtc) Append(byEnd[next++]);
+                while (next < byEnd.Count && byEnd[next].Entry.EndedUtc <= run.StartUtc && byEnd[next].Entry.EndedUtc <= TrainUntil) Append(byEnd[next++]);
                 var by = new Dictionary<string, History.Prediction?>(StringComparer.Ordinal);
                 foreach (var v in Variants)
                 {
@@ -197,7 +223,7 @@ static class PredictReplay
         {
             var scope = WorkIdentity.ScopeOf(r);
             copy.ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope));
-            copy.ArgDetail = WorkIdentity.ArgDetail(r.Command, r.Args, scope);
+            copy.ArgDetail = WorkIdentity.FiledDetail(r.Command, r.Args, scope);
             copy.Files = IntLabel(r.Labels, History.ChangeFiles);
             copy.Lines = IntLabel(r.Labels, History.ChangeLines);
             copy.Repo = e.Key.StartsWith("bucket|", StringComparison.Ordinal) ? WorkIdentity.RepoOf(scope) : null;
