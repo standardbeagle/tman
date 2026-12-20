@@ -14,14 +14,20 @@ name: models
 # Measured there: about one core and under 1 GB per job. Nothing is installed here: a runner without one of them
 # fails the job naming it. A fork's pull request does not run it (it would run a stranger's code on a fleet
 # machine); a maintainer's run of the branch does.
+#
+# A pull request that is merged or closed has its run cancelled: `closed` is one of the events, the concurrency group is the
+# pull request's number (not github.ref, which is the BASE branch once it is merged: #67's closing run joined main's group), so the closing run cancels the one in progress, and every job skips itself on it. Without that a merged
+# pull request's 40-50 minute run kept one of the three shared fleet-linux runners while main's own run queued behind it
+# (2026-12-20: runs of #61, #62 and #63, all merged or closed, held or queued for every runner).
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 concurrency:
-  group: models-${{ github.ref }}
+  group: models-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -34,7 +40,7 @@ jobs:
   # list is of what is NOT covered, so a new kind of file runs them). Fails open: an API error, 3000+ files, a
   # push to main or a dispatch runs them. Seconds long, so it takes any self-hosted Linux runner.
   changes:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     permissions:
