@@ -42,7 +42,7 @@ public static class LightLane
     /// <summary>
     /// Whether <paramref name="run"/> claims no bucket slot (`max-parallel`) before it joins <paramref name="join"/>: work of a
     /// program the machine config names. A bucket slot is held while its run waits in line, so two notices waiting there kept a
-    /// third out of the queue, where the lane could not see it, until it was dropped at the queue timeout (2026-12-20). The lane's
+    /// third out of the queue, where the lane could not see it, for as long as they waited, up to its queue timeout (2026-12-20). The lane's
     /// own limit takes the slot's place. Only the config's list: a run's history is not read yet here.
     /// </summary>
     internal static bool SkipsBucket(RunRecord run, Program.QueueJoin? join)
