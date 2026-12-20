@@ -139,17 +139,15 @@ jobs:
         shell: bash
         run: ./test --tier races
 
-  # The admission models (testwalk.kdl `admission` and `admission-lane` tiers): measured admission, start-now, prio, the light lane and the guard,
-  # replayed from build3's traces. Jobs of their own so none nears its timeout,
+  # The admission models (testwalk.kdl `admission` tier): measured admission, start-now, prio, the light lane and the guard,
+  # replayed from build3's traces. A job of its own so neither of the other two nears its timeout,
   # on every push to main, and on a pull request only for the files listed in `changes`.
   admission:
     needs: changes
     if: needs.changes.outputs.admission == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        tier: [admission, admission-lane]   # one job ran into the limit on a 2-core runner (2026-12-20): about 70 min for the first alone
-    runs-on: [self-hosted, Linux, X64, fleet-linux]
+    # build3's runners (8 cores), not the 2-core fleet-linux ones: there the machine was too starved to judge the models
+    # (2026-12-20: `tman queue --json` took over 30 s, 81 of 97 walks not run, and the tier ran into its timeout).
+    runs-on: [self-hosted, Linux, X64, build3]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -171,4 +169,4 @@ jobs:
           testwalk --version; statewalk --version; tman --version
       - name: admission
         shell: bash
-        run: ./test --tier ${{ matrix.tier }}
+        run: ./test --tier admission

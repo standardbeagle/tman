@@ -1536,7 +1536,7 @@ fine — but it will not be the thing keeping that fleet in order.
 ```sh
 ./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
 ./test --tier models        # the statewalk models, ~23 min (named only; CI runs them on every PR and push to main)
-./test --tier admission,admission-lane   # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
+./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers
 ./test --select <test id>   # the tests whose id contains it, in whichever tier holds them
