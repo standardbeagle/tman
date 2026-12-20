@@ -79,6 +79,8 @@ static class PredictReplay
         Report("split", splitRuns);
         Console.WriteLine($"split runs: {splitRuns.Count}, over {splitRuns.Select(o => (o.Host, o.By[Lead]!.Key)).Distinct().Count()} keys on {splitRuns.Select(o => o.Host).Distinct().Count()} hosts; outgrew their memory: "
             + string.Join(", ", Variants.Select(v => $"{v.Name} {splitRuns.Count(o => o.By[v.Name] is { } p && o.Run.Entry.PeakMemMb > p.MemMb)}")));
+        foreach (var g in splitRuns.GroupBy(o => (o.Host, o.By[Lead]!.Key, Split: o.By[Lead]!.Split!.Split(' ')[0])).OrderByDescending(g => g.Count()))
+            Console.WriteLine($"  {g.Count(),3} {g.Key.Split,-8} {g.Key.Host} {g.Key.Key}");
         Report("not split", all.Where(o => o.By[Lead] is { Split: null }).ToList());
         foreach (var g in all.Where(o => o.By[Lead]?.Split is not null).GroupBy(o => o.By[Lead]!.Split!.Split(' ')[0] + " " + o.By[Lead]!.Split!.Split(' ')[1].Split('=')[0]))
             Report(g.Key, g.ToList());
