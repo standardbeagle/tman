@@ -17,14 +17,15 @@ BOOKERS = ("Shared", "Exclusive", "Open")
 SEATS = ("Empty", "Taken")
 WAITER = ("Absent", "Waiting", "Asked", "Running")
 LIGHT = ("Absent", "Waiting", "InLane", "Beside")
+SOLE = WAITER                # the exclusive waiter e
 LANE, SEATED = 4, 3          # LightLane.MaxConcurrent, and the seats the three runs of `seats` take
 
-World = namedtuple("World", "mode guard booker seats w1 l1 l2 hr")
-START = World("Off", "Calm", "Shared", "Empty", "Absent", "Absent", "Absent", "Absent")
+World = namedtuple("World", "mode guard booker seats w1 l1 l2 e hr")
+START = World("Off", "Calm", "Shared", "Empty", "Absent", "Absent", "Absent", "Absent", "Absent")
 
 
 def oracle(w):
-    """One pass over the line w1, l1, l2, as Arbiter.PassHeld makes it: {instance: its new state} of the admitted."""
+    """One pass over the line w1, l1, l2, e, as Arbiter.PassHeld makes it: {instance: its new state} of the admitted."""
     out = {}
     if w.guard in ("Short", "Full", "Used"): return out             # an enforced gate refuses every waiter, light or not
     room_open = w.guard != "Noticed"                                # trouble judged and not enforced closes the measured room alone
@@ -41,6 +42,11 @@ def oracle(w):
         elif seated < LANE:                                         # the light lane: past the line and the bookings
             out[x] = "InLane"; seated += 1
         elif ordinary: out[x] = "Beside"                            # no seat left: a waiter like any other
+    # an exclusive waiter starts, asked to start now or not, once no run that ends by itself is admitted: not the holder, not x, not
+    # a run that started before or in this pass (a hold never ends by itself, and is not waited for)
+    if w.e in ("Waiting", "Asked") and w.booker == "Open" and w.seats == "Empty" and not out \
+            and not {"Running", "InLane", "Beside"} & {w.w1, w.l1, w.l2}:
+        out["e"] = "Running"
     return out
 
 
@@ -50,14 +56,15 @@ W1 = f"(w1 in (Waiting, Asked) and ((booker is Open and {GATE}) or (booker is Sh
 L1 = f"(l1 is Waiting and not (booker is Exclusive) and {GATE})"
 L2 = f"(l2 is Waiting and not (booker is Exclusive) and {GATE} and seats is Empty)"
 L2B = f"(l2 is Waiting and seats is Taken and ((booker is Open and {GATE}) or (booker is Shared and {ROOM} and mode is On)))"
+E = f"(e in (Waiting, Asked) and booker is Open and {GATE} and seats is Empty and w1 is Absent and l1 is Absent)"
 STARTS = {"w1": {"Running": W1}, "l1": {"InLane": L1}, "l2": {"InLane": L2, "Beside": L2B}}
 
 def name_of(got):
-    return "passAdmits" + "".join(x.upper() + ("Beside" if got[x] == "Beside" else "") for x in ("w1", "l1", "l2") if x in got) if got else "passIdle"
+    return "passAdmits" + "".join(x.upper() + ("Beside" if got[x] == "Beside" else "") for x in ("w1", "l1", "l2", "e") if x in got) if got else "passIdle"
 
 def guards():
     """One action per outcome: the waiters it admits each start, the others do not; a reopening step admits only the first."""
-    out = {"passIdle": ({}, f"not {W1} and not {L1} and not {L2} and not {L2B}")}
+    out = {"passIdle": ({}, f"not {W1} and not {L1} and not {L2} and not {L2B} and not {E}"), "passAdmitsE": ({"e": "Running"}, E)}
     for a, b, c in itertools.product((None, "Running"), (None, "InLane"), (None, "InLane", "Beside")):
         got = {x: s for x, s in (("w1", a), ("l1", b), ("l2", c)) if s}
         if not got: continue
@@ -78,12 +85,13 @@ def py(expr):
 def possible(w):
     """The worlds the fixture can be in, as far as a pass is concerned: l2 joins after l1, so l1 is ahead of it, and only l2 ever finds the lane full."""
     return not (w.l1 == "Absent" and w.l2 != "Absent") and w.l1 != "Beside" and not (w.l1 == "Waiting" and w.l2 in ("InLane", "Beside")) \
-        and not (w.seats == "Taken" and w.l1 == w.l2 == "InLane")
+        and not (w.seats == "Taken" and w.l1 == w.l2 == "InLane") \
+        and not (w.e == "Running" and (w.booker != "Open" or w.seats == "Taken" or w.w1 != "Absent" or w.l1 != "Absent"))
 
 def prove(gs):
     compiled = {n: compile(py(g), n, "eval") for n, (_, g) in gs.items()}
     n = 0
-    for v in itertools.product(MODES, GUARDS, BOOKERS, SEATS, WAITER, LIGHT, LIGHT):
+    for v in itertools.product(MODES, GUARDS, BOOKERS, SEATS, WAITER, LIGHT, LIGHT, SOLE):
         w = World(*v, "Absent")
         if not possible(w): continue
         on, want = [k for k, c in compiled.items() if eval(c, {"W": w})], [name_of(oracle(w))]
@@ -97,19 +105,22 @@ GUARD_MOVES = {"Calm": [("trouble", "Short"), ("fill", "Full"), ("notice", "Noti
                **{g: [("settle", "Calm")] for g in ("Full", "Noticed", "Reopening", "Used")}}
 
 def succ(w):
-    nobody_waits = w.w1 in ("Absent", "Running") and "Waiting" not in (w.l1, w.l2)
+    nobody_waits = w.e == "Absent" and w.w1 in ("Absent", "Running") and "Waiting" not in (w.l1, w.l2)
     yield ("on", "mode", "agent", "On", w._replace(mode="On")) if w.mode == "Off" else ("off", "mode", "agent", "Off", w._replace(mode="Off"))
     for name, to in GUARD_MOVES[w.guard]: yield name, "guard", "agent", to, w._replace(guard=to)
-    if w.booker == "Shared" and w.guard == "Calm" and w.seats == "Empty" and w.w1 == w.l1 == "Absent":
+    if w.booker == "Shared" and w.guard == "Calm" and w.seats == "Empty" and w.w1 == w.l1 == w.e == "Absent":
         yield "handOver", "booker", "agent", "Exclusive", w._replace(booker="Exclusive")
+    if w.booker == "Shared": yield "leave", "booker", "agent", "Open", w._replace(booker="Open")
     if w.booker == "Exclusive": yield "finish", "booker", "agent", "Open", w._replace(booker="Open")
     if w.seats == "Empty" and w.booker == "Shared" and w.guard == "Calm" and nobody_waits and [w.l1, w.l2].count("InLane") <= 1:
         yield "fillUp", "seats", "agent", "Taken", w._replace(seats="Taken")
     if w.seats == "Taken": yield "drain", "seats", "agent", "Empty", w._replace(seats="Empty")
-    if w.w1 == "Absent" and w.l1 == "Absent": yield "arrive", "w1", "agent", "Waiting", w._replace(w1="Waiting")
+    if w.w1 == w.l1 == w.e == "Absent": yield "arrive", "w1", "agent", "Waiting", w._replace(w1="Waiting")
     if w.w1 in ("Waiting", "Asked"): yield "startNow", "w1", "agent", "Asked", w._replace(w1="Asked")
-    if w.l1 == "Absent": yield "arrive", "l1", "agent", "Waiting", w._replace(l1="Waiting")
-    if w.l2 == "Absent" and w.l1 != "Absent": yield "arrive", "l2", "agent", "Waiting", w._replace(l2="Waiting")
+    if w.e == "Absent": yield "arrive", "e", "agent", "Waiting", w._replace(e="Waiting")
+    if w.e in ("Waiting", "Asked"): yield "startNow", "e", "agent", "Asked", w._replace(e="Asked")
+    if w.l1 == w.e == "Absent": yield "arrive", "l1", "agent", "Waiting", w._replace(l1="Waiting")
+    if w.l2 == w.e == "Absent" and w.l1 != "Absent": yield "arrive", "l2", "agent", "Waiting", w._replace(l2="Waiting")
     if w.hr == "Absent": yield "hold", "hr", "agent", "Held", w._replace(hr="Held")
     got = oracle(w)
     to = w._replace(**got)
@@ -119,10 +130,18 @@ def targets(w, e):
     action, inst, *_ = e
     if inst == "hr": return {("hold", w.guard, w.booker)}           # whatever the guard says, and beside an exclusive run
     if inst != "q": return {(action, inst, getattr(w, inst))}
+    if w.e != "Absent":                                             # by whom e waits, or that it starts
+        beside = "Running" if w.w1 == "Running" else "light" if w.seats == "Taken" or {"InLane", "Beside"} & {w.l1, w.l2} else "nobody"
+        if w.e == "Running": return {("e runs", action)}
+        if w.guard in ("Short", "Full", "Used"): return {("e held", w.guard, w.e, w.booker)}
+        if action == "passAdmitsE": return {("e starts", w.guard, w.e)}
+        # held back: what it waits for, not which guard or mode, which the passes without it cover
+        return {("e waits", w.e, w.booker, beside, action != "passIdle")}
     if w.w1 not in ("Waiting", "Asked") and "Waiting" not in (w.l1, w.l2): return {("idle", "nobody waits")}
     if w.guard in ("Short", "Full", "Used"):                        # refused: by which gate, beside whom, which kinds of waiter
         return {("held", w.guard, w.booker, w.w1, "Waiting" in (w.l1, w.l2))}
-    return {(action, *w[:-1])}
+    # the measured switch decides only where the bookings do not: not beside an exclusive run, nor once nobody books q
+    return {(action, w.mode if w.booker == "Shared" else "either", *w[1:-2])}
 
 def main():
     gs = guards()
@@ -135,7 +154,7 @@ def main():
         return feature("tman-admission-lane", "admission_lane.py walks", out)
     acts = []
     for name, (got, rule) in gs.items():
-        fx = "".join(f'\n        effect instance="{x}" from="{s}" to="{to}"' for x, to in got.items() for s in (("Waiting", "Asked") if x == "w1" else ("Waiting",)))
+        fx = "".join(f'\n        effect instance="{x}" from="{s}" to="{to}"' for x, to in got.items() for s in (("Waiting", "Asked") if x in ("w1", "e") else ("Waiting",)))
         if got: fx += '\n        effect instance="guard" from="Reopening" to="Used"'
         said = ", ".join({"Running": f"{x} starts", "InLane": f"{x} starts on the light lane", "Beside": f"{x}, the lane full, starts on the measured room"}[to] for x, to in got.items()) or "nobody may start"
         acts.append(f'    action "{name}" environment=#true description="{said}" {{\n        move from="Ready" to="Ready"\n        roles "caller"\n        requires "{rule}" bound=#true{fx}\n    }}')
@@ -151,7 +170,7 @@ HEADER = '''// GENERATED by admission_lane.py (python3 tests/Statewalk/models/ad
 //
 // The fixture: queue q at build3's budget, booked out by the holder, so nothing here starts by bookings while it runs. The
 // line is w1 (ordinary work), then l1 (light by its own history, a real key of build3's), then l2 (light because the machine
-// config names its program). Both light runs ask for 640 MB: on the lane they are booked at its 256.
+// config names its program), then e (an exclusive waiter, always last). Both light runs ask for 640 MB: on the lane they are booked at its 256.
 //
 // What a pass must do, as the guards of the pass actions say it:
 //   - a light run starts whoever waits ahead of it, whatever the measured switch says, also where trouble is judged and
@@ -159,6 +178,7 @@ HEADER = '''// GENERATED by admission_lane.py (python3 tests/Statewalk/models/ad
 //   - an enforced gate (Short, Full, a reopening step's one admission taken) holds light runs as it holds any new work;
 //   - an admitted exclusive run holds the queue until it exits: no light run, no start-now and no measured admission starts
 //     beside it. A hold of work already running does;
+//   - an exclusive waiter, asked to start now or not, starts once no admitted run that ends by itself is left, and not before;
 //   - at most four runs are on the lane. The fifth waits as ordinary work: it starts on the measured room or not at all.
 '''
 
@@ -207,8 +227,9 @@ machine "Booker" {
     action "handOver" environment=#true description="the holder exits and x, next in line, starts" {
         move from="Shared" to="Exclusive"
         roles "caller"
-        requires "guard is Calm and seats is Empty and w1 is Absent and l1 is Absent" bound=#true
+        requires "guard is Calm and seats is Empty and w1 is Absent and l1 is Absent and e is Absent" bound=#true
     }
+    action "leave" environment=#true description="the holder exits, and nobody takes over" { move from="Shared" to="Open"; roles "caller"; }
     action "finish" environment=#true description="x exits" { move from="Exclusive" to="Open"; roles "caller"; }
 }
 
@@ -220,7 +241,7 @@ machine "Seats" {
     action "fillUp" environment=#true description="three light runs join, and their own joining passes start them" {
         move from="Empty" to="Taken"
         roles "caller"
-        requires "booker is Shared and guard is Calm and w1 in (Absent, Running) and count(Light, Waiting) == 0 and count(Light, InLane) <= 1" bound=#true
+        requires "booker is Shared and guard is Calm and e is Absent and w1 in (Absent, Running) and count(Light, Waiting) == 0 and count(Light, InLane) <= 1" bound=#true
     }
     action "drain" environment=#true description="the three exit" { move from="Taken" to="Empty"; roles "caller"; }
 }
@@ -234,7 +255,7 @@ machine "Waiter" {
     action "arrive" environment=#true description="tman run --queue q at the replayed work's booking" {
         move from="Absent" to="Waiting"
         roles "caller"
-        requires "l1 is Absent" bound=#true
+        requires "l1 is Absent and e is Absent" bound=#true
     }
     action "startNow" description="tman start-now --label sw=w1" {
         move from="Waiting" to="Asked"
@@ -254,7 +275,23 @@ machine "Light" {
     action "arrive" environment=#true description="tman run --queue q --mem 640m" {
         move from="Absent" to="Waiting"
         roles "caller"
-        requires "self == l1 or not (l1 is Absent)" bound=#true
+        requires "(self == l1 or not (l1 is Absent)) and e is Absent" bound=#true
+    }
+}
+
+// An exclusive waiter. It joins last, so nothing in line is behind it.
+machine "Sole" {
+    state "Absent" initial=#true observe="no record carries its label"
+    state "Waiting" observe="state queued; startNowAt null"
+    state "Asked" observe="state queued; startNowAt set"
+    state "Running" observe="admitted, or state running"
+    instance "e"
+    action "arrive" environment=#true description="tman run --exclusive --queue q at the replayed work's booking" { move from="Absent" to="Waiting"; roles "caller"; }
+    action "startNow" description="tman start-now --label sw=e" {
+        move from="Waiting" to="Asked"
+        move from="Asked" to="Asked"
+        roles "caller"
+        refusal "not-waiting" from="Absent,Running" reason="state" text="no waiting run matches"
     }
 }
 
@@ -274,6 +311,7 @@ machine "Arbiter" {
 }
 
 invariant "alone" "booker is Exclusive => count(Waiter, Running) == 0 and count(Light, InLane, Beside) == 0"
+invariant "sole" "e is Running => booker is Open and seats is Empty and count(Waiter, Running) == 0 and count(Light, InLane, Beside) == 0"
 invariant "four-seats" "seats is Taken => count(Light, InLane) <= 1"
 '''
 

@@ -21,7 +21,7 @@ sealed partial class TmanDriver
     const string AdmissionFixture = "admission-replay";
     /// <summary>The light lane's model (admission_lane.kdl): the same replay at the room that fits two waiters.</summary>
     const string LaneFixture = "admission-lane-replay";
-    static readonly string[] AdmissionMachines = ["Mode", "Guard", "Room", "Line", "Waiter", "Working", "Arbiter", "Booker", "Seats", "Light"];
+    static readonly string[] AdmissionMachines = ["Mode", "Guard", "Room", "Line", "Waiter", "Working", "Arbiter", "Booker", "Seats", "Light", "Sole"];
     /// <summary>
     /// What a light run asks for, over the lane's 256 MB: what it is booked at says whether the lane admitted it. Beside the holder and a
     /// full lane it is over the budget, so a run with no seat starts on the measured room or not at all.
@@ -252,6 +252,9 @@ sealed partial class TmanDriver
                 if (await StartBookerAsync("x", ["--exclusive"]) is { Result: not "ok" } failed) return failed;
                 return Reply.Done();
 
+            case ("Booker", "leave"):
+                return await ExitAsync("holder") ?? Reply.Done();
+
             case ("Booker", "finish"):
                 return await ExitAsync("x") ?? Reply.Done();
 
@@ -278,6 +281,10 @@ sealed partial class TmanDriver
                 return Reply.Done();
             }
 
+            case ("Sole", "arrive"):
+                return await WithTheLineShutAsync(() =>
+                    JoinAsync(inst, ["--exclusive", "--cores", "1", "--mem", WaiterBooked + "m", .. WorkLabels("waiter"), "--name", inst])) ?? Reply.Done();
+
             case ("Waiter", "arrive"):
             {
                 var join = () => JoinAsync(inst, ["--cores", "1", "--mem", WaiterBooked + "m", .. WorkLabels("waiter"), "--name", inst]);
@@ -290,7 +297,7 @@ sealed partial class TmanDriver
                 return Reply.Done();
             }
 
-            case ("Waiter", "startNow"):
+            case ("Waiter" or "Sole", "startNow"):
             {
                 var res = await TmanAsync(["start-now", "--label", $"sw={inst}", "--reason", "statewalk"]);
                 if (res.Code != 0) return Refusal(res);
@@ -379,7 +386,7 @@ sealed partial class TmanDriver
     /// <summary>Waits until every waiter the model expects the step to change shows its new state, or the settle time passes.</summary>
     async Task SettleAdmissionAsync(List<PredictedChange> expect)
     {
-        var waiters = expect.Where(e => e.Machine is "Waiter" or "Light").ToList();
+        var waiters = expect.Where(e => e.Machine is "Waiter" or "Light" or "Sole").ToList();
         var deadline = DateTime.UtcNow + Settle;
         while (waiters.Count > 0 && DateTime.UtcNow < deadline)
         {
@@ -501,7 +508,7 @@ sealed partial class TmanDriver
                 if (w2 != null) return Reply.Ok(w2["priority"]!.GetValue<int>() > 0 ? "W2First" : "W1First");
                 return Reply.Ok(_promoted ? "W2First" : "W1First");
             }
-            case "Waiter":
+            case "Waiter" or "Sole":
                 return Reply.Ok(WaiterState(await RecordAsync(inst, cached: true), q, inst));
             case "Working":
             {
