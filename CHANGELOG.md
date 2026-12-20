@@ -9,6 +9,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-20
+
+### Fixed
+
+- `tman start-now` on an `--exclusive` run no longer starts it beside the runs already admitted. It passes the line, and still waits for them to end, as an exclusive run does.
+- Runs that end at the same moment on a machine without a `history.key` agree on one (0.26.0). Each could make its own, and the lines filed under the one that lost matched nothing afterwards.
+
 ## [0.26.0] - 2026-12-20
 
 ### Added

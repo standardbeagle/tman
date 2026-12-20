@@ -748,7 +748,7 @@ each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted 
 **Overrides.** `tman start-now <id|name|--label K=V> [--reason R]` starts a waiting run at the next pass, past the line and
 the bookings, if the measured room fits it — whatever the `measured` switch says, and in `observe` on the room itself, never
 less what a would-start was logged as taking; the pressure watcher, the floor, slot budgets and an admitted exclusive run
-(which holds the queue until it exits) still stand, and it is logged (`start-now`, with who asked). `tman prio <id|name|--label K=V> <n>` sets a waiting run's
+(which holds the queue until it exits) still stand, an `--exclusive` run asked to start still waits for the admitted runs to end, and it is logged (`start-now`, with who asked). `tman prio <id|name|--label K=V> <n>` sets a waiting run's
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and

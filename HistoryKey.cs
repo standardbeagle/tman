@@ -25,18 +25,30 @@ static class HistoryKey
     {
         if (Read() is { } key) return key;
         Directory.CreateDirectory(Store.Root);
+        // one maker at a time: File.Move without overwrite looks and then renames on Unix, so of two runs ending at once each could
+        // rename its own key into place, and the first had hashed its line under a key that was gone
+        using var made = Lock();
+        if (Read() is { } theirs) return theirs;
         var tmp = File + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         try
         {
             using (var s = new FileStream(tmp, options)) s.Write(RandomNumberGenerator.GetBytes(Bytes));
-            // two runs ending at once: the first one's key stands; a file that is no key is replaced
-            try { System.IO.File.Move(tmp, File, overwrite: System.IO.File.Exists(File) && Read() is null); }
-            catch (IOException) when (Read() is not null) { }
+            System.IO.File.Move(tmp, File, overwrite: true); // over a file that is no key, if anything
         }
         finally { System.IO.File.Delete(tmp); }
         return Read() ?? throw new IOException("no history key: " + File);
+    }
+
+    /// <summary>Held while a key is made. After 2 s it throws, and the line is filed without a shape rather than under a second key.</summary>
+    static FileStream Lock()
+    {
+        for (var i = 0; ; i++)
+        {
+            try { return new FileStream(Path.Combine(Store.Root, "history-key.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (i < 200) { Thread.Sleep(10); }
+        }
     }
 
     static byte[]? Read()

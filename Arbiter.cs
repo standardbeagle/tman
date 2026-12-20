@@ -462,7 +462,10 @@ public static class Arbiter
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
             // trouble (shut, a closed room), another queue's slot and an exclusive run still hold it
             var forced = false;
-            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && !behindExclusive)
+            // passing the line is all it asks for: an exclusive run still runs alone, so it waits for the finite runs admitted here
+            // to end (past the starvation bound the line itself starts it beside them, and names them)
+            var waitsToRunAlone = w.Exclusive && admitted.Any(r => !Admission.Undrainable(r));
+            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && !behindExclusive && !waitsToRunAlone)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
@@ -553,6 +556,7 @@ public static class Arbiter
                 ReservationHolder = reservation?.Holder.Id,
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
                     : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
+                    : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now)).Describe()}"
                     : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
