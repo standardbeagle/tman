@@ -9,6 +9,12 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-20
+
+### Added
+
+- The light lane: tiny control work starts at the next pass, past the line and the bookings, at most 4 at once per queue, booked at no more than 0.25 cores and 256 MB. A run is light when the machine config names its program (`scheduler { light "beaglectl" }`) or its own history (3+ runs of its key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the p90. The pressure watcher and the memory floor still hold it; holds, exclusive, reserving, slot-taking and joint runs never take it. Logged as `light` in `measured.jsonl`; the record carries `onLightLane`. A BeagleTerm notice posted from a timer had waited minutes in the hub's queue behind builds.
+
 ## [0.24.1] - 2026-12-20
 
 ### Added
