@@ -402,9 +402,11 @@ public static class Config
     /// <param name="MeasuredMargin">`measured-margin 0.1`: the share of the budget measured admission keeps free beyond the prediction.</param>
     /// <param name="SizesKinds">`sizes-kinds "test" "build"`: the `kind` labels `sizes "on"` books the size for; every other run
     /// is observed only. Null (no line) is every run, as before.</param>
+    /// <param name="Light">`light "beaglectl" "notify-send"`: programs whose runs are tiny control work, started on the light lane
+    /// (<see cref="LightLane"/>) past the line and the bookings. Null (no line): only work whose own history is tiny.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
-        Switch Measured = Switch.Off, double? MeasuredMargin = null);
+        Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -427,7 +429,23 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "measured" or "measured-margin")) { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured and measured-margin"); continue; }
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "measured" or "measured-margin" or "light")) { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured, measured-margin and light"); continue; }
+            if (child.Name == "light")
+            {
+                // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
+                if (child.Children.Count > 0 || child.Args.Count == 0)
+                    throw new FormatException($"{where}: light takes one or more program names, as in light \"beaglectl\"");
+                var programs = new HashSet<string>(StringComparer.Ordinal);
+                for (var i = 0; i < child.Args.Count; i++)
+                {
+                    var p = child.Arg(i);
+                    if (p is null || !System.Text.RegularExpressions.Regex.IsMatch(p, "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"))
+                        throw new FormatException($"{where}: bad light program \"{p}\": a program's file name, letters, digits, . _ + and -, no path");
+                    programs.Add(p);
+                }
+                switches = switches with { Light = programs };
+                continue;
+            }
             if (child.Name == "sizes-kinds")
             {
                 // one or more kind labels, each a plain word: a typo must fail loudly, never widen what is cut

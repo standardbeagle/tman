@@ -417,6 +417,7 @@ public static class Arbiter
         // observing, the would-start log takes from a room of its own, as `on` would have admitted: a waiter it only notes is
         // not admitted, so the room a real admission (start-now) is judged by must not lose what that waiter would have taken
         var shadow = measuredMode == Config.Switch.Observe ? Measured.RoomOf(effective, admitted, pressure, host, margin, now) : null;
+        var lightPrograms = LightPrograms();
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -437,15 +438,31 @@ public static class Arbiter
             // a hold of work already running is not new work: refusing it would only hide load that is there
             var working = w is { Hold: true, HeldRunning: true };
             var shut = working ? null : pressure?.Refusing(cost, all, now);
+            // an admitted exclusive run holds the queue until it exits: neither way past the line (the light lane, start-now) starts
+            // a run beside it; a hold may start, as the line lets it
+            var behindExclusive = !w.Hold && Admission.ExclusiveHeld(queueName, all);
+            // the light lane (LightLane): tiny control work starts past the line and the bookings, a few runs at a time, booked at no
+            // more than the lane's size; the guard (shut), another queue's slot and an exclusive run still hold it
+            var light = false;
+            if (shut is null && alsoBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
+            {
+                light = true;
+                cost = LightLane.Cost(cost);
+                (w.AdmittedCores, w.AdmittedMemMb, w.OnLightLane) = (cost.Cores, cost.MemMb, true);
+                Measured.Log("light", w, measuredMode, room, now, l =>
+                {
+                    l["why"] = lightWhy;
+                    l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
+                });
+            }
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
             Func<Admission.AdmissionCost, bool>? fitsRoom = judged is null ? null : c => judged.Fits(c == cost ? real : c);
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
-            // trouble (shut, a closed room), another queue's slot and an admitted exclusive run (which holds the queue until it exits,
-            // one at a time) still hold it; a hold may start beside an exclusive run, as the line lets it
+            // trouble (shut, a closed room), another queue's slot and an exclusive run still hold it
             var forced = false;
-            if (w.StartNowUtc is not null && shut is null && alsoBlock is null && (w.Hold || !Admission.ExclusiveHeld(queueName, all)))
+            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && !behindExclusive)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
@@ -460,7 +477,7 @@ public static class Arbiter
                     });
                 }
             }
-            if (!forced && shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)
+            if (!forced && !light && shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)
                 && fitsRoom is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, fitsRoom))
             {
                 // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
@@ -476,12 +493,12 @@ public static class Arbiter
                     }
                 }
             }
-            if (shut is null && alsoBlock is null && (forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
+            if (shut is null && alsoBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
             {
                 room?.Take(real);
                 shadow?.Take(real);
                 if (byMeasure) w.MeasuredSinceUtc ??= now;
-                if (w.MeasuredSinceUtc is { } since && !forced)
+                if (w.MeasuredSinceUtc is { } since && !forced && !light)
                     Measured.Log(byMeasure ? "started" : "admitted", w, measuredMode, room, now, l =>
                     {
                         l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
@@ -535,7 +552,7 @@ public static class Arbiter
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
-                    : w.StartNowUtc is not null && !w.Hold && Admission.ExclusiveHeld(queueName, all) ? "asked to start now; an exclusive run holds the queue until it exits"
+                    : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now)).Describe()}"
                     : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
@@ -554,6 +571,13 @@ public static class Arbiter
         foreach (var also2 in admittedJoint.SelectMany(r => r.AlsoQueues!).Select(a => a.Name).Distinct(StringComparer.Ordinal)) Store.TouchQueue(Admission.QueueKey(also2));
         MarkArbitrated(key, stamp);
         return Outcome.Done;
+    }
+
+    /// <summary>The machine config's light programs (<see cref="LightLane"/>); none when the file cannot be read, which never stops a pass.</summary>
+    static IReadOnlySet<string>? LightPrograms()
+    {
+        try { return Config.MachineSwitches().Light; }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>A waiter's record as the arbiter may write it: still queued, not yet admitted, not ended.</summary>
