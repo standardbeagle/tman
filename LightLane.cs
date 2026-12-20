@@ -1,0 +1,48 @@
+namespace Tman;
+
+/// <summary>
+/// The light lane: tiny control work starts at once, past the line and the bookings, a few runs at a time.
+/// <para>
+/// BeagleTerm runs every command an operation starts under <c>tman run</c>, so a <c>beaglectl notice post</c> from the hub's review
+/// timer waited in the hub's two-core queue behind builds and holds: a test notice was still queued after two minutes, and the
+/// alerts it carried arrived after the trouble they described (2026-12-19). Work that costs nothing does not need a booking to be
+/// safe, and making it wait for one only makes it late.
+/// </para>
+/// <para>
+/// A waiter is light when it is plain work (no hold, no exclusive run, no reservation, no slots, no other queue) and either its
+/// program is in the machine config's <c>scheduler { light "…" }</c> list, or its own history (<see cref="History.Prediction"/>
+/// of source "key", at least <see cref="History.MinRuns"/> runs) says it is tiny: at most <see cref="MaxMemMb"/>, <see cref="MaxCores"/>
+/// and <see cref="MaxWallSeconds"/>. The pool of a repository or a command under any run name never qualifies: it is other work.
+/// The decision is the arbiter's, from the machine config and the history; a run cannot declare itself light.
+/// </para>
+/// <para>
+/// Bounds: at most <see cref="MaxConcurrent"/> light runs admitted per queue at once; each is booked at no more than the lane's
+/// size, so it holds back almost nothing behind it; and the guard still stands (the pressure watcher and the memory floor refuse
+/// it as they refuse any new work).
+/// </para>
+/// </summary>
+public static class LightLane
+{
+    public const long MaxMemMb = 256;
+    public const double MaxCores = 0.25;
+    public const double MaxWallSeconds = 30;
+    public const int MaxConcurrent = 4;
+
+    /// <summary>Why <paramref name="w"/> is light ("config" or "history"), or null when it is not.</summary>
+    public static string? Why(RunRecord w, IReadOnlySet<string>? programs)
+    {
+        if (w.Hold || w.Exclusive || w.Reserve || (w.AdmittedSlots ?? 0) > 0 || w.AlsoQueues is { Count: > 0 }) return null;
+        if (programs is not null && programs.Contains(Canon.CommandLabel(w.Command))) return "config";
+        if (w.Prediction is { Source: "key" } p && p.Runs >= History.MinRuns
+            && p.MemMb > 0 && p.MemMb <= MaxMemMb && p.Cores <= MaxCores && p.WallSeconds > 0 && p.WallSeconds <= MaxWallSeconds)
+            return "history";
+        return null;
+    }
+
+    /// <summary>How many runs the lane has admitted in this queue that are still live.</summary>
+    public static int Admitted(IEnumerable<RunRecord> admitted) => admitted.Count(r => r.OnLightLane == true && !r.IsFinished);
+
+    /// <summary>What a light run is booked at: its own cost, never more than the lane's size.</summary>
+    public static Admission.AdmissionCost Cost(Admission.AdmissionCost cost) =>
+        new(Math.Min(cost.Cores, MaxCores), Math.Min(cost.MemMb, MaxMemMb), 0);
+}
