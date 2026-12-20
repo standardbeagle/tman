@@ -39,6 +39,9 @@ below 1.0, behavior changes land in minor releases.
   A filtered run (label `size.focus=filtered`, else a test filter on its command line) now learns only from filtered runs, any other run
   only from runs not known to be filtered. History entries keep `focused`.
 
+- A nested run (one started inside a tman run, or the work of a hold) that asks for more cores or memory than its parent holds is told so as
+  it starts. It books nothing of its own and runs within its parent's booking, so it got less than it asked without a word.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed
