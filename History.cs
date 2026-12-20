@@ -131,6 +131,29 @@ public static class History
     /// <summary>Off, a prediction pools filtered runs with full ones, as before 0.28. For the replay's comparison.</summary>
     public static bool FocusRule { get; set; } = true;
 
+    /// <summary>Off, a command with too few runs of its own falls straight to its repository's runs of the same program, as before 0.28. For the replay.</summary>
+    public static bool StemRule { get; set; } = true;
+
+    /// <summary>
+    /// A key's shape cut to its program and first word ("go_vet_./internal/mocks" is "go_vet", and so is "go_vet"): the commands a new one is
+    /// most like. Null for a bucket key or a shape of one word.
+    /// </summary>
+    internal static string? StemOf(string key)
+    {
+        if (ShapeTextOf(key) is not { } shape) return null;
+        var first = shape.IndexOfAny([' ', '_']);
+        if (first <= 0) return null;
+        var second = shape.IndexOfAny([' ', '_'], first + 1);
+        return second > 0 ? shape[..second] : shape;
+    }
+
+    static string? ShapeTextOf(string key)
+    {
+        if (PoolOf(key) is null) return null;
+        var p = key.Split('|');
+        return p.Length < 4 ? null : string.Join('|', p[2..^1]);
+    }
+
     static List<Entry> Alike(List<Entry> entries, bool? focus) =>
         !FocusRule || focus is not { } f ? entries : entries.Where(e => f ? e.Focused == true : e.Focused != true).ToList();
 
@@ -140,7 +163,8 @@ public static class History
         public string Key { get; set; } = "";
         /// <summary>
         /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
-        /// argument shape in the same repository, under any run name or clone), "pooled" (the repository's runs of the same program on
+        /// argument shape in the same repository, under any run name or clone), "stem" (the repository's runs of the same program and first
+        /// word, for a command of more words: "go vet" for "go vet ./internal/mocks"), "pooled" (the repository's runs of the same program on
         /// this machine class), "few" (this command's own two runs, with no pool: memory and duration only, <see cref="Cores"/> is 0), "job" (a CI job's hold, from that
         /// job's past holds: memory only).
         /// </summary>
@@ -444,6 +468,14 @@ public static class History
             {
                 entries = Alike(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"), focus);
                 source = "shape";
+                // a command new to this machine: the repository's runs of the same program and first word ("go vet" for
+                // "go vet ./internal/mocks"), before all of its runs of that program (build3/beagle-ab, 2026-12-17..20: a new run name
+                // that fell to the pool left a median 2.7 GB of its booking unused, one that found its shape 1.5 GB)
+                if (entries.Count < MinRuns && StemRule && StemOf(key) is { } stem && stem != ShapeTextOf(key))
+                {
+                    var alike = Alike(ReadGlob(Hash(pool) + "-*.jsonl", e => StemOf(e.Key) == stem), focus);
+                    if (alike.Count >= MinRuns) (own, entries, source, program) = (entries, alike, "stem", stem);
+                }
                 if (entries.Count < MinRuns)
                 {
                     // the repository's runs of the same program only: a pool across commands sized `echo hi` by
@@ -511,7 +543,8 @@ public static class History
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
         IReadOnlyList<Entry>? own = null, string? program = null)
     {
-        var pooled = source == "pooled";
+        // the stem's runs are other commands too: like a pool's, their change factor and rest of peak say nothing of this one
+        var pooled = source is "pooled" or "stem";
         // the change factor scales this work by how much of it the change touches, against the same work's
         // own runs. A pool is other commands: its median says nothing about this one, and scaling a pool's
         // peak by it doubled a 6G p90 to the 12.8G head that blocked build3's queue (2026-12-07)
@@ -547,6 +580,7 @@ public static class History
             "key" => $"{entries.Count} runs of this work",
             "shape" => $"{entries.Count} runs of this command under any run name",
             "work" => $"{entries.Count} runs of this command in this repository under any run name or clone",
+            "stem" => $"{entries.Count} runs of the repository's `{(program ?? "").Replace('_', ' ')}` commands (this command has under {MinRuns})",
             _ => $"{entries.Count} pooled runs of the repository's {program ?? ProgramOf(key)} commands (this command has under {MinRuns})",
         };
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"

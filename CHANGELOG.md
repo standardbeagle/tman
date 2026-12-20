@@ -42,6 +42,11 @@ below 1.0, behavior changes land in minor releases.
 - A nested run (one started inside a tman run, or the work of a hold) that asks for more cores or memory than its parent holds is told so as
   it starts. It books nothing of its own and runs within its parent's booking, so it got less than it asked without a word.
 
+- **A command new to a machine is predicted from its likeliest relatives first.** With too few runs of its own, a run fell from its shape
+  to every run of the same program in its repository: `go vet ./internal/mocks` was booked from the pool of all go commands. It now takes
+  the repository's runs of the same program and first word (`go vet`, `dotnet test`) when there are 3, before the whole pool (source `stem`).
+  Replayed on build3 and beagle-ab, the 129 runs it serves were booked 33 GB-h for 23 used, against 37 before.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

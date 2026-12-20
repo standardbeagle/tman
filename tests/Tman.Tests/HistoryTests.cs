@@ -221,13 +221,43 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
+    public void ANewCommandIsPredictedFromItsProgramAndFirstWord_BeforeTheWholePool()
+    {
+        // agnt, 2026-12-20: `go vet ./internal/mocks` under a new run name fell to the pool of every go command (3.8G for a 2G vet)
+        for (var i = 0; i < 4; i++) History.Record(Finished(Work("go_vet_./internal/daemon", repo: "agnt"), 1800, 100, 100));
+        History.Record(Finished(Work("go_vet", repo: "agnt"), 2000, 100, 100));
+        for (var i = 0; i < 6; i++) History.Record(Finished(Work("go_test_./...", repo: "agnt"), 7000, 100, 100));
+        var p = History.Predict(Work("go_vet_./internal/mocks", repo: "agnt"), "g")!;
+        Assert.Equal(("stem", 5), (p.Source, p.Runs));
+        Assert.Equal(2304, p.MemMb);   // the vets' 2000 x 1.1 = 2200 -> 2304, not the tests' 7000
+        Assert.Contains("5 runs of the repository's `go vet` commands", p.Why);
+        Assert.Null(p.RestPeakMb);
+
+        History.StemRule = false;
+        try { Assert.Equal("pooled", History.Predict(Work("go_vet_./internal/mocks", repo: "agnt"), "g")!.Source); }
+        finally { History.StemRule = true; }
+    }
+
+    [Fact]
+    public void ACommandOfTwoWordsHasNoStemOfItsOwn_AndAStemOfTooFewRunsFallsToThePool()
+    {
+        Assert.Equal("go_vet", History.StemOf("agnt|f|go_vet_./internal/mocks|12c"));
+        Assert.Equal("go_vet", History.StemOf("agnt|f|go_vet|12c"));
+        Assert.Null(History.StemOf("agnt|f|./test|12c"));
+        Assert.Null(History.StemOf("bucket|x@/w|12c"));
+        for (var i = 0; i < 2; i++) History.Record(Finished(Work("go_vet_./a", repo: "agnt"), 1800, 100, 100));
+        for (var i = 0; i < 6; i++) History.Record(Finished(Work("go_test_./...", repo: "agnt"), 7000, 100, 100));
+        Assert.Equal("pooled", History.Predict(Work("go_vet_./b", repo: "agnt"), "g")!.Source);
+    }
+
+    [Fact]
     public void APooledPredictionIsNeverScaledByTheChange()
     {
         // build3, 2026-12-07: a 6G pooled p90 x a change factor of 1.7 x 1.25 (the headroom then) booked the 12.8G head that 16 runs
         // waited behind. The pool is other commands; its median of test projects says nothing about this one
         for (var i = 0; i < 6; i++) History.Record(Finished(Work("dotnet_test", tests: "2"), 6000, 400, 100));
         var p = History.Predict(Work("dotnet_test_X", tests: "40"), "g")!;
-        Assert.Equal("pooled", p.Source);
+        Assert.Equal("stem", p.Source);   // the same program and first word: other commands too, so no more scaled than a pool
         Assert.Equal(1.0, p.Factor);
         Assert.Equal(6656, p.MemMb);   // 6000 x 1.1 = 6600 -> 6656, not doubled
         Assert.Equal(100, p.WallSeconds);

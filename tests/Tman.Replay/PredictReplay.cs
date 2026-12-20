@@ -22,16 +22,18 @@ static class PredictReplay
 {
     sealed record Run(History.Entry Entry, RunRecord? Record, IReadOnlyDictionary<string, string>? Labels, string? Group, DateTime StartUtc);
 
-    /// <param name="FactorOnCores">History.FactorOnCores while this variant predicts; <paramref name="FactorOnTime"/> likewise. Focus: History.FocusRule.</param>
-    sealed record Variant(string Name, bool PassRun, bool FactorOnCores = false, bool FactorOnTime = false, bool Focus = false);
+    /// <param name="FactorOnCores">History.FactorOnCores while this variant predicts; <paramref name="FactorOnTime"/> likewise. Focus: History.FocusRule;
+    /// Stem: History.StemRule.</param>
+    sealed record Variant(string Name, bool PassRun, bool FactorOnCores = false, bool FactorOnTime = false, bool Focus = false, bool Stem = false);
 
     /// <summary>
     /// "old": before the run was passed in, the change factor on cores and duration; "fac": the run passed in, the factor on both (the
     /// rule before 0.28); "time": the factor on duration only; "new": the factor on neither; "focus": that, and a run that filters its
-    /// tests predicted from runs that did.
+    /// tests predicted from runs that did; "stem": that, and a new command predicted from its program and first word before the pool.
     /// </summary>
     static readonly Variant[] Variants =
-        [new("old", false, true, true), new("fac", true, true, true), new("time", true, FactorOnTime: true), new("new", true), new("focus", true, Focus: true)];
+        [new("old", false, true, true), new("fac", true, true, true), new("time", true, FactorOnTime: true), new("new", true), new("focus", true, Focus: true),
+         new("stem", true, Focus: true, Stem: true)];
 
     sealed record Outcome(string Host, Run Run, Dictionary<string, History.Prediction?> By);
 
@@ -87,6 +89,10 @@ static class PredictReplay
             var none = filteredRuns.Count(o => o.By[v.Name] is null);
             Console.WriteLine($"  {v.Name,-5} {over.Count,4} of {filteredRuns.Count} runs, {gbh:0.0} GB-hours booked and not used; {none} with no prediction (flag or default)");
         }
+        Console.WriteLine();
+        Console.WriteLine("runs the stem rule predicts from the repository's runs of the same program and first word (focus: what they had before):");
+        Header();
+        Report("stem", all.Where(o => o.By["stem"]?.Source == "stem").ToList());
         Console.WriteLine();
         Console.WriteLine("runs the old prediction left to the queue default (1 core, 1G):");
         Header();
@@ -190,10 +196,10 @@ static class PredictReplay
                 var by = new Dictionary<string, History.Prediction?>(StringComparer.Ordinal);
                 foreach (var v in Variants)
                 {
-                    (History.FactorOnCores, History.FactorOnTime, History.FocusRule) = (v.FactorOnCores, v.FactorOnTime, v.Focus);
+                    (History.FactorOnCores, History.FactorOnTime, History.FocusRule, History.StemRule) = (v.FactorOnCores, v.FactorOnTime, v.Focus, v.Stem);
                     by[v.Name] = History.Predict(run.Labels, run.Group, v.PassRun ? run.Record : null);
                 }
-                (History.FactorOnCores, History.FactorOnTime, History.FocusRule) = (false, false, true);
+                (History.FactorOnCores, History.FactorOnTime, History.FocusRule, History.StemRule) = (false, false, true, true);
                 outcomes.Add(new Outcome(name, run, by));
             }
         }
