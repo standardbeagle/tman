@@ -1,5 +1,5 @@
 // tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk). `./test` runs the unit tier;
-// the models (~23 min), the race models (~25 min) and TLC run only when named: `./test --tier models`,
+// the models (four tiers, models-*; `./test --tier models` runs them all), the race models (~25 min) and TLC run only when named: `./test --tier models`,
 // `./test --tier races`, `./test --tier tlc` (CI runs the models and the races: .github/workflows/models.yml). See "Testing tman" in README.md.
 
 // xUnit (VSTest), listed, ordered failure-first and retried alone on a failure by the built-in driver.
@@ -8,6 +8,9 @@ tier "unit" {
   flake-retries 1
 }
 
+// The lifecycle models, in four tiers that CI runs side by side (.github/workflows/models.yml) and `./test --tier models`
+// runs together (./test expands it): models-run, models-queue-pairs, models-queue-rest, models-hold. In one tier they took
+// 72-81 minutes on main (2026-12-20). Each tier builds what it runs and generates its own scenarios into its own directories.
 // Each model checked (its own search) and run: one test per scenario, against the Release tman built here.
 // The tier's builds run only when it runs, so `./test` (the unit tier) pays for none of them: the Release
 // tman, built apart from the unit tests' Debug build (which the dotnet driver makes when it lists them),
@@ -19,33 +22,64 @@ tier "unit" {
 // ({repo}, testwalk 0.2.2), so the driver can use it from every scenario's own working directory.
 // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and
 // probing after every step lets one refusal that disagrees end every scenario reaching it.
-tier "models" {
+tier "models-run" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
-  build "rm" "-rf" ".statewalk/features"
+  build "rm" "-rf" ".statewalk/features/run-models-run"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
-  statewalk "gen" "tests/Statewalk/models/run.kdl" "--out" ".statewalk/features/run"
-  statewalk "gen" "tests/Statewalk/models/also-queue.kdl" "--out" ".statewalk/features/also-queue"
-  statewalk "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold"
-  statewalk "gen" "tests/Statewalk/models/singleton.kdl" "--out" ".statewalk/features/singleton"
-  statewalk "gen" "tests/Statewalk/models/deadline.kdl" "--out" ".statewalk/features/deadline"
+  statewalk "gen" "tests/Statewalk/models/run.kdl" "--out" ".statewalk/features/run-models-run"
   statewalk "check" "tests/Statewalk/models/run.kdl"
+  statewalk "run" "tests/Statewalk/models/run.kdl" ".statewalk/features/run-models-run" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+// also-queue.kdl in two tiers, its pairs here and its single transitions and refusals in the next: in one it took
+// 30 minutes on a quiet 2-core runner and over 60 on a busy one (2026-12-20). Each generates the scenarios itself. Their run
+// nodes read feature files, not the directory, so testwalk does not add the gen node to a scenario's repro line: rerun one
+// with `--select also-queue` beside it (`./test --tier models-queue-pairs --select also-queue --select 'run ... > <scenario>'`).
+tier "models-queue-pairs" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/also-queue-models-queue-pairs"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/also-queue.kdl" "--out" ".statewalk/features/also-queue-models-queue-pairs"
   statewalk "check" "tests/Statewalk/models/also-queue.kdl"
+  statewalk "run" "tests/Statewalk/models/also-queue.kdl" ".statewalk/features/also-queue-models-queue-pairs/pairs.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+tier "models-queue-rest" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/also-queue-models-queue-rest"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/also-queue.kdl" "--out" ".statewalk/features/also-queue-models-queue-rest"
+  statewalk "check" "tests/Statewalk/models/also-queue.kdl"
+  statewalk "run" "tests/Statewalk/models/also-queue.kdl" ".statewalk/features/also-queue-models-queue-rest/transitions.feature" ".statewalk/features/also-queue-models-queue-rest/refusals.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+tier "models-hold" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/hold-models-hold" ".statewalk/features/singleton-models-hold" ".statewalk/features/deadline-models-hold"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold-models-hold"
+  statewalk "gen" "tests/Statewalk/models/singleton.kdl" "--out" ".statewalk/features/singleton-models-hold"
+  statewalk "gen" "tests/Statewalk/models/deadline.kdl" "--out" ".statewalk/features/deadline-models-hold"
   statewalk "check" "tests/Statewalk/models/hold.kdl"
   statewalk "check" "tests/Statewalk/models/singleton.kdl"
   statewalk "check" "tests/Statewalk/models/deadline.kdl"
-  statewalk "run" "tests/Statewalk/models/run.kdl" ".statewalk/features/run" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
-  statewalk "run" "tests/Statewalk/models/also-queue.kdl" ".statewalk/features/also-queue" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
-  statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
-  statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
-  statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
 // The race models (tests/Statewalk/models/race-*.kdl, README "Race models"): several tman processes racing for one
 // record or lock, each generated interleaving forced through real processes at the pause points the seamed build
 // carries. ~25 min, so a tier of its own, run only when named (`./test --tier races`); CI runs it beside the models
-// (.github/workflows/models.yml). Its builds are the models tier's, to the same paths.
+// (.github/workflows/models.yml). Its builds are the models tiers', to the same paths.
 tier "races" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -71,7 +105,7 @@ tier "races" {
 // (tests/Statewalk/replay/admission.json). Named only (`./test --tier admission`); CI runs it as a job of its own
 // (.github/workflows/models.yml). Their scenarios are walks the models' own scripts write, not statewalk gen's, whose one
 // refusal scenario per reachable world is days of running; the scripts also refuse a .kdl that is not what they write.
-// --refusals: the only refusal here is start-now or prio with nobody waiting. Its builds are the models tier's, to the same paths.
+// --refusals: the only refusal here is start-now or prio with nobody waiting. Its builds are the models tiers', to the same paths.
 tier "admission" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
