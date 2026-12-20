@@ -29,6 +29,11 @@ public static class History
     public const string RepoLabel = "repo";
     public const string FamilyLabel = "size.family";
     public const string ShapeLabel = "size.shape";
+    /// <summary>
+    /// "filtered" for a test run that names its tests (a filter: <c>--filter</c>, <c>FullyQualifiedName~</c>, <c>-k</c>, <c>--grep</c>), "full" for one
+    /// that runs them all (fleet-run sets it on test and e2e runs). Its predictions learn only from runs alike (<see cref="FocusOf"/>).
+    /// </summary>
+    public const string FocusLabel = "size.focus";
     /// <summary>Test projects (or test packages) the change touches.</summary>
     public const string ChangeTests = "chg.tests";
     /// <summary>"1" when the change touches nothing but documentation.</summary>
@@ -105,7 +110,29 @@ public static class History
         public string? ArgShape { get; set; }
         /// <summary>A bucket-keyed run's repository (<see cref="WorkIdentity.RepoOf"/>); null for a labelled run, and when none was found.</summary>
         public string? Repo { get; set; }
+        /// <summary>True when it ran a filtered part of a suite, false when it ran all of it (<see cref="FocusOf"/>); null when not known (filed before 0.28).</summary>
+        public bool? Focused { get; set; }
     }
+
+    /// <summary>
+    /// Whether a run runs a filtered part of its tests: its <see cref="FocusLabel"/>, else what its command line says
+    /// (<see cref="WorkIdentity.Filtered"/>), else unknown (null). A filtered run and the full suite are one command and one
+    /// shape, and pooled into one history a 674 MB focused run was booked 5.2 GB, the p90 of the repository's full suites
+    /// (beagle-ab, 2026-12-20). So a prediction learns only from runs alike: a filtered run from filtered runs, any other from
+    /// runs not known to be filtered (<see cref="Alike"/>).
+    /// </summary>
+    public static bool? FocusOf(IReadOnlyDictionary<string, string>? labels, RunRecord? run)
+    {
+        if (labels is not null && labels.TryGetValue(FocusLabel, out var f))
+            return f switch { "filtered" => true, "full" => false, _ => null };
+        return run is null ? null : WorkIdentity.Filtered(run.Command, run.Args);
+    }
+
+    /// <summary>Off, a prediction pools filtered runs with full ones, as before 0.28. For the replay's comparison.</summary>
+    public static bool FocusRule { get; set; } = true;
+
+    static List<Entry> Alike(List<Entry> entries, bool? focus) =>
+        !FocusRule || focus is not { } f ? entries : entries.Where(e => f ? e.Focused == true : e.Focused != true).ToList();
 
     /// <summary>A run's predicted cost and where it came from.</summary>
     public sealed class Prediction
@@ -293,6 +320,7 @@ public static class History
             PredictedSource = r.Prediction?.Source,
             ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope)),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
+            Focused = FocusOf(r.Labels, r),
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
@@ -402,7 +430,8 @@ public static class History
     public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run = null)
     {
         var key = KeyFor(labels, group);
-        var entries = KeyRuns(key);
+        var focus = FocusOf(labels, run);
+        var entries = Alike(KeyRuns(key), focus);
         var source = "key";
         List<Entry> own = [];
         string? program = null;
@@ -413,7 +442,7 @@ public static class History
             if (!Directory.Exists(Dir)) return null;
             if (PoolOf(key) is { } pool)
             {
-                entries = ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl");
+                entries = Alike(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"), focus);
                 source = "shape";
                 if (entries.Count < MinRuns)
                 {
@@ -421,7 +450,7 @@ public static class History
                     // the repository's test suites (7.8G on beagle-ab, 2026-12-07), and a lint by its release tier
                     own = entries;
                     program = ProgramOf(key);
-                    entries = ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program);
+                    entries = Alike(ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program), focus);
                     source = "pooled";
                 }
             }
@@ -433,7 +462,7 @@ public static class History
                 var shape = WorkIdentity.ArgShape(run.Command, run.Args, WorkIdentity.ScopeOf(run));
                 program = WorkIdentity.ProgramOf(shape);
                 var filed = WorkIdentity.FiledShape(shape);
-                var mine = ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program);
+                var mine = Alike(ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program), focus);
                 own = entries;
                 entries = mine.Where(e => e.ArgShape == filed).ToList();
                 source = "work";

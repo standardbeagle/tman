@@ -22,15 +22,16 @@ static class PredictReplay
 {
     sealed record Run(History.Entry Entry, RunRecord? Record, IReadOnlyDictionary<string, string>? Labels, string? Group, DateTime StartUtc);
 
-    /// <param name="FactorOnCores">History.FactorOnCores while this variant predicts; <paramref name="FactorOnTime"/> likewise.</param>
-    sealed record Variant(string Name, bool PassRun, bool FactorOnCores = false, bool FactorOnTime = false);
+    /// <param name="FactorOnCores">History.FactorOnCores while this variant predicts; <paramref name="FactorOnTime"/> likewise. Focus: History.FocusRule.</param>
+    sealed record Variant(string Name, bool PassRun, bool FactorOnCores = false, bool FactorOnTime = false, bool Focus = false);
 
     /// <summary>
     /// "old": before the run was passed in, the change factor on cores and duration; "fac": the run passed in, the factor on both (the
-    /// rule before 0.28); "time": the factor on duration only; "new": the rule now, the factor on neither.
+    /// rule before 0.28); "time": the factor on duration only; "new": the factor on neither; "focus": that, and a run that filters its
+    /// tests predicted from runs that did.
     /// </summary>
     static readonly Variant[] Variants =
-        [new("old", false, true, true), new("fac", true, true, true), new("time", true, FactorOnTime: true), new("new", true)];
+        [new("old", false, true, true), new("fac", true, true, true), new("time", true, FactorOnTime: true), new("new", true), new("focus", true, Focus: true)];
 
     sealed record Outcome(string Host, Run Run, Dictionary<string, History.Prediction?> By);
 
@@ -71,6 +72,21 @@ static class PredictReplay
         Console.WriteLine("by source of the new prediction:");
         Header();
         foreach (var g in all.GroupBy(o => o.By["new"]?.Source ?? "none").OrderBy(g => g.Key)) Report("src " + g.Key, g.ToList());
+        Console.WriteLine();
+        Console.WriteLine("by focus (a run that filters its tests, or runs them all; unknown without its record):");
+        Header();
+        foreach (var g in all.GroupBy(o => History.FocusOf(o.Run.Labels, o.Run.Record) switch { true => "filtered", false => "full", null => "unknown" }).OrderBy(g => g.Key))
+            Report("focus " + g.Key, g.ToList());
+        Console.WriteLine();
+        Console.WriteLine("filtered runs booked at least twice their peak and over 2 GB above it (the 674 MB run booked 5.2 GB):");
+        var filteredRuns = all.Where(o => History.FocusOf(o.Run.Labels, o.Run.Record) == true).ToList();
+        foreach (var v in Variants)
+        {
+            var over = filteredRuns.Where(o => o.By[v.Name] is { } p && p.MemMb >= 2 * o.Run.Entry.PeakMemMb && p.MemMb - o.Run.Entry.PeakMemMb > 2048).ToList();
+            var gbh = over.Sum(o => (o.By[v.Name]!.MemMb - o.Run.Entry.PeakMemMb) * o.Run.Entry.WallSeconds) / 1024 / 3600;
+            var none = filteredRuns.Count(o => o.By[v.Name] is null);
+            Console.WriteLine($"  {v.Name,-5} {over.Count,4} of {filteredRuns.Count} runs, {gbh:0.0} GB-hours booked and not used; {none} with no prediction (flag or default)");
+        }
         Console.WriteLine();
         Console.WriteLine("runs the old prediction left to the queue default (1 core, 1G):");
         Header();
@@ -174,10 +190,10 @@ static class PredictReplay
                 var by = new Dictionary<string, History.Prediction?>(StringComparer.Ordinal);
                 foreach (var v in Variants)
                 {
-                    (History.FactorOnCores, History.FactorOnTime) = (v.FactorOnCores, v.FactorOnTime);
+                    (History.FactorOnCores, History.FactorOnTime, History.FocusRule) = (v.FactorOnCores, v.FactorOnTime, v.Focus);
                     by[v.Name] = History.Predict(run.Labels, run.Group, v.PassRun ? run.Record : null);
                 }
-                (History.FactorOnCores, History.FactorOnTime) = (false, false);
+                (History.FactorOnCores, History.FactorOnTime, History.FocusRule) = (false, false, true);
                 outcomes.Add(new Outcome(name, run, by));
             }
         }
@@ -201,6 +217,7 @@ static class PredictReplay
             var scope = WorkIdentity.ScopeOf(r);
             copy.ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope));
             copy.Repo = e.Key.StartsWith("bucket|", StringComparison.Ordinal) ? WorkIdentity.RepoOf(scope) : null;
+            copy.Focused ??= History.FocusOf(r.Labels, r);
         }
         History.Append(copy);
     }

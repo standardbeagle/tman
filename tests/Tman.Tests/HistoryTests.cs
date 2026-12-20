@@ -100,6 +100,43 @@ public sealed class HistoryTests : IDisposable
         Assert.Contains("latest run's peak 6.8G (over the p90 peak 2.1G of 21 runs of this work) × 1.1", grown.Why);
     }
 
+    static Dictionary<string, string> Focus(Dictionary<string, string> l, string focus) { l[History.FocusLabel] = focus; return l; }
+
+    [Fact]
+    public void AFilteredRunLearnsOnlyFromFilteredRuns_AndAFullSuiteOnlyFromRunsNotKnownToBeFiltered()
+    {
+        // beagle-ab, 2026-12-20: a focused test run that peaks at 674 MB was predicted 5.2G, the p90 of the repository's full suites
+        for (var i = 0; i < 5; i++) History.Record(Finished(Focus(Work("dotnet test"), "full"), 4700, 100, 100));
+        Assert.Null(History.Predict(Focus(Work("dotnet test x"), "filtered"), "g"));   // nothing alike yet: the flag or the default books it
+        for (var i = 0; i < 3; i++) History.Record(Finished(Focus(Work("dotnet test"), "filtered"), 600, 100, 100));
+        var focused = History.Predict(Focus(Work("dotnet test x"), "filtered"), "g")!;
+        Assert.Equal(768, focused.MemMb);   // 600 x 1.1 = 660 -> 768
+        var full = History.Predict(Focus(Work("dotnet test x"), "full"), "g")!;
+        Assert.Equal(5376, full.MemMb);     // 4700 x 1.1 = 5170 -> 5376
+        // a run that says nothing of its focus is predicted as before, from every run
+        Assert.Equal(5376, History.Predict(Work("dotnet test x"), "g")!.MemMb);
+    }
+
+    [Fact]
+    public void ARunsFocusIsItsLabel_ElseWhatItsCommandLineSays()
+    {
+        var run = Finished(Work(), 1, 1, 1);
+        run.Command = "bash";
+        run.Args = ["-c", "dotnet test tests/A.csproj --filter \"FullyQualifiedName~Inbox\" 2>&1 | tail"];
+        Assert.True(History.FocusOf(null, run));
+        run.Args = ["-c", "dotnet test tests/A.csproj"];
+        Assert.False(History.FocusOf(null, run));
+        Assert.True(History.FocusOf(Focus(Work(), "filtered"), run));
+        Assert.Null(History.FocusOf(Work(), null));
+        Assert.True(WorkIdentity.Filtered("pytest", ["-q", "-k", "lend"]));
+        Assert.True(WorkIdentity.Filtered("npx", ["playwright", "test", "--grep=inbox"]));
+        Assert.True(WorkIdentity.Filtered("tman", ["testf", "FullyQualifiedName~X"]));
+        Assert.False(WorkIdentity.Filtered("dotnet", ["build", "-c", "Release"]));
+        // what it is filed with
+        History.Record(Focus(Work(), "filtered") is var l ? Finished(l, 500, 10, 10) : null!);
+        Assert.Contains("\"focused\":true", File.ReadAllText(Directory.GetFiles(History.Dir, "*.jsonl")[0]));
+    }
+
     [Fact]
     public void AKeyWithFewRunsFallsBackOnItsRepositorysPool_AndAnotherRepoIsNotPooled()
     {

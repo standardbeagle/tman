@@ -34,6 +34,11 @@ below 1.0, behavior changes land in minor releases.
 - `tman queue --json` says when a run would start here: `expectedStartAt` on `probe` (the size asked about) and on each waiter, so that a
   scheduler over several machines can send a run where it ends first.
 
+- **A run that filters its tests is predicted from runs that did.** `dotnet test --filter X` and the full suite are one command and one
+  shape, and a prediction pooled them: a focused run that peaked at 674 MB was predicted 5.2 GB, the p90 of the repository's full suites.
+  A filtered run (label `size.focus=filtered`, else a test filter on its command line) now learns only from filtered runs, any other run
+  only from runs not known to be filtered. History entries keep `focused`.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

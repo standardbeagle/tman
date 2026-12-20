@@ -1136,6 +1136,14 @@ name each run their own way, and `./test` is the same suite whoever runs it), th
 runs on this host class that run the same program (the shape's first word, up to 128 of them): a pool
 across commands sized `echo hi` by the repository's test suites.
 
+At every step a run that filters its tests learns only from runs that did, and any other run only from runs not
+known to filter theirs. A filtered run is one whose `size.focus` label says `filtered` (fleet-run sets `filtered` or
+`full` on test and e2e runs), else one whose command line carries a test filter: `--filter`, `-k`, `-g`/`--grep`,
+`--testNamePattern`, `-run`, `--tests`, or an xUnit name expression (`FullyQualifiedName~`), a `bash -c` script's text
+included. The two are one command and one shape: pooled together, a focused run that peaked at 674 MB was predicted
+5.2 GB, the repository's full suites. A history entry keeps `focused`; an entry filed before it is not known to filter,
+so a filtered run starts with no history of its own and books what it asks or the queue's default until it has some.
+
 A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
 called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
 repository's runs of the same program (`pooled`, floored by this command's own few peaks). The repository is read
