@@ -416,8 +416,8 @@ public static partial class Program
         try
         {
             // bucket first, then queue: a run held up in its own project must not sit on a slot of
-            // a queue other projects are waiting for
-            if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0)
+            // a queue other projects are waiting for. A light run (LightLane) claims none: its lane has its own limit
+            if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0 && !LightLane.SkipsBucket(record, queue))
             {
                 slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
                 if (slotFile is null) return Runner.ExitCodeFor(record);

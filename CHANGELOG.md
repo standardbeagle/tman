@@ -12,6 +12,7 @@ below 1.0, behavior changes land in minor releases.
 ### Fixed
 
 - No run starts beside an admitted exclusive run by `tman start-now` or by the light lane (0.25.0): both pass the line, and neither asked whether an exclusive run held the queue.
+- A run of a program the light lane names waits for no `max-parallel` slot. Two notices waiting in line held both slots of their bucket, and a third never reached the queue and was dropped at the queue timeout (5 minutes).
 - `tman start-now` with measured admission observing is judged on the room the machine really has. Waiters only logged as `would-start` took from that room, so a run asked to start now could wait for room nothing used.
 
 ## [0.25.0] - 2026-12-20

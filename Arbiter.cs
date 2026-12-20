@@ -574,7 +574,7 @@ public static class Arbiter
     }
 
     /// <summary>The machine config's light programs (<see cref="LightLane"/>); none when the file cannot be read, which never stops a pass.</summary>
-    static IReadOnlySet<string>? LightPrograms()
+    internal static IReadOnlySet<string>? LightPrograms()
     {
         try { return Config.MachineSwitches().Light; }
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }

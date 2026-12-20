@@ -136,6 +136,23 @@ public sealed class LightLaneTests : IDisposable
         Assert.NotEqual(true, after.OnLightLane);
     }
 
+    [UnixFact("runs sleep")]
+    public async Task AProgramTheConfigNames_WaitsForNoBucketSlot()
+    {
+        // two of one bucket (the same command in the same directory), one slot: the second would end at its queue timeout
+        _home.WriteFile("tman.kdl", "queue \"default\" { cores 4; mem \"4g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; light \"sleep\" }\n");
+        using var cwd = new TempDir();
+        var first = TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--max-parallel", "1", "--", "sleep", "60");
+        for (var i = 0; i < 300 && !Store.LoadLive().Any(r => r.State == RunState.Running); i++) await Task.Delay(100);
+        var running = Assert.Single(Store.LoadLive(), r => r.State == RunState.Running);
+        Assert.True(running.OnLightLane);
+        var second = await TmanProcess.Run(_home.Path, cwd.Path, null, "run", "--max-parallel", "1", "--queue-timeout", "3s", "--", "sleep", "0")
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(0, await Program.Main(["kill", running.Id]));
+        await first.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(second.Exit == 0, second.Err);
+    }
+
     [Fact]
     public void AHoldOrAnExclusiveRun_NeverTakesTheLane()
     {

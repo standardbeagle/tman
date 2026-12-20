@@ -764,7 +764,7 @@ scheduler { light "beaglectl" "notify-send" }   // program file names; history q
 
 BeagleTerm runs every operation's command under `tman run`, so a notice posted from a timer waited in the hub's two-core queue
 behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take slots or wait in a second queue never take the
-lane, nor does a pooled prediction (other work). The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
+lane, nor does a pooled prediction (other work). A program the config names waits for no `max-parallel` slot either. The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
 logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
 
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
