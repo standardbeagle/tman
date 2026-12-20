@@ -49,7 +49,7 @@ public static class History
     /// against 7% at the default that was booked then; two book 10% under, against 13%, with 18% less memory.
     /// </summary>
     public const int FewRuns = 2;
-    /// <summary>Headroom over the highest peak of so few runs (the user's decision, 2026-12-20).</summary>
+    /// <summary>Headroom over the highest peak of so few runs: two say little about the next one.</summary>
     public const double FewHeadroom = 1.25;
     /// <summary>
     /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. 1.25 over the highest peak until
@@ -296,7 +296,7 @@ public static class History
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
-        Sizing.Ran(key, r, DateTime.UtcNow);
+        Sizing.Ran(key, r);
     }
 
     /// <summary>Over the p90 peak of a job's past holds: their peaks are read every few seconds, not kept by the kernel.</summary>

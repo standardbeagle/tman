@@ -1220,11 +1220,10 @@ before, under any run name. `observe` (the default) books what was asked and kee
 summary (`AskedMemMb`, `SizedMemMb`), so it can be held against what the run then needed. `on` books the size. `off`
 does neither. It needs `samples`.
 
-- Nothing changes before 5 memory-clean runs. Then the size falls by a fifth, and by another after 5 more clean runs.
-- It stops at 1.15 × the highest need among the kept runs, plus the file cache in use, at most 1 GB. Where the kernel
-  does not say how much cache is in use, it assumes 512 MB and says so.
-- One run that comes within 5% of its size takes the last cut back at once. The size then rests for 7 days, and the
-  next cut is half as deep.
+- Nothing changes before 5 memory-clean runs. From then on a run books the highest need among the kept runs × 1.25, and
+  never more than was asked.
+- One run that comes within 5% of its size gives the cut back: the next runs book what was asked, until 5 clean ones have
+  shown what the work needs when nothing holds it.
 - With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
   what a run uses outside its own processes, such as a database in a container, which its history does not show.
 - `sizes-kinds "test" "build"` beside `sizes "on"` books the size only for runs whose `kind` label is one of those; every

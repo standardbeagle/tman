@@ -27,6 +27,10 @@ below 1.0, behavior changes land in minor releases.
   bookings alone one runner's waits rose from 138 to 164 hours, all of it from the duration half (backfill and reservations
   projecting ends from the runs' own p90 rather than the scaled one): cores alone left them at 138.
 
+- **`sizes "on"` books past use plus 25% at once.** A command with 5 memory-clean runs books their highest need × 1.25, never
+  more than was asked. It took up to seven steps of 5 runs each before, down to × 1.15 plus a file-cache allowance. A run within 5%
+  of its size still gives the cut back, now until 5 clean runs at the asked figure have shown the need, not for 7 days.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed
