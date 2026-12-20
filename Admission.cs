@@ -1021,7 +1021,12 @@ public static class Admission
     internal static double Stretch(RunRecord r) =>
         r.CappedFromCores is { } from && r.AdmittedCores is > 0 and var granted && from > granted ? from / granted : 1;
 
-    /// <summary>The least share of its predicted cores a run is ever admitted at (<see cref="CapFloor"/>). Settable for the replay; production never changes it.</summary>
+    /// <summary>
+    /// The least share of its predicted cores a run is ever admitted at (<see cref="CapFloor"/>). Settable for the replay; production never
+    /// changes it. Replayed over two runners' records (2026-12-20), a floor of one core alone or of a quarter capped 670-735 runs on the
+    /// busier runner and made its CI jobs wait longer (p90 +34-50%); half capped 528 and held CI where it was. On the other runner every
+    /// floor gave the same 45.
+    /// </summary>
     internal static double CapFloorShare = 0.5;
 
     /// <summary>The fewest cores a run is ever admitted at, whatever its share (<see cref="CapFloor"/>). Settable for the replay.</summary>
