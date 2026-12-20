@@ -414,6 +414,9 @@ public static class Arbiter
         // the room the machine really has, taken from as this pass admits (Measured); off: none
         var (measuredMode, margin) = Measured.Settings();
         var room = measuredMode == Config.Switch.Off ? null : Measured.RoomOf(effective, admitted, pressure, host, margin, now);
+        // observing, the would-start log takes from a room of its own, as `on` would have admitted: a waiter it only notes is
+        // not admitted, so the room a real admission (start-now) is judged by must not lose what that waiter would have taken
+        var shadow = measuredMode == Config.Switch.Observe ? Measured.RoomOf(effective, admitted, pressure, host, margin, now) : null;
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -435,12 +438,14 @@ public static class Arbiter
             var working = w is { Hold: true, HeldRunning: true };
             var shut = working ? null : pressure?.Refusing(cost, all, now);
             var real = Measured.CandidateCost(w, cost);
-            Func<Admission.AdmissionCost, bool>? fitsRoom = room is null ? null : c => room.Fits(c == cost ? real : c);
+            var judged = shadow ?? room;
+            Func<Admission.AdmissionCost, bool>? fitsRoom = judged is null ? null : c => judged.Fits(c == cost ? real : c);
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
-            // trouble (shut, a closed room) and another queue's slot still hold it
+            // trouble (shut, a closed room), another queue's slot and an admitted exclusive run (which holds the queue until it exits,
+            // one at a time) still hold it; a hold may start beside an exclusive run, as the line lets it
             var forced = false;
-            if (w.StartNowUtc is not null && shut is null && alsoBlock is null)
+            if (w.StartNowUtc is not null && shut is null && alsoBlock is null && (w.Hold || !Admission.ExclusiveHeld(queueName, all)))
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
@@ -462,18 +467,19 @@ public static class Arbiter
                 if (measuredMode == Config.Switch.On) byMeasure = true;
                 else
                 {
-                    room!.Take(real);
+                    shadow!.Take(real);
                     if (w.MeasuredSinceUtc is null)
                     {
                         w.MeasuredSinceUtc = now;
                         changed.Add(w);
-                        Measured.Log("would-start", w, measuredMode, room, now);
+                        Measured.Log("would-start", w, measuredMode, shadow, now);
                     }
                 }
             }
             if (shut is null && alsoBlock is null && (forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside)))
             {
                 room?.Take(real);
+                shadow?.Take(real);
                 if (byMeasure) w.MeasuredSinceUtc ??= now;
                 if (w.MeasuredSinceUtc is { } since && !forced)
                     Measured.Log(byMeasure ? "started" : "admitted", w, measuredMode, room, now, l =>
@@ -529,6 +535,7 @@ public static class Arbiter
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
+                    : w.StartNowUtc is not null && !w.Hold && Admission.ExclusiveHeld(queueName, all) ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now)).Describe()}"
                     : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
