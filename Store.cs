@@ -152,6 +152,8 @@ public sealed class RunRecord
     public string? StartNowBy { get; set; }
     /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
     public DateTime? MeasuredSinceUtc { get; set; }
+    /// <summary>Started on the light lane (<see cref="LightLane"/>): tiny control work admitted past the line and the bookings. Null for no.</summary>
+    public bool? OnLightLane { get; set; }
     /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
     public double? PressureSeconds { get; set; }
     /// <summary>Median file cache in active use, in MB. Null on a kernel that keeps no active list (MGLRU).</summary>

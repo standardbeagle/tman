@@ -753,6 +753,19 @@ run started with the label `prio=N` has that priority until then. `tman queue --
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration).
 
+**The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
+own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
+p90, starts at the next pass past the line and the bookings, booked at no more than that size, at most 4 at once per queue:
+
+```kdl
+scheduler { light "beaglectl" "notify-send" }   // program file names; history qualifies other work by itself
+```
+
+BeagleTerm runs every operation's command under `tman run`, so a notice posted from a timer waited in the hub's two-core queue
+behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take slots or wait in a second queue never take the
+lane, nor does a pooled prediction (other work). The pressure watcher and the memory floor still hold it. Each light start is
+logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
+
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
