@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-20
+
 ### Added
 
 - A run without size labels (keyed by its bucket) with too few runs of its own is predicted from its repository's runs of the
