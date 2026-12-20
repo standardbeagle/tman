@@ -137,21 +137,56 @@ public static class WorkIdentity
     ///   <item>runs of <c>*</c> collapse to one, and the shape is cut at 12 words.</item>
     /// </list>
     /// </summary>
-    public static string ArgShape(string command, IReadOnlyList<string> args, string? scopeDir = null) => Shape(command, args, scopeDir, detail: false);
+    public static string ArgShape(string command, IReadOnlyList<string> args, string? scopeDir = null)
+    {
+        var shape = string.Join(' ', Words(command, args, scopeDir, detail: false).Select(w => w.Text));
+        return shape.Length <= MaxShapeChars ? shape : shape[..MaxShapeChars];
+    }
 
     /// <summary>
-    /// <see cref="ArgShape"/> with each value cut to its lead instead of <c>*</c>: up to and including its first <c>/ ~ . = :</c>, else
-    /// its first 12 characters (<c>--select e2e/assigned.spec.ts</c> is <c>--select e2e/</c>, <c>--select tests/A.cs</c> is
-    /// <c>--select tests/</c>), so runs of one shape that select different suites can be told apart (<see cref="HistorySplit"/>).
+    /// The argument detail: <see cref="ArgShape"/> with each value cut to its lead instead of <c>*</c>, up to and including its first
+    /// <c>/ ~ . = :</c>, else its first 12 characters (<c>--select e2e/assigned.spec.ts</c> is <c>--select e2e/</c>, <c>--select
+    /// tests/A.cs</c> is <c>--select tests/</c>), so runs of one shape that select different suites can be told apart
+    /// (<see cref="HistorySplit"/>). It would hold text of the arguments, so only a keyed hash (<see cref="HistoryKey"/>) of each word is
+    /// given. Null when it cannot be hashed.
     /// </summary>
-    public static string ArgDetail(string command, IReadOnlyList<string> args, string? scopeDir = null) => Shape(command, args, scopeDir, detail: true);
-
-    static string Shape(string command, IReadOnlyList<string> args, string? scopeDir, bool detail)
+    public static string? FiledDetail(string command, IReadOnlyList<string> args, string? scopeDir = null)
     {
-        var words = new List<string> { Canon.CommandLabel(command) };
+        var hashes = Words(command, args, scopeDir, detail: true).Select(w => HistoryKey.Digest(w.Text)).ToList();
+        return hashes.Contains(null) ? null : string.Join(' ', hashes);
+    }
+
+    /// <summary>
+    /// What to call word <paramref name="word"/> of the run's detail without saying what it holds: <c>--select</c>, <c>the value of
+    /// --select</c>, else <c>argument 3</c>.
+    /// </summary>
+    internal static string WordName(int word, string command, IReadOnlyList<string> args, string? scopeDir = null)
+    {
+        var words = Words(command, args, scopeDir, detail: true);
+        if (word >= words.Count) return "the arguments it lacks";
+        if (word == 0) return "the program";
+        var at = words[word].Arg;
+        if (FlagName(args[at]) is { } flag) return args[at].Contains('=') ? "the value of " + flag : flag;
+        return at > 0 && !args[at - 1].Contains('=') && FlagName(args[at - 1]) is { } before ? "the value of " + before : $"argument {at + 1}";
+    }
+
+    /// <summary>A flag's name when it is only a name: <c>--select</c>, <c>-c</c>; null for <c>-pSECRET</c>, which holds a value.</summary>
+    static string? FlagName(string arg)
+    {
+        var eq = arg.IndexOf('=');
+        var name = eq > 0 ? arg[..eq] : arg;
+        if (name.Length == 2 && name[0] == '-' && char.IsAsciiLetter(name[1])) return name;
+        return name.Length is > 2 and <= 32 && name.StartsWith("--", StringComparison.Ordinal) && name.Skip(2).All(c => char.IsAsciiLetterLower(c) || c == '-') ? name : null;
+    }
+
+    /// <summary>A shape's words, each with the index of the argument it came from (-1 for the program).</summary>
+    static List<(string Text, int Arg)> Words(string command, IReadOnlyList<string> args, string? scopeDir, bool detail)
+    {
+        var words = new List<(string Text, int Arg)> { (Canon.CommandLabel(command), -1) };
         var afterFlag = false;
-        foreach (var arg in args)
+        for (var i = 0; i < args.Count; i++)
         {
+            var arg = args[i];
             string word;
             if (arg.Length > 1 && arg[0] == '-' && !arg.Contains(' '))
             {
@@ -161,12 +196,11 @@ public static class WorkIdentity
             }
             else if (!afterFlag && KeptPositional(arg, scopeDir) is { } kept) word = kept;
             else word = detail ? Lead(arg) : "*";
-            if (word == words[^1] && (word == "*" || detail)) continue;
-            words.Add(word);
+            if (word == words[^1].Text && (word == "*" || detail)) continue;
+            words.Add((word, i));
             if (words.Count >= MaxShapeTokens) break;
         }
-        var shape = string.Join(' ', words);
-        return shape.Length <= MaxShapeChars ? shape : shape[..MaxShapeChars];
+        return words;
     }
 
     static string Lead(string value)

@@ -11,7 +11,7 @@ namespace Tman;
 /// When no feature tells them apart the key keeps its p90 over both, so a run of unknown kind is booked as the larger:
 /// <c>agnt|figma-n|bash_.figma-n.sh|32c</c>, whose recorded runs peaked at 0.2G and 1.4G under one same command, is such a key.
 /// <para>
-/// The feature is the run's argument detail (<see cref="WorkIdentity.ArgDetail"/>): a filter or a selection is in the arguments. Whether
+/// The feature is the run's argument detail (<see cref="WorkIdentity.FiledDetail"/>, hashed): a filter or a selection is in the arguments. Whether
 /// it separates a key is decided from the key's own runs each time; there is no list of keys or commands. The others recorded of each run
 /// (argument shape, and the change labels fleet-run sends: docs-only, test projects, files and lines changed) were replayed over four
 /// runners' histories and changed nothing beyond the detail, or let more runs outgrow their memory, so they are known
@@ -57,7 +57,13 @@ public static class HistorySplit
     /// <param name="Dimension">"memory" (the cluster predicts memory) or "duration" (memory stays the key's); either way the subset predicts time and cores.</param>
     /// <param name="Cluster">Every run of this run's cluster.</param>
     /// <param name="Subset">The cluster's runs with this run's value, or all of it when those are under <see cref="History.MinRuns"/>.</param>
-    public sealed record Result(string Dimension, string Feature, string Value, IReadOnlyList<History.Entry> Cluster, IReadOnlyList<History.Entry> Subset, bool Upper, double Threshold);
+    public sealed record Result(string Dimension, string Feature, IReadOnlyList<History.Entry> Cluster, IReadOnlyList<History.Entry> Subset, bool Upper, double Threshold)
+    {
+        /// <summary>The first word of the argument detail in which this run differs from every run of the other cluster; null when no one word does.</summary>
+        public int? Word { get; init; }
+        /// <summary>What the key was split by, in words that show nothing of an argument's value.</summary>
+        public string By { get; init; } = Feature == "args" ? "its arguments" : Feature;
+    }
 
     /// <summary>
     /// The runs of <paramref name="entries"/> to predict this run from, when the key is two kinds of work and a feature says which
@@ -86,8 +92,20 @@ public static class HistorySplit
             if (same.Count < MinCluster || same.Select(Upper).Distinct().Count() != 1) continue;
             var upper = Upper(same[0]);
             var cluster = entries.Where(e => Upper(e) == upper).ToList();
-            return new Result(dimension, feature, value, cluster, same.Count >= History.MinRuns ? same : cluster, upper, threshold);
+            return new Result(dimension, feature, cluster, same.Count >= History.MinRuns ? same : cluster, upper, threshold)
+            {
+                Word = feature == "args" ? Differs(value, entries.Where(e => Upper(e) != upper).Select(valueOf)) : null,
+            };
         }
+        return null;
+    }
+
+    static int? Differs(string value, IEnumerable<string?> others)
+    {
+        var mine = value.Split(' ');
+        var theirs = others.Where(o => o is not null).Select(o => o!.Split(' ')).ToList();
+        for (var i = 0; i <= mine.Length; i++)
+            if (theirs.All(t => (i < t.Length ? t[i] : null) != (i < mine.Length ? mine[i] : null))) return i;
         return null;
     }
 

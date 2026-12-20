@@ -13,6 +13,7 @@ namespace Tman;
 /// program is in the machine config's <c>scheduler { light "…" }</c> list, or its own history (<see cref="History.Prediction"/>
 /// of source "key", at least <see cref="History.MinRuns"/> runs) says it is tiny: at most <see cref="MaxMemMb"/>, <see cref="MaxCores"/>
 /// and <see cref="MaxWallSeconds"/>. The pool of a repository or a command under any run name never qualifies: it is other work.
+/// Nor does a split prediction (<see cref="HistorySplit"/>): it rests on a guess of which kind of work this is, and a wrong one would skip the bookings.
 /// The decision is the arbiter's, from the machine config and the history; a run cannot declare itself light.
 /// </para>
 /// <para>
@@ -33,7 +34,7 @@ public static class LightLane
     {
         if (w.Hold || w.Exclusive || w.Reserve || (w.AdmittedSlots ?? 0) > 0 || w.AlsoQueues is { Count: > 0 }) return null;
         if (programs is not null && programs.Contains(Canon.CommandLabel(w.Command))) return "config";
-        if (w.Prediction is { Source: "key" } p && p.Runs >= History.MinRuns
+        if (w.Prediction is { Source: "key", Split: null } p && p.Runs >= History.MinRuns
             && p.MemMb > 0 && p.MemMb <= MaxMemMb && p.Cores <= MaxCores && p.WallSeconds > 0 && p.WallSeconds <= MaxWallSeconds)
             return "history";
         return null;

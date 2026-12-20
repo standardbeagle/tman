@@ -96,7 +96,7 @@ public static class History
         public string? ArgShape { get; set; }
         /// <summary>A bucket-keyed run's repository (<see cref="WorkIdentity.RepoOf"/>); null for a labelled run, and when none was found.</summary>
         public string? Repo { get; set; }
-        /// <summary>The arguments with each value cut to its lead (<see cref="WorkIdentity.ArgDetail"/>), a feature <see cref="HistorySplit"/> may split by.</summary>
+        /// <summary>The argument detail as filed, a keyed hash of each word (<see cref="WorkIdentity.FiledDetail"/>), a feature <see cref="HistorySplit"/> may split by.</summary>
         public string? ArgDetail { get; set; }
         /// <summary>Files and lines the change touched (<see cref="ChangeFiles"/>, <see cref="ChangeLines"/>); null without the labels.</summary>
         public int? Files { get; set; }
@@ -130,7 +130,7 @@ public static class History
         /// </summary>
         public long[]? RestPeakMb { get; set; }
         /// <summary>
-        /// How the key's runs were split for this run (<see cref="HistorySplit"/>): <c>memory|duration &lt;feature&gt;=&lt;value&gt;</c>; null when
+        /// How the key's runs were split for this run (<see cref="HistorySplit"/>): <c>memory|duration &lt;feature&gt;</c>; null when
         /// they were not.
         /// </summary>
         public string? Split { get; set; }
@@ -274,7 +274,7 @@ public static class History
             PredictedWallSeconds = r.Prediction?.WallSeconds,
             PredictedSource = r.Prediction?.Source,
             ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope)),
-            ArgDetail = WorkIdentity.ArgDetail(r.Command, r.Args, scope),
+            ArgDetail = WorkIdentity.FiledDetail(r.Command, r.Args, scope),
             Files = IntLabel(r.Labels, ChangeFiles),
             Lines = IntLabel(r.Labels, ChangeLines),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
@@ -392,6 +392,9 @@ public static class History
         }
         // one key, two kinds of work (a filtered run and the full suite): predict from this run's kind when a feature says which it is
         var split = source == "pooled" ? null : HistorySplit.Find(entries, SplitValues(labels, run));
+        // said by the argument's flag or position, never by what it holds
+        if (split is { Word: { } word } && run is not null)
+            split = split with { By = WorkIdentity.WordName(word, run.Command, run.Args, WorkIdentity.ScopeOf(run)) };
         return From(key, source, entries, IntLabel(labels, ChangeTests),
             labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own, program, split);
     }
@@ -403,8 +406,8 @@ public static class History
         var files = IntLabel(labels, ChangeFiles);
         var probe = new Entry
         {
-            ArgDetail = run is null ? null : WorkIdentity.ArgDetail(run.Command, run.Args, scope),
-            ArgShape = run is null ? null : WorkIdentity.ArgShape(run.Command, run.Args, scope),
+            ArgDetail = run is null ? null : WorkIdentity.FiledDetail(run.Command, run.Args, scope),
+            ArgShape = run is null ? null : WorkIdentity.FiledShape(WorkIdentity.ArgShape(run.Command, run.Args, scope)),
             Docs = labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1",
             Tests = IntLabel(labels, ChangeTests),
             Files = files,
@@ -472,7 +475,7 @@ public static class History
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"{(byMemory ? "highest" : "p90")} peak {g(peak)} of {from}";
         var splitWhy = split is null ? ""
-            : $"; split from {all} runs by {split.Feature} {split.Value}, time and cores from {split.Subset.Count} of them " +
+            : $"; split from {all} runs by {split.By}, time and cores from {split.Subset.Count} of them " +
               $"(the key's {split.Dimension} is two kinds of work, {(split.Upper ? "this the larger" : "this the smaller")})";
         var why = $"{g(memMb)}: {peakIs} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
                   $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}{splitWhy}";
@@ -481,7 +484,7 @@ public static class History
             Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
             MemMb = memMb, Cores = cores, WallSeconds = wall, MedianWallSeconds = medianWall, CpuSeconds = cpu, Why = why,
             RestPeakMb = pooled ? null : RestPeak(entries, Math.Max(1, factor)),
-            Split = split is null ? null : $"{split.Dimension} {split.Feature}={split.Value}",
+            Split = split is null ? null : $"{split.Dimension} {split.Feature}",
         };
     }
 

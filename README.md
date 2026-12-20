@@ -1156,8 +1156,9 @@ guess each kept run's cluster from the others with its detail, right 90% of the 
 run's own detail must have been seen in one cluster only. Split by memory, the booking is the cluster's highest peak, so it is never
 under what a kept run of that kind needed; split by duration, memory stays the key's. Time and cores come from the runs with this
 run's detail, or from the whole cluster while those are under 3. A run whose detail is unknown (`tman predict` has no run) or tells
-nothing keeps the p90 over both. So does a key whose runs differ in what a script does and not in its arguments. The prediction's
-`why` says when and how a key was split.
+nothing keeps the p90 over both. So does a key whose runs differ in what a script does and not in its arguments. The
+history line keeps the detail as a keyed hash of each word, and the prediction's `why` names the argument that decided by its flag or
+position (`split by the value of --select`), never by what it holds. A split prediction never takes the light lane.
 
 `--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
