@@ -2,6 +2,7 @@
 """Writes admission.kdl, and first proves its admission-pass guards against an oracle.
 
     python3 tests/Statewalk/models/admission.py > tests/Statewalk/models/admission.kdl
+    python3 tests/Statewalk/models/admission.py walks > <scenarios>.feature
 
 statewalk's guards read states only, so one pass of tman's arbiter (Arbiter.PassHeld) is written as one action per
 outcome, each guarded by the worlds that produce it. The guards are short formulas; ORACLE below is the pass walked
@@ -9,6 +10,8 @@ waiter by waiter as PassHeld walks them. Before writing anything this script eva
 the variables a pass reads and fails unless exactly one outcome is enabled in each, and it is the oracle's.
 """
 import itertools, re, sys
+from collections import namedtuple
+from walks import Space, walks, feature
 
 WAIT = ("Waiting", "Noted", "Asked", "AskedNoted")
 ASKED = ("Asked", "AskedNoted")
@@ -133,7 +136,63 @@ def admit_effects(i):
 def note_effects(i):
     return f'        effect instance="{i}" from="Waiting" to="Noted"'
 
+# ---- walks: the same machines as BODY below, stepped by the oracle ----------------------------
+
+World = namedtuple("World", "mode guard room line w1 w2 hr")
+START = World("Off", "Calm", "Busy", "W1First", "Absent", "Absent", "Absent")
+GUARD_MOVES = {"Calm": [("trouble", "Short"), ("fill", "Full"), ("notice", "Noticed"), ("lose", "Unwatched")],
+               "Short": [("reopen", "Reopening")], **{g: [("settle", "Calm")] for g in ("Full", "Noticed", "Unwatched", "Reopening", "Used")}}
+
+def outcome(w):
+    admitted, noted, spent = oracle(w.mode, w.guard, w.room, w.line, {"w1": w.w1, "w2": w.w2})
+    name = "passIdle"
+    if admitted or noted:
+        name = "pass" + (("Admits" + ("Both" if len(admitted) == 2 else admitted[0].upper())) if admitted else "") + ("Notes" + noted[0].upper() if noted else "")
+    to = w._replace(**{x: "Running" for x in admitted})
+    # a waiter noted before stays as it is: only its first would-start is written
+    to = to._replace(**{x: "Noted" for x in noted if getattr(w, x) == "Waiting"})
+    return name, to._replace(guard="Used") if spent else to
+
+def succ(w):
+    for name, to in (("observe", "Observe"), ("on", "On"), ("off", "Off")):
+        if w.mode != to: yield name, "mode", "machine", to, w._replace(mode=to)
+    for name, to in GUARD_MOVES[w.guard]: yield name, "guard", "machine", to, w._replace(guard=to)
+    for name, to in {"Busy": [("quieter", "One")], "One": [("quieter", "Two"), ("busier", "Busy")], "Two": [("busier", "One")]}[w.room]:
+        yield name, "room", "machine", to, w._replace(room=to)
+    if w.w2 in WAIT: yield "prio", "line", "agent", "W2First", w._replace(line="W2First")
+    for i in ("w1", "w2"):
+        s = getattr(w, i)
+        if s == "Absent" and w.room == "Busy" and (i == "w1" or w.w1 != "Absent"): yield "arrive", i, "machine", "Waiting", w._replace(**{i: "Waiting"})
+        if s in WAIT:
+            to = "Asked" if s in ("Waiting", "Asked") else "AskedNoted"
+            yield "startNow", i, "agent", to, w._replace(**{i: to})
+        if s == "Running": yield "exit", i, "machine", "Done", w._replace(**{i: "Done"})
+    if w.hr == "Absent" and w.room == "Busy": yield "hold", "hr", "machine", "Held", w._replace(hr="Held")
+    name, to = outcome(w)
+    yield name, "q", "arbiter", "Ready", to
+
+def targets(w, e):
+    """Every transition, and for a pass its kind: what it decided, and what it decided on."""
+    action, inst, _, to, _ = e
+    if inst != "q": return {(action, inst, getattr(w, inst))}
+    left = {"Busy": 0, "One": 1, "Two": 2}[w.room] - [w.w1, w.w2].count("Running")
+    waits = [s for s in (w.w1, w.w2) if s in WAIT]
+    if not waits: return {("idle", "nobody waits")}
+    asked, plain = any(s in ASKED for s in waits), any(s in UNASKED for s in waits)
+    # shut or full: which reason, for which waiters. Open with room: who is where in line, and whether one runs already
+    if w.guard not in ("Calm", "Reopening") or left <= 0:
+        return {("held", w.guard, w.mode, left > 0, asked, plain)}
+    kind = lambda s: "asked" if s in ASKED else "plain" if s in UNASKED else "running" if s == "Running" else "gone"
+    order = (w.w1, w.w2) if w.line == "W1First" else (w.w2, w.w1)
+    return {(action, w.guard, w.mode, left, w.line, *map(kind, order))}
+
 def main():
+    if sys.argv[1:] == ["walks"]:
+        prove(guards())
+        space = Space(START, succ)
+        total, out = walks(space, targets)
+        print(f"{len(space.edges)} worlds, {sum(map(len, space.edges.values()))} steps; {total} targets in {len(out)} walks, {sum(map(len, out))} steps", file=sys.stderr)
+        return feature("tman-admission", "admission.py walks", out)
     gs = guards()
     n = prove(gs)
     effects = {
