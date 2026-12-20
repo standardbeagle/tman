@@ -220,7 +220,7 @@ public sealed class HistoryTests : IDisposable
         var p = History.Predict(Work(tests: "0", docs: true), "g")!;
         Assert.Equal(1.0, p.Factor);
         Assert.Equal(30, p.WallSeconds);
-        Assert.Equal(2304, p.MemMb);
+        Assert.Equal(2560, p.MemMb); // 2000 x 1.25
         Assert.Equal(4, p.Cores);
         Assert.Contains("docs-only", p.Why);
     }
