@@ -781,6 +781,33 @@ behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take 
 lane, nor does a pooled prediction (other work). A program the config names waits for no `max-parallel` slot either. The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
 logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
 
+**CPU-capped admission.** A run whose memory fits, but which waits only on cores, starts at the cores that are free — the fewer of
+what it asked for and what the bookings leave (with `measured "on"`, or what the measured room leaves, if more) — and is held to them
+by a CPU quota: the same systemd scope, delegated cgroup or Windows Job Object that holds `max-cpu` (see
+[Kernel-enforced limits](#kernel-enforced-limits)). Overrunning memory kills a run; overrunning cores only slows it, so a run that
+would fit on fewer cores need not wait for all of them. On one runner (2026-12-20) a filtered `dotnet test` predicted at 5.3 cores
+waited behind 6.9 cores of bookings in a 6-core queue, with 3.3 cores busy and 7.9 GB free, and its caller gave up on it 73 times;
+about 2 cores would have run it.
+
+- It never starts under the floor: half its predicted cores, and at least one core (`Admission.CapFloor`). Replayed over two runners' records, a floor of one core alone or of a quarter of the prediction admitted more runs capped (670-735 against 528 on the busier runner) and made CI jobs wait longer (p90 +34-50%), where half held CI where it was. Under that it waits as before.
+- Its memory and slots are booked in full; its cores are booked at the grant, so the queue's `free` and every placer read the grant.
+- It is judged by the same rule as any run of that size (`Admission.Admits`): line order, a reservation, `backfill-until`, a
+  starving waiter and an admitted exclusive run hold it as before, and a waiter ahead that drains the queue is passed only when it is
+  projected to start no later beside it, or the capped run to end first on its **stretched** duration.
+- Its predicted duration is stretched by predicted ÷ granted cores, wherever an end is projected: a reservation's ETA, backfill,
+  `predictedEndAt`, the measured room's memory curve. Planning errs late: a run whose work never used its prediction ends sooner.
+- Holds, exclusive runs, services, runs joined to another queue and light runs are never capped, nor is any run on macOS, which
+  cannot hold a tree to a quota. Where a quota cannot be set at start (no systemd user session, no delegated cgroup), the run is
+  started anyway and is only slower than the bookings say; tman never culls it for going over its grant.
+- The record says so: `admittedCores` is the grant and `cappedFromCores` what it was predicted at (`tman show`: "held to them;
+  predicted N"); the run says "admitted at N of its predicted M cores" as it starts; `measured.jsonl` logs `capped`; the history
+  reads a capped run that used its whole grant at its prediction, so capping never lowers the next prediction to the grant.
+  `tman queue --json`'s probe carries `cappedAdmitsAtCores`.
+
+```kdl
+scheduler { cpu-capped "off" }   // on (the default) | observe (logs would-cap, admits nothing) | off
+```
+
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.

@@ -65,6 +65,20 @@ below 1.0, behavior changes land in minor releases.
   figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
   while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.
 
+- CPU-capped admission: a run whose memory fits, but which waits only on cores, starts at the cores that are free, held to them by a
+  CPU quota (the scope, cgroup or Job Object that holds `max-cpu`), its memory booked in full. Never under half its predicted cores and at least one; judged by
+  the same rule as any run of that size, so the line, a reservation, `backfill-until` and a starving waiter hold it as before, and a
+  draining waiter ahead is passed only when its start is kept or the capped run ends first on its stretched duration. Every projected
+  end (a reservation's ETA, backfill, `predictedEndAt`, the measured memory curve) stretches a capped run by predicted ÷ granted cores.
+  The record carries `cappedFromCores`, `measured.jsonl` logs `capped`, `tman queue --json`'s probe `cappedAdmitsAtCores`;
+  `scheduler { cpu-capped "off" }` turns it off (`observe` logs `would-cap`). Never on macOS, nor for holds, exclusive runs, services,
+  joint or light runs. On one runner a filtered test run predicted at 5.3 cores re-queued 73 times behind bookings while 2.7 cores and
+  7.9 GB stood idle. Replayed over two runners' records of 2026-12-20 (bookings only): on the one the replay reproduces (31 cores), 45
+  runs started capped, waits fell from 138 to 121 hours, the small runs' p90 from 107 s to 91 s, the big runs' from 504 s to 482 s, CI's
+  6.9 to 6.3 hours; the capped runs took 0.03 hours longer in all. With measured admission on, the measured room already admitted all but
+  4 of them. On the other (9.4 cores), which the replay does not reproduce (its simulated waits are ten times the recorded), waits fell
+  from 2257 to 1696 hours and CI's from 380 to 350.
+
 ### Changed
 
 - The change factor (a change's test projects over the history's median) scales nothing: no longer a prediction's cores or duration. A
