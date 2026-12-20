@@ -229,10 +229,46 @@ public static class Measured
             ["bookedCores"] = run.AdmittedCores, ["bookedMemMb"] = run.AdmittedMemMb,
             ["predictedMemMb"] = run.Prediction?.MemMb, ["predictedWallSeconds"] = run.Prediction?.WallSeconds,
         };
-        if (room is not null)
-            (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
-                (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
+        if (room is not null) Put(line, room);
         more?.Invoke(line);
+        Append(line);
+    }
+
+    static void Put(JsonObject line, Room room)
+    {
+        (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
+            (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
+        (line["busyCores"], line["toComeCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.BudgetCores);
+    }
+
+    /// <summary>How often a queue with waiters logs a <c>sample</c> line.</summary>
+    public static readonly TimeSpan SampleEvery = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// A <c>sample</c> line in <c>measured.jsonl</c>, at most once a <see cref="SampleEvery"/> per queue and only while runs wait: the room
+    /// the machine had, busy cores included, and how many waited. Admission lines alone leave no trace of the stretches nothing is admitted
+    /// in, which on a CPU-bound machine are the ones that matter: the fleet replay could not tell how busy beagle-ab's cores were while its
+    /// runs waited, and played its waits at 38 h against 65 h recorded. Two passes that race on the marker
+    /// write two lines, which is harmless.
+    /// </summary>
+    internal static void Sample(string queue, Room room, int waiting, DateTime now)
+    {
+        if (waiting == 0) return;
+        try
+        {
+            var marker = Path.Combine(Store.Root, "measured-sample-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(queue)))[..12]);
+            if (File.Exists(marker) && now - File.GetLastWriteTimeUtc(marker) < SampleEvery) return;
+            File.WriteAllText(marker, "");
+            File.SetLastWriteTimeUtc(marker, now);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        var line = new JsonObject { ["at"] = now.ToString("o", CultureInfo.InvariantCulture), ["event"] = "sample", ["queue"] = queue, ["waiting"] = waiting };
+        Put(line, room);
+        Append(line);
+    }
+
+    static void Append(JsonObject line)
+    {
         try
         {
             File.AppendAllText(LogPath, line.ToJsonString() + "\n");

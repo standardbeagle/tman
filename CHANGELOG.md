@@ -9,6 +9,10 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+- **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
+  figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
+  while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

@@ -740,7 +740,9 @@ same bookings as before.
 
 `observe` changes nothing: each waiter the bookings keep waiting that it would have started is logged once to
 `~/.tman/measured.jsonl` (`would-start`), and when that waiter is admitted the line says how much sooner it would have been
-(`admitted`, `soonerSeconds`). `on` admits it (`started`). `tman queue` adds a `measured` line; `tman queue --json` carries
+(`admitted`, `soonerSeconds`). `on` admits it (`started`). Every line carries the room it was judged by, busy and still-to-come
+cores included, and while runs wait each queue also logs a `sample` line once a minute (`waiting`, the room), so the stretches in
+which nothing is admitted leave a record too. `tman queue` adds a `measured` line; `tman queue --json` carries
 `measured` per queue (`mode`, `freeCores`, `freeMemMb`, `inUseMb`, `busyCores`, `toComeMb`, `toComeCores`, `marginMb`, `margin`,
 `closed`), `probe.bookedAdmitsNow` and `probe.measuredAdmitsNow` beside `admitsNow` (which follows the mode), `measuredSince` on
 each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted run.

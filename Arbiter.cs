@@ -417,6 +417,7 @@ public static class Arbiter
         // observing, the would-start log takes from a room of its own, as `on` would have admitted: a waiter it only notes is
         // not admitted, so the room a real admission (start-now) is judged by must not lose what that waiter would have taken
         var shadow = measuredMode == Config.Switch.Observe ? Measured.RoomOf(effective, admitted, pressure, host, margin, now) : null;
+        if (room is not null) Measured.Sample(queueName, room, line.Count, now);
         var lightPrograms = LightPrograms();
         foreach (var w in line)
         {
