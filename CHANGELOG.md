@@ -9,6 +9,12 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-20
+
+### Added
+
+- `tman queue --json`: `predictedStartAt` (when the admitted runs' predicted ends free room for a waiter and every waiter ahead of it) and `predictedWallSeconds` on each waiter, for ETAs.
+
 ## [0.24.0] - 2026-12-19
 
 ### Added
