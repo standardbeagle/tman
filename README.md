@@ -1126,8 +1126,27 @@ With fewer than 3 runs of the key, the figures come from the same command under 
 name each run their own way, and `./test` is the same suite whoever runs it), then from the repository's
 runs on this host class that run the same program (the shape's first word, up to 128 of them): a pool
 across commands sized `echo hi` by the repository's test suites. The change factor never scales a pooled
-prediction, whose median is other commands'. With fewer than 3 of those, admission falls back on the
-bucket's run records as before, then on the queue's default. `--cores` and `--mem` (and an alias's
+prediction, whose median is other commands'.
+
+A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
+called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
+repository's runs of the same program (`pooled`, floored by this command's own few peaks). The repository is read
+from the scope directory's git files, without a git process: the origin URL (a linked worktree's, from the common
+directory), else the origin of the repository whose objects a clone borrows (`objects/info/alternates`, as a
+`--shared` clone with its remote removed has), else the git directory's path, plus the scope's path inside the work
+tree. The argument shape keeps the program, flags, subcommand words and paths before the first flag, and turns every
+value into `*`: `dotnet test tests/X.Test --filter FullyQualifiedName~Y` is `dotnet test tests/X.Test --filter *`, and
+`build-and-test.sh <filter>` is `build-and-test.sh *` while a bare `build-and-test.sh` is a shape of its own. A harness
+that gives each attempt its own name and clone (worktrack's hardset arms) made every bucket key new, so none reached 3
+runs and each booked the queue default (1 core, 1G) while using up to 6.8 cores. `tman predict --label …` has no run,
+so it has no such fallback.
+
+A shape can still hold text from the command line (`login hunter2`, `mysql -pSECRET`), and matching needs only equality. So the
+history line keeps the program's name and a hash of the shape, keyed by `~/.tman/history.key` (made on first use, readable by its
+owner only). Deleting the key costs the matches with the lines filed under it.
+
+With fewer than 3 runs at every level, admission falls back on the bucket's run records as before, then on the
+queue's default. `--cores` and `--mem` (and an alias's
 `cores`/`mem`) are floors: the booking is the larger of the floor and the prediction.
 
 Every prediction says where it came from. `tman predict --label …` prints it, for a placer that wants

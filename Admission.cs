@@ -151,7 +151,7 @@ public static class Admission
     static AdmissionCost Uncapped(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
     {
         // the work's own history first (History.Predict): the declared cost is a floor under it
-        if (History.Predict(record.Labels, record.Group) is { } predicted)
+        if (History.Predict(record.Labels, record.Group, record) is { } predicted)
         {
             record.Prediction = predicted;
             var pc = Math.Max(predicted.Cores, aliasCores ?? 0);
