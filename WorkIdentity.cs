@@ -137,7 +137,16 @@ public static class WorkIdentity
     ///   <item>runs of <c>*</c> collapse to one, and the shape is cut at 12 words.</item>
     /// </list>
     /// </summary>
-    public static string ArgShape(string command, IReadOnlyList<string> args, string? scopeDir = null)
+    public static string ArgShape(string command, IReadOnlyList<string> args, string? scopeDir = null) => Shape(command, args, scopeDir, detail: false);
+
+    /// <summary>
+    /// <see cref="ArgShape"/> with each value cut to its lead instead of <c>*</c>: up to and including its first <c>/ ~ . = :</c>, else
+    /// its first 12 characters (<c>--select e2e/assigned.spec.ts</c> is <c>--select e2e/</c>, <c>--select tests/A.cs</c> is
+    /// <c>--select tests/</c>), so runs of one shape that select different suites can be told apart (<see cref="HistorySplit"/>).
+    /// </summary>
+    public static string ArgDetail(string command, IReadOnlyList<string> args, string? scopeDir = null) => Shape(command, args, scopeDir, detail: true);
+
+    static string Shape(string command, IReadOnlyList<string> args, string? scopeDir, bool detail)
     {
         var words = new List<string> { Canon.CommandLabel(command) };
         var afterFlag = false;
@@ -147,17 +156,24 @@ public static class WorkIdentity
             if (arg.Length > 1 && arg[0] == '-' && !arg.Contains(' '))
             {
                 var eq = arg.IndexOf('=');
-                word = eq > 0 ? arg[..eq] + "=*" : arg;
+                word = eq > 0 ? arg[..eq] + "=" + (detail ? Lead(arg[(eq + 1)..]) : "*") : arg;
                 afterFlag = true;
             }
             else if (!afterFlag && KeptPositional(arg, scopeDir) is { } kept) word = kept;
-            else word = "*";
-            if (word == "*" && words[^1] == "*") continue;
+            else word = detail ? Lead(arg) : "*";
+            if (word == words[^1] && (word == "*" || detail)) continue;
             words.Add(word);
             if (words.Count >= MaxShapeTokens) break;
         }
         var shape = string.Join(' ', words);
         return shape.Length <= MaxShapeChars ? shape : shape[..MaxShapeChars];
+    }
+
+    static string Lead(string value)
+    {
+        var cut = value.IndexOfAny(['/', '~', '.', '=', ':', ' ']);
+        var lead = cut >= 0 ? value[..(cut + 1)] : value;
+        return lead.Length <= 12 ? lead : lead[..12];
     }
 
     static string? KeptPositional(string arg, string? scopeDir)

@@ -22,9 +22,17 @@ static class PredictReplay
 {
     sealed record Run(History.Entry Entry, RunRecord? Record, IReadOnlyDictionary<string, string>? Labels, string? Group, DateTime StartUtc);
 
-    sealed record Variant(string Name, bool PassRun);
+    /// <param name="Features">The features <see cref="HistorySplit"/> may split by; none, no split.</param>
+    sealed record Variant(string Name, bool PassRun, string[] Features, string[]? Dims = null);
 
-    static readonly Variant[] Variants = [new("old", false), new("new", true)];
+    static readonly string[] Chosen = HistorySplit.Features;
+
+    static Variant[] Variants =
+    [
+        new("old", false, []), new("work", true, []), new("split", true, Chosen),
+        .. HistorySplit.Known.Select(f => new Variant("s:" + f, true, [f])),
+        new("m:args", true, ["args"], Dims: ["memory"]), new("d:args", true, ["args"], Dims: ["duration"]),
+    ];
 
     sealed record Outcome(string Host, Run Run, Dictionary<string, History.Prediction?> By);
 
@@ -34,6 +42,7 @@ static class PredictReplay
         var hosts = new List<(string Name, string Cpus, string History, string Runs, string? Repos)>();
         for (var i = 0; i < args.Length; i++)
         {
+            if (args[i] == "--variants") { var keep = args[++i].Split(','); Variants = Variants.Where(v => keep.Contains(v.Name)).ToArray(); continue; }
             if (args[i] == "--since") { since = DateTime.Parse(args[++i], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); continue; }
             var p = args[i].Split(':');
             if (p.Length < 4) { Console.Error.WriteLine("usage: tman-replay predict <name>:<cpus>:<history dir>:<runs dir>[:<repos.tsv>]... [--since T]"); return 2; }
@@ -52,11 +61,18 @@ static class PredictReplay
         Console.WriteLine();
         Console.WriteLine("by source of the new prediction:");
         Header();
-        foreach (var g in all.GroupBy(o => o.By["new"]?.Source ?? "none").OrderBy(g => g.Key)) Report("src " + g.Key, g.ToList());
+        foreach (var g in all.GroupBy(o => o.By[Lead]?.Source ?? "none").OrderBy(g => g.Key)) Report("src " + g.Key, g.ToList());
         Console.WriteLine();
         Console.WriteLine("runs the old prediction left to the queue default (1 core, 1G):");
         Header();
-        Report("gained", all.Where(o => o.By["old"] is null).ToList());
+        Report("gained", all.Where(o => o.By.TryGetValue("old", out var old) && old is null).ToList());
+        Console.WriteLine();
+        Console.WriteLine($"runs {Lead} split (HistorySplit), and the rest:");
+        Header();
+        Report("split", all.Where(o => o.By[Lead]?.Split is not null).ToList());
+        Report("not split", all.Where(o => o.By[Lead] is { Split: null }).ToList());
+        foreach (var g in all.Where(o => o.By[Lead]?.Split is not null).GroupBy(o => o.By[Lead]!.Split!.Split(' ')[0] + " " + o.By[Lead]!.Split!.Split(' ')[1].Split('=')[0]))
+            Report(g.Key, g.ToList());
         Console.WriteLine();
         Console.WriteLine("every run, one without a prediction booked at the queue default (1 core, 1G, no duration):");
         Header();
@@ -68,8 +84,10 @@ static class PredictReplay
 
     static readonly History.Prediction Default = new() { Source = "default", MemMb = 1024, Cores = 1 };
 
+    static string Lead => Variants.Any(v => v.Name == "split") ? "split" : Variants[^1].Name;
+
     static void Header() =>
-        Console.WriteLine($"{"set",-22} {"var",-5} {"runs",6} {"pred",6}  {"mem p50",7} {"mem p90",7} {"under",6}  {"wall p50",8} {"wall p90",8}  {"cores p50",9} {"cores p90",9}  {"memGBh pred/used",16}");
+        Console.WriteLine($"{"set",-14} {"var",-14} {"runs",5} {"pred",5}  {"mem p50",7} {"mem p90",7} {"under",6} {"|ln|",5}  {"wall p50",8} {"wall p90",8} {"|ln|",5}  {"cores p50",9} {"cores p90",9}  {"memGBh pred/used",16}");
 
     static void Report(string name, List<Outcome> outcomes)
     {
@@ -82,9 +100,12 @@ static class PredictReplay
             var predGbh = got.Sum(x => x.P.MemMb * x.Entry.WallSeconds) / 1024 / 3600;
             var usedGbh = got.Sum(x => x.Entry.PeakMemMb * x.Entry.WallSeconds) / 1024 / 3600;
             var under = mem.Count == 0 ? 0 : mem.Count(m => m > 1) / (double)mem.Count;
-            Console.WriteLine($"{name,-22} {v.Name,-5} {outcomes.Count,6} {got.Count,6}  {Pct(mem, .5),7:0.000} {Pct(mem, .9),7:0.000} {under,6:0.000}  {Pct(wall, .5),8:0.000} {Pct(wall, .9),8:0.000}  {Pct(cores, .5),9:0.000} {Pct(cores, .9),9:0.000}  {predGbh,8:0}/{usedGbh,-7:0}");
+            Console.WriteLine($"{name,-14} {v.Name,-14} {outcomes.Count,5} {got.Count,5}  {Pct(mem, .5),7:0.000} {Pct(mem, .9),7:0.000} {under,6:0.000} {AbsLn(mem),5:0.00}  {Pct(wall, .5),8:0.000} {Pct(wall, .9),8:0.000} {AbsLn(wall),5:0.00}  {Pct(cores, .5),9:0.000} {Pct(cores, .9),9:0.000}  {predGbh,8:0}/{usedGbh,-7:0}");
         }
     }
+
+    /// <summary>The mean distance of a ratio from 1 on a log scale: 0.69 is off by 2x on average, either way.</summary>
+    static double AbsLn(List<double> v) => v.Count == 0 ? double.NaN : v.Average(x => Math.Abs(Math.Log(Math.Max(x, 1e-3))));
 
     static double Pct(List<double> v, double p)
     {
@@ -147,7 +168,11 @@ static class PredictReplay
                 while (next < byEnd.Count && byEnd[next].Entry.EndedUtc <= run.StartUtc) Append(byEnd[next++]);
                 var by = new Dictionary<string, History.Prediction?>(StringComparer.Ordinal);
                 foreach (var v in Variants)
+                {
+                    HistorySplit.Features = v.Features;
+                    HistorySplit.Dimensions = v.Dims ?? ["memory", "duration"];
                     by[v.Name] = History.Predict(run.Labels, run.Group, v.PassRun ? run.Record : null);
+                }
                 outcomes.Add(new Outcome(name, run, by));
             }
         }
@@ -155,6 +180,8 @@ static class PredictReplay
         {
             Environment.SetEnvironmentVariable("TMAN_HOME", prevHome);
             History.HostClassOverride = null;
+            HistorySplit.Features = Chosen;
+            HistorySplit.Dimensions = ["memory", "duration"];
             WorkIdentity.RepoOverride = null;
             try { Directory.Delete(home, true); } catch (IOException) { }
         }
@@ -170,10 +197,16 @@ static class PredictReplay
         {
             var scope = WorkIdentity.ScopeOf(r);
             copy.ArgShape = WorkIdentity.ArgShape(r.Command, r.Args, scope);
+            copy.ArgDetail = WorkIdentity.ArgDetail(r.Command, r.Args, scope);
+            copy.Files = IntLabel(r.Labels, History.ChangeFiles);
+            copy.Lines = IntLabel(r.Labels, History.ChangeLines);
             copy.Repo = e.Key.StartsWith("bucket|", StringComparison.Ordinal) ? WorkIdentity.RepoOf(scope) : null;
         }
         History.Append(copy);
     }
+
+    static int? IntLabel(IReadOnlyDictionary<string, string>? labels, string key) =>
+        labels is not null && labels.TryGetValue(key, out var v) && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
 
     static string KeyOf(IReadOnlyDictionary<string, string>? labels, string? group, string hostClass)
     {

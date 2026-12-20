@@ -96,6 +96,11 @@ public static class History
         public string? ArgShape { get; set; }
         /// <summary>A bucket-keyed run's repository (<see cref="WorkIdentity.RepoOf"/>); null for a labelled run, and when none was found.</summary>
         public string? Repo { get; set; }
+        /// <summary>The arguments with each value cut to its lead (<see cref="WorkIdentity.ArgDetail"/>), a feature <see cref="HistorySplit"/> may split by.</summary>
+        public string? ArgDetail { get; set; }
+        /// <summary>Files and lines the change touched (<see cref="ChangeFiles"/>, <see cref="ChangeLines"/>); null without the labels.</summary>
+        public int? Files { get; set; }
+        public int? Lines { get; set; }
     }
 
     /// <summary>A run's predicted cost and where it came from.</summary>
@@ -124,10 +129,16 @@ public static class History
         /// whose curve was recorded, × <see cref="CurveHeadroom"/>, in MB. Null under <see cref="MinRuns"/> such runs (<see cref="Measured.RestPeak"/>).
         /// </summary>
         public long[]? RestPeakMb { get; set; }
+        /// <summary>
+        /// How the key's runs were split for this run (<see cref="HistorySplit"/>): <c>memory|duration &lt;feature&gt;=&lt;value&gt;</c>; null when
+        /// they were not.
+        /// </summary>
+        public string? Split { get; set; }
         public string Why { get; set; } = "";
     }
 
     public static string HostClass => HostClassOverride ?? $"{Host.MachineCpus}c";
+
 
     /// <summary>The replay's machine class, which is the recorded machine's rather than the one replaying (tests/Tman.Replay).</summary>
     internal static string? HostClassOverride;
@@ -263,6 +274,9 @@ public static class History
             PredictedWallSeconds = r.Prediction?.WallSeconds,
             PredictedSource = r.Prediction?.Source,
             ArgShape = WorkIdentity.ArgShape(r.Command, r.Args, scope),
+            ArgDetail = WorkIdentity.ArgDetail(r.Command, r.Args, scope),
+            Files = IntLabel(r.Labels, ChangeFiles),
+            Lines = IntLabel(r.Labels, ChangeLines),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
         };
         try { Append(entry); }
@@ -375,8 +389,27 @@ public static class History
             }
             if (entries.Count < MinRuns) return null;
         }
+        // one key, two kinds of work (a filtered run and the full suite): predict from this run's kind when a feature says which it is
+        var split = source == "pooled" ? null : HistorySplit.Find(entries, SplitValues(labels, run));
         return From(key, source, entries, IntLabel(labels, ChangeTests),
-            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own, program);
+            labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1", own, program, split);
+    }
+
+    /// <summary>This run's value of each feature <see cref="HistorySplit"/> may split by, as <see cref="Record"/> would file them.</summary>
+    static Dictionary<string, string?> SplitValues(IReadOnlyDictionary<string, string>? labels, RunRecord? run)
+    {
+        var scope = run is null ? null : WorkIdentity.ScopeOf(run);
+        var files = IntLabel(labels, ChangeFiles);
+        var probe = new Entry
+        {
+            ArgDetail = run is null ? null : WorkIdentity.ArgDetail(run.Command, run.Args, scope),
+            ArgShape = run is null ? null : WorkIdentity.ArgShape(run.Command, run.Args, scope),
+            Docs = labels is not null && labels.TryGetValue(ChangeDocs, out var d) && d == "1",
+            Tests = IntLabel(labels, ChangeTests),
+            Files = files,
+            Lines = IntLabel(labels, ChangeLines),
+        };
+        return HistorySplit.Features.ToDictionary(f => f, f => HistorySplit.ValueOf(f, probe), StringComparer.Ordinal);
     }
 
     /// <param name="own">
@@ -386,10 +419,17 @@ public static class History
     /// is 5G).
     /// </param>
     /// <param name="program">The program a pooled prediction pooled; the key's when null.</param>
+    /// <param name="split">
+    /// When the key's runs are two kinds of work and this run's kind is known (<see cref="HistorySplit"/>): split by memory, every figure
+    /// comes from this kind's runs; split by duration, time and cores do and memory stays the key's.
+    /// </param>
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
-        IReadOnlyList<Entry>? own = null, string? program = null)
+        IReadOnlyList<Entry>? own = null, string? program = null, HistorySplit.Result? split = null)
     {
         var pooled = source == "pooled";
+        var all = entries.Count;
+        if (split is { Dimension: "memory" }) entries = split.Subset;
+        var timed = split is { Dimension: "duration" } ? split.Subset : entries;
         // the change factor scales this work by how much of it the change touches, against the same work's
         // own runs. A pool is other commands: its median says nothing about this one, and scaling a pool's
         // peak by it doubled a 6G p90 to the 12.8G head that blocked build3's queue (2026-12-07)
@@ -406,12 +446,12 @@ public static class History
         var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
         var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
         var memMb = (long)Math.Ceiling(peak * Math.Max(1, factor) * MemHeadroom / 256.0) * 256;
-        var peakCores = entries.Max(e => e.PeakCores);
-        var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
-        var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
-        var walls = entries.Select(e => e.WallSeconds).Where(v => v > 0).ToList();
+        var peakCores = timed.Max(e => e.PeakCores);
+        var cores = Math.Round(Math.Min(P90(timed.Select(e => e.MeanCores)) * factor, peakCores > 0 ? peakCores : double.MaxValue), 1);
+        var wall = Math.Round(P90(timed.Select(e => e.WallSeconds)) * timeFactor);
+        var walls = timed.Select(e => e.WallSeconds).Where(v => v > 0).ToList();
         var medianWall = walls.Count > 0 ? Math.Round(Median(walls) * timeFactor) : 0;
-        var cpu = Math.Round(P90(entries.Select(e => e.CpuSeconds)) * timeFactor);
+        var cpu = Math.Round(P90(timed.Select(e => e.CpuSeconds)) * timeFactor);
 
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
         var held = (pooled ? own ?? [] : entries).Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "";
@@ -428,13 +468,17 @@ public static class History
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"p90 peak {g(peak)} of {from}";
+        var splitWhy = split is null ? ""
+            : $"; {(split.Dimension == "memory" ? "" : "time and cores from ")}the {split.Subset.Count} runs of {all} with {split.Feature} {split.Value} " +
+              $"(the key's {split.Dimension} is two kinds of work, {(split.Upper ? "this the larger" : "this the smaller")})";
         var why = $"{g(memMb)}: {peakIs} × {Math.Max(1, factor):0.0#} × {MemHeadroom}; " +
-                  $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}";
+                  $"{cores:0.0} cores (p90 mean); ~{Canon.Duration(TimeSpan.FromSeconds(wall))}; {change}{held}{splitWhy}";
         return new Prediction
         {
             Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
             MemMb = memMb, Cores = cores, WallSeconds = wall, MedianWallSeconds = medianWall, CpuSeconds = cpu, Why = why,
             RestPeakMb = pooled ? null : RestPeak(entries, Math.Max(1, factor)),
+            Split = split is null ? null : $"{split.Dimension} {split.Feature}={split.Value}",
         };
     }
 

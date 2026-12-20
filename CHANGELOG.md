@@ -18,6 +18,13 @@ below 1.0, behavior changes land in minor releases.
   repository (`repo`). worktrack's hardset arms, each with its own run name and clone, never reached 3 runs of a key and booked
   the queue default (1 core, 1G) while using up to 6.8 cores. Replayed over four runners' histories (5,259 runs, 2026-12-17 to
   20), 1,076 runs that had no prediction get one (memory used/predicted p50 0.43, p90 0.87, 2.4% outgrew it).
+- A key whose runs are two kinds of work is split automatically. When its own peaks (or durations) form two clusters at least 2x
+  apart, with two runs on each side, and the runs' argument detail (each value cut to its lead: `--select e2e/` vs
+  `--select tests/`, a filter vs none) tells which cluster a run is in, judged leave-one-out over the key's runs, a run is
+  predicted from the runs that share its detail (or its cluster's, when those are under 3). A split by duration takes time and
+  cores from them and keeps the key's memory. A value seen on both sides, or a run whose kind is unknown, keeps the p90 over both.
+  History lines also keep `argDetail` and the change's `files` and `lines`. Replayed over the runs it splits (318 of 5,259):
+  memory used/predicted p50 0.21 -> 0.48 (p90 0.89 -> 0.90, outgrew 4.4% -> 5.7%), duration p50 0.13 -> 0.75 (p90 1.03 -> 1.18).
 - `tman-replay predict` (tests/Tman.Replay): replays machines' histories through the prediction, each run predicted from the runs
   that ended before it started, and reports use over prediction for memory, duration and cores.
 
