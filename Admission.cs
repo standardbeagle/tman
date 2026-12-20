@@ -1004,11 +1004,88 @@ public static class Admission
         if (candidate.Prediction is not { WallSeconds: > 0 } p) return null;
         if (StartEta(CostOf(blocker), admitted, outside, queue, now, out _, out var fits) is not { } eta) return null;
         if (onlyWhenItFits && !fits) return null;
-        return now + TimeSpan.FromSeconds(p.WallSeconds) <= eta;
+        // a run admitted at fewer cores than predicted takes longer by as much (Stretch)
+        return now + TimeSpan.FromSeconds(p.WallSeconds * Stretch(candidate)) <= eta;
     }
 
     /// <summary>Off only in a replay of the rule before it (tests/Tman.Replay).</summary>
     internal static bool PassBeside = true;
+
+    /// <summary>
+    /// How much longer than predicted a run held to fewer cores than predicted is expected to take: predicted ÷ granted cores
+    /// (<see cref="RunRecord.CappedFromCores"/> ÷ <see cref="RunRecord.AdmittedCores"/>), 1 for a run admitted at what it asked for. Every
+    /// projection of when a run ends reads its prediction through this (<see cref="PredictedEnd"/>, <see cref="BackfillEndsFirst"/>,
+    /// <see cref="Measured.RestPeak"/>), so a capped run is never planned as if it had its cores. A run whose work never used its
+    /// prediction ends sooner than that; the planning errs late, toward whoever waits for it.
+    /// </summary>
+    internal static double Stretch(RunRecord r) =>
+        r.CappedFromCores is { } from && r.AdmittedCores is > 0 and var granted && from > granted ? from / granted : 1;
+
+    /// <summary>The least share of its predicted cores a run is ever admitted at (<see cref="CapFloor"/>). Settable for the replay; production never changes it.</summary>
+    internal static double CapFloorShare = 0.5;
+
+    /// <summary>The fewest cores a run is ever admitted at, whatever its share (<see cref="CapFloor"/>). Settable for the replay.</summary>
+    internal static double CapFloorCores = 1;
+
+    /// <summary>
+    /// The fewest cores a run predicted at <paramref name="predicted"/> cores is admitted at: <see cref="CapFloorShare"/> of them, and never under
+    /// <see cref="CapFloorCores"/> (nor over <paramref name="predicted"/>). A sliver of a core would only stretch the run past its caller's
+    /// patience while it holds its memory the whole time. Chosen by replay over two runners' lines of 2026-12-20 (CHANGELOG 0.28).
+    /// </summary>
+    internal static double CapFloor(double predicted) => Math.Min(predicted, Math.Max(CapFloorCores, CapFloorShare * predicted));
+
+    /// <summary>
+    /// True when <paramref name="w"/> may be admitted at fewer cores than it asked for: finite work tman can hold to a CPU quota. A hold
+    /// books work that runs elsewhere, an exclusive run starts whatever the budget, a service never ends (so its stretch is no plan), and a
+    /// run joined to other queues or on the light lane is admitted by rules of their own.
+    /// </summary>
+    static bool Cappable(RunRecord w) =>
+        !w.Hold && !w.Exclusive && !w.Service && w.OnLightLane != true && w.AlsoQueues is not { Count: > 0 } && w.CappedFromCores is null;
+
+    /// <summary>
+    /// CPU-capped admission: <paramref name="w"/>, which <see cref="Admits"/> keeps waiting at <paramref name="cost"/>, as it would be admitted
+    /// at the cores that are free — the fewer of what it asked for and what the bookings (or, given <paramref name="roomFreeCores"/>, the
+    /// measured room) leave — or null when it would not be. Its memory and slots are booked in full; it is admitted only when the rule
+    /// admits it at those cores, so the line, the reservation, backfill-until and a starving waiter hold it exactly as they hold any run
+    /// of that size, and a waiter ahead that drains the queue is passed only if it is projected to start no later, or the capped run to
+    /// end first on its STRETCHED duration (the candidate carries <see cref="RunRecord.CappedFromCores"/>, so every projection reads it
+    /// through <see cref="Stretch"/>). Never under <see cref="CapFloor"/>, never for a run that would fit at what it asked for.
+    /// The candidate returned is a copy of <paramref name="w"/> as it would be admitted; nothing is written.
+    /// </summary>
+    internal static (RunRecord Candidate, AdmissionCost Cost)? CoreCapped(RunRecord w, NamedQueue queue, AdmissionCost cost,
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, double? roomFreeCores = null,
+        Func<RunRecord, AdmissionCost, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
+    {
+        if (!Cappable(w) || cost.Cores <= 0) return null;
+        var free = FreeCores(queue, admitted, outside);
+        if (roomFreeCores is { } room && room > free) free = room;
+        // tenths of a core, rounded down: the quota is a share of a period, and a grant must never be more than was free
+        var granted = Math.Floor(Math.Min(cost.Cores, free) * 10 + 1e-9) / 10;
+        if (granted >= cost.Cores || granted < CapFloor(cost.Cores) - 1e-9) return null;
+        var capped = CappedAt(w, granted, cost.Cores);
+        var c = cost with { Cores = granted };
+        Func<AdmissionCost, bool>? fits = measured is null ? null : x => measured(capped, x);
+        return Admits(capped, queue, c, false, all, admitted, outside, fits, measuredStart) ? (capped, c) : null;
+    }
+
+    /// <summary>The cores the bookings leave in <paramref name="queue"/>: its budget less what each admitted run is charged and outside load.</summary>
+    internal static double FreeCores(NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside)
+    {
+        var used = admitted.Sum(r => ChargeOf(r).Cores);
+        // as FitsBesideOutside: outside load under the noise floor is none while nothing is admitted
+        if (outside is { } o) used += admitted.Count == 0 && o.Cores < OutsideNoiseFloor.Cores ? 0 : o.Cores;
+        return queue.Cores - used;
+    }
+
+    /// <summary><paramref name="w"/> as it is admitted at <paramref name="granted"/> of <paramref name="predicted"/> cores (never saved: a reading).</summary>
+    internal static RunRecord CappedAt(RunRecord w, double granted, double predicted)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize(
+            System.Text.Json.JsonSerializer.Serialize(w, RunRecordJsonContext.Default.RunRecord), RunRecordJsonContext.Default.RunRecord)!;
+        copy.AdmittedCores = granted;
+        copy.CappedFromCores = predicted;
+        return copy;
+    }
 
     /// <summary>
     /// True when <paramref name="head"/> is projected to start no later with <paramref name="candidate"/> admitted, taken to run for ever, than
@@ -1055,9 +1132,11 @@ public static class Admission
         if (UnknownTakesItsAge && r.AdmittedUtc is { } admitted && (r.Prediction is not { MedianWallSeconds: > 0 } || admitted + TimeSpan.FromSeconds(r.Prediction.WallSeconds) <= now))
             return now + Again(now - admitted);
         if (r.AdmittedUtc is not { } at || r.Prediction is not { MedianWallSeconds: > 0 } p) return null;
-        var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds);
+        // a run held to fewer cores than predicted is predicted to take longer by as much (Stretch)
+        var stretch = Stretch(r);
+        var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds * stretch);
         if (median > now) return median;
-        var late = at + TimeSpan.FromSeconds(p.WallSeconds);
+        var late = at + TimeSpan.FromSeconds(p.WallSeconds * stretch);
         return late > now ? late : null;
     }
 

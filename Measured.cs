@@ -85,7 +85,8 @@ public static class Measured
     internal static long? RestPeak(RunRecord r, TimeSpan age)
     {
         if (r.Prediction is not { } p) return null;
-        var median = p.MedianWallSeconds > 0 ? p.MedianWallSeconds : p.WallSeconds;
+        // a run held to fewer cores than predicted goes through its curve that much slower (Admission.Stretch)
+        var median = (p.MedianWallSeconds > 0 ? p.MedianWallSeconds : p.WallSeconds) * Admission.Stretch(r);
         if (median > 0 && age.TotalSeconds >= PastPeakAfter * median) return 0;
         if (p.RestPeakMb is { Length: > 0 } curve && median > 0)
         {

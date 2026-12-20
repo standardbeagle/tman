@@ -112,7 +112,21 @@ public static class History
         public string? Repo { get; set; }
         /// <summary>True when it ran a filtered part of a suite, false when it ran all of it (<see cref="FocusOf"/>); null when not known (filed before 0.28).</summary>
         public bool? Focused { get; set; }
+
+        /// <summary>
+        /// The cores it was held to, and those it was predicted at, when it was admitted at fewer (<see cref="Admission.CoreCapped"/>); null
+        /// otherwise. A run that used its whole grant says only that it needed at least that much: its cores are then read as its prediction.
+        /// </summary>
+        public double? CappedCores { get; set; }
+        public double? CappedFromCores { get; set; }
+
+        /// <summary>The cores this run says the work needs: its mean, or, for a run that used all of a capped grant, what it was predicted at.</summary>
+        internal double NeededCores =>
+            CappedCores is { } cap && CappedFromCores is { } from && MeanCores >= CapUsedShare * cap ? Math.Max(MeanCores, from) : MeanCores;
     }
+
+    /// <summary>The share of a capped grant a run must use to count as held by it (<see cref="Entry.NeededCores"/>).</summary>
+    internal const double CapUsedShare = 0.9;
 
     /// <summary>
     /// Whether a run runs a filtered part of its tests: its <see cref="FocusLabel"/>, else what its command line says
@@ -357,6 +371,8 @@ public static class History
             ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope)),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
             Focused = FocusOf(r.Labels, r),
+            CappedCores = r.CappedFromCores is null ? null : r.AdmittedCores,
+            CappedFromCores = r.CappedFromCores,
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
@@ -578,8 +594,11 @@ public static class History
         var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
         var memMb = (long)Math.Ceiling(peak * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
-        // the change factor never scales cores: more test projects make a run longer, not wider (FactorOnCores)
-        var cores = Math.Round(Math.Min(P90(entries.Select(e => e.MeanCores)) * (FactorOnCores ? factor : 1), peakCores > 0 ? peakCores : double.MaxValue), 1);
+        // the change factor never scales cores: more test projects make a run longer, not wider (FactorOnCores); a run held
+        // to a capped grant it used up is a floor, not a measure: it is read at what it was predicted at, or capping would
+        // lower the next prediction to the grant, and the one after to its grant
+        var cores = Math.Round(Math.Min(P90(entries.Select(e => e.NeededCores)) * (FactorOnCores ? factor : 1),
+            peakCores > 0 ? Math.Max(peakCores, entries.Max(e => e.NeededCores)) : double.MaxValue), 1);
         var wall = Math.Round(P90(entries.Select(e => e.WallSeconds)) * timeFactor);
         var walls = entries.Select(e => e.WallSeconds).Where(v => v > 0).ToList();
         var medianWall = walls.Count > 0 ? Math.Round(Median(walls) * timeFactor) : 0;

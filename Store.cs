@@ -303,6 +303,13 @@ public sealed class RunRecord
     public long? AdmittedMemMb { get; set; }
 
     /// <summary>
+    /// The cores this run was predicted at when it was admitted at fewer (<see cref="Admission.CoreCapped"/>): its memory fitted and the
+    /// cores did not, so it started at <see cref="AdmittedCores"/>, held to them by a CPU quota, and is expected to take this ÷
+    /// <see cref="AdmittedCores"/> times as long (<see cref="Admission.Stretch"/>). Null for a run admitted at what it asked for.
+    /// </summary>
+    public double? CappedFromCores { get; set; }
+
+    /// <summary>
     /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,
     /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
     /// </summary>
