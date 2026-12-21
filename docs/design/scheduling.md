@@ -1235,7 +1235,7 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   (`restPeakMb`). CI job holds: p90 peak × 1.25 (`JobHeadroom`). Agent holds (fleet-run
   `agent-holds.py`): the kind's p90 × 1.25 after 12 samples, else 512 MB.
 - *Cold start.* key → shape → work → stem (0.28) → pooled → few (2 runs, highest × 1.25) → the
-  queue default. A filtered test run learns only from filtered runs (0.28). The replays: the stem level
+  queue default. A filtered test run learns only from filtered runs (0.28); of its own key, shape or work, runs of unknown focus (filed before 0.28) count until 3 known-filtered ones exist (0.28.1). The replays: the stem level
   serves 129 runs, booked 33 GB-h for 23 used, against 37 before.
 - *Sizes from past use* (`sizes "on"` for test/build/lint): 5 memory-clean runs book their highest
   need × 1.25, never above what was asked (0.28).

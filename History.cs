@@ -154,8 +154,20 @@ public static class History
         return p.Length < 4 ? null : string.Join('|', p[2..^1]);
     }
 
-    static List<Entry> Alike(List<Entry> entries, bool? focus) =>
-        !FocusRule || focus is not { } f ? entries : entries.Where(e => f ? e.Focused == true : e.Focused != true).ToList();
+    /// <summary>
+    /// The entries a run of this focus learns from: a filtered run from filtered runs, any other from runs not known to be filtered.
+    /// With <paramref name="sameShape"/> (the run's own key or shape: the same command), a filtered run with fewer than
+    /// <see cref="MinRuns"/> filtered runs also counts the runs whose focus is unknown, the ones filed before 0.28: there an unknown is
+    /// most likely this very command run filtered, and leaving it out booked fleet-run's 1 core and 1G for `tman testf` runs of
+    /// beagle-term that build before they filter and peak at 3.3G with ~5.6 cores busy (beagle-ab, 2026-12-21). A stem or a pool
+    /// stays strict: there an unknown is any other command, and the repository's full suites sized a one-file pytest.
+    /// </summary>
+    static List<Entry> Alike(List<Entry> entries, bool? focus, bool sameShape = false)
+    {
+        if (!FocusRule || focus is not { } f) return entries;
+        var alike = entries.Where(e => f ? e.Focused == true : e.Focused != true).ToList();
+        return f && sameShape && alike.Count < MinRuns ? entries.Where(e => e.Focused != false).ToList() : alike;
+    }
 
     /// <summary>A run's predicted cost and where it came from.</summary>
     public sealed class Prediction
@@ -458,7 +470,7 @@ public static class History
     {
         var key = KeyFor(labels, group);
         var focus = FocusOf(labels, run);
-        var entries = Alike(KeyRuns(key), focus);
+        var entries = Alike(KeyRuns(key), focus, sameShape: true);
         var source = "key";
         List<Entry> own = [];
         string? program = null;
@@ -469,7 +481,7 @@ public static class History
             if (!Directory.Exists(Dir)) return null;
             if (PoolOf(key) is { } pool)
             {
-                entries = Alike(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"), focus);
+                entries = Alike(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"), focus, sameShape: true);
                 source = "shape";
                 // a command new to this machine: the repository's runs of the same program and first word ("go vet" for
                 // "go vet ./internal/mocks"), before all of its runs of that program (build3/beagle-ab, 2026-12-17..20: a new run name
@@ -497,9 +509,10 @@ public static class History
                 var shape = WorkIdentity.ArgShape(run.Command, run.Args, WorkIdentity.ScopeOf(run));
                 program = WorkIdentity.ProgramOf(shape);
                 var filed = WorkIdentity.FiledShape(shape);
-                var mine = Alike(ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program), focus);
+                var programs = ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program);
+                var mine = Alike(programs, focus);
                 own = entries;
-                entries = mine.Where(e => e.ArgShape == filed).ToList();
+                entries = Alike(programs.Where(e => e.ArgShape == filed).ToList(), focus, sameShape: true);
                 source = "work";
                 if (entries.Count < MinRuns)
                 {

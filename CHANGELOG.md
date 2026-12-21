@@ -11,6 +11,11 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A filtered run learns from its own command's runs filed before 0.28.** 0.28's focus rule kept a filtered run's prediction to runs
+  known to filter, and every run filed before 0.28 has no focus, so a filtered run of a known command started over: beagle-term's 16
+  `tman testf` runs on beagle-ab (peak 3.3 GB, ~5.6 cores busy, since testf builds before it filters) stopped counting, and the next
+  booked fleet-run's 1 core and 1G. Of its own key, shape or work, a filtered run with fewer than 3 known-filtered runs now also learns
+  from runs of unknown focus. The stem and the pool stay strict, so a one-file pytest still gets no repository-wide floor.
 - **A `tman run` stopped with SIGTERM or SIGHUP ends its own record.** fleet-run's lifeline ends a queued run with SIGTERM when its
   caller goes, agents' tools kill tman the same way, and a closed terminal sends SIGHUP. tman answered only SIGINT, so it died with
   the record open and the next sweep wrote "runner died while queued", a run the fleet lost (146 fleet-run and 182 direct runs on the

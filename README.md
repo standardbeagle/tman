@@ -1154,8 +1154,11 @@ known to filter theirs. A filtered run is one whose `size.focus` label says `fil
 `full` on test and e2e runs), else one whose command line carries a test filter: `--filter`, `-k`, `-g`/`--grep`,
 `--testNamePattern`, `-run`, `--tests`, or an xUnit name expression (`FullyQualifiedName~`), a `bash -c` script's text
 included. The two are one command and one shape: pooled together, a focused run that peaked at 674 MB was predicted
-5.2 GB, the repository's full suites. A history entry keeps `focused`; an entry filed before it is not known to filter,
-so a filtered run starts with no history of its own and books what it asks or the queue's default until it has some.
+5.2 GB, the repository's full suites. A history entry keeps `focused`; an entry filed before 0.28 has none. Of its own
+command (its key, its shape, its work), a filtered run with fewer than 3 runs known to filter also learns from those of
+unknown focus, which there are most likely the same command filtered: beagle-term's `tman testf` builds before it filters,
+peaks at 3.3 GB with ~5.6 cores busy, and booked fleet-run's 1 core and 1G while they were left out. The stem and the pool
+stay strict, so a one-file pytest is not sized by the repository's other python3 work.
 
 A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
 called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
