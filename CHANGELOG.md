@@ -52,6 +52,10 @@ below 1.0, behavior changes land in minor releases.
   `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests. A peer record of a schema this
   tman does not read is named in the `unknown-parent` note.
 
+- **The PyPI package is `tman-runner`.** The name `tman` on PyPI belongs to another project, so no release could publish there.
+  Install with `uv tool install tman-runner` or `pipx install tman-runner`; the command is still `tman`. npm and the PowerShell
+  Gallery keep their names.
+
 ## [0.28.1] - 2026-12-21
 
 ### Fixed

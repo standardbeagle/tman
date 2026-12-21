@@ -129,7 +129,7 @@ jobs:
         run: |
           # testwalk and statewalk from nuget.org (as the tlc job), tman from its latest release (`./test` runs testwalk under it).
           dotnet tool install -g Testwalk --version 0.2.5
-          dotnet tool install -g Statewalk --version 1.2.0
+          dotnet tool install -g Statewalk --version 1.3.1
           mkdir -p "$HOME/.local/bin"
           gh release download -R "$GITHUB_REPOSITORY" -p tman-linux-x64.tar.gz -D "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/tman-linux-x64.tar.gz" -C "$HOME/.local/bin" tman
@@ -170,7 +170,7 @@ jobs:
         run: |
           # testwalk and statewalk from nuget.org (as the tlc job), tman from its latest release (`./test` runs testwalk under it).
           dotnet tool install -g Testwalk --version 0.2.5
-          dotnet tool install -g Statewalk --version 1.2.0
+          dotnet tool install -g Statewalk --version 1.3.1
           mkdir -p "$HOME/.local/bin"
           gh release download -R "$GITHUB_REPOSITORY" -p tman-linux-x64.tar.gz -D "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/tman-linux-x64.tar.gz" -C "$HOME/.local/bin" tman
@@ -234,6 +234,6 @@ jobs:
       - name: tools
         run: |
           dotnet tool install -g Testwalk --version 0.2.5
-          dotnet tool install -g Statewalk --version 1.2.0
+          dotnet tool install -g Statewalk --version 1.3.1
       - name: tlc
         run: testwalk --tier tlc --events none

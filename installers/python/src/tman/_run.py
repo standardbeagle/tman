@@ -20,6 +20,9 @@ ASSETS = {
 }
 
 BIN_NAME = "tman.exe" if platform.system() == "Windows" else "tman"
+# The distribution's name on PyPI (pyproject.toml), which pkg_version reads; "tman" there is another project.
+# The import package and the command stay "tman".
+DIST_NAME = "tman-runner"
 
 
 def cache_dir() -> Path:
@@ -30,7 +33,7 @@ def cache_dir() -> Path:
 def ensure_binary() -> Path:
     # One directory per package version: an upgraded package must not keep exec'ing the binary
     # an older one downloaded, which an unversioned path did forever.
-    ver = pkg_version("tman")
+    ver = pkg_version(DIST_NAME)
     exe = cache_dir() / ver / BIN_NAME
     if exe.exists():
         return exe
