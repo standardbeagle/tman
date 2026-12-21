@@ -11,8 +11,9 @@ Checked: a ceiling of two units; two small members of one unit each and a big on
 one: charged as the whole ceiling, it starts alone); and a non-member in line behind every waiting member. The host has room for the
 members throughout: only the class keeps them out. The non-member is told to wait only when the queue has no room for it.
 Not modelled: the figures (ClassCeilingTests.cs), growth of an admitted member past its booking (it is charged what it uses, which can
-take the class over its ceiling without an admission; nothing more is admitted then), the class draining for a member past
-backfill-until, and members in two queues (one class lock orders every pass that judges a member).
+take the class over its ceiling without an admission; nothing more is admitted then). How the passes keep these guarantees (the drain
+for a member past backfill-until, members in two queues, a joint member, a reserver) is class-ceiling-passes.kdl: this model's guards
+state its invariants, so it says what is required and cannot by itself catch code that breaks it (docs/design/scheduling.md §6.1).
 class-ceiling-unprotected.sh takes each protection out; each variant must fail its invariant below.
 
 ## Machines

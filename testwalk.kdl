@@ -80,6 +80,9 @@ tier "models-hold" {
   // class-ceiling.kdl is check-only too; its ceiling and its no-head-of-line rule taken out must each fail check
   statewalk "check" "tests/Statewalk/models/class-ceiling.kdl"
   build "sh" "tests/Statewalk/models/class-ceiling-unprotected.sh"
+  // class-ceiling-passes.kdl: the passes with the code's rules as guards; each rule the review of #113 found broken, put back, must fail
+  statewalk "check" "tests/Statewalk/models/class-ceiling-passes.kdl"
+  build "sh" "tests/Statewalk/models/class-ceiling-passes-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
@@ -173,6 +176,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/backfill.kdl"
   statewalk "tlc" "tests/Statewalk/models/class-ceiling.kdl"
+  statewalk "tlc" "tests/Statewalk/models/class-ceiling-passes.kdl"
   statewalk "tlc" "tests/Statewalk/models/sizes.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission_lane.kdl"

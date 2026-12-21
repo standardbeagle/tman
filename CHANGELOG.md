@@ -37,9 +37,11 @@ below 1.0, behavior changes land in minor releases.
   members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`: a member that would
   waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
   in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
-  it: it neither drains the queue nor holds its reservation. Inside the class, a member that has waited past `backfill-until` is not
-  passed by later members. `tman queue --json` reports `classes: [{name, ceilingMb, heldMb, waiting}]`, and `tman queue` a line per
-  class. Model: `tests/Statewalk/models/class-ceiling.kdl`, with an unprotected variant that must fail (docs/design/scheduling.md §6.1).
+  it, joint (`--also-queue`) members included: it neither drains the queue nor holds its reservation. Inside the class, a member that
+  has waited past `backfill-until` keeps its room against later members in every queue, except a run whose parent is admitted. A
+  member's end wakes every queue, and only a pass with a member in its line takes the class lock. `tman queue --json` reports
+  `classes: [{name, ceilingMb, heldMb, waiting}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl` and
+  `class-ceiling-passes.kdl` under `tests/Statewalk/models/`, each with unprotected variants that must fail (docs/design/scheduling.md §6.1).
 - **Drop-in config files: `~/.tman/tman.d/*.kdl`** are read after `tman.kdl`, in file-name order, so a tool can own its part of the
   machine's config (the CI hooks' `class "ci"`). A declaration made in two files is applied from neither and is a config error naming
   both, on stderr, on `tman queue` and in `tman queue --json`'s `configErrors`; everything else in the files still applies.

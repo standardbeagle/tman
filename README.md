@@ -719,18 +719,20 @@ waiter's stderr, as `waitingOn` in `tman queue --json`, `waitingForClass` in `tm
   under. A hold of work already running (`--running`) is admitted as the queue admits it, and counts.
 - **Non-members are unaffected**, and are never held behind a member its class keeps out: such a member is ahead of nobody outside
   the class. It does not drain the queue past `backfill-until`, does not hold the queue's reservation, and keeps no place ahead of a
-  non-member. Within the class it keeps its place once it has waited past `backfill-until`: later members then wait behind it, so a
-  large member is not passed for ever by small ones.
-- **Every door.** The ceiling holds a member on the light lane, under `tman start-now` and under measured admission too.
-- **Members are counted in every queue.** A pass on a machine that declares a class judges under one more lock, so two queues'
-  passes cannot each admit a member into the same room.
+  non-member, a member that also books another queue (`--also-queue`) included. Within the class, a member that has waited past
+  `backfill-until` keeps its room: a later member, in any queue, waits when taking its need would leave that member none, so a large
+  member is not passed for ever by small ones. A run whose parent is admitted is never held so (its parent waits on it).
+- **Every door.** The ceiling holds a member on the light lane, under `tman start-now`, under measured admission and under CPU-capped
+  admission too.
+- **Members are counted in every queue.** A pass whose line holds a member judges it under one more lock, so two queues' passes cannot
+  each admit a member into the same room; a pass with no member in line does not wait for it. A member's end wakes every queue.
 - Membership is by labels, and `TMAN_LABELS` hands a run's labels to everything it starts: label the hold itself (`--label kind=ci`),
   not the job's environment, or the job's own `tman run`s are members too, charged again beside the hold that books them, and can
   wait on the ceiling their own hold fills.
 
 `tman queue` says per class `class "ci": ceiling 24.0GB; held 20.0GB; 1 waiting on the ceiling`, and `tman queue --json` carries
-`classes`: `[{"name": "ci", "ceilingMb": 24576, "heldMb": 20480, "waiting": 1}]` (`waiting`: members the ceiling holds now).
-docs/design/scheduling.md §6 has the rules beside backfill and reservations; the model is `tests/Statewalk/models/class-ceiling.kdl`.
+`classes`: `[{"name": "ci", "ceilingMb": 24576, "heldMb": 20480, "waiting": 1}]` (`waiting`: members the class holds now; a hold of running work is never one).
+docs/design/scheduling.md §6 has the rules beside backfill and reservations; the models are `tests/Statewalk/models/class-ceiling.kdl` (what a class guarantees) and `class-ceiling-passes.kdl` (how the passes keep it).
 
 ### A struggling machine
 

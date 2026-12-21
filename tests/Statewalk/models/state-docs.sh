@@ -6,7 +6,7 @@
 set -eu
 here=$(dirname "$0")
 docs=$here/../../../docs/state
-models="cpu-cap class-ceiling"
+models="cpu-cap class-ceiling class-ceiling-passes"
 check=0; [ "${1:-}" = --check ] && check=1
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
