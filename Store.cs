@@ -372,6 +372,14 @@ public sealed class RunRecord
     public bool Released { get; set; }
 
     /// <summary>
+    /// <see cref="CpuSeconds"/> and <see cref="PeakMemMb"/> are what the hold's owner measured of the work it booked for, given with
+    /// `tman release --cpu-seconds --peak-mem`, not what tman sampled. A hold books for work tman does not run and often cannot see: a
+    /// Windows CI job held from the machine's WSL surface runs on Windows, and the owner tman can sample is a WSL process that sleeps
+    /// (beagle-ab, 2026-12-21: 284 such holds recorded 0.5 CPU-hours between them, so every used-against-booked figure read high).
+    /// </summary>
+    public bool UsageReported { get; set; }
+
+    /// <summary>
     /// The owner pid a `tman hold transfer` last took the hold from; null for a hold never handed on.
     /// The booking itself is untouched by a transfer — only <see cref="OwnerPid"/> and the runner fields move.
     /// </summary>

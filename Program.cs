@@ -816,6 +816,8 @@ public static partial class Program
     {
         Reaper.Sweep(Retention(), quiet: true);
         string? why = null;
+        double? cpuSeconds = null;
+        long? peakMemMb = null;
         var targets = new List<string>();
         for (var i = 0; i < argv.Length; i++)
         {
@@ -826,10 +828,29 @@ public static partial class Program
                 why = argv[++i];
                 continue;
             }
+            if (argv[i] == "--cpu-seconds")
+            {
+                cpuSeconds = i + 1 < argv.Length
+                    && double.TryParse(argv[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var c)
+                    && double.IsFinite(c) && c >= 0 && c <= MaxReportedCpuSeconds
+                    ? c : throw new FormatException($"--cpu-seconds needs a number of seconds from 0 to {MaxReportedCpuSeconds:0}");
+                i++;
+                continue;
+            }
+            if (argv[i] == "--peak-mem")
+            {
+                peakMemMb = i + 1 < argv.Length && Caps.ParseMemMb(argv[i + 1]) is { } m and >= 0 and <= MaxReportedPeakMemMb
+                    ? m : throw new FormatException($"--peak-mem needs a size (2048, 2g, 512m) up to {MaxReportedPeakMemMb / 1024} GB");
+                i++;
+                continue;
+            }
             if (argv[i].StartsWith('-')) throw new FormatException($"unknown flag {argv[i]} for 'release' (see tman release --help)");
             targets.Add(argv[i]);
         }
         if (targets.Count == 0) throw new FormatException("release requires <hold-id>...");
+        var reported = cpuSeconds is not null || peakMemMb is not null;
+        // one job's figures describe one hold: given for several they would be booked against each
+        if (reported && targets.Count > 1) throw new FormatException("--cpu-seconds and --peak-mem describe one hold's work: release one hold with them");
         var reason = why is null ? ReleasedReason : $"{ReleasedReason}: {why}";
         var failed = 0;
         foreach (var target in targets)
@@ -848,9 +869,18 @@ public static partial class Program
             }
             foreach (var r in matches)
             {
+                if (reported && r.State == RunState.Queued)
+                {
+                    // nothing ran behind a hold still in line: figures for it would be some other work's
+                    Console.Error.WriteLine($"tman: hold {r.Id} is still waiting, so nothing ran behind it; release it without --cpu-seconds/--peak-mem");
+                    failed++;
+                    continue;
+                }
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
                 if (r.Detached)
                 {
+                    // in the one write that ends it: a live hold's record is rewritten whole by whoever releases, transfers or ends it
+                    if (reported) ApplyReported(r, cpuSeconds, peakMemMb);
                     Reaper.EndDetachedHold(r, RunState.Exited, reason, released: true);
                     continue;
                 }
@@ -861,9 +891,27 @@ public static partial class Program
                 while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
                     await Task.Delay(100);
                 if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason)) failed++;
+                // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
+                else if (reported && Store.Load(r.Id) is { IsFinished: true } done)
+                {
+                    ApplyReported(done, cpuSeconds, peakMemMb);
+                    Store.Save(done);
+                }
             }
         }
         return failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>Bounds on what an owner may report: a framing check, far past any real job, never a judgement of the figures.</summary>
+    internal const double MaxReportedCpuSeconds = 1e9;
+    internal const long MaxReportedPeakMemMb = 64L * 1024 * 1024;
+
+    /// <summary>The owner's measurement of the work behind a hold, in place of what tman sampled of the owner itself.</summary>
+    static void ApplyReported(RunRecord r, double? cpuSeconds, long? peakMemMb)
+    {
+        if (cpuSeconds is { } c) r.CpuSeconds = c;
+        if (peakMemMb is { } m) r.PeakMemMb = m;
+        r.UsageReported = true;
     }
 
     /// <summary>How long a kept hold is given to end itself on a release before it is killed.</summary>

@@ -161,6 +161,7 @@ public static class JsonReport
         Number(w, "currentCores", r.CurrentCores);
         Number(w, "currentMemMb", r.CurrentMemMb);
         w.WriteNumber("cpuSeconds", used.CpuSeconds);
+        w.WriteBoolean("usageReported", r.UsageReported);
         Number(w, "wallSeconds", r.WallSeconds);
         Needs(w, r);
         CpuLimit(w, r);
