@@ -380,11 +380,16 @@ public static class Arbiter
             return Outcome.NoDefinition;
         }
         // A class's members may wait in several queues, and each queue's pass holds only its own gates: two passes reading the store at
-        // once could each admit a member into the same room under the ceiling. A machine that declares a class therefore passes under one
+        // once could each admit a member into the same room under the ceiling. A pass whose line holds a member therefore passes under one
         // lock more, taken after the gates (in the one order every pass takes them, and nothing waits on a gate while holding it), so a
-        // pass that reads the store has every admission of a member before it, in any queue. One not got in time is a busy gate.
-        using var classLock = live.Classes.Count == 0 ? null : Admission.ClaimGate(ClassesGate, gateWait);
-        if (live.Classes.Count > 0 && classLock is null) return Outcome.GateBusy;
+        // pass that reads the store has every admission of a member before it, in any queue. One not got in time is a busy gate. A pass
+        // with no member in its line admits none, so it cannot change what a class holds and does not wait for the lock: taken for every
+        // pass, it made every queue on a machine that declares a class wait on every other's pass. A member that joins after this look
+        // is left to the pass its joining wakes (see the loop)
+        var classLockNeeded = live.Classes.Count > 0 && Store.LoadLive().Any(r =>
+            r is { State: RunState.Queued, AdmittedUtc: null } && r.Queue == queueName && live.Classes.Any(c => c.Member(r)));
+        using var classLock = classLockNeeded ? Admission.ClaimGate(ClassesGate, gateWait) : null;
+        if (classLockNeeded && classLock is null) return Outcome.GateBusy;
         LiveQueue.RememberGood(queueName);
         Reaper.ReapOrphans(quiet: true);
         using var linePriority = Admission.UsePassPriority(live.Priority);
@@ -412,7 +417,17 @@ public static class Arbiter
         // from the moment it started draining the queue, not from a wait behind an earlier reserver.
         // Only an arbitrated waiter's: an older tman's waiter stamps its own
         var changed = new HashSet<RunRecord>();
-        if (Admission.ReservationHolder(queueName, all, now) is { Arbitrated: true, ReservedUtc: null } holder)
+        // what each class's admitted members are charged, in every queue, and taken from as this pass admits members (RunClass)
+        var classHeld = live.Classes.ToDictionary(c => c.Name, c => c.HeldMb(all), StringComparer.Ordinal);
+        var classDrainAfter = Admission.BackfillUntil(queue);
+        // the waiters their class holds, in every queue, found before any is judged: each is ahead of nobody outside its class (no
+        // head-of-line blocking, RunClass), joint members this pass leaves to the joint pass included, and none holds the reservation.
+        // Found only for the waiters this pass judged, a joint member stayed in the line a non-member behind it was judged by, and a held
+        // reserver was stamped the holder. A charge only grows within a pass, so a waiter held here is held for the rest of it; the loop
+        // adds those its own admissions hold
+        var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => classHeld[c.Name], now, classDrainAfter);
+        var unheld = classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList();
+        if (Admission.ReservationHolder(queueName, unheld, now) is { Arbitrated: true, ReservedUtc: null } holder)
         {
             holder.ReservedUtc = now;
             changed.Add(holder);
@@ -453,11 +468,6 @@ public static class Arbiter
             Measured.Log("uncapped", run, measuredMode, room, now, l =>
                 (l["fromCores"], l["toCores"], l["predictedCores"]) = (was, to, run.CappedFromCores));
         }
-        // what each class's admitted members are charged, in every queue, and taken from as this pass admits members (RunClass)
-        var classHeld = live.Classes.ToDictionary(c => c.Name, c => c.HeldMb(all), StringComparer.Ordinal);
-        // waiters this pass found held by their class: ahead of nobody outside it (no head-of-line blocking, RunClass)
-        var classBlocked = new HashSet<string>(StringComparer.Ordinal);
-        var classDrainAfter = Admission.BackfillUntil(queue);
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -466,6 +476,8 @@ public static class Arbiter
             // names it); any other pass leaves it to that one, which its own waiter requests whenever either queue changes.
             var joint = w.AlsoQueues is { Count: > 0 };
             if (joint && !w.AlsoQueues!.All(a => also?.Contains(a.Name) == true)) continue;
+            // a member that joined after this pass looked for one, so it holds no class lock: the pass its joining woke judges it
+            if (classLock is null && live.Classes.Any(c => c.Member(w))) continue;
             // when its other queues last became free for it starts this queue's clocks for it (RunRecord.AlsoFreeUtc), cleared when they close again
             var working0 = w is { Hold: true, HeldRunning: true };
             var alsoBlock = joint && !working0 ? Admission.AlsoBlocker(w, all) : null;
@@ -637,7 +649,9 @@ public static class Arbiter
             // said only when outside load is the whole reason: the same run would start on a quiet host
             var blocked = classBlock is null && admitted.Count == 0 && outside is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, null)
                 ? outside : null;
-            var reservation = Admission.ReservationOf(effective, all, admitted, outside, now);
+            // the reservation as the line has it: a waiter its class holds does not hold it (C3), so it is neither named nor waited for
+            var reservation = Admission.ReservationOf(effective, classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList(),
+                admitted, outside, now);
             var note = new WaitNote
             {
                 Position = Admission.Position(w, seen),

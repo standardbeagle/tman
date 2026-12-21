@@ -18,10 +18,15 @@ namespace Tman;
 /// <item>A member that would take the class past its ceiling waits, saying which class and ceiling, even when the host has room. A member
 /// of a running hold (<c>--running</c>) is admitted as the queue admits it (its work is there already) and counts.</item>
 /// <item>A waiter held by its class is ahead of nobody outside it: it does not drain the queue, hold its reservation, or keep its place
-/// ahead of a non-member (no head-of-line blocking). Within its class it keeps its place once it has waited past the queue's
-/// backfill-until: later members then wait behind it, so a large member is not passed for ever by small ones.</item>
-/// <item>Members are counted across every queue; a pass judges a member under the machine-wide class lock, so two queues' passes cannot
-/// each admit into the same room.</item>
+/// ahead of a non-member (no head-of-line blocking). Every pass finds those waiters over the whole line before it judges any, joint
+/// members its own pass leaves to the joint pass included.</item>
+/// <item>Within its class a member keeps its room once it has waited past the queue's backfill-until: a later member, in any queue, waits
+/// when taking its need would leave that member no room (have + need(it) + need(later) > ceiling), so a large member is not passed for ever
+/// by small ones, nor by another queue's members while its own queue's pass has yet to come. A run whose parent is admitted is never held
+/// so: its parent waits on it, and holding it holds the parent's charge, the room the drained-for member waits on.</item>
+/// <item>Members are counted across every queue; a pass whose line holds a member judges it under the machine-wide class lock, so two
+/// queues' passes cannot each admit into the same room. A member's end wakes every queue (<see cref="WakeOnMemberEnd"/>), so a member
+/// waiting in another queue is judged at once, not on its backstop.</item>
 /// </list>
 /// </para>
 /// </summary>
@@ -44,6 +49,45 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     static bool IsWaiting(RunRecord r) => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null };
 
     /// <summary>
+    /// A waiter a pass may hold for its class: waiting, its runner alive, and not a hold of work already running (a pass admits that as
+    /// its queue does, its work being there already).
+    /// </summary>
+    internal static bool Judged(RunRecord r) => IsWaiting(r) && r is not { Hold: true, HeldRunning: true } && Reaper.RunnerAlive(r);
+
+    /// <summary>
+    /// The waiters <paramref name="all"/> holds for their classes now, in every queue: what each pass leaves out of the line it judges
+    /// the others by, found before it judges any (a waiter its own pass skips, a joint member, still counts).
+    /// </summary>
+    internal static HashSet<string> HeldWaiters(IReadOnlyList<RunClass> classes, IReadOnlyList<RunRecord> all, Func<RunClass, long> held,
+        DateTime now, TimeSpan drainAfter)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (classes.Count == 0) return ids;
+        foreach (var r in all)
+            if (Judged(r) && classes.Any(c => c.Member(r)) && Blocker(r, classes, all, held, now, drainAfter) is not null)
+                ids.Add(r.Id);
+        return ids;
+    }
+
+    /// <summary>
+    /// Wakes every queue when a member of a class ends, so a member waiting in another queue for the room it held is judged now; its own
+    /// queue is woken by its end already. Nothing for a non-member, or a machine that declares no class.
+    /// </summary>
+    internal static void WakeOnMemberEnd(RunRecord ended)
+    {
+        if (ended.Labels is not { Count: > 0 }) return;
+        IReadOnlyList<NamedQueue> queues;
+        try
+        {
+            if (!Config.MachineClasses().Any(c => c.Member(ended))) return;
+            queues = Config.MachineQueues();
+        }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return; }
+        foreach (var q in queues)
+            if (q.Name != ended.Queue) Store.TouchQueue(Admission.QueueKey(q.Name));
+    }
+
+    /// <summary>
     /// Why <paramref name="waiter"/> may not be admitted now for its classes' sake, or null when none of them holds it:
     /// it would take a class past its ceiling, or a member that joined before it waits past <paramref name="drainAfter"/> and does not fit
     /// (the class drains for it). <paramref name="held"/> is each class's charge as the pass has it, admissions it made included.
@@ -59,18 +103,27 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
             if (have + need > c.CeilingMb)
                 return (c, $"class '{c.Name}' is at its memory ceiling: {Canon.Mem(have)} of {Canon.Mem(c.CeilingMb)} held, " +
                            $"and this needs {Canon.Mem(need)}; it waits whatever room the host has");
-            // a member that has waited past the bound and does not fit keeps its place among the class
+            // A member that has waited past the bound keeps its room among the class: a later member that would leave it none waits,
+            // whether the drained-for member fits now or not, and in whichever queue either waits. Counted only while it does not fit, it
+            // was passed by the next member of another queue each time room came back, before its own queue's pass came (and in its own
+            // queue by a member the queue's projection let past it). Never a run whose parent is admitted: its parent waits on it, so
+            // holding it holds the parent's charge, the very room the drained-for member waits on (a deadlock, as a member hold's job's
+            // runs inherit its labels)
+            if (ParentAdmitted(waiter, all)) continue;
             var drainer = all
-                .Where(o => o.Id != waiter.Id && IsWaiting(o) && c.Member(o) && Reaper.RunnerAlive(o) && Before(o, waiter)
-                            && Admission.InLine(o, now) >= drainAfter && have + c.NeedMb(o) > c.CeilingMb)
+                .Where(o => o.Id != waiter.Id && Judged(o) && c.Member(o) && Before(o, waiter)
+                            && Admission.InLine(o, now) >= drainAfter && have + c.NeedMb(o) + need > c.CeilingMb)
                 .OrderBy(Admission.LineTime).ThenBy(o => o.Id, StringComparer.Ordinal)
                 .FirstOrDefault();
             if (drainer is not null)
                 return (c, $"class '{c.Name}' is held for {Admission.Who(drainer)}, which has waited past {Canon.Duration(drainAfter)} for " +
-                           $"{Canon.Mem(c.NeedMb(drainer))} of its {Canon.Mem(c.CeilingMb)} ceiling ({Canon.Mem(have)} held)");
+                           $"{Canon.Mem(c.NeedMb(drainer))} of its {Canon.Mem(c.CeilingMb)} ceiling ({Canon.Mem(have)} held, and this needs {Canon.Mem(need)})");
         }
         return null;
     }
+
+    static bool ParentAdmitted(RunRecord r, IEnumerable<RunRecord> all) =>
+        r.ParentId is { Length: > 0 } parent && all.Any(o => o.Id == parent && IsAdmitted(o));
 
     static bool Before(RunRecord a, RunRecord b) =>
         Admission.LineTime(a) < Admission.LineTime(b) || (Admission.LineTime(a) == Admission.LineTime(b) && string.CompareOrdinal(a.Id, b.Id) < 0);
@@ -80,7 +133,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
 
     /// <summary>
     /// Each class now, judged as a pass judges it: <see cref="Snapshot.Waiting"/> counts the live waiting members that
-    /// <see cref="Blocker"/> holds, with the class's charge as it stands.
+    /// <see cref="Blocker"/> holds, with the class's charge as it stands; a hold of running work, which no pass holds, is not one.
     /// </summary>
     internal static List<Snapshot> Report(IReadOnlyList<RunClass> classes, IReadOnlyList<RunRecord> all, DateTime now, TimeSpan drainAfter)
     {
@@ -88,8 +141,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         foreach (var c in classes)
         {
             var held = c.HeldMb(all);
-            var waiting = all.Count(r => IsWaiting(r) && c.Member(r) && Reaper.RunnerAlive(r)
-                                         && Blocker(r, [c], all, _ => held, now, drainAfter) is not null);
+            var waiting = all.Count(r => Judged(r) && c.Member(r) && Blocker(r, [c], all, _ => held, now, drainAfter) is not null);
             result.Add(new Snapshot(c.Name, c.CeilingMb, held, waiting));
         }
         return result;
