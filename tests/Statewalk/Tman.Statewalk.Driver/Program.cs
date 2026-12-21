@@ -73,6 +73,13 @@ sealed partial class TmanDriver : IAsyncDisposable
 {
     /// <summary>How long a step may take to show its effect before the driver hands over to observe.</summary>
     static readonly TimeSpan Settle = TimeSpan.FromSeconds(double.Parse(Environment.GetEnvironmentVariable("SW_SETTLE_SECONDS") ?? "10"));
+    /// <summary>
+    /// How long a process may stay on its way to an armed pause point (<see cref="HoldAsync"/>) before the step says it is
+    /// stuck. Not a guess at how slow a machine may be: the step must answer inside statewalk's per-request deadline
+    /// (testwalk.kdl's --deadline 60; a reply after it desynchronises every request that follows), and saying which point
+    /// the process never reached is more use than that deadline's own fault.
+    /// </summary>
+    static readonly TimeSpan HoldBudget = TimeSpan.FromSeconds(40);
     /// <summary>The deadline model's real timeouts (4s) plus tman's own tick.</summary>
     static readonly TimeSpan DeadlineWait = TimeSpan.FromSeconds(15);
 
@@ -252,7 +259,7 @@ sealed partial class TmanDriver : IAsyncDisposable
                 Arm("runner.final");
                 var res = await TmanAsync(["kill", id]);
                 if (res.Code != 0) { Disarm("runner.final"); return Refusal(res); }
-                if (!await HitAsync("runner.final", l.Tman)) return Reply.Fault($"{inst}'s runner never reached runner.final after the kill");
+                if (await HoldAsync("runner.final", l.Tman) is { } why) return Reply.Fault($"{inst}'s runner never reached runner.final after the kill: {why}");
                 await SettleAsync(expect);
                 return Reply.Done();
             }
@@ -303,7 +310,7 @@ sealed partial class TmanDriver : IAsyncDisposable
                 if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
                 Arm("run.named");
                 var l = await StartRunAsync(inst, ["--no-queue", "--name", "svc"]);
-                if (!await HitAsync("run.named", l.Tman)) return Reply.Fault($"{inst} never reached run.named");
+                if (await HoldAsync("run.named", l.Tman) is { } why) return Reply.Fault($"{inst} never reached run.named: {why}");
                 await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
                 return Reply.Done();
             }
@@ -353,10 +360,10 @@ sealed partial class TmanDriver : IAsyncDisposable
         Arm(point);
         var p = Start(_tman, args, null);
         _helpers[inst] = p;
-        if (!await HitAsync(point, p))
+        if (await HoldAsync(point, p) is { } why)
         {
             Disarm(point);
-            return Reply.Fault($"{inst} (tman {string.Join(' ', args)}) never reached {point}" + (p.HasExited ? $"; it exited {p.ExitCode}" : ""));
+            return Reply.Fault($"{inst} (tman {string.Join(' ', args)}) never reached {point}: {why}");
         }
         await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
         return Reply.Done();
@@ -373,17 +380,37 @@ sealed partial class TmanDriver : IAsyncDisposable
 
     void Go(string point, Process p) => File.WriteAllText(Path.Combine(_seams, $"{point}.{p.Id}.go"), "");
 
-    /// <summary>Waits until <paramref name="p"/> is held at <paramref name="point"/>; false when it exits first or the settle time passes.</summary>
-    async Task<bool> HitAsync(string point, Process p)
+    /// <summary>
+    /// Waits until <paramref name="p"/> is held at <paramref name="point"/>: null once it is, else why it never will be.
+    /// The arm decides, not a clock. Seams.Pause takes it with one rename to <c>&lt;point&gt;.&lt;pid&gt;.hit</c>, so
+    /// while the arm is still there nobody has reached the point yet and <paramref name="p"/> is on its way, however
+    /// long a busy machine takes to bring it there; once it is gone, either <paramref name="p"/> holds it or another
+    /// process took it, and that is known at once. This waited out the settle time (10s) instead, and so failed
+    /// race-outcome on a busy runner: a `tman list` still starting up was reported as one that never reaches
+    /// reap.loaded. The one bound left is <see cref="HoldBudget"/>, for a process stuck on its way.
+    /// </summary>
+    async Task<string?> HoldAsync(string point, Process p)
     {
-        var deadline = DateTime.UtcNow + Settle;
-        while (DateTime.UtcNow < deadline)
+        var arm = Path.Combine(_seams, point + ".arm");
+        var since = DateTime.UtcNow;
+        while (true)
         {
-            if (Paused(point, p)) return true;
-            if (p.HasExited) return false;
+            // the arm first: a rename takes it and leaves the hit in one step, so an arm seen here and gone by the
+            // check below means the hit is there to see
+            var armed = File.Exists(arm);
+            if (Paused(point, p)) return null;
+            if (p.HasExited) return $"it exited {p.ExitCode} before reaching {point}";
+            if (!armed)
+            {
+                var taker = Directory.EnumerateFiles(_seams, $"{point}.*.hit").Select(Path.GetFileName).FirstOrDefault();
+                return taker is null
+                    ? $"the arm for {point} is gone and nobody holds it"
+                    : $"another process took the arm for {point} first ({taker})";
+            }
+            if (DateTime.UtcNow - since > HoldBudget)
+                return $"it is alive and still on its way to {point} after {HoldBudget.TotalSeconds:0}s, the arm untaken: stuck before the point";
             await Task.Delay(20);
         }
-        return false;
     }
 
     /// <summary>What the driver knows of a process it holds, for the instances tman has no record of.</summary>

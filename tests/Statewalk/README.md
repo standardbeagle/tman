@@ -76,7 +76,10 @@ release and the unit tests' build carry no seam, not even a check that one is of
 reads the test build's assembly for the seam names, and CI's smoke step reads the published binary for them.
 The driver gives each scenario a directory in `TMAN_SEAMS_DIR`; creating `<point>.arm` there makes the first
 process to reach the point take the arm, write `<point>.<pid>.hit` and wait for `<point>.<pid>.go` (two minutes
-at most); `<point>.off` switches a point off.
+at most); `<point>.off` switches a point off. The driver waits for the hit on the arm, never on a clock: while
+`<point>.arm` is still there the process is on its way, however slow the machine; once it is gone, the process
+holds the point or another process took it, and the step says which at once. Only a process still on its way
+after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 
 | point | where | holds |
 |---|---|---|
