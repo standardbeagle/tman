@@ -57,6 +57,10 @@ below 1.0, behavior changes land in minor releases.
 - **A lapsed reservation drains as any waiter of its age does.** A reserver whose reservation lapsed (30 min) drained nothing, ever, past
   `backfill-until` (15 min) too, so a big run that asked for priority ended below a plain waiter of the same age. It no longer holds the
   queue, and past `backfill-until` it drains as any waiter does (docs/design/scheduling.md §3, S1; gap 8).
+- **`tman predict --errors --projection` says how far the projections backfill relied on were off.** A run admitted past a
+  draining waiter now records which waiter, by which rule and the end it was projected to reach (`passed` in its record); the
+  waiter records the start it was projected to have when it was first passed (`projectedStartUtc`). Once both have run, the
+  report gives how late each was. The cutoff's slip budget is set from these figures (`docs/design/scheduling.md` §13 E4).
 
 ## [0.27.0] - 2026-12-20
 

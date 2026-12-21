@@ -514,6 +514,15 @@ public static class Arbiter
                 if (!working && pressure?.Refusing(cost, all, now, enforced: false) is { } would)
                     Watcher.Log(would == pressure.Floor ? "floor" : "pressure", "would have waited", would.Describe(), false, pressure, now, w);
                 var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
+                // the projection a pass past a drainer relied on, kept to be judged when both have run (scheduling.md §13, E4)
+                var pass = Admission.TakePassNote();
+                if (forced || light) pass = null;
+                w.Passed = pass;
+                if (pass is not null && seen.FirstOrDefault(o => o.Id == pass.Drainer) is { ProjectedStartUtc: null } drainer && pass.DrainerStartUtc is { } projected)
+                {
+                    drainer.ProjectedStartUtc = projected;
+                    changed.Add(drainer);
+                }
                 w.AdmittedUtc = now;
                 // the wait is stamped in the same save that admits the run, so every door that claims
                 // an admission — a run, a hold — records it in the write that books the cost

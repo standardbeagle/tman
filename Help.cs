@@ -329,7 +329,7 @@ public static class Help
             exit: 0, or 127 for an undeclared queue or a bad flag.
             """),
         new("predict",
-            ["tman predict [--label K=V]... [--json]", "tman predict --errors [--since 7d] [--json]"],
+            ["tman predict [--label K=V]... [--json]", "tman predict --errors [--projection] [--since 7d] [--json]"],
             "what a run with these labels is predicted to use here",
             """
             Reads the history tman keeps of finished runs (<store>/history/, the last 32 runs per key)
@@ -344,6 +344,9 @@ public static class Help
               --errors            how far the predictions of runs filed in the last --since (7d) were
                                   from what they used: peak/predicted and duration/predicted ratios,
                                   overall, by source, and the keys furthest off
+              --projection        with --errors: how late the runs that passed a draining waiter ended
+                                  against the end they were admitted on, and how late those waiters
+                                  started against the start projected when first passed
             """),
         new("prio",
             ["tman prio <id|name|--label K=V>... <n> [--json]"],
