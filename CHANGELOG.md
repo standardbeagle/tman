@@ -9,6 +9,10 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+- **A lapsed reservation drains as any waiter of its age does.** A reserver whose reservation lapsed (30 min) drained nothing, ever, past
+  `backfill-until` (15 min) too, so a big run that asked for priority ended below a plain waiter of the same age. It no longer holds the
+  queue, and past `backfill-until` it drains as any waiter does (docs/design/scheduling.md §3, S1; gap 8).
+
 ## [0.28.0] - 2026-12-21
 
 ### Fixed

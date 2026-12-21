@@ -208,17 +208,31 @@ public class ReservationTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
-    public async Task AReservation_Lapses_AfterTheMaxWait_AndThenDrainsNothing()
+    public async Task AReservation_Lapses_AfterTheMaxWait_AndNoLongerHoldsTheQueue()
     {
         Admission.MaxReservationWait = TimeSpan.FromMilliseconds(200);
-        Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+        // backfill-until 30 s: the reserver below is past its lapse and well short of backfill-until, so nothing drains for it
+        // (past backfill-until it drains as any waiter does: the next test)
+        Admission.StarvationBound = TimeSpan.FromSeconds(10);
         Occupy("finite000001", cores: 4, memMb: 4096);
-        // reserved a second ago, joined ten: past both the lapse and the starvation bound. A lapsed
-        // reserver must not drain as a starving run either, or the lapse would change nothing
-        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(10), reserve: true,
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true,
             reservedUtc: DateTime.UtcNow - TimeSpan.FromSeconds(1));
         Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
         Assert.True(await Claim(Small("small")), "a lapsed reservation still held the queue");
+    }
+
+    // docs/design/scheduling.md §3, S1: a lapsed reserver used to drain nothing, ever, so a big run that asked for priority ended below a
+    // plain waiter of the same age. Past backfill-until it now drains as any waiter does: only a run that ends before it could start passes.
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ALapsedReserver_PastBackfillUntil_DrainsAsAnyWaiterOfItsAgeDoes()
+    {
+        Admission.MaxReservationWait = TimeSpan.FromMilliseconds(200);
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(20), reserve: true,
+            reservedUtc: DateTime.UtcNow - TimeSpan.FromSeconds(1));
+        Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
+        Assert.False(await Claim(Small("suite")), "a run of no history passed a lapsed reserver twenty minutes in line");
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
     }
 
     [UnixFact("writes records this process's runner owns")]

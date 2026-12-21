@@ -42,6 +42,20 @@ machine "Projection" {
     }
 }
 
+// The head may hold a reservation that lapses (30 min, Admission.LapsedReserver) while it waits. A lapsed reserver no longer holds the
+// queue, but past backfill-until it drains as any waiter does (docs/design/scheduling.md §3, S1): no passer's rule looks at the lapse.
+// Until 0.28 it drained nothing, ever; backfill-unprotected.sh puts that back and the invariants below must fail.
+machine "Reservation" {
+    state "Held" initial=#true terminal=#true observe="the head reserved the queue"
+    state "Lapsed" terminal=#true observe="its reservation lapsed: it no longer holds the queue, and drains as any waiter past backfill-until"
+    instance "res"
+    action "lapses" environment=#true {
+        requires "h is Waits"
+        move from="Held" to="Lapsed"
+        roles "work"
+    }
+}
+
 machine "Head" {
     state "Waits" initial=#true observe="past backfill-until; does not fit while the admitted run runs"
     state "Started" terminal=#true observe="admitted"

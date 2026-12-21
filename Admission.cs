@@ -569,7 +569,7 @@ public static class Admission
             {
                 Console.Error.WriteLine(
                     $"tman: reservation in '{queue.Name}' lapsed after {Canon.Duration(MaxReservationWait)} without starting; " +
-                    "waiting in normal order, so later runs that fit are admitted past it again");
+                    "waiting in normal order: past backfill-until it drains as any waiter of its age does");
                 saidLapsed = true;
             }
             // said when it starts and when it ends: an idle queue that admits nobody looks broken
@@ -700,12 +700,14 @@ public static class Admission
         var starving = Starving(candidate);
         var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
-        // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run
-        // that has waited past the queue's backfill-until — except a reserver whose reservation lapsed, which drains nothing
+        // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
+        // backfill-until. A reserver whose reservation lapsed is the second kind: it no longer holds the queue, but it drains past
+        // backfill-until as any waiter of its age does (docs/design/scheduling.md §3, S1). It used to drain nothing, ever: since a
+        // reservation lapses at 30 min and backfill-until is 15, a big run that asked for priority ended below a plain waiter.
         // A hold past the bound drains nothing: it waits for room like any hold (below), and work its
         // admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers
         // would wait on itself
-        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold && !LapsedReserver(o, now));
+        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold);
         if (exclusive)
         {
             // an exclusive run starts once no finite run is admitted, whatever holds and outside
