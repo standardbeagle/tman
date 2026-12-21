@@ -1,5 +1,14 @@
 #!/usr/bin/env sh
 # `./test all` is the full suite: every tier, the models, race models and TLC included (~1 h; needs docker).
 # testwalk on testwalk.kdl (by default its unit tier; ./test --tier models for the models), under tman (the "test" alias in .tman.kdl runs testwalk).
-[ "${1:-}" != all ] || { shift; set -- --tier unit,models,races,tlc "$@"; }
+# `models` in a --tier list stands for the four tiers the lifecycle models are split into (testwalk.kdl), so CI can run them side by side.
+MODELS=models-run,models-queue-pairs,models-queue-rest,models-hold
+[ "${1:-}" != all ] || { shift; set -- --tier "unit,$MODELS,races,tlc" "$@"; }
+n=$#; prev=
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; n=$((n - 1))
+  if [ "$prev" = --tier ]; then a=$(printf '%s' ",$a," | sed "s/,models,/,$MODELS,/g; s/^,//; s/,\$//"); fi
+  case $a in --tier=*) a="--tier=$(printf '%s' ",${a#--tier=}," | sed "s/,models,/,$MODELS,/g; s/^,//; s/,\$//")" ;; esac
+  set -- "$@" "$a"; prev=$a
+done
 exec tman run --alias test -- "$@"

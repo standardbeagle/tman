@@ -1,6 +1,6 @@
 name: models
 
-# The statewalk models (testwalk.kdl's `models` tier, ~23 min), race models (its `races` tier, ~25 min) and the admission models (its `admission` tier):
+# The statewalk models (testwalk.kdl's four `models-*` tiers, a job each), race models (its `races` tier, ~25 min) and the admission models (its `admission` tier):
 # every model checked and every generated scenario run against the Release tman built from the commit, the
 # race models' with the pause points only that build carries. A job each, so each fits its own timeout: 90 min, since the
 # 2-core fleet-linux runners take 39-52 min for either (2026-12-18); a 60-min limit cancelled a passing run. It is named-only, so `./test` (the unit tier)
@@ -85,11 +85,19 @@ jobs:
           echo "admission=$admission" >> "$GITHUB_OUTPUT"
           echo "models and races needed: $relevant; admission needed: $admission"
 
+  # The lifecycle models are four testwalk tiers (models-*), one job each, side by side: as one tier they took 72-81 minutes on
+  # main and a busy runner ran them past a 90-minute cap (2026-12-20). On a quiet 2-core runner each takes 15-30 minutes, its
+  # build included. A models-* tier missing from the matrix fails the "every models tier has a job" step.
   models:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: [self-hosted, Linux, X64, fleet-linux]
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [models-run, models-queue-pairs, models-queue-rest, models-hold]
+    name: ${{ matrix.tier }}
     steps:
       - uses: actions/checkout@v4
       - name: tools
@@ -108,9 +116,16 @@ jobs:
             exit 1
           fi
           testwalk --version; statewalk --version; tman --version
+      - name: every models tier has a job
+        shell: bash
+        run: |
+          jobs=" models-run models-queue-pairs models-queue-rest models-hold "
+          missing=()
+          for t in $(grep -o '^tier "models-[^"]*"' testwalk.kdl | cut -d'"' -f2); do [[ $jobs == *" $t "* ]] || missing+=("$t"); done
+          if [ ${#missing[@]} -gt 0 ]; then echo "::error::testwalk.kdl has ${missing[*]}, which no job of this workflow runs: add it to the matrix and to this list"; exit 1; fi
       - name: models
         shell: bash
-        run: ./test --tier models
+        run: ./test --tier ${{ matrix.tier }}
 
   races:
     needs: changes

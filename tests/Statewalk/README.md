@@ -7,19 +7,21 @@ statewalk proves the model sound (its own search, and TLC as a second opinion), 
 transition, per pair of transitions and per reachable world with refusals to probe, and runs them against
 the tman built from this checkout, comparing state and bookings after every step.
 
-They run as the `models` tier of the repository's [testwalk.kdl](../../testwalk.kdl), named only (it takes ~23
-min, so `./test` leaves it out; `.github/workflows/models.yml` runs it on every pull request and push to main),
-and TLC as the `tlc` tier, named only too:
+They run as four `models-*` tiers of the repository's [testwalk.kdl](../../testwalk.kdl) (`models-run`,
+`models-queue-pairs`, `models-queue-rest`, `models-hold`), named only (together they take over an hour on a 2-core
+runner, so `./test` leaves them out; `.github/workflows/models.yml` runs each as its own job, side by side, on every
+pull request and push to main). `./test --tier models` runs all four. TLC is the `tlc` tier, named only too:
 
 ```
 ./test --tier models              # every model: check, then every generated scenario against the Release tman
 ./test --tier tlc                 # TLC on every model (docker; the container is --rm, --network none, labelled)
 ./test --tier models --select models/hold.kdl   # one model: its gen, check and scenarios (a test id contains it)
+./test --tier models-queue-pairs  # one tier, as one CI job runs it
 ```
 
-The `models` tier of testwalk.kdl builds tman (Release) and the driver into `.statewalk/` (its own `build`
+Each `models-*` tier of testwalk.kdl builds tman (Release) and the driver into `.statewalk/` (its own `build`
 nodes, run only when the tier runs, so the unit tier never pays for them) and its `statewalk gen` nodes
-regenerate the scenarios into `.statewalk/features/<model>/` on every run (one test each, `gen <model>`);
+regenerate the scenarios into `.statewalk/features/<model>-<tier>/` on every run (one test each, `gen <model>`);
 nothing generated is committed. Each `check` and `tlc` is one test (`check <model>`, `tlc <model>`), each
 scenario one (`run <model> > <scenario>`), a `not_checked` scenario a skip. A failed scenario's finding carries
 statewalk's expected/observed table and the shortest path that reproduces it, and statewalk's coverage
@@ -68,7 +70,7 @@ read p1 → kill r2 → writeLeft p1`, `race-replace` on `claim a → replaceEar
 
 #### Pause points
 
-`Seams.cs`, compiled only under `TMAN_STATEWALK_SEAMS`, which only the models tier's build defines
+`Seams.cs`, compiled only under `TMAN_STATEWALK_SEAMS`, which only the models tiers' build defines
 (`-p:TmanStatewalkSeams=true`; `tman.csproj` puts its objects in `obj/statewalk-seams/`). A plain build, a
 release and the unit tests' build carry no seam, not even a check that one is off: `SeamsCompiledOutTests`
 reads the test build's assembly for the seam names, and CI's smoke step reads the published binary for them.

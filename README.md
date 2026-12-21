@@ -1544,7 +1544,7 @@ fine — but it will not be the thing keeping that fleet in order.
 
 ```sh
 ./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
-./test --tier models        # the statewalk models, ~23 min (named only; CI runs them on every PR and push to main)
+./test --tier models        # the statewalk models: the four models-* tiers (named only; CI runs each as its own job on every PR and push to main)
 ./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers
@@ -1557,11 +1557,11 @@ tman unit                   # the xUnit suite alone, as plain `dotnet test` (wha
 It needs `testwalk` and `statewalk` on PATH (both .NET tools, installed on the fleet runners). The unit tier
 runs the xUnit tests failure-first (new, recently failed and changed-code tests before the rest) and runs a
 failed test again alone, labelling it a flake when it passes; the result is one JSON line on stdout, its
-`result` `pass` or why not. The models tier's builds (the Release tman, the statewalk driver) and its generated
-scenarios belong to that tier and run only when it does, so `./test` and `--tier unit` build nothing but the
+`result` `pass` or why not. The models tiers' builds (the Release tman, the statewalk driver) and their generated
+scenarios belong to those tiers and run only when it does, so `./test` and `--tier unit` build nothing but the
 unit tests.
 
-The `models` tier (`.github/workflows/models.yml` runs it on the self-hosted `fleet-linux` runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
+The `models-*` tiers (`.github/workflows/models.yml` runs each as a job on the self-hosted `fleet-linux` runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
 `--also-queue`, named singletons and deadlines, with the bookings each queue must show: statewalk checks each
 model and drives the Release tman built from the checkout through every transition, pair and refusal, each
 scenario on a fresh `TMAN_HOME`. See [tests/Statewalk/README.md](tests/Statewalk/README.md).
