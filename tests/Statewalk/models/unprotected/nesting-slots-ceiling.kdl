@@ -16,8 +16,11 @@
 // - `a-nested-run-is-paid-for`: a child runs nested (booking nothing) only while its parent is live and books cost.
 // - `a-run-not-nested-keeps-the-ceiling`: a child that books as its own was held to the machine's run-ceiling.
 // - `no-circular-wait`: two slots-only holds' work never both wait for the slot the other hold keeps.
+// - `a-peer-nested-step-is-paid-for`: a step naming `peer:<id>` nests only while that peer hold is live and booked, which
+//   only an answer from the peer's store can show; no answer, and it books as its own.
 // Unprotected variants (models/unprotected/): any id nests (a fake parent skips admission); a slots-only parent's work
-// books its own cost but skips the ceiling; a slots-only parent's work waits for a slot its hold lacks. `statewalk check` must report each one's violation.
+// books its own cost but skips the ceiling; a slots-only parent's work waits for a slot its hold lacks; a `peer:` id is
+// trusted without the peer's answer. `statewalk check` must report each one's violation.
 //
 // Check and TLC only: .NET tests drive the rule (NestingDecideTests) and GatedRun (NestingRunTests, and the nested-run
 // tests in NamedQueueTests, RunCeilingTests, SlotGateTests and RunLogTests, now under a live parent).
@@ -146,6 +149,74 @@ machine "HoldWork" {
     }
 }
 
+// q is a parent the child names as `peer:<id>`: a record in the physical-host peer surface's tman (a Windows runner's CI hold,
+// booked in the WSL surface). It is live and booked, or ended; the link to the peer's store may fail (a stopped distro), and
+// then the child cannot tell the two apart. d is the child that names q.
+machine "PeerParent" {
+    state "PeerLive" initial=#true observe="the peer store: the hold runs, admitted with cores or memory"
+    state "PeerEnded" terminal=#true observe="the peer store: the hold's record is finished, or gone"
+    instance "q"
+
+    action "peerEnds" environment=#true description="the peer's hold ends while no step nests under it" {
+        move from="PeerLive" to="PeerEnded"
+        roles "runner"
+        requires "not (d is NestedRun)"
+    }
+    action "peerEndsWithItsJob" environment=#true description="the peer's hold ends with its job, the nested step with it" {
+        move from="PeerLive" to="PeerEnded"
+        roles "runner"
+        effect instance="d" from="NestedRun" to="Done"
+    }
+}
+
+machine "PeerLink" {
+    state "Reachable" initial=#true terminal=#true observe="the peer store answers within PeerTimeout"
+    state "Unreachable" terminal=#true observe="no answer from the peer store within PeerTimeout"
+    instance "link"
+
+    action "linkFails" environment=#true description="the peer store stops answering (the distro stopped)" {
+        move from="Reachable" to="Unreachable"
+        roles "runner"
+    }
+    action "linkBack" environment=#true description="the peer store answers again" {
+        move from="Unreachable" to="Reachable"
+        roles "runner"
+    }
+}
+
+machine "PeerChild" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID=peer:<id> on this surface"
+    state "NestedRun" observe="tman list: the step under peer:<id>, no queue, no admission"
+    state "Waiting" observe="tman list: the step queued for its own admission"
+    state "OwnRun" observe="tman list: the step admitted with its own booking"
+    state "Done" terminal=#true observe="the step's record is finished"
+    instance "d"
+
+    action "nestsUnderPeer" environment=#true description="the peer store shows the hold live and booked: the step is the job's work" {
+        move from="Asked" to="NestedRun"
+        roles "runner"
+        requires "q is PeerLive and link is Reachable" bound=#true
+    }
+    action "booksPeerUnproven" environment=#true description="unknown-parent: the peer store does not answer, or has no live hold; the step books as its own" {
+        move from="Asked" to="Waiting"
+        roles "runner"
+        requires "link is Unreachable or q is PeerEnded" bound=#true
+    }
+    action "peerStepAdmitted" environment=#true description="tman admits the step on its own booking" {
+        move from="Waiting" to="OwnRun"
+        roles "runner"
+    }
+    action "peerStepExits" environment=#true description="the step exits" {
+        move from="NestedRun" to="Done"
+        roles "runner"
+    }
+    action "peerOwnExits" environment=#true description="the step exits and gives its booking back" {
+        move from="OwnRun" to="Done"
+        roles "runner"
+    }
+}
+
 invariant "a-nested-run-is-paid-for" "c is NestedRun => p is CostLive"
 invariant "a-run-not-nested-keeps-the-ceiling" "c in (Waiting, OwnRun) => cl is Applied"
 invariant "no-circular-wait" "not (k1 is WaitsForSlot and k2 is WaitsForSlot)"
+invariant "a-peer-nested-step-is-paid-for" "d is NestedRun => q is PeerLive"

@@ -561,7 +561,16 @@ for agent holds.
     and memory and is held to the ceiling, skipping only the slot of its hold's queue, which the hold
     already has. Its record names the hold (`holdId`), not a parent;
   - a parent still queued (`parent-not-admitted`), or an id no live record has, made up or ended
-    (`unknown-parent`): not nested, and the run books as its own.
+    (`unknown-parent`): not nested, and the run books as its own;
+  - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
+    the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
+    steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
+    from the peer's store through the channel admission already uses (`physical-host ... peer`,
+    within `PeerTimeout`), and judged by the same rules. A non-hex id is never read. A peer that
+    cannot be asked (no physical-host peer configured, no answer in time) shows nothing, so the step
+    books as its own (`unknown-parent`). A peer hold's slots are the peer's queues, never a queue of
+    the same name here. Known limit: a job the broker re-books after a restart lost its hold keeps the
+    old id, so its later steps book as their own.
 
   Before this, any value nested. A made-up id skipped every queue, booking and the ceiling, which is
   gap 9's self-service precedence again, this time without even a flag. It also made the CI hook's
