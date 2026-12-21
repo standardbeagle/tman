@@ -398,14 +398,17 @@ public static partial class Program
 
         // Ctrl+C while queued ends the run as cancelled, with a record saying so, instead of killing
         // tman where it stands. Held through the run too, so there is no instant between admission
-        // and the runner's own handler where the signal takes the .NET default.
+        // and the runner's own handler where the signal takes the .NET default. SIGTERM and SIGHUP
+        // the same: they are how a caller that went away (fleet-run's lifeline, an agent's tool, a
+        // closed terminal) stops its run, and a record left open for the sweep reads as a lost run
         using var interrupt = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) =>
         {
             e.Cancel = true;
             interrupt.Cancel();
         };
-        Interrupt.Listen(onCancel);
+        Action onStop = interrupt.Cancel;
+        Interrupt.Listen(onCancel, onStop);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
@@ -467,7 +470,7 @@ public static partial class Program
         }
         finally
         {
-            Interrupt.Unlisten(onCancel);
+            Interrupt.Unlisten(onCancel, onStop);
             if (slotFile is not null) Store.ReleaseLock(slotFile);
             if (lockFile is not null) Store.ReleaseLock(lockFile);
         }

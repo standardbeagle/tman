@@ -233,9 +233,11 @@ public static class Runner
         // the handler above runs on a thread the runtime starts for the signal, which can run after
         // the child's exit is read; the count moves in signal context, before that exit can be seen
         var sigintsBefore = Interrupt.Received;
+        // a SIGTERM or SIGHUP reaches the run through the caller's token (Program.CmdRun), and says
+        // which it was: the caller stopped its run, which is not the bare "cancelled" of a token
         string? StopReason() =>
             interrupted || Interrupt.Received != sigintsBefore ? "interrupted"
-            : interrupt.IsCancellationRequested ? "cancelled"
+            : interrupt.IsCancellationRequested ? Interrupt.StopWords ?? "cancelled"
             : null;
 
         record.State = RunState.Running;

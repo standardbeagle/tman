@@ -217,6 +217,19 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await SettleAsync(expect, DeadlineWait);
                 return Reply.Done();
 
+            // run.kdl: the caller stops the run with SIGTERM to its tman, as fleet-run's lifeline does
+            case "terminate" or "terminateHandoff":
+            {
+                if (!_launched.TryGetValue(inst, out var l)) return Reply.Fault($"{inst} was never started");
+                if (l.Tman.HasExited) return Reply.Fault($"{inst}'s tman has already exited");
+                var sent = await RunAsync("kill", ["-TERM", l.Tman.Id.ToString()], TimeSpan.FromSeconds(5));
+                if (sent.Code != 0) return Reply.Fault($"kill -TERM {l.Tman.Id}: {sent.Err.Trim()}");
+                try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst}'s tman did not exit within {Settle.TotalSeconds}s of SIGTERM"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
             case var a when a.StartsWith("ownerExits"):
             {
                 if (!_launched.TryGetValue(inst, out var l) || l.Owner == null) return Reply.Fault($"{inst} has no owner process");
@@ -590,6 +603,9 @@ sealed partial class TmanDriver : IAsyncDisposable
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
                 _ => $"Other({state}/{end}/{killReason})",
             };
+        // a run its caller stopped with SIGTERM ends its own record and says so (run.kdl's Stopped); the
+        // sweep's "runner died while queued" for a tman that died of the signal is not it
+        if (end is "killed" or "cancelled" && killReason is "terminated" or "cancelled while queued: terminated") return "Stopped";
         // a kill on request exits 75 (Runner.ExitStoppedByTman); one read back as 130 is the race models' Lost
         if (end is "killed" or "cancelled" && rec["tmanExit"]?.GetValue<int>() == 130) return "Lost";
         return (state, end) switch

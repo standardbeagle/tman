@@ -120,7 +120,9 @@ public static class RunOutcome
         {
             if (kr.StartsWith(Runner.ExitStatusUnknownReason, StringComparison.Ordinal))
                 return new(Unknown, hold ? "hold-owner-exited" : "exit-unknown", null);
-            if (kr.StartsWith("killed via tman kill", StringComparison.Ordinal) || kr == "interrupted")
+            // Ctrl+C, SIGTERM and SIGHUP stop a running run the way they stop a queued one: its caller ended it
+            if (kr.StartsWith("killed via tman kill", StringComparison.Ordinal)
+                || kr is "interrupted" or Interrupt.TerminatedWords or Interrupt.HangupWords)
                 return new(Cancelled, "cancelled", "owner");
             return new(Unknown, "killed", null);
         }
