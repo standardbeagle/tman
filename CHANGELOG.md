@@ -11,6 +11,12 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **The caller declares what an end means, and the outcome believes it.** A run labelled `queue-timeout=retry` is one its caller
+  books again if it times out waiting: that timeout is `cancelled` / `retrying` by `relocated`, not a `queue-timeout` fault. A program
+  may write `busy` to the file `$TMAN_EXIT_HINT_FILE` names before an exit 75: the run is `cancelled` / `busy` by its owner, not
+  `tempfail`, and its record carries `exitHint`. A hold released with a reason starting `no-room:` is `infra-failed` / `no-room`, not
+  `passed`. Three days of fleet stats counted ~640 faults that were neither: the CI hook's retried 5-minute hold attempts and five's
+  busy exits. Nothing is read from timing. Model `outcome-declared.kdl`, with an unprotected variant that reads timing and fails.
 - **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
   figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
   while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.

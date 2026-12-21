@@ -1,0 +1,152 @@
+// UNPROTECTED variant of outcome-declared.kdl: the classifier reads timing instead of what the caller declared. Every
+// queue timeout of a 5-minute attempt is called retrying, the last attempt's included, and every exit 75 that came after
+// about 100 s is called busy, tman's own stop included. `statewalk check` must report `the-give-up-is-a-fault` (or
+// `a-busy-exit-is-the-owners-only-when-declared`).
+model "tman-outcome-declared-timing"
+
+actor "caller" role="caller"
+
+machine "Loop" {
+    state "Open" initial=#true observe="the hook's wait has time for another attempt after this one"
+    state "Closing" terminal=#true observe="the hook's wait has no time for another attempt"
+    instance "l"
+
+    action "budgetNearlySpent" environment=#true description="what is left of the hook's wait is less than one attempt" {
+        move from="Open" to="Closing"
+        roles "caller"
+    }
+}
+
+machine "Attempt" {
+    state "Unbooked" initial=#true observe="no hold record for this attempt"
+    state "WaitingRetry" observe="tman list: the hold waits, labelled queue-timeout=retry"
+    state "WaitingLast" observe="tman list: the hold waits, with no retry label"
+    state "Admitted" terminal=#true observe="tman list: the hold is admitted"
+    state "TimedOutRetry" terminal=#true observe="tman list: endReason queue-timeout, labelled queue-timeout=retry"
+    state "TimedOutLast" terminal=#true observe="tman list: endReason queue-timeout, no retry label"
+    instance "a"
+
+    action "bookRetrying" description="the hook books an attempt it will book again if this one times out" {
+        move from="Unbooked" to="WaitingRetry"
+        roles "caller"
+        requires "l is Open" bound=#true
+    }
+    action "bookLast" description="the hook books the attempt it will not retry" {
+        move from="Unbooked" to="WaitingLast"
+        roles "caller"
+        requires "l is Closing" bound=#true
+    }
+    action "admittedRetry" environment=#true description="tman admits the attempt" {
+        move from="WaitingRetry" to="Admitted"
+        roles "caller"
+    }
+    action "admittedLast" environment=#true description="tman admits the last attempt" {
+        move from="WaitingLast" to="Admitted"
+        roles "caller"
+    }
+    action "timesOutRetry" environment=#true description="the attempt's 5-minute queue timeout passes" {
+        move from="WaitingRetry" to="TimedOutRetry"
+        roles "caller"
+    }
+    action "timesOutLast" environment=#true description="the last attempt's 5-minute queue timeout passes" {
+        move from="WaitingLast" to="TimedOutLast"
+        roles "caller"
+    }
+}
+
+machine "AttemptOutcome" {
+    state "None" initial=#true observe="no outcome yet"
+    state "Passed" terminal=#true observe="outcome passed"
+    state "Retrying" terminal=#true observe="outcome cancelled, cause retrying, cancelledBy relocated"
+    state "Fault" terminal=#true observe="outcome infra-failed, cause queue-timeout"
+    instance "va"
+
+    action "classifyAdmitted" environment=#true description="the admitted attempt's hold is released when the job ends" {
+        move from="None" to="Passed"
+        roles "caller"
+        requires "a is Admitted" bound=#true
+    }
+    action "classifyDeclaredRetry" environment=#true description="UNPROTECTED: a 5-minute queue timeout is called retrying, labelled or not" {
+        move from="None" to="Retrying"
+        roles "caller"
+        requires "a in (TimedOutRetry, TimedOutLast)" bound=#true
+    }
+    action "classifyTimeout" environment=#true description="Outcome.Classify: queue-timeout with no retry label" {
+        move from="None" to="Fault"
+        roles "caller"
+        requires "a is TimedOutLast" bound=#true
+    }
+}
+
+machine "Exit" {
+    state "Running" initial=#true observe="tman list: the run is running"
+    state "BusyDeclared" terminal=#true observe="tman list: exitCode 75, exitHint busy"
+    state "Exit75" terminal=#true observe="tman list: exitCode 75, no exitHint (tman's own stop passed on, or a host busy that said nothing)"
+    instance "e"
+
+    action "busyExit" description="the program writes busy to $TMAN_EXIT_HINT_FILE and exits 75" {
+        move from="Running" to="BusyDeclared"
+        roles "caller"
+    }
+    action "plainExit75" environment=#true description="the program exits 75 and says nothing" {
+        move from="Running" to="Exit75"
+        roles "caller"
+    }
+}
+
+machine "ExitOutcome" {
+    state "None" initial=#true observe="no outcome yet"
+    state "Busy" terminal=#true observe="outcome cancelled, cause busy, cancelledBy owner"
+    state "Tempfail" terminal=#true observe="outcome infra-failed, cause tempfail"
+    instance "ve"
+
+    action "classifyBusy" environment=#true description="Outcome.Classify: exit 75 with exitHint busy" {
+        move from="None" to="Busy"
+        roles "caller"
+        requires "e in (BusyDeclared, Exit75)" bound=#true
+    }
+    action "classifyTempfail" environment=#true description="Outcome.Classify: exit 75 with no hint" {
+        move from="None" to="Tempfail"
+        roles "caller"
+        requires "e is Exit75" bound=#true
+    }
+}
+
+machine "Hold" {
+    state "Waiting" initial=#true observe="tman list: the job's hold waits"
+    state "ReleasedDone" terminal=#true observe="killReason: released via tman release: <the job's reason>"
+    state "ReleasedNoRoom" terminal=#true observe="killReason: released via tman release: no-room: <why>"
+    instance "h"
+
+    action "jobDone" description="the job ran and its hook releases the hold" {
+        move from="Waiting" to="ReleasedDone"
+        roles "caller"
+    }
+    action "noRoom" description="the hook's whole wait found no room: it releases the hold with reason no-room: and fails the job" {
+        move from="Waiting" to="ReleasedNoRoom"
+        roles "caller"
+    }
+}
+
+machine "HoldOutcome" {
+    state "None" initial=#true observe="no outcome yet"
+    state "Released" terminal=#true observe="outcome passed, cause released"
+    state "NoRoom" terminal=#true observe="outcome infra-failed, cause no-room"
+    instance "vh"
+
+    action "classifyRelease" environment=#true description="Outcome.Classify: a release with any other reason" {
+        move from="None" to="Released"
+        roles "caller"
+        requires "h is ReleasedDone" bound=#true
+    }
+    action "classifyNoRoom" environment=#true description="Outcome.Classify: a release whose reason starts no-room:" {
+        move from="None" to="NoRoom"
+        roles "caller"
+        requires "h is ReleasedNoRoom" bound=#true
+    }
+}
+
+invariant "a-retried-attempt-is-never-a-fault" "a is TimedOutRetry => not (va is Fault)"
+invariant "the-give-up-is-a-fault" "(a is TimedOutLast and not (va is None)) => va is Fault"
+invariant "a-busy-exit-is-the-owners-only-when-declared" "(ve is Busy => e is BusyDeclared) and ((e is Exit75 and not (ve is None)) => ve is Tempfail)"
+invariant "no-room-is-a-fault" "h is ReleasedNoRoom => not (vh is Released)"
