@@ -26,9 +26,11 @@ open(out, "w").write(s)' "$model" "$old" "$new" "$tmp/$name.kdl" "$drop"
   fi
 }
 # the shown charge from the run's first moment, before its working set is seen
-variant before-it-shows fresh-charged-its-booking 'requires "run is Shown and pred is None and fit is Under"' 'requires "run in (Fresh, Shown) and pred is None and fit is Under"'
+variant before-it-shows fresh-charged-its-booking 'requires "run is Shown and pred is None and fit is Under and kind is Plain"' 'requires "run in (Fresh, Shown) and pred is None and fit is Under"'
 # the shown charge for a run that has a prediction too, in place of its curve
-variant over-a-prediction a-prediction-is-charged-by-its-curve 'requires "run is Shown and pred is None and fit is Under"' 'requires "run is Shown and fit is Under"'
+variant over-a-prediction a-prediction-is-charged-by-its-curve 'requires "run is Shown and pred is None and fit is Under and kind is Plain"' 'requires "run is Shown and fit is Under"'
 # k x its peak alone, not the smaller of that and its booking
-variant not-the-smaller never-over-its-booking 'requires "run is Shown and pred is None and fit is Under"' 'requires "run is Shown and pred is None"'
+variant not-the-smaller never-over-its-booking 'requires "run is Shown and pred is None and fit is Under and kind is Plain"' 'requires "run is Shown and pred is None"'
+# the first version (#99 before review): any run nothing predicts, nested or unsampled too
+variant any-kind nested-and-unsampled-keep-their-booking 'requires "run is Shown and pred is None and fit is Under and kind is Plain"' 'requires "run is Shown and pred is None and fit is Under"'
 exit $failed

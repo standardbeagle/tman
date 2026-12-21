@@ -7,6 +7,9 @@
 // One young run and one waiter that fits only if the young run is charged less than its booking. The charge is not stored: every pass
 // computes it from what it reads, so the waiter's admission is where the rule acts.
 // Fit: whether k x the young run's peak so far is under its booking (Under) or not (Over).
+// Kind: a plain run, a nested run (its parent's work, as the floor reads it) or one with no sampler (samples "off": no peak so far, only
+// its use now, which a run between two phases can have dropped far below its peak). Only a plain run is charged what it has shown; the
+// review of #99 found the first version charging the other two, which for an unsampled run is k x a dip: an under-charge.
 // Not modelled: the figures (the replay in the design fits N and k from recorded need curves); growth after the waiter was admitted (k is
 // chosen so that 99% of recorded runs stayed under it); the growth-over-the-last-minute floor every charge keeps.
 model "young-charge"
@@ -21,6 +24,23 @@ machine "Prediction" {
     action "predicted" environment=#true description="a prediction is given when the run joins, before anything waits on it" {
         requires "run is Fresh and waiter is Waits"
         move from="None" to="Has"
+        roles "work"
+    }
+}
+
+machine "Kind" {
+    state "Plain" initial=#true terminal=#true observe="a top-level run with a sampler"
+    state "Nested" terminal=#true observe="a nested run: its parent's work"
+    state "Unsampled" terminal=#true observe="no sampler: the most it has needed is unknown"
+    instance "kind"
+    action "nested" environment=#true description="known when the run joins" {
+        requires "run is Fresh and waiter is Waits"
+        move from="Plain" to="Nested"
+        roles "work"
+    }
+    action "unsampled" environment=#true description="known when the run starts" {
+        requires "run is Fresh and waiter is Waits"
+        move from="Plain" to="Unsampled"
         roles "work"
     }
 }
@@ -58,7 +78,7 @@ machine "Waiter" {
     state "OnFreed" terminal=#true observe="admitted once the young run ended"
     instance "waiter"
     action "admitOnShown" description="young-charge-after has passed, nothing predicts it, and k x its peak is the smaller figure" {
-        requires "run is Shown and pred is None and fit is Under"
+        requires "run is Shown and pred is None and fit is Under and kind is Plain"
         move from="Waits" to="OnShown"
         roles "tman"
     }
@@ -72,3 +92,4 @@ machine "Waiter" {
 invariant "fresh-charged-its-booking" "not (waiter is OnShown and run is Fresh)"
 invariant "a-prediction-is-charged-by-its-curve" "not (waiter is OnShown and pred is Has)"
 invariant "never-over-its-booking" "not (waiter is OnShown and fit is Over)"
+invariant "nested-and-unsampled-keep-their-booking" "not (waiter is OnShown and kind in (Nested, Unsampled))"

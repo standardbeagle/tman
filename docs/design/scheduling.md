@@ -1337,8 +1337,12 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   charged, the floor and the shedding of §7 act, and E4's log records the to-come it outgrew.
 
   Model: `tests/Statewalk/models/young-charge.kdl` (`fresh-charged-its-booking`,
-  `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`), each failing in its unprotected
-  variant (`young-charge-unprotected.sh`). Replay: `tman-replay queue-now` on the moment above. Ships
+  `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`,
+  `nested-and-unsampled-keep-their-booking`), each failing in its unprotected variant
+  (`young-charge-unprotected.sh`). The first version's model had one kind of run, so it could not tell a
+  nested or unsampled run from a plain one, and the review that found the under-charge found it in the
+  code: a rule that reads a figure some runs do not have (`MemNeedMb` with no sampler) needs each kind of
+  run that lacks it as a state in the model, or the model proves the rule only for the runs that have it. Replay: `tman-replay queue-now` on the moment above. Ships
   in 0.28.2, ahead of the rest of step 3, because it is the case that needs no history to fix.
 
   "No prediction" means no memory prediction: a prediction with no memory figure and no curve is charged
