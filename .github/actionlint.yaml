@@ -1,0 +1,4 @@
+# actionlint: the labels of our self-hosted runners (dev-setup's machines.kdl), so a runs-on naming one is not an unknown label.
+self-hosted-runner:
+  labels:
+    - build3

@@ -1,0 +1,29 @@
+name: workflow lint
+
+# actionlint over every workflow, with shellcheck over each run: block. It runs on a hosted runner and takes seconds, so a
+# broken step fails here before a job waits in a self-hosted runner's queue for it (lci-cpp #23 waited three times 45 minutes
+# for a quote error that failed in one second). shellcheck findings of warning and above fail it.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        env:
+          SHELLCHECK_OPTS: --severity=warning
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color

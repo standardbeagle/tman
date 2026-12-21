@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           BIN="bin/Release/net10.0/${{ matrix.rid }}/publish/tman"
           [ "${{ runner.os }}" = "Windows" ] && BIN="$BIN.exe"
-          export TMAN_HOME="$(mktemp -d)/tman"
+          TMAN_HOME="$(mktemp -d)/tman"; export TMAN_HOME
           "$BIN" --version
           "$BIN" run --name smoke -- "$BIN" --version
           "$BIN" list --all
@@ -61,6 +61,6 @@ jobs:
           # the statewalk race models' pause points (Seams.cs) are compiled only into the models tier's build;
           # a release binary carrying one, even switched off, is a build that went wrong. Their names are string
           # literals, so they would be in the binary as UTF-16 (SeamsCompiledOutTests checks the test build)
-          if [ "${{ runner.os }}" = "Linux" ] && LC_ALL=C strings -a -el "$BIN" | grep -q 'TMAN_SEAMS_DIR'; then
+          if [ "${{ runner.os }}" = "Linux" ] && grep -q 'TMAN_SEAMS_DIR' < <(LC_ALL=C strings -a -el "$BIN"); then
             echo "::error::the published tman carries the statewalk seams (TMAN_SEAMS_DIR)"; exit 1
           fi
