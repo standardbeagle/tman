@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Tman;
 using Xunit;
@@ -104,13 +105,38 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.Contains("queue \"q\"", error);
     }
 
+    /// <summary>
+    /// A limit declared in two files binds at its strictest, never at none: applied from neither, a reserve, a run ceiling or a class's
+    /// ceiling vanished, failing open. Model: class-ceiling-config.kdl, limit-dropped.
+    /// </summary>
     [Fact]
-    public void ABlockDeclaredInTwoDropIns_IsAppliedFromNeither()
+    public void ALimitDeclaredInTwoDropIns_BindsAtItsStrictest()
     {
-        _home.WriteFile(Path.Combine("tman.d", "a.kdl"), "user-reserve { cores 1; mem 1g }\n");
-        _home.WriteFile(Path.Combine("tman.d", "b.kdl"), "user-reserve { cores 2; mem 2g }\n");
-        Assert.Null(Config.MachineUserReserve());
+        _home.WriteFile(Path.Combine("tman.d", "a.kdl"), "user-reserve { cores 1; mem 3g }\nrun-ceiling { mem 4g; cores 2 }\n");
+        _home.WriteFile(Path.Combine("tman.d", "b.kdl"), "user-reserve { cores 2; mem 2g }\nrun-ceiling { mem 6g; cores 1 }\n");
+        Assert.Equal(new UserReserve(2, 3 * 1024), Config.MachineUserReserve());   // the larger of each: less for the queues
+        var ceiling = Config.MachineRunCeiling()!;
+        Assert.Equal(4 * 1024, ceiling.MemMb);                                     // the lower of each
+        Assert.Equal(1, ceiling.Cores);
+        Assert.Contains(Config.MachineConfigErrors(), e => e.Contains("user-reserve") && e.Contains("strictest"));
         Assert.Single(Config.MachineQueues());
+    }
+
+    /// <summary>
+    /// The CI hook's drop-in and a hand edit of tman.kdl both declare the class: both copies apply, so the lower ceiling binds. Applied from
+    /// neither, every member was admitted on the host's room alone. Model: class-ceiling-config.kdl, limit-dropped.
+    /// </summary>
+    [Fact]
+    public void AClassInTmanKdlAndInADropIn_BothApply_TheLowerCeilingBinds()
+    {
+        _home.WriteFile("tman.kdl", Queue + "class \"ci\" { match-label \"kind\" \"ci\"; mem-ceiling \"6g\" }\n");
+        _home.WriteFile(Path.Combine("tman.d", "ci.kdl"), Ci);
+        Rec("held00000001", 4 * 1024, admitted: true);
+        var w = Rec("member000001", 3 * 1024, admitted: false);   // fits the drop-in's 8g, not tman.kdl's 6g
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+        Assert.Contains(Config.MachineConfigErrors(), e => e.Contains("class \"ci\""));
     }
 
     [Fact]
@@ -242,7 +268,7 @@ public sealed class ClassCeilingTests : IDisposable
     /// <summary>
     /// C4 across queues: a member past backfill-until in queue x keeps the class's room once it fits, and a later member in queue y does
     /// not take it on the pass y's own release wakes (x passes only on its backstop). The drainer used to count only while it did not
-    /// fit, so the next small member of y passed it every time room came back. Model: class-ceiling-passes.kdl, cross-queue-drain.
+    /// fit, so the next small member of y passed it every time room came back. Model: class-ceiling-passes.kdl, cross-queue-drain (owed-member-fits).
     /// </summary>
     [Fact]
     public void AMemberPastBackfillUntilInAnotherQueue_KeepsTheRoomItFits_FromALaterMember()
@@ -322,21 +348,84 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.NotEqual(reserver.Id, Reload(other).Waiting?.ReservationHolder);
     }
 
-    /// <summary>
-    /// A run whose parent is admitted is not held for a past-B member of its class: its parent waits on it, and holding it keeps the
-    /// parent's booking, and so the class's room, for as long as the parent waits (a deadlock when the parent is a member hold whose job's
-    /// runs inherit its labels). The ceiling still holds it. Model: class-ceiling-passes.kdl, child-drained.
-    /// </summary>
-    [Fact]
-    public void AChildOfAnAdmittedRun_IsNotHeldForAPastBMember_OnlyByTheCeiling()
+    (Process Proc, Task<string> Err) StartTman(IReadOnlyDictionary<string, string?> env, params string[] args)
     {
-        var parent = Rec("parenthold01", 4 * 1024, admitted: true, hold: true);
+        var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "tman"))
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = _home.Path,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment["TMAN_HOST_LOAD"] = "off";
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        psi.Environment.Remove(Labels.EnvVar);
+        foreach (var (k, v) in env)
+            if (v is null) psi.Environment.Remove(k); else psi.Environment[k] = v;
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        var proc = Process.Start(psi)!;
+        _ = proc.StandardOutput.ReadToEndAsync();
+        return (proc, proc.StandardError.ReadToEndAsync());
+    }
+
+    static void Finish(Process proc)
+    {
+        if (!proc.HasExited) { try { proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }
+    }
+
+    /// <summary>
+    /// A CI job's own `tman run`, as the runner makes it: it inherits its admitted member hold's labels (TMAN_LABELS) and no run id, and
+    /// queues as an ordinary member. It is the hold's work, which the hold books: the class neither charges it nor holds it for a past-B
+    /// member. Held for one, as it was, it waited on the past-B member, which waited on the hold's room, which waited on it.
+    /// Model: class-ceiling-children.kdl, job-run-drained.
+    /// </summary>
+    [UnixFact("runs a real tman apphost")]
+    public async Task AJobsOwnRun_InheritingItsHoldsLabels_IsNotHeldForAPastBMember()
+    {
+        var hold = Rec("jobhold00001", 4 * 1024, admitted: true, hold: true);
+        hold.Labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["kind"] = "ci", ["agent"] = "ci:r1:acme/app:Checks/frontend" };
+        Store.Save(hold);
         Rec("member00big1", 6 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(40), hold: true);
-        var child = Rec("child0000001", 2 * 1024, admitted: false);
-        child.ParentId = parent.Id;
-        Store.Save(child);
-        Pass();
-        Assert.NotNull(Reload(child).AdmittedUtc);
+        var (proc, err) = StartTman(new Dictionary<string, string?> { [Labels.EnvVar] = "agent=ci:r1:acme/app:Checks/frontend,kind=ci" },
+            "run", "--queue", "q", "--mem", "2g", "--queue-timeout", "20s", "--", "true");
+        try
+        {
+            Assert.True(proc.WaitForExit(40_000), "the job's run did not finish");
+            Assert.True(proc.ExitCode == 0, await err);
+        }
+        finally { Finish(proc); }
+    }
+
+    /// <summary>
+    /// A nested run (TMAN_RUN_ID) that books a slot of another queue, as the runner makes it: need 0 (a slot, no memory), a member by the
+    /// labels it inherited. Its parent and another member are over the ceiling by growth; held by the ceiling check (have + 0 >
+    /// ceiling), as it was, it held its parent for ever. Model: class-ceiling-children.kdl, zero-need-held.
+    /// </summary>
+    [UnixFact("runs a real tman apphost")]
+    public async Task ANestedSlotRunOfNeedZero_IsNotHeldByACeilingItsClassGrewPast()
+    {
+        _home.WriteFile("tman.kdl", Queue + "queue \"pg\" { slots 2 }\n" + Ci);
+        var parent = Rec("parent000001", 6 * 1024, admitted: true);
+        Rec("member000002", 6 * 1024, admitted: true);   // the two together are 12g of an 8g ceiling: growth, not an admission
+        var (proc, err) = StartTman(new Dictionary<string, string?> { [Runner.ParentIdEnvVar] = parent.Id, [Labels.EnvVar] = "kind=ci" },
+            "run", "--queue", "q", "--also-queue", "pg", "--queue-timeout", "20s", "--", "true");
+        try
+        {
+            Assert.True(proc.WaitForExit(40_000), "the nested run did not finish");
+            Assert.True(proc.ExitCode == 0, await err);
+        }
+        finally { Finish(proc); }
+    }
+
+    /// <summary>A nested run is charged nothing in its class: its memory is in its parent's tree, which its parent's charge counts.</summary>
+    [Fact]
+    public void ANestedRun_IsChargedNothing_ItsMemoryIsItsParents()
+    {
+        var parent = Rec("parent000001", 4 * 1024, admitted: true);
+        var nested = Rec("nested000001", 0, admitted: true);
+        nested.ParentId = parent.Id;
+        nested.CurrentMemMb = 3 * 1024;
+        Store.Save(nested);
+        var ci = Assert.Single(Config.MachineClasses());
+        Assert.Equal(4 * 1024, ci.HeldMb(Store.LoadLive()));
     }
 
     /// <summary>A pass whose line holds no member does not wait for the class lock: the class cannot change by it.</summary>
@@ -348,6 +437,64 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.NotNull(held);
         Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromMilliseconds(200)));
         Assert.NotNull(Reload(other).AdmittedUtc);
+    }
+
+    /// <summary>With a member in its line, a pass that cannot get the class lock is a busy gate: it admits nothing unjudged.</summary>
+    [Fact]
+    public void APassWithAMemberInItsLine_IsBusy_WhileTheClassLockIsHeld()
+    {
+        var w = Rec("member000001", 1024, admitted: false);
+        using var held = Admission.ClaimGate(Arbiter.ClassesGate, TimeSpan.FromSeconds(2));
+        Assert.NotNull(held);
+        Assert.Equal(Arbiter.Outcome.GateBusy, Arbiter.Pass("q", null, TimeSpan.FromMilliseconds(200)));
+        Assert.Null(Reload(w).AdmittedUtc);
+    }
+
+    /// <summary>The light lane is one more door: tiny control work passes the line and the bookings, never the class's ceiling.</summary>
+    [Fact]
+    public void TheLightLane_DoesNotPassTheCeiling()
+    {
+        _home.WriteFile("tman.kdl", Queue + Ci + "scheduler { light \"sh\" }\n");
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var w = Rec("member000001", 4 * 1024, admitted: false);
+        var other = Rec("other0000001", 4 * 1024, admitted: false, kind: null);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+        Assert.True(Reload(other).OnLightLane);   // the lane is open: only the class keeps the member out
+    }
+
+    /// <summary>A member past the starvation bound is still held by the ceiling: starvation passes the queue's line, never the class.</summary>
+    [Fact]
+    public void AMemberPastTheStarvationBound_IsStillHeldByTheCeiling()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var w = Rec("member000001", 4 * 1024, admitted: false, joinedAgo: TimeSpan.FromHours(3));
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+    }
+
+    /// <summary>
+    /// A run whose caller learned its size (size.learned=1) is booked at what it asks, never raised by its group's history: a prediction
+    /// with no cores fell through to the group's records, which booked it at their peak.
+    /// </summary>
+    [Fact]
+    public void ASizeLearnedRun_IsBookedAtWhatItAsks_NotAtItsGroupsHistory()
+    {
+        var at = DateTime.UtcNow.AddHours(-1);
+        for (var i = 0; i < 3; i++)
+            Store.Save(new RunRecord
+            {
+                Id = $"past0000000{i}", Command = "/bin/sh", Args = [], Group = "g@learned", Queue = "q", State = RunState.Exited, ExitCode = 0,
+                StartedUtc = at.AddMinutes(i), HeartbeatUtc = at.AddMinutes(i + 1), PeakMemMb = 9 * 1024, PeakCores = 2, WallSeconds = 60,
+            });
+        var w = new RunRecord
+        {
+            Id = "learned00001", Command = "/bin/sh", Args = [], Group = "g@learned", Queue = "q",
+            Labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { [History.SizeLearnedLabel] = "1" },
+        };
+        var cost = Admission.ExpectedCost(w, Config.Queue("q"), 1, 2 * 1024);
+        Assert.Equal(2 * 1024, cost.MemMb);
     }
 
     /// <summary>start-now is one more door: it passes the line and the bookings, never the class's ceiling.</summary>
