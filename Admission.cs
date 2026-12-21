@@ -154,6 +154,10 @@ public static class Admission
         // the work's own history first (History.Predict): the declared cost is a floor under it
         var predicted = History.Predict(record.Labels, record.Group, record);
         record.Prediction = predicted ?? record.Prediction;
+        // its caller learned its size (size.learned=1): the booking as given, never raised by history. A prediction with no cores
+        // used to fall through to the group's history below, which could book it above what its caller said
+        if (History.SizeLearned(record))
+            return new AdmissionCost(aliasCores is > 0 ? aliasCores.Value : queue.DefaultCores, aliasMemMb is > 0 ? aliasMemMb.Value : queue.DefaultMemMb);
         if (predicted is { Cores: > 0 })
         {
             var pc = Math.Max(predicted.Cores, aliasCores ?? 0);

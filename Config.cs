@@ -402,20 +402,43 @@ public static class Config
             try { nodes.AddRange(Kdl.Parse(fileText).Select(n => (n, file))); }
             catch (FormatException e) { throw new FormatException($"{file}: {e.Message}"); }
         }
-        // A declaration in two files is applied from neither: which one wins would be an accident of file names, and the person who wrote
-        // the other believes in it. It is an error that names both files, said on stderr and kept on the config (`tman queue` shows it), and
+        // A declaration in two files is an error that names both files, said on stderr and kept on the config (`tman queue` shows it), and
         // everything else still applies: a CI hook's drop-in must not stop the machine because someone also wrote its class in tman.kdl.
+        // Which copy wins would be an accident of file names, and the person who wrote the other believes in it, so neither wins:
+        // - a LIMIT (a class's ceiling, the user's reserve, the run ceiling) binds at its strictest across the copies (Stricter): every
+        //   copy of a class applies, each a ceiling of its own; the reserve is the larger of each field; the run ceiling the lower. A limit
+        //   applied from neither was no limit at all: a class in the hook's drop-in and in tman.kdl admitted every member on the host's
+        //   room alone (the second review of #113). A limit must fail closed, as a queue does.
+        // - anything else is applied from neither: a queue then is undeclared, and its runs refuse to start, which fails closed; a
+        //   switch, a priority, physical-host, limits or cgroup goes back to its default.
         // Twice in one file is refused as it always was (below): that file's author sees both copies.
         var errors = new List<string>();
         var refused = new HashSet<string>(StringComparer.Ordinal);
+        var stricter = new HashSet<string>(StringComparer.Ordinal);
         foreach (var twice in nodes.GroupBy(e => Declaration(e.Node), StringComparer.Ordinal)
                      .Where(g => g.Select(e => e.Path).Distinct(StringComparer.Ordinal).Count() > 1))
         {
-            refused.Add(twice.Key);
-            errors.Add($"{twice.Key} is declared in {string.Join(" and in ", twice.Select(e => e.Path).Distinct(StringComparer.Ordinal))}; " +
-                       "neither copy is applied until one of them is removed");
+            var files = string.Join(" and in ", twice.Select(e => e.Path).Distinct(StringComparer.Ordinal));
+            if (twice.First().Node.Name is "class" or "user-reserve" or "run-ceiling")
+            {
+                stricter.Add(twice.Key);
+                errors.Add($"{twice.Key} is declared in {files}; every copy applies, the strictest binding, until one of them is removed");
+            }
+            else
+            {
+                refused.Add(twice.Key);
+                errors.Add($"{twice.Key} is declared in {files}; neither copy is applied until one of them is removed");
+            }
         }
         foreach (var error in errors) SayConfigError(error);
+        // a limit merged across files is still refused twice in ONE file
+        var limitSeenIn = new HashSet<(string Key, string Path)>();
+        bool AnotherFilesCopy(KdlNode n, string path)
+        {
+            var key = Declaration(n);
+            if (!limitSeenIn.Add((key, path))) return false;
+            return stricter.Contains(key);
+        }
         foreach (var (n, path) in nodes)
         {
             if (refused.Contains(Declaration(n))) continue;
@@ -458,17 +481,25 @@ public static class Config
                     cgroup = Path.TrimEndingDirectorySeparator(dir);
                     break;
                 case "user-reserve":
-                    if (reserve is not null) throw new FormatException($"{path}: user-reserve is declared twice");
-                    reserve = ReadReserve(n, $"{path}, user-reserve");
+                {
+                    var merges = AnotherFilesCopy(n, path);
+                    if (reserve is not null && !merges) throw new FormatException($"{path}: user-reserve is declared twice");
+                    var read = ReadReserve(n, $"{path}, user-reserve");
+                    reserve = reserve is null ? read : new UserReserve(Math.Max(reserve.Cores, read.Cores), Math.Max(reserve.MemMb, read.MemMb));
                     break;
+                }
                 case "physical-host":
                     if (physical is not null) throw new FormatException($"{path}: physical-host is declared twice");
                     physical = ReadPhysicalHost(n, $"{path}, physical-host");
                     break;
                 case "run-ceiling":
-                    if (ceiling is not null) throw new FormatException($"{path}: run-ceiling is declared twice");
-                    ceiling = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
+                {
+                    var merges = AnotherFilesCopy(n, path);
+                    if (ceiling is not null && !merges) throw new FormatException($"{path}: run-ceiling is declared twice");
+                    var read = RunCeiling.Read(n, $"{path}, run-ceiling", ParseCores, ParseMem);
+                    ceiling = ceiling is null ? read : ceiling.Stricter(read);
                     break;
+                }
                 case "priority":
                     if (priority is not null) throw new FormatException($"{path}: priority is declared twice");
                     priority = QueuePriority.Read(n, $"{path}, priority");
@@ -482,10 +513,14 @@ public static class Config
                     scheduler = ReadSwitches(n, $"{path}, scheduler");
                     break;
                 case "class":
+                {
+                    var merges = AnotherFilesCopy(n, path);
                     var cls = RunClass.Read(n, path, ParseMem);
-                    if (classes.Any(c => c.Name == cls.Name)) throw new FormatException($"{path}: class \"{cls.Name}\" is declared twice");
+                    if (!merges && classes.Any(c => c.Name == cls.Name)) throw new FormatException($"{path}: class \"{cls.Name}\" is declared twice");
+                    // each file's copy applies: a member of either is held to its ceiling (Arbiter keeps each class's charge apart)
                     classes.Add(cls);
                     break;
+                }
                 default:
                     Ignore(path, n.Name, "queue, class, user-reserve, physical-host, run-ceiling, limits, priority, scheduler or cgroup");
                     break;

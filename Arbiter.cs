@@ -418,14 +418,15 @@ public static class Arbiter
         // Only an arbitrated waiter's: an older tman's waiter stamps its own
         var changed = new HashSet<RunRecord>();
         // what each class's admitted members are charged, in every queue, and taken from as this pass admits members (RunClass)
-        var classHeld = live.Classes.ToDictionary(c => c.Name, c => c.HeldMb(all), StringComparer.Ordinal);
+        // keyed by the class itself, not its name: a class declared in two files applies twice, each copy a ceiling of its own (Config)
+        var classHeld = live.Classes.ToDictionary(c => c, c => c.HeldMb(all), ReferenceEqualityComparer.Instance);
         var classDrainAfter = Admission.BackfillUntil(queue);
         // the waiters their class holds, in every queue, found before any is judged: each is ahead of nobody outside its class (no
         // head-of-line blocking, RunClass), joint members this pass leaves to the joint pass included, and none holds the reservation.
         // Found only for the waiters this pass judged, a joint member stayed in the line a non-member behind it was judged by, and a held
         // reserver was stamped the holder. A charge only grows within a pass, so a waiter held here is held for the rest of it; the loop
         // adds those its own admissions hold
-        var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => classHeld[c.Name], now, classDrainAfter);
+        var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => classHeld[c], now, classDrainAfter);
         var unheld = classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList();
         if (Admission.ReservationHolder(queueName, unheld, now) is { Arbitrated: true, ReservedUtc: null } holder)
         {
@@ -486,7 +487,7 @@ public static class Arbiter
             // a class's ceiling holds a member whatever room the host has, and by every door (the line, the light lane, start-now, the
             // measured room); a hold of work already running is admitted as the queue admits it, since its work is there already
             var classBlock = live.Classes.Count == 0 || working0 ? null
-                : RunClass.Blocker(w, live.Classes, all, c => classHeld[c.Name], now, classDrainAfter);
+                : RunClass.Blocker(w, live.Classes, all, c => classHeld[c], now, classDrainAfter);
             if (classBlock is not null) classBlocked.Add(w.Id);
             // the line as this waiter sees it: a run that waits only for another queue's slot is not ahead of it, nor is one its class holds
             var blockedIds = Admission.BlockedByAlsoQueue(all);
@@ -641,7 +642,7 @@ public static class Arbiter
                 if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
-                foreach (var c in live.Classes.Where(c => c.Member(w))) classHeld[c.Name] += c.ChargeMb(w);
+                foreach (var c in live.Classes.Where(c => c.Member(w))) classHeld[c] += c.ChargeMb(w, all);
                 any = true;
                 continue;
             }
