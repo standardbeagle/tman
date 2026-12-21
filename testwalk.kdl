@@ -100,7 +100,9 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/nesting.kdl"
-  // each of nesting.kdl's protections taken out must fail check, the code before each fix among them
+  statewalk "check" "tests/Statewalk/models/nesting-slots.kdl"
+  statewalk "check" "tests/Statewalk/models/nesting-ids.kdl"
+  // each protection of the three nesting models taken out must fail check, the code before each fix among them
   build "sh" "tests/Statewalk/models/nesting-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/sizes.kdl"
   statewalk "check" "tests/Statewalk/models/outcome-declared.kdl"
@@ -173,6 +175,8 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/backfill.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting.kdl"
+  statewalk "tlc" "tests/Statewalk/models/nesting-slots.kdl"
+  statewalk "tlc" "tests/Statewalk/models/nesting-ids.kdl"
   statewalk "tlc" "tests/Statewalk/models/sizes.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission_lane.kdl"

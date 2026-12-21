@@ -1,0 +1,163 @@
+// What a nested run reads beside its parent's record (Nesting.LoadLive, Store.MarkStarting, Program.GatedRun; design §8 I1a).
+// Split from nesting.kdl: independent of its parent and child, and their product was past what check explores. Two pieces,
+// independent of each other: a parent with no queue whose record is not saved yet, and a run whose TMAN_RUN_ID names a hold
+// while its labels match another.
+//
+// Safety:
+// - `a-starting-parents-child-never-books-beside-it`: a child books as its own only when no record has its parent's id and
+//   none is coming.
+// - `the-named-hold-decides`: a run is the booked work of a hold its labels match only when TMAN_RUN_ID names no live hold.
+//
+// Each protection taken out must fail check on its invariant (nesting-unprotected.sh).
+model "tman-nesting-ids"
+
+actor "runner" role="runner"
+
+// sp is a parent with no queue, started a moment ago: its runner marks it starting (Store.MarkStarting) before it starts the
+// command, and saves its record only after (the record carries the child's pid). sc is a child that re-enters tman in that
+// window. Unknown parent and starting parent read alike from the record alone; the mark tells them apart. While the parent
+// says it is starting the child waits for its record, and past ParentStartDeadline it stops (exit 75, parent-unsaved). It
+// books as its own only once no live record has the id and none is coming: booked beside a parent that holds what it asks
+// for, it would wait on its own parent.
+machine "StartingParent" {
+    state "Starting" initial=#true observe="runs/<id>.starting: the runner is starting the command, no record yet"
+    state "Saved" observe="tman list: the parent runs, booked"
+    state "Gone" terminal=#true observe="no record and no starting mark: the id names no run"
+    instance "sp"
+
+    action "savesItsRecord" environment=#true description="the runner has started the command and saves the record" {
+        move from="Starting" to="Saved"
+        roles "runner"
+    }
+    action "startFails" environment=#true description="the command cannot be started: the mark is taken back" {
+        move from="Starting" to="Gone"
+        roles "runner"
+    }
+    action "savedParentEnds" environment=#true description="the parent ends while no child nests under it" {
+        move from="Saved" to="Gone"
+        roles "runner"
+        requires "not (sc is NestedRun)"
+    }
+}
+
+machine "StartingChild" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID naming a parent that has just started"
+    state "NestedRun" observe="tman list: the child under its parent"
+    state "Booked" observe="tman list: the child queued for its own admission, having said unknown-parent"
+    state "Stopped" terminal=#true observe="tman exits 75: parent-unsaved"
+    state "Done" terminal=#true observe="the child's record is finished"
+    instance "sc"
+
+    action "nestsOnceSaved" environment=#true description="the record is there: the child is the parent's work" {
+        move from="Asked" to="NestedRun"
+        roles "runner"
+        requires "sp is Saved" bound=#true
+    }
+    action "booksAsUnknown" environment=#true description="no record and no starting mark: unknown-parent, the child books as its own" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "sp is Gone" bound=#true
+    }
+    action "stopsPastTheDeadline" environment=#true description="the parent says it is starting past ParentStartDeadline: parent-unsaved" {
+        move from="Asked" to="Stopped"
+        roles "runner"
+        requires "sp is Starting" bound=#true
+    }
+    action "startingChildExits" environment=#true description="the nested child exits" {
+        move from="NestedRun" to="Done"
+        roles "runner"
+    }
+    action "bookedChildExits" environment=#true description="the child is admitted on its own booking and exits, or its wait times out" {
+        move from="Booked" to="Done"
+        roles "runner"
+    }
+}
+
+// lw is a run whose TMAN_RUN_ID may name a hold (nh) and whose task, run and step labels may match a hold (mh) as well: what an
+// agent that exports its hold's id does. The id is I1 and the labels are its fallback, so a hold the id names decides; the
+// labels count only when the id names none. A hold that books cost pays for its work; a slots-only one pays for nothing.
+machine "NamedHold" {
+    state "Absent" initial=#true terminal=#true observe="TMAN_RUN_ID names no live hold"
+    state "SlotsOnly" terminal=#true observe="TMAN_RUN_ID names a live hold with a slot and no cores or memory"
+    state "CostHold" terminal=#true observe="TMAN_RUN_ID names a live hold that books cores or memory"
+    instance "nh"
+
+    action "idNamesASlotsHold" environment=#true description="TMAN_RUN_ID is a slots-only hold's id" {
+        move from="Absent" to="SlotsOnly"
+        roles "runner"
+        requires "lw is Asked"
+    }
+    action "idNamesACostHold" environment=#true description="TMAN_RUN_ID is a booked hold's id" {
+        move from="Absent" to="CostHold"
+        roles "runner"
+        requires "lw is Asked"
+    }
+}
+
+machine "LabelHold" {
+    state "NoMatch" initial=#true terminal=#true observe="no admitted hold in the queue carries the run's task, run and step labels"
+    state "SlotsOnly" terminal=#true observe="a slots-only hold carries the labels"
+    state "CostHold" terminal=#true observe="a hold that books cores or memory carries the labels"
+    instance "mh"
+
+    action "labelsMatchASlotsHold" environment=#true description="a slots-only hold has the same task, run and step" {
+        move from="NoMatch" to="SlotsOnly"
+        roles "runner"
+        requires "lw is Asked"
+    }
+    action "labelsMatchACostHold" environment=#true description="a booked hold has the same task, run and step" {
+        move from="NoMatch" to="CostHold"
+        roles "runner"
+        requires "lw is Asked"
+    }
+}
+
+machine "LabelledWork" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID and work labels"
+    state "UnderNamedHold" observe="tman list: the run under the hold its id names, booking nothing"
+    state "UnderLabelHold" observe="tman list: the run booking nothing, as the work of the hold its labels match"
+    state "Booked" observe="tman list: the run booked its own cores and memory"
+    state "Done" terminal=#true observe="the run's record is finished"
+    instance "lw"
+
+    action "nestsUnderTheNamedHold" environment=#true description="the id names a booked hold: the run is its work" {
+        move from="Asked" to="UnderNamedHold"
+        roles "runner"
+        requires "nh is CostHold" bound=#true
+    }
+    action "booksUnderTheNamedSlotsHold" environment=#true description="the id names a slots-only hold: the run books its own cost, whatever the labels say" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "nh is SlotsOnly" bound=#true
+    }
+    action "sameWorkOfABookedHold" environment=#true description="no hold named; the labels match a booked hold: the run is its work" {
+        move from="Asked" to="UnderLabelHold"
+        roles "runner"
+        requires "nh is Absent and mh is CostHold" bound=#true
+    }
+    action "sameWorkOfASlotsHold" environment=#true description="no hold named; the labels match a slots-only hold: the run books its own cost" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "nh is Absent and mh is SlotsOnly" bound=#true
+    }
+    action "booksAlone" environment=#true description="no hold named, none matched" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "nh is Absent and mh is NoMatch" bound=#true
+    }
+    action "labelledWorkExits" environment=#true description="the run exits" {
+        move from="UnderNamedHold" to="Done"
+        roles "runner"
+    }
+    action "labelledWorkExitsUnderLabels" environment=#true description="the run exits" {
+        move from="UnderLabelHold" to="Done"
+        roles "runner"
+    }
+    action "bookedWorkExits" environment=#true description="the run is admitted on its own booking and exits, or its wait times out" {
+        move from="Booked" to="Done"
+        roles "runner"
+    }
+}
+
+invariant "a-starting-parents-child-never-books-beside-it" "sc is Booked => sp is Gone"
+invariant "the-named-hold-decides" "lw is UnderLabelHold => nh is Absent"

@@ -18,16 +18,19 @@
 // - `an-admitted-parents-child-nests`: a child books as its own because its parent is not admitted only while the
 //   parent's record shows no admission.
 // - `a-run-not-nested-keeps-the-ceiling`: a child that books as its own was held to the machine's run-ceiling.
-// - `never-waits-for-a-held-slot`: a parent's work never waits for a slot its parent's tree holds already.
-// - `no-circular-wait`: two slot-holding parents' work never both wait for the slot the other keeps, nor do their
-//   work's nested runs, which reach the hold only through the work's OuterId.
 // - `a-peer-nested-step-is-paid-for`: a step naming `peer:<id>` nests only while that peer hold is live and booked, which
 //   only an answer from the peer's store can show; no answer, and it books as its own.
+// - `a-peer-nested-steps-run-nests-too`: a run that a peer-nested step starts books as its own (unknown-parent) only
+//   when that step is not nested: its walk reads the step here and crosses to the peer at the step's parent.
+// - a hold is not released while a run nests under it (`releasedWhileNoWorkRuns`), held by `a-nested-run-is-paid-for`.
 //
-// Each protection taken out must fail check on its invariant: nesting-unprotected.sh makes every variant from this file
-// (any id nests; a slots-only parent's work skips the ceiling; a hold's work waits for a slot its hold lacks, or for one
-// it holds; an admitted parent read as queued; TMAN_MEM_SCOPE trusted as a string; a work's nested run checked against
-// the work alone; a `peer:` id trusted without the peer's answer).
+// Slots (nesting-slots.kdl) and the ids beside the parent's record (nesting-ids.kdl) are their own models: independent of
+// this one, and the product of all three was past what check explores.
+//
+// Each protection taken out must fail check on its invariant: nesting-unprotected.sh makes every variant from the three
+// files (any id nests; a slots-only parent's work skips the ceiling; an admitted parent read as queued; TMAN_MEM_SCOPE
+// trusted as a string; a `peer:` id trusted without the peer's answer; a hold released under its nested work; the walk
+// reading a later hop on the wrong surface; and the slot and id variants of the other two).
 //
 // Check and TLC only: .NET tests drive the rule (NestingDecideTests) and GatedRun (NestingRunTests, SameWorkHoldTests,
 // and the nested-run tests in NamedQueueTests, RunCeilingTests, SlotGateTests and RunLogTests, under a live parent).
@@ -100,6 +103,11 @@ machine "Parent" {
         move from="CostLive" to="Ended"
         roles "runner"
         effect instance="c" from="NestedRun" to="Done"
+    }
+    action "releasedWhileNoWorkRuns" environment=#true description="tman release on the booked hold: refused while a nested run is under it (CmdRelease)" {
+        move from="CostLive" to="Ended"
+        roles "runner"
+        requires "c in (Asked, Waiting, WaitingNotAdmitted, OwnRun, Done)"
     }
     action "holdReleased" environment=#true description="the slots-only hold is released" {
         move from="SlotsLive" to="Ended"
@@ -193,75 +201,6 @@ machine "Child" {
     }
 }
 
-// Two slot-holding parents and their work (D5 for work that books as its own: a slots-only hold's, or an unbooked
-// parent's). h1 holds a slot of queue A and h2 one of queue B, and each ends only after its work. k1, h1's work, asks for
-// slots; what it asks for is either a slot its parent's tree holds already (A, as its main queue or an also-queue) or one
-// it lacks (B), and k2 the other way round. A held slot is the work's already: booking it again waits on its own parent.
-// A lacked slot waited for while the parent keeps its own can wait for ever on the other pair. So the first is skipped
-// and the second refused (`nested-needs-slot`).
-machine "HoldWork" {
-    state "Asked" initial=#true observe="the hold's work runs tman run --queue/--also-queue"
-    state "AsksHeld" observe="what it asks for includes a slot its hold's tree holds"
-    state "AsksLacked" observe="what it asks for includes a slot no run of its hold's tree holds"
-    state "Runs" observe="tman list: the work admitted on its own cores and memory, holding none of its hold's slots again"
-    state "WaitsForHeldSlot" observe="tman list: the work queued for a slot its own hold holds"
-    state "WaitsForSlot" observe="tman list: the work queued for that slot while its hold keeps its own"
-    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
-    state "Done" terminal=#true observe="the work's record is finished"
-    instance "k1"
-    instance "k2"
-
-    action "asksForAHeldSlot" environment=#true description="the work asks for its hold's queue, or an also-queue whose slot the hold holds" {
-        move from="Asked" to="AsksHeld"
-        roles "runner"
-    }
-    action "asksForALackedSlot" environment=#true description="the work asks for a slot its hold's tree does not hold" {
-        move from="Asked" to="AsksLacked"
-        roles "runner"
-    }
-    action "takesTheHeldSlot" environment=#true description="Nesting.SlotsFor / AlsoFor: the held slots are not booked again; it books its cores and memory" {
-        move from="AsksHeld" to="Runs"
-        roles "runner"
-    }
-    action "refusedSlot" environment=#true description="its hold's tree holds a slot and lacks this one: refused at once" {
-        move from="AsksLacked" to="Refused"
-        roles "runner"
-    }
-    action "workExits" environment=#true description="the work exits" {
-        move from="Runs" to="Done"
-        roles "runner"
-    }
-}
-
-// The work's own nested runs: g1 under k1 and g2 under k2, while the work runs. Each is nested (the work books cores), and
-// asks for the slot of the other pair's queue. The work holds no slot itself; its hold does, and only the work's OuterId
-// names the hold. The slot check walks there (Nesting.HeldAlong), so the nested run is refused, never left waiting.
-machine "WorkChild1" {
-    state "Asked" initial=#true observe="k1's nested run asks tman run --also-queue B"
-    state "WaitsForSlot" observe="tman list: the nested run queued for B while h1 keeps A"
-    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
-    instance "g1"
-
-    action "refusedAlongOuter" environment=#true description="HeldAlong reaches h1 through k1's OuterId: A is held and B lacked, refused" {
-        move from="Asked" to="Refused"
-        roles "runner"
-        requires "k1 is Runs"
-    }
-}
-
-machine "WorkChild2" {
-    state "Asked" initial=#true observe="k2's nested run asks tman run --also-queue A"
-    state "WaitsForSlot" observe="tman list: the nested run queued for A while h2 keeps B"
-    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
-    instance "g2"
-
-    action "refusedAlongOuter" environment=#true description="HeldAlong reaches h2 through k2's OuterId: B is held and A lacked, refused" {
-        move from="Asked" to="Refused"
-        roles "runner"
-        requires "k2 is Runs"
-    }
-}
-
 // q is a parent the child names as `peer:<id>`: a record in the physical-host peer surface's tman (a Windows runner's CI hold,
 // booked in the WSL surface). It is live and booked, or ended; the link to the peer's store may fail (a stopped distro), and
 // then the child cannot tell the two apart. d is the child that names q.
@@ -329,9 +268,41 @@ machine "PeerChild" {
     }
 }
 
+// e is a run that the peer-nested step d starts: its TMAN_RUN_ID is d's id, and d's ParentId is `peer:<hold>`. Its walk reads
+// d here and crosses to the peer at that hop, so it nests while the peer answers, as d did. It books as its own with
+// unknown-parent only once d itself is not nested (d's own booking, if any, then pays, or d has ended), or as unproven when the
+// peer does not answer.
+machine "PeerGrandchild" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID naming the peer-nested step"
+    state "NestedRun" observe="tman list: the run under the step, no queue, no admission"
+    state "WaitingUnproven" observe="tman list: the run queued for its own admission: the peer store did not answer"
+    state "WaitingUnknown" observe="tman list: the run queued for its own admission: unknown-parent"
+    state "Done" terminal=#true observe="the run's record is finished"
+    instance "e"
+
+    action "nestsAcrossThePeer" environment=#true description="the walk reads the step here and its parent on the peer: live and booked" {
+        move from="Asked" to="NestedRun"
+        roles "runner"
+        requires "d is NestedRun and q is PeerLive and link is Reachable" bound=#true
+    }
+    action "booksPeerUnanswered" environment=#true description="the peer store does not answer at the step's parent's hop" {
+        move from="Asked" to="WaitingUnproven"
+        roles "runner"
+        requires "d is NestedRun and link is Unreachable" bound=#true
+    }
+    action "booksUnknownStep" environment=#true description="the step is not nested (it booked, or has ended): unknown-parent or its own booking" {
+        move from="Asked" to="WaitingUnknown"
+        roles "runner"
+        requires "not (d is NestedRun) and not (d is Asked)" bound=#true
+    }
+    action "grandchildExits" environment=#true description="the nested run exits" {
+        move from="NestedRun" to="Done"
+        roles "runner"
+    }
+}
+
 invariant "a-nested-run-is-paid-for" "c is NestedRun => (p in (CostLive, AdmittedUnsaved) or (p is Scoped and place is InScope))"
 invariant "an-admitted-parents-child-nests" "c is WaitingNotAdmitted => p is Queued"
 invariant "a-run-not-nested-keeps-the-ceiling" "c in (Waiting, WaitingNotAdmitted, OwnRun) => cl is Applied"
-invariant "never-waits-for-a-held-slot" "not (k1 is WaitsForHeldSlot or k2 is WaitsForHeldSlot)"
-invariant "no-circular-wait" "not (k1 is WaitsForSlot and k2 is WaitsForSlot) and not (g1 is WaitsForSlot and g2 is WaitsForSlot)"
 invariant "a-peer-nested-step-is-paid-for" "d is NestedRun => q is PeerLive"
+invariant "a-peer-nested-steps-run-nests-too" "e is WaitingUnknown => not (d is NestedRun)"

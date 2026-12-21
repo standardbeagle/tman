@@ -1,5 +1,5 @@
 #!/bin/sh
-# nesting.kdl with one protection taken out at a time: every variant must fail statewalk check on the invariant that protection
+# nesting.kdl, nesting-slots.kdl and nesting-ids.kdl with one protection taken out at a time: every variant must fail statewalk check on the invariant that protection
 # exists for. A variant that passes means the model no longer tells the protected rule from the unprotected one. Each variant
 # is the code before a fix, so the model is shown to catch what the code once did.
 set -u
@@ -40,22 +40,43 @@ variant fake-parent a-nested-run-is-paid-for \
 variant slots-ceiling a-run-not-nested-keeps-the-ceiling \
   "requires \"p is SlotsLive\" bound=#true${nl}        effect instance=\"cl\" from=\"Unapplied\" to=\"Applied\"" \
   "requires \"p is SlotsLive\" bound=#true"
+model=$here/nesting-slots.kdl
 # a hold's work waits for a slot its hold lacks while the hold keeps its own
-variant slot-wait no-circular-wait 'move from="AsksLacked" to="Refused"' 'move from="AsksLacked" to="WaitsForSlot"'
+variant slot-wait no-circular-wait \
+  "requires \"sa is Free\" bound=#true${nl}    }${nl}    action \"admittedOnA\"" "}${nl}    action \"admittedOnA\"" \
+  "requires \"sb is Free\" bound=#true${nl}    }${nl}    action \"admittedOnB\"" "}${nl}    action \"admittedOnB\""
 # review of #97: SlotsFor zeroed only the main queue, and the also-queues went to admission whole, so the work waited on its own hold
-variant held-slot-again never-waits-for-a-held-slot 'move from="AsksHeld" to="Runs"' 'move from="AsksHeld" to="WaitsForHeldSlot"'
+variant held-slot-again never-waits-for-a-held-slot \
+  "requires \"sa is Free\" bound=#true${nl}    }${nl}    action \"refusedSlot\"" "}${nl}    action \"refusedSlot\""
+model=$here/nesting.kdl
 # review of #97: a record admitted but not yet saved Running (State Queued, AdmittedUtc set) was read as not admitted
 variant admitted-unsaved an-admitted-parents-child-nests \
   "requires \"p is Queued\" bound=#true${nl}        effect" \
   "requires \"p in (Queued, AdmittedUnsaved)\" bound=#true${nl}        effect"
 # review of #97: TMAN_MEM_SCOPE was trusted as a string, so a child outside the scope nested under an unbooked parent
 variant scope-trusted a-nested-run-is-paid-for 'requires "p is Scoped and place is InScope" bound=#true' 'requires "p is Scoped" bound=#true'
+model=$here/nesting-slots.kdl
 # review of #97: the slot check read only the work, which holds no slot, and not the hold its OuterId names
 variant outer-unfollowed no-circular-wait \
-  "move from=\"Asked\" to=\"Refused\"${nl}        roles \"runner\"${nl}        requires \"k1 is Runs\"" \
-  "move from=\"Asked\" to=\"WaitsForSlot\"${nl}        roles \"runner\"${nl}        requires \"k1 is Runs\"" \
-  "move from=\"Asked\" to=\"Refused\"${nl}        roles \"runner\"${nl}        requires \"k2 is Runs\"" \
-  "move from=\"Asked\" to=\"WaitsForSlot\"${nl}        roles \"runner\"${nl}        requires \"k2 is Runs\""
+  'requires "k1 is Runs and sa is Free"' 'requires "k1 is Runs"' \
+  'requires "k2 is Runs and sb is Free"' 'requires "k2 is Runs"'
+model=$here/nesting.kdl
 # a `peer:` id trusted when the peer's store does not answer
 variant peer-trusted a-peer-nested-step-is-paid-for 'requires "q is PeerLive and link is Reachable"' 'requires "q is PeerLive or link is Unreachable"'
+# review of #97 (3): tman release ended a hold whatever ran under it, leaving its nested work unpaid for
+variant release-under-work a-nested-run-is-paid-for \
+  "${nl}        requires \"c in (Asked, Waiting, WaitingNotAdmitted, OwnRun, Done)\"" ""
+model=$here/nesting-ids.kdl
+# review of #97 (3): a parent that saved its record late (past ParentSaveWait) read as unknown, and its child booked beside it
+variant parent-saved-late a-starting-parents-child-never-books-beside-it \
+  'requires "sp is Gone" bound=#true' 'requires "sp in (Gone, Starting)" bound=#true'
+model=$here/nesting.kdl
+# review of #97 (3): the walk read every hop where the first one lived, so a run under a peer-nested step found no parent
+variant peer-hop a-peer-nested-steps-run-nests-too \
+  'requires "not (d is NestedRun) and not (d is Asked)"' 'requires "not (d is Asked)"'
+model=$here/nesting-ids.kdl
+# review of #97 (3): work labels that matched a hold overrode the hold TMAN_RUN_ID named
+variant labels-override the-named-hold-decides \
+  'requires "nh is Absent and mh is CostHold" bound=#true' \
+  'requires "(nh is Absent and mh is CostHold) or (nh is SlotsOnly and mh in (CostHold, SlotsOnly))" bound=#true'
 exit $failed
