@@ -310,23 +310,27 @@ public static partial class Program
         // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
         var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
         // the memory scope counts only when this process is in it: the variable alone is a string any caller can set
-        var memScope = Nesting.ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.OwnCgroup());
+        var memScope = Nesting.ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.OwnCgroup(), out Nesting.ScopeMiss);
         var nesting = Nesting.Decide(parentId, Nesting.LoadLive, memScope, Nesting.LoadPeer);
         if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
-        if (parentId is not null && !nesting.Nested)
+        if (!nesting.Nested)
         {
-            // un-nested for everything downstream (the record's ParentId, the watcher, the memory scope): this run is its own
+            // un-nested for everything downstream (the record's ParentId, the watcher, the memory scope): this run is its own. The
+            // scope goes whether or not a parent was named: Confinement drops limit-mem (the run-ceiling's too) for a run it thinks
+            // is inside one, and a run that books as its own is held by its own
             Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
             Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, null);
         }
         var nested = nesting.Nested;
-        // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork)
-        var sameWork = !nested && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
+        // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork). Only
+        // when TMAN_RUN_ID named no parent: labels are I1's fallback, and a parent the id names is the one the run is part of
+        var sameWork = !nested && nesting.Parent is null && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
         if (sameWork is { } slotsOnly && nesting.Parent is null && (slotsOnly.AdmittedCores ?? 0) <= 0 && (slotsOnly.AdmittedMemMb ?? 0) <= 0)
         {
             // a hold that books only a slot pays for no cores or memory: its same work books its own, as it would under the hold's
             // TMAN_RUN_ID (Nesting.Kind.UnderSlotsHold), skipping only the slots the hold holds
-            nesting = new Nesting.Verdict(Nesting.Kind.UnderSlotsHold, slotsOnly) { Held = Nesting.HeldAlong(slotsOnly.Id, Nesting.LoadLive, Nesting.LoadPeer) };
+            var slotsHeld = Nesting.HeldAlong(slotsOnly.Id, Nesting.LoadLive, Nesting.LoadPeer, out var complete);
+            nesting = new Nesting.Verdict(Nesting.Kind.UnderSlotsHold, slotsOnly) { Held = slotsHeld, HeldComplete = complete };
             sameWork = null;
         }
         var booked = nested || sameWork is not null;
@@ -458,8 +462,10 @@ public static partial class Program
                 // what this run is part of (Nesting.HeldAlong: up through parents and the holds whose work they are); a peer's are its own queues
                 var parent = sameWork ?? nesting.Parent;
                 var prefix = sameWork is null && nesting.OnPeer ? Nesting.PeerPrefix : "";
-                var held = sameWork is not null ? Nesting.HeldAlong(sameWork.Id, Nesting.LoadLive, Nesting.LoadPeer) : nesting.Held;
+                var complete = nesting.HeldComplete;
+                var held = sameWork is not null ? Nesting.HeldAlong(sameWork.Id, Nesting.LoadLive, Nesting.LoadPeer, out complete) : nesting.Held;
                 var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
+                if (missing.Count > 0 && !complete && parent is not null) throw Nesting.TooDeep(parent, prefix);
                 if (missing.Count > 0 && NestedSlot.Refusal(parent, held, missing, prefix) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
@@ -910,6 +916,17 @@ public static partial class Program
                 {
                     // nothing ran behind a hold still in line: figures for it would be some other work's
                     Console.Error.WriteLine($"tman: hold {r.Id} is still waiting, so nothing ran behind it; release it without --cpu-seconds/--peak-mem");
+                    failed++;
+                    continue;
+                }
+                // a nested run books nothing because this hold pays for it, and a hold's work skips the slots it holds: released under
+                // them, the hold would leave work running that nothing books (design §8 I1a). The work ends first, or the hold stays
+                if (r.State != RunState.Queued
+                    && Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id).ToList() is { Count: > 0 } work)
+                {
+                    Console.Error.WriteLine(
+                        $"tman: hold {r.Id} still pays for {string.Join(", ", work)}, which run under it; it is not released while they run. " +
+                        $"End them first (tman kill <id>), or release it once they finish");
                     failed++;
                     continue;
                 }

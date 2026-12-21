@@ -561,22 +561,34 @@ for agent holds.
     (`parent-unbounded`). Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
   - a live hold that books no cores or memory (an agent hold, which books one slot): the run books its
     own cores and memory and is held to the ceiling. Its record names the hold (`outerId`), not a
-    parent. The same work of such a hold found by labels (I1's fallback) is treated the same way;
+    parent. The same work of such a hold found by labels (I1's fallback) is treated the same way.
+    Labels are only the fallback: when `TMAN_RUN_ID` names a live hold, that hold decides, and a
+    label match with another hold is not read;
   - a run that books as its own under a live parent (that hold, or an unbooked parent with no scope)
     never books a slot the parent's tree already holds, whether its main queue or an also-queue asks
     for it (`Nesting.SlotsFor`, `AlsoFor`), and is refused one the tree lacks (`nested-needs-slot`,
     D5). The tree is every run it is part of: up through `parentId` and `outerId` (`Nesting.HeldAlong`),
-    so a nested run of a hold's work reaches the hold, though the work itself holds no slot;
+    so a nested run of a hold's work reaches the hold, though the work itself holds no slot. A tree
+    deeper than the walk's bound (16 records) is not known whole, so a run that would wait for a slot
+    is refused (`nested-needs-slot`) rather than judged on part of it;
   - a parent whose record shows no admission (`parent-not-admitted`), or an id no live record has, made
     up or ended (`unknown-parent`): not nested, and the run books as its own. Admission stamps
     `AdmittedUtc` and leaves the record `Queued` until the runner has started the command and saved it
     `Running`, so a child that starts at once reads that shape; it is admitted
-    (`Nesting.IsAdmitted`);
+    (`Nesting.IsAdmitted`). A parent with no queue saves its record only after its command has
+    started (the record carries the child's pid), so it marks itself starting first
+    (`runs/<id>.starting`, `Store.MarkStarting`): a child that finds the mark waits for the record, and
+    stops after 60 s with `parent-unsaved` (exit 75, an infrastructure stop) rather than book beside a
+    parent that may hold what it asks for. Without the mark the wait is the short `ParentSaveWait`;
+  - a parent ends its tree before it is released: `tman release` refuses a hold while a live run names
+    it as `parentId` or `outerId`, since that work books nothing (or skips the hold's slot) because the
+    hold pays. A broker restart that loses its holds is the known gap: its jobs re-book (below);
   - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
     the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
     steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
     from the peer's store through the channel admission already uses (`physical-host ... peer`,
-    within `PeerTimeout`), and judged by the same rules. A non-hex id is never read. A peer that
+    within `PeerTimeout`), and judged by the same rules. Each hop of the walk is read where its id
+    lives, so a run a peer-nested step starts reads the step here and its parent on the peer. A non-hex id is never read. A peer that
     cannot be asked (no physical-host peer configured, no answer in time) shows nothing, so the step
     books as its own (`unknown-parent`), and the note says why: a record of a schema this tman does not
     read is named as such (a joint waiter's schema is read, as a parent not admitted yet). A peer hold's slots are the peer's queues, never a queue of
@@ -606,8 +618,15 @@ for agent holds.
   So a model is written from what the deciding process can observe (the record, `/proc/self/cgroup`),
   every input the code branches on gets a state in it, including the ones the rule says are harmless,
   and each protection is shown by a variant that takes it out and fails: `nesting-unprotected.sh`
-  makes the eight variants from the model itself and runs in the races tier, the code before each
+  makes the variants from the model itself and runs in the races tier, the code before each
   fix among them. A model whose invariant can only hold because no action can break it proves nothing.
+
+  A second review found the same shape again: the slot invariants held because nothing could reach
+  the waiting states, and a variant only added the forbidden move. Slots are now a resource in the
+  model (free, or held by a hold), the wait is a real move guarded by what the code reads (the tree
+  holds no slot), and a variant takes the guard away. The same review added four cases the model
+  could not say: the walk crossing to the peer at a later hop, a named hold against a label match, a
+  parent whose record is not saved yet, and a release under running work (twelve variants).
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as

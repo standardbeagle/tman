@@ -49,8 +49,14 @@ below 1.0, behavior changes land in minor releases.
   slot the parent's tree holds (its main queue or an also-queue), and the tree is walked through `parentId` and
   `outerId`, so a nested run of a hold's work is refused a slot while the hold keeps another. A parent the arbiter has
   admitted but whose runner has not saved it `Running` yet is admitted. A memory scope counts only when
-  `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests. A peer record of a schema this
-  tman does not read is named in the `unknown-parent` note.
+  `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests, and only the memory hierarchy is read
+  (the unified `0::` line or a v1 `memory` line, never `name=systemd`); a run that books as its own drops the variable, so it
+  keeps its own `limit-mem` and the run-ceiling's. A peer record of a schema this tman does not read is named in the
+  `unknown-parent` note. The walk reads each hop where its id lives, so a run under a peer-nested step nests too. A hold that
+  `TMAN_RUN_ID` names decides over work labels that match another hold. An unqueued parent marks itself starting before its
+  record exists (`runs/<id>.starting`), and its child waits for the record rather than book beside it; past 60 s it stops
+  with `parent-unsaved` (exit 75). `tman release` refuses a hold while runs nested under it, or its work, still run. A tree
+  deeper than the walk's 16 records refuses a slot wait rather than guess what the rest holds.
 
 - **The PyPI package is `tman-runner`.** The name `tman` on PyPI belongs to another project, so no release could publish there.
   Install with `uv tool install tman-runner` or `pipx install tman-runner`; the command is still `tman`. npm and the PowerShell

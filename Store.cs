@@ -925,6 +925,26 @@ public static class Store
 
     static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
 
+    static string StartingPathFor(string id) => Path.Combine(RunsDir, id + ".starting");
+
+    /// <summary>
+    /// Says that run <paramref name="id"/> is starting its command before its record says so: an unqueued run saves its record
+    /// only once its child has started (the record carries the child's pid and start), and a child that re-enters tman at once
+    /// looks first. Nesting.LoadLive waits for the record while this marker is there. Best effort: a store that cannot take it
+    /// leaves the child to the short wait it had before.
+    /// </summary>
+    internal static void MarkStarting(string id)
+    {
+        try { File.WriteAllText(StartingPathFor(id), ""); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Takes back <see cref="MarkStarting"/> once the record is saved, or the start failed.</summary>
+    internal static void ClearStarting(string id) => Delete(StartingPathFor(id));
+
+    /// <summary>True while run <paramref name="id"/> has said it is starting and has not saved its record yet.</summary>
+    internal static bool IsStarting(string id) => File.Exists(StartingPathFor(id));
+
     /// <summary>Where a run's program may leave its exit hint (<see cref="RunRecord.ExitHint"/>); its runner reads and removes it.</summary>
     internal static string ExitHintPathFor(string id) => Path.Combine(RunsDir, id + ".exit-hint");
 
@@ -1258,6 +1278,7 @@ public static class Store
             if (Delete(live)) Retention.CountCompacted(text.Length);
             Delete(KillRequestPathFor(id));
             Delete(ExitHintPathFor(id));
+            Delete(StartingPathFor(id));
             return true;
         }
         if (!alreadyArchived) AppendToIndex(r);

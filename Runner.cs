@@ -257,6 +257,8 @@ public static class Runner
         var privateTmp = PrivateTmp.Create(record.Id);
         if (privateTmp is { } pt) PrivateTmp.Apply(psi.Environment, pt.Tmp);
 
+        // a child that re-enters tman before this record is saved waits for it while this says the run is starting (Nesting.LoadLive)
+        Store.MarkStarting(record.Id);
         Process proc;
         try
         {
@@ -264,6 +266,7 @@ public static class Runner
         }
         catch (Exception e)
         {
+            Store.ClearStarting(record.Id);
             Interrupt.Unlisten(onCancel);
             confinement.Dispose();
             if (privateTmp is { } failed) PrivateTmp.Remove(failed.Dir);
@@ -298,6 +301,7 @@ public static class Runner
         // running behind the error that reports it
         catch (KnownError)
         {
+            Store.ClearStarting(record.Id);
             Interrupt.Unlisten(onCancel);
             ProcUtil.KillTree(proc);
             proc.WaitForExit();
@@ -308,6 +312,7 @@ public static class Runner
             throw;
         }
 
+        Store.ClearStarting(record.Id);
         long outputBytes = 0;
         var outPump = PumpAsync(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct);
         var errPump = PumpAsync(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct);

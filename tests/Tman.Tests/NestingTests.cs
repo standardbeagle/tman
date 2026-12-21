@@ -250,6 +250,69 @@ public class NestingDecideTests
     }
 
     [Fact]
+    public void AStepUnderAPeerHold_ItsOwnChildWalksToThePeer()
+    {
+        // step s nested under TMAN_RUN_ID=peer:abc123 keeps that as its ParentId: s's child walks from s across to the peer at that hop
+        var v = Nesting.Decide("s", Store(Rec("s", parent: "peer:abc123")), loadPeer: Store(Rec("abc123", cores: 4, mem: 8192, hold: true)));
+        Assert.Equal(Nesting.Kind.UnderBooking, v.Kind);
+        Assert.True(v.OnPeer);
+        Assert.Equal("abc123", v.Parent?.Id);
+        // and a peer record naming a peer of the peer is not followed: it leaves both surfaces
+        Assert.Equal(Nesting.Kind.UnknownParent,
+            Nesting.Decide("peer:abc123", Store(), loadPeer: Store(Rec("abc123", parent: "peer:def456"))).Kind);
+    }
+
+    [Theory]
+    // cgroup v2: the unified line is the memory hierarchy
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/tman-abc.scope/sub\n", true)]
+    // v1 hybrid: the memory line decides, never a named hierarchy anyone can be moved in
+    [InlineData("12:memory:/user.slice/tman-abc.scope\n1:name=systemd:/user.slice/tman-abc.scope\n0::/user.slice\n", true)]
+    [InlineData("12:memory:/user.slice\n1:name=systemd:/user.slice/tman-abc.scope\n0::/user.slice/tman-abc.scope\n", false)]
+    [InlineData("4:cpu,memory:/tman-abc.scope\n", true)]
+    [InlineData("0::/\n", false)]
+    [InlineData("0::/other.scope\n", false)]
+    public void AScopeIsProvenOnlyByTheMemoryHierarchy(string cgroup, bool proven) =>
+        Assert.Equal(proven, Nesting.ProvenScope("tman-abc.scope", cgroup) is not null);
+
+    [Fact]
+    public void InsideACgroupNamespace_TheScopeCannotBeShown_AndTheNoteSaysSo()
+    {
+        Assert.Null(Nesting.ProvenScope("tman-abc.scope", "0::/\n", out var why));
+        Assert.Contains("cgroup namespace", why);
+        Assert.Null(Nesting.ProvenScope("tman-abc.scope", "0::/elsewhere\n", out var none));
+        Assert.Null(none);
+    }
+
+    [Fact]
+    public void AChainLongerThanTheWalk_IsNotKnownComplete_AndASlotWaitIsRefused()
+    {
+        // twenty runs above, each nested in the next: the walk stops at its bound and says it did, never a short list as if whole
+        var chain = Enumerable.Range(0, 20).Select(i => Rec($"r{i}", parent: i < 19 ? $"r{i + 1}" : null)).ToArray();
+        chain[19].AdmittedSlots = 1;
+        var held = Nesting.HeldAlong("r0", Store(chain), null, out var complete);
+        Assert.False(complete);
+        Assert.Empty(held);
+        var hold = Rec("h", hold: true, queue: "a");
+        var v = new Nesting.Verdict(Nesting.Kind.UnderSlotsHold, hold) { HeldComplete = false };
+        Assert.Contains("under more than", Nesting.SlotRefusal(v, "b", 1, null)?.Message);
+        Assert.True(Nesting.HeldAlong("r15", Store(chain), null, out var whole).Count == 1 && whole);
+    }
+
+    [Fact]
+    public void TheNotes_SayWhatTheRecordsSay()
+    {
+        // a hold with no slot books none, and the note does not say it does
+        var none = Nesting.Decide("h", Store(Rec("h", hold: true, queue: "agents")));
+        Assert.DoesNotContain("books a slot", Nesting.Note(none, "h"));
+        var hold = Rec("h", hold: true, queue: "agents");
+        hold.AdmittedSlots = 1;
+        Assert.Contains("'agents'", Nesting.Note(Nesting.Decide("h", Store(hold)), "h"));
+        // a peer parent's queue is the peer's
+        var queued = Nesting.Decide("peer:abc123", Store(), loadPeer: Store(Rec("abc123", queue: "default", state: RunState.Queued)));
+        Assert.Contains("'peer:default'", Nesting.Note(queued, "peer:abc123"));
+    }
+
+    [Fact]
     public void ACycle_EndsAsUnknown() =>
         Assert.Equal(Nesting.Kind.UnknownParent,
             Nesting.Decide("a", Store(Rec("a", parent: "b"), Rec("b", parent: "a"))).Kind);
@@ -552,5 +615,95 @@ public class NestingRunTests : IDisposable
         Assert.Contains("parent-unbounded", err);
         Assert.Equal("q", mine.Queue);
         Assert.Null(mine.ParentId);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task TwoLevelsUnderAPeerHold_TheInnerRunNestsToo()
+    {
+        // a Windows step nested under its job's WSL hold, and a run the step starts: both are the job's work, paid by the hold
+        using var peer = new TempDir();
+        PeerConfig(peer.Path);
+        PeerRecord(peer.Path, "0123456789abcde0", schema: RunRecord.CurrentSchema, RunState.Running);
+        LiveParent.Save("step0000000001", cores: 0, memMb: 0, queue: null, parentId: "peer:0123456789abcde0");
+        var (exit, err, mine) = await Run("step0000000001");
+        Assert.True(exit == 0, err);
+        Assert.DoesNotContain("unknown-parent", err);
+        Assert.Equal("step0000000001", mine.ParentId);
+        Assert.Null(mine.Queue);
+    }
+
+    static SortedDictionary<string, string> WorkLabels() => new() { ["task"] = "T1", ["run"] = "R1", ["step"] = "test" };
+
+    [UnixFact("runs the true binary")]
+    public async Task ARunNamingASlotsOnlyHold_WhoseLabelsMatchItToo_BooksItsOwn()
+    {
+        // what an agent or a CI hook does once it exports its hold's id: TMAN_RUN_ID and the labels both name the hold
+        var agents = new NamedQueue("agents", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024) { Slots = 1 };
+        var hold = LiveParent.Save("hold0000000006", cores: 0, memMb: 0, hold: true, queue: "agents", slots: 1);
+        hold.Labels = WorkLabels();
+        Store.Save(hold);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "hold0000000006");
+        var exit = await Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) }, null, null, replace: false,
+            _home.Path, queue: new Program.QueueJoin(agents, false, Slots: 1), labels: WorkLabels()).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(0, exit);
+        var mine = Store.LoadAll().Single(r => r.Id != "hold0000000006");
+        Assert.Null(mine.ParentId);
+        Assert.Equal("hold0000000006", mine.OuterId);
+        Assert.True(mine.AdmittedCores > 0 || mine.AdmittedMemMb > 0, "the run booked nothing under a hold that pays for nothing");
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task ARunNamingASlotsOnlyHold_WhoseLabelsMatchAnotherHold_IsStillRefusedASlotItsHoldLacks()
+    {
+        // h1 (slots only) keeps alpha; the labels match h2, which books cores: the run is h1's, and may not wait for beta while h1 keeps alpha
+        SlotQueues();
+        LiveParent.Save("hold0000000007", cores: 0, memMb: 0, hold: true, queue: "alpha", slots: 1);
+        var other = LiveParent.Save("hold0000000008", cores: 2, memMb: 1024, hold: true, queue: "q");
+        other.Labels = WorkLabels();
+        Store.Save(other);
+        LiveParent.Save("hold0000000009", cores: 0, memMb: 0, hold: true, queue: "beta", slots: 1);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "hold0000000007");
+        var e = await Assert.ThrowsAsync<KnownError>(() => Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) },
+            null, null, replace: false, _home.Path, queue: new Program.QueueJoin(Q, false, Also: [new AlsoQueue { Name = "beta" }]),
+            labels: WorkLabels()).WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(Runner.ExitRefused, e.ExitCode);
+        Assert.Contains("nested-needs-slot", e.Message);
+    }
+
+    [Fact]
+    public async Task AParentThatSaysItIsStarting_IsWaitedForPastTheShortWait()
+    {
+        // an unqueued parent marks its start before its record exists; a thread-pool stall can hold the save past the short wait
+        var id = RunRecord.NewId();
+        Directory.CreateDirectory(Path.Combine(_home.Path, "runs"));
+        File.WriteAllText(Path.Combine(_home.Path, "runs", id + ".starting"), "");
+        var saved = Task.Run(async () => { await Task.Delay(1500); LiveParent.Save(id); });
+        var found = await Task.Run(() => Nesting.LoadLive(id, TimeSpan.FromMilliseconds(200))).WaitAsync(TimeSpan.FromSeconds(20));
+        await saved;
+        Assert.Equal(id, found?.Id);
+    }
+
+    [Fact]
+    public async Task AParentThatNeverSavesAfterSayingItStarts_StopsTheRunAsAnInfrastructureFault()
+    {
+        var id = RunRecord.NewId();
+        Directory.CreateDirectory(Path.Combine(_home.Path, "runs"));
+        File.WriteAllText(Path.Combine(_home.Path, "runs", id + ".starting"), "");
+        var e = await Assert.ThrowsAsync<KnownError>(() => Task.Run(() => Nesting.LoadLive(id, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(500)))
+            .WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(Runner.ExitStoppedByTman, e.ExitCode);
+        Assert.Contains("parent-unsaved", e.Message);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task AMemoryScopeWithNoParentNamed_IsDroppedForARunOfItsOwn()
+    {
+        // Confinement drops limit-mem, the run-ceiling's included, for a run it thinks is inside a scope: an unnested run is not
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-0123456789abcdef.scope");
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        var exit = await Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) }, null, null, replace: false,
+            _home.Path, queue: new Program.QueueJoin(Q, false)).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(0, exit);
+        Assert.Null(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar));
     }
 }

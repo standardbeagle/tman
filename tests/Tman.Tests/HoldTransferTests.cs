@@ -196,6 +196,35 @@ public class HoldTransferTests : IDisposable
         Assert.Equal(1, r.Exit);
         Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
     }
+
+    // A nested run books nothing because its hold pays for it: a release under it would leave work running that nothing books
+    // (design §8 I1a). The release is refused while the work runs, and goes through once it has ended.
+    [Fact]
+    public async Task AHoldWithNestedWorkRunning_IsNotReleased_UntilTheWorkEnds()
+    {
+        var owner = Owner();
+        var id = await HoldFor(owner);
+        var worker = Owner();
+        var start = ProcUtil.StartStamp(worker);
+        var work = new RunRecord
+        {
+            Id = RunRecord.NewId(), Command = "/bin/sh", Args = [], State = RunState.Running, ParentId = id, Cwd = "/tmp",
+            StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Pid = worker.Id, ChildStartUtc = start.Utc, ChildStartTicks = start.Ticks,
+            RunnerPid = worker.Id, RunnerStartUtc = start.Utc, RunnerStartTicks = start.Ticks,
+        };
+        var runs = Path.Combine(_home.Path, "runs");
+        File.WriteAllText(Path.Combine(runs, work.Id + ".json"), JsonSerializer.Serialize(work, RunRecordJsonContext.Default.RunRecord));
+
+        var refused = await Tman("release", id);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains(work.Id, refused.Err);
+        Assert.Equal("running", (await Run(id)).GetProperty("state").GetString());
+
+        await Kill(worker);
+        Assert.Equal(0, (await Tman("release", id)).Exit);
+        Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
+    }
 }
 
 /// <summary>

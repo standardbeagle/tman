@@ -37,6 +37,9 @@ internal static class Nesting
         /// <see cref="PeerPrefix"/>. The run never books one of them again, and never waits for another while any is held.
         /// </summary>
         public IReadOnlyList<string> Held { get; init; } = [];
+
+        /// <summary>False when <see cref="HeldAlong"/> stopped at its bound with runs still above: what they hold is not known.</summary>
+        public bool HeldComplete { get; init; } = true;
     }
 
     /// <summary>How far up a chain of nested runs the walk goes before it gives up and calls the parent unknown.</summary>
@@ -59,9 +62,9 @@ internal static class Nesting
         Func<string, RunRecord?>? loadPeer = null)
     {
         var v = DecideKind(parentId, load, memScope, loadPeer);
-        return v.Kind is Kind.UnderBooking or Kind.UnderSlotsHold or Kind.UnboundedParent
-            ? v with { Held = HeldAlong(parentId, load, loadPeer) }
-            : v;
+        if (v.Kind is not (Kind.UnderBooking or Kind.UnderSlotsHold or Kind.UnboundedParent)) return v;
+        var held = HeldAlong(parentId, load, loadPeer, out var complete);
+        return v with { Held = held, HeldComplete = complete };
     }
 
     /// <summary>
@@ -73,20 +76,27 @@ internal static class Nesting
     static Verdict DecideKind(string? parentId, Func<string, RunRecord?> load, string? memScope, Func<string, RunRecord?>? loadPeer)
     {
         if (parentId is null) return new(Kind.None, null);
-        var onPeer = parentId.StartsWith(PeerPrefix, StringComparison.Ordinal);
-        var id = onPeer ? parentId[PeerPrefix.Length..] : parentId;
-        var read = onPeer ? loadPeer : load;
-        if (read is null || (onPeer && !IsRecordId(id))) return new(Kind.UnknownParent, null, onPeer);
+        // each hop is read where its id says it lives: a step nested under `peer:<hold>` keeps that id as its ParentId, so its own
+        // child's walk crosses to the peer at that hop. On the peer, ids are the peer's own; one naming a peer of the peer is not followed
+        var onPeer = false;
+        var next = parentId;
         for (var depth = 0; depth < MaxDepth; depth++)
         {
-            var r = id.Length == 0 ? null : read(id);
+            var crosses = next.StartsWith(PeerPrefix, StringComparison.Ordinal);
+            if (crosses && onPeer) return new(Kind.UnknownParent, null, true);
+            onPeer |= crosses;
+            var id = crosses ? next[PeerPrefix.Length..] : next;
+            var read = onPeer ? loadPeer : load;
+            if (read is null || id.Length == 0 || (onPeer && !IsRecordId(id))) return new(Kind.UnknownParent, null, onPeer);
+            PeerMissId = onPeer ? PeerPrefix + id : null;
+            var r = read(id);
             if (r is null || r.IsFinished) return new(Kind.UnknownParent, null, onPeer);
             if (!IsAdmitted(r)) return new(Kind.ParentNotAdmitted, r, onPeer);
             if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r, onPeer);
             if (r.Hold) return new(Kind.UnderSlotsHold, r, onPeer);
             if (r.ParentId is not { } up)
                 return !onPeer && InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r) : new(Kind.UnboundedParent, r, onPeer);
-            id = up;
+            next = up;
         }
         return new(Kind.UnknownParent, null, onPeer);
     }
@@ -113,6 +123,9 @@ internal static class Nesting
 
     /// <summary>Why the last <see cref="LoadPeer"/> showed nothing, in words for the note; null when it showed a record.</summary>
     [ThreadStatic] internal static string? PeerMiss;
+
+    /// <summary>The peer id the walk last asked for, so the note names the record that could not be shown, an ancestor's included.</summary>
+    [ThreadStatic] internal static string? PeerMissId;
 
     static RunRecord? ReadPeer(string id, out string? miss)
     {
@@ -166,7 +179,12 @@ internal static class Nesting
     /// so a slot any of them holds is one this run already has, and a slot it would wait for is waited for while they keep theirs.
     /// A peer's records are read from the peer and their queues prefixed; a record not yet admitted holds nothing.
     /// </summary>
-    internal static List<string> HeldAlong(string? parentId, Func<string, RunRecord?> load, Func<string, RunRecord?>? loadPeer)
+    internal static List<string> HeldAlong(string? parentId, Func<string, RunRecord?> load, Func<string, RunRecord?>? loadPeer) =>
+        HeldAlong(parentId, load, loadPeer, out _);
+
+    /// <inheritdoc cref="HeldAlong(string?, Func{string, RunRecord?}, Func{string, RunRecord?}?)"/>
+    /// <param name="complete">False when the walk stopped at <see cref="MaxDepth"/> records with more above: the list may lack slots.</param>
+    internal static List<string> HeldAlong(string? parentId, Func<string, RunRecord?> load, Func<string, RunRecord?>? loadPeer, out bool complete)
     {
         var held = new List<string>();
         var seen = new HashSet<string>();
@@ -192,6 +210,7 @@ internal static class Nesting
                 else todo.Enqueue(up);
             }
         }
+        complete = todo.All(seen.Contains);
         return held;
     }
 
@@ -199,21 +218,37 @@ internal static class Nesting
     /// <paramref name="memScope"/> (<see cref="Confinement.MemScopeEnvVar"/>) when this process is in fact inside that scope, by
     /// <paramref name="ownCgroup"/> (the text of /proc/self/cgroup); else null. The variable is a string any caller can set, and
     /// a scope named but not entered would let a run skip its queue, booking and ceiling as if its parent's scope held it.
+    /// Only the hierarchy that holds memory is read: the unified one (<c>0::</c>), or a v1 line whose controllers include
+    /// <c>memory</c>, never a named one such as <c>name=systemd</c>, which any process can be moved in. Inside a cgroup namespace
+    /// the path is the namespace's own (<c>/</c> at its root), which cannot show an outer scope: <paramref name="why"/> says so.
     /// </summary>
-    internal static string? ProvenScope(string? memScope, string? ownCgroup)
+    internal static string? ProvenScope(string? memScope, string? ownCgroup, out string? why)
     {
+        why = null;
         if (memScope is not { Length: > 0 } || ownCgroup is null) return null;
         var name = memScope.TrimEnd('/');
         name = name[(name.LastIndexOf('/') + 1)..];
         if (name.Length == 0) return null;
+        string? path = null;
         foreach (var line in ownCgroup.Split('\n'))
         {
             // hierarchy-id:controllers:path, and a path may itself hold ':'
-            var parts = line.Split(':', 3);
-            if (parts.Length == 3 && parts[2].Split('/').Contains(name)) return memScope;
+            var parts = line.TrimEnd('\r').Split(':', 3);
+            if (parts.Length != 3) continue;
+            if (parts[0] == "0" && parts[1].Length == 0) path ??= parts[2];
+            else if (parts[1].Split(',').Contains("memory")) path = parts[2];
         }
+        if (path is null) { why = "this process's memory cgroup could not be read"; return null; }
+        if (path.Split('/').Contains(name)) return memScope;
+        if (path is "/" or "") why = "this process's cgroup path is '/', as inside a cgroup namespace, which cannot show the parent's scope";
         return null;
     }
+
+    /// <inheritdoc cref="ProvenScope(string?, string?, out string?)"/>
+    internal static string? ProvenScope(string? memScope, string? ownCgroup) => ProvenScope(memScope, ownCgroup, out _);
+
+    /// <summary>Why the scope TMAN_MEM_SCOPE named was not shown to hold this process, for the parent-unbounded note; null for no reason worth saying.</summary>
+    [ThreadStatic] internal static string? ScopeMiss;
 
     /// <summary>/proc/self/cgroup, or null where there is none (not Linux) or it cannot be read.</summary>
     internal static string? OwnCgroup()
@@ -237,15 +272,33 @@ internal static class Nesting
     /// </summary>
     public static RunRecord? LoadLive(string id) => LoadLive(id, ParentSaveWait);
 
-    internal static RunRecord? LoadLive(string id, TimeSpan wait)
+    internal static RunRecord? LoadLive(string id, TimeSpan wait) => LoadLive(id, wait, ParentStartDeadline);
+
+    /// <summary>
+    /// How long a run waits for a parent that has said it is starting (<see cref="Store.MarkStarting"/>) to save its record. A
+    /// thread pool can stall a runner 8-20 s under load; past this the run stops as an infrastructure fault rather than book as
+    /// its own beside a parent that exists, which would wait on that parent's own slot.
+    /// </summary>
+    internal static TimeSpan ParentStartDeadline = TimeSpan.FromSeconds(60);
+
+    internal static RunRecord? LoadLive(string id, TimeSpan wait, TimeSpan startDeadline)
     {
         // never a path component unless it is an id (the record's file name is the id): anything else is looked for among the records
         if (!IsRecordId(id)) return Store.LoadLive().FirstOrDefault(r => r.Id == id);
-        var until = DateTime.UtcNow + wait;
+        var start = DateTime.UtcNow;
         while (true)
         {
             if (Store.Load(id) is { } r) return r;
-            if (!Store.Issued(id) || DateTime.UtcNow >= until) return null;
+            if (!Store.Issued(id)) return null;
+            var waited = DateTime.UtcNow - start;
+            // an issued id with no record and no start under way is a run that ended and was compacted, or never started
+            if (!Store.IsStarting(id) && waited >= wait) return null;
+            if (Store.IsStarting(id) && waited >= startDeadline)
+                throw new KnownError(
+                    $"parent-unsaved: run {id} says it is starting but has not saved its record in {Canon.Duration(startDeadline)}; " +
+                    "this run cannot tell what its parent books, and will not book beside it",
+                    ["Run it again once the parent's record is there (tman ls), or as a run of its own: env -u TMAN_RUN_ID tman run ..."],
+                    Runner.ExitStoppedByTman);
             Thread.Sleep(20);
         }
     }
@@ -256,18 +309,25 @@ internal static class Nesting
     public static string? Note(Verdict v, string? parentId) => v.Kind switch
     {
         Kind.UnknownParent when v.OnPeer =>
-            $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} cannot be shown live on the peer surface " +
+            $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId}: " +
+            $"{(PeerMissId is { } missed && missed != parentId ? $"its run's parent {missed}" : "it")} cannot be shown live on the peer surface " +
             $"({PeerMiss ?? "no physical-host peer, no answer in time, or no such live run"}); this run books as its own",
         Kind.UnknownParent =>
             $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} names no live run; this run books as its own",
         Kind.ParentNotAdmitted =>
-            $"tman: parent-not-admitted: run {parentId} still waits in '{v.Parent?.Queue}'; this run books as its own",
+            $"tman: parent-not-admitted: run {Named(v)} still waits in {Queue(v, v.Parent?.Queue)}; this run books as its own",
         Kind.UnboundedParent =>
-            $"tman: parent-unbounded: run {parentId} books nothing and has no memory scope of its own to hold its tree; this run books as its own",
+            $"tman: parent-unbounded: run {Named(v)} books nothing and has no memory scope of its own to hold its tree" +
+            $"{(ScopeMiss is { } why ? $" ({why})" : "")}; this run books as its own",
         Kind.UnderSlotsHold =>
-            $"tman: hold {v.Parent?.Id} books a slot of '{v.Parent?.Queue}' and no cores or memory: this run books its own cores and memory, not that slot",
+            $"tman: hold {Named(v)} books no cores or memory: this run books its own" +
+            (v.Held.Count > 0 ? $", and not the slots of {string.Join(", ", v.Held.Select(h => $"'{h}'"))}, which the hold's tree holds" : ""),
         _ => null,
     };
+
+    static string Named(Verdict v) => (v.OnPeer ? PeerPrefix : "") + v.Parent?.Id;
+
+    static string Queue(Verdict v, string? queue) => queue is null ? "its queue" : $"'{(v.OnPeer ? PeerPrefix : "")}{queue}'";
 
     /// <summary>
     /// The slots this run books in <paramref name="queue"/>: none in a queue whose slot the runs it is part of hold
@@ -288,11 +348,23 @@ internal static class Nesting
     /// </summary>
     public static KnownError? SlotRefusal(Verdict v, string queue, int slots, IReadOnlyList<AlsoQueue>? also)
     {
-        if (v.Kind is not (Kind.UnderSlotsHold or Kind.UnboundedParent) || v.Parent is not { } parent || v.Held.Count == 0) return null;
+        if (v.Kind is not (Kind.UnderSlotsHold or Kind.UnboundedParent) || v.Parent is not { } parent) return null;
         var wanted = new List<string>();
         if (SlotsFor(v, queue, slots) > 0) wanted.Add(queue);
         wanted.AddRange(AlsoFor(v, also)?.Where(a => a.Slots > 0).Select(a => a.Name) ?? []);
         var missing = wanted.Distinct().Select(n => new AlsoQueue { Name = n }).ToList();
+        if (!v.HeldComplete && missing.Count > 0) return TooDeep(parent, v.OnPeer ? PeerPrefix : "");
+        if (v.Held.Count == 0) return null;
         return NestedSlot.Refusal(parent, v.Held, missing, v.OnPeer ? PeerPrefix : "");
     }
+
+    /// <summary>
+    /// The refusal for a run that asks for a slot when the runs above it are more than <see cref="MaxDepth"/>: what they hold is
+    /// not known, and a slot waited for while one of them keeps another is the circular wait D5 refuses.
+    /// </summary>
+    internal static KnownError TooDeep(RunRecord parent, string prefix) => new(
+        $"nested-needs-slot: this run is part of run {prefix}{parent.Id}, under more than {MaxDepth} runs; what slots they hold " +
+        "cannot be read, so it may not wait for one",
+        ["Run it as a run of its own, outside that tree: env -u TMAN_RUN_ID tman run ..."],
+        Runner.ExitRefused);
 }
