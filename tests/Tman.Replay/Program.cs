@@ -80,11 +80,14 @@ foreach (var line in lines)
     foreach (var (cls, pick) in new (string, Func<Wait, bool>)[]
              {
                  ("small", w => !IsCi(w.Run) && !IsBig(w.Run)), ("big", w => !IsCi(w.Run) && IsBig(w.Run)), ("ci", w => IsCi(w.Run)),
+                 // short: not CI, predicted to run 3 minutes or less (median), booked 2G or less: such a run should start within about a minute
+                 ("short", w => !IsCi(w.Run) && w.Run.Prediction is { MedianWallSeconds: > 0 and <= 180 } && (w.Run.AdmittedMemMb ?? 0) <= 2048),
              })
     {
         var some = waits.Where(pick).ToList();
         Console.WriteLine($"  {cls,-6} {some.Count,5} waits: p50 {Simulator.Percentile(some.Select(w => w.Replayed), 0.5),6:0}s, p90 {Simulator.Percentile(some.Select(w => w.Replayed), 0.9),6:0}s, " +
-                          $"{some.Sum(w => w.Replayed.TotalHours),6:0.0} h in all (recorded p50 {Simulator.Percentile(some.Select(w => w.Recorded), 0.5):0}s, p90 {Simulator.Percentile(some.Select(w => w.Recorded), 0.9):0}s)");
+                          $"{some.Sum(w => w.Replayed.TotalHours),6:0.0} h in all, {(some.Count == 0 ? 0 : some.Count(w => w.Replayed.TotalSeconds <= 60) / (double)some.Count),4:P0} within 60s " +
+                          $"(recorded {(some.Count == 0 ? 0 : some.Count(w => w.Recorded.TotalSeconds <= 60) / (double)some.Count):P0}; p50 {Simulator.Percentile(some.Select(w => w.Recorded), 0.5):0}s, p90 {Simulator.Percentile(some.Select(w => w.Recorded), 0.9):0}s)");
     }
     if (Simulator.CpuCapped)
         Console.WriteLine($"  capped admissions: {Simulator.Capped}; their runs took {Simulator.CappedExtraHours:0.0} h longer in all");
