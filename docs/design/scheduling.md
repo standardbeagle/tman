@@ -1,6 +1,9 @@
 # Scheduling design: tman, fleet-run, BeagleTerm, testwalk
 
-Status: proposed, 2026-12-20. Audience: the maintainer deciding what to build next.
+Status: **v1, living** (2026-12-20). Changes go through pull requests to this file. Every new
+scheduling PR in tman, fleet-run, the BeagleTerm daemon or testwalk cites the section, invariant, model
+and scenario it touches. Questions that remain open are tracked as issues, listed in §19. Audience:
+the maintainer deciding what to build next.
 
 The fleet scheduler grew one measured fix at a time: sizes learned from past use, the focus rule for
 filtered test runs, the unknown-end rule, measured admission, the light lane, CPU-capped admission,
@@ -145,6 +148,15 @@ Every policy below applies one of these.
   slowdown, or a severe spike (§14).
 - **P7. Offline is normal.** Every fleet action survives a machine sleeping, a network moving, or
   either end restarting. A timeout never loses work silently (§11).
+- **P8. Durations on a monotonic clock; wall time only for display and promises across machines.**
+  Every duration a rule reads (in-line time, `S0`, `B`, the cutoff, leases, grace, backoff, deadlines)
+  is measured on a monotonic clock that does not jump with the wall clock, and a run's record stores
+  its monotonic marks with the boot they belong to. A machine that slept or rebooted does not count the
+  gap as waiting: on wake, the gap is excluded from in-line time as pressure-held time is, so nobody
+  becomes starving or draining merely because the lid was closed. Wall time appears only in what
+  people read and in values sent between machines, which travel as durations measured from receipt
+  (`expectedStartInSeconds`, `promisedInSeconds`, `--waited-seconds`, `--not-after` taken from the
+  runner's own probe).
 
 ### 1.6 Which estimate is used where
 
@@ -270,9 +282,23 @@ Every policy below applies one of these.
   - Bypasses after `C`: a light run is admitted only if it fits beside. The user's `start-now` and a
     hold of running work are admitted regardless; they are the two named exclusions from the bound
     below, and each is recorded on the drainer.
-  - Between drainers: drainers start in in-line order. A later drainer may pass an earlier one only by
-    the earlier one's rule, at the earlier one's cutoff. After `B` this is conservative backfill for the
-    drainers only, and aggressive backfill for everyone younger than `B`. §6 discusses the cost.
+  - **One total order of commitments** (this rule and §15 PM3a are the same rule, written once here).
+    A *commitment* is a drainer (from the moment it began draining) or a promise (from the moment it
+    was made). All commitments on a queue form one list ordered by commitment time, then run id. The
+    list decides everything between commitments:
+    1. A commitment is never refused on account of a later commitment, at any pass. A drainer that
+       crosses a later promise's moment starts anyway, and the promise is re-made with cause
+       `yielded-to-older`; a promise whose run starts after a later drainer's cutoff is not a pass of
+       that drainer.
+    2. A commitment is protected against every *later* commitment and every non-commitment by its own
+       rule: a drainer by its per-pass rules and its cutoff, a promise by `Keeps`.
+    3. After a drainer's cutoff `C`, nothing that is not earlier in the list starts ahead of it except
+       by fitting beside it, or as one of the two named bypasses (the user's `start-now`, a hold of
+       running work).
+    4. Plain waiters (no commitment) are ordered among themselves by `LineTime`; a waiter's shifts never
+       move it past a commitment.
+    After `B` this is conservative backfill for commitments only, and unrestricted backfill for
+    everyone younger than `B`. §6 discusses the cost.
 - **S3. Project the rule, not just the resources, but never past memory.** *Today* (checked) the starvation branch of `Admits` checks
   no cores or memory at all, only "not while over budget" and slots. This design changes that: the
   starvation start beside holds, and an exclusive run's start past `S0`, require the waiter to fit the
@@ -346,7 +372,7 @@ Every policy below applies one of these.
 **Invariants.**
 - `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one.
 - `INV-S2 no-pass-after-cutoff`: at or after a drainer's cutoff `C`, nothing is admitted ahead of it
-  except a fits-beside passer, a user `start-now`, or a hold of running work; every run admitted ahead
+  except an earlier commitment, a fits-beside passer, a user `start-now`, or a hold of running work; every run admitted ahead
   of it before `C` was projected to end by `min(C, projected start)` or to fit beside it.
 - `INV-S3 starving-starts`: a waiter past `S0` with no finite run admitted is admitted at the next
   pass, unless it does not fit the measured room, or a counted slot, an admitted exclusive run, the
@@ -358,13 +384,19 @@ Every policy below applies one of these.
   135 min at the configured head start (a head start set to its 2 h maximum adds 110 min). Nearly all of
   it is the user's `prio`, which only the user can set (§14 O4). Among agents' runs, which may only
   lower their own `prio` (to −9, 45 min), which carry no CI head start, it is 45 + 15 + 20 = 80 min.
-- `INV-S5 every-waiter-starts` (liveness, TLC, with the queue timeout disabled in the model):
-  assuming weak fairness of passes, every finite run ending, every hold eventually released (D7), the
-  guard reopening, no maintenance drain, and no waiter needing more than the machine: every finite
-  waiter is eventually admitted or cancelled by its owner. Several starving waiters are admitted one
-  pass at a time, in in-line order, so "next pass" in INV-S3 is for the earliest of them. Removing the
-  cutoff must break `no-pass-after-cutoff` (safety), which is the protection-removed check for this
-  model; liveness alone cannot show it.
+- `INV-S5 every-waiter-starts` (liveness, TLC, with the queue timeout disabled in the model).
+  *Fairness assumption, stated:* strong fairness of admission per waiter — a waiter that is admissible
+  at infinitely many passes is eventually admitted. The environment assumptions: every finite run ends;
+  every *finite* hold (a CI job's) is released; the guard reopens; no maintenance drain; no waiter needs
+  more than the machine. Under these, every finite waiter is eventually admitted or cancelled by its
+  owner. Several starving waiters are admitted one pass at a time, in commitment order. Removing the
+  cutoff must break `no-pass-after-cutoff` (safety), which is the protection-removed check.
+- **Day-long holds are outside the bounded-wait claims.** Agent holds and container holds legitimately
+  last for days. They are not waiters the bounds speak of, and the bounds do not assume they end. Their
+  own rule: such a hold is admitted like any hold, it never queues behind itself (its own work runs on
+  its booking, I1), it drains nothing, and while it stands the space it books is simply not part of the
+  machine for the bounds above. A waiter that needs that space has no bound, only the `hold <id>`
+  reason and the state review's alarm.
 
 **Verified by.**
 - Model: extend `tests/Statewalk/models/backfill.kdl` with a `Cutoff` machine (Before, After), a
@@ -673,9 +705,11 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
   - *Eligible:* finite runs that are not user-origin, not promised, not holds or services, and not
     nested under a finite run (that parent is the candidate); work nested under a *hold* (a CI job's
     steps, an agent's runs, §5 I1) is eligible as itself, so I1 does not make it immune. At least 512 MB (a smaller run frees too little to matter).
-  - *Victim order,* lexicographic: (1) the *largest* `max(0, restPeakMb − current use) + max(0, current use − booking)`
-    (growth still to come, plus overshoot), in 256 MB steps so that ties are real; (2) the youngest start;
-    (3) the largest current use.
+  - *Victim order:* the highest score `memory freed now ÷ work lost`, where *memory freed now* is the
+    run's current resident use (what ending it returns at once) and *work lost* is its age × its mean
+    cores so far (at least 1 core-minute). So a large run that has done little is chosen before a young
+    small one (which frees little) and before an old one (whose work is costly); ties go to the larger
+    current overshoot over its booking.
   - *In flight:* the victim gets SIGTERM, then SIGKILL after 10 s. Nothing else is shed until it has
     exited *and* one more reading has been taken (a reclaim window of 15 s). A victim that has not exited
     30 s after SIGKILL (uninterruptible sleep) is recorded `shed-stuck`, and the next victim is chosen.
@@ -802,16 +836,18 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   process is gone, as admitted runs are (`Reaper.RunnerAlive`). A hold whose owner is elsewhere (a CI
   job, an agent on the hub) carries a lease its owner renews every 60 s. A lapsed lease alone proves
   nothing (offline is normal, P7), so tman releases the hold only when the lease has lapsed for 5 min
-  *and* no process carrying its `TMAN_RUN_ID` (I1) runs on the machine: local evidence that its work is
-  gone. Released holds are recorded `hold-owner-gone`. A lapsed hold whose work still runs keeps its
+  *and* local evidence says its work is gone. For a container hold that evidence is the container's
+  own state: the container named or labelled on the hold (`tman hold --container <name|label>`) is not
+  running, by the runtime's own answer. For any other hold it is that no process carrying its
+  `TMAN_RUN_ID` (I1) runs on the machine. Released holds are recorded `hold-owner-gone`. A lapsed hold whose work still runs keeps its
   booking and is flagged `owner-silent`. Nothing else ends a hold.
 **Invariants.**
 - `INV-D1 no-hold-and-wait`: no principal is both admitted in queue Q and waiting in queue Q′
   (or on a lease) unless the wait is bounded and releases the admission on timeout.
 - `INV-D2 gate-order`: every pass takes gates in sorted order (holds today).
-- `INV-D3 progress` (liveness, TLC): assuming weak fairness of passes, every finite run eventually
-  ending, every hold eventually released (holds carry an owner lease, D7), the guard eventually
-  reopening and no maintenance drain: from every reachable state in which
+- `INV-D3 progress` (liveness, TLC): under the fairness assumption of `INV-S5` (strong fairness of
+  admission per waiter), every finite run eventually ending, every finite hold eventually released,
+  day-long holds treated as fixed capacity, the guard eventually reopening and no maintenance drain: from every reachable state in which
   some waiter fits an empty machine, some admission eventually happens.
 - `INV-D4 retry-terminates`: every retry loop ends within its cap.
 
@@ -871,10 +907,15 @@ for anything else that spans machines.
     every other member* (peer to peer, not relayed by the coordinator, so a coordinator crash cannot
     release one member alone), with a 2-min barrier timeout. All-or-nothing covers the *start*; a member
     that dies after the barrier ends the gang as a failure, and the coordinator ends every other member. A member whose barrier times out exits
-    `infra-failed: gang-incomplete`, and the coordinator ends every other member and releases all. So the
-    gang's *work* is all-or-nothing even if the coordinator dies between commits: a crash before every
-    member starts leaves members waiting at the barrier, which times out; a restarted coordinator reads
-    `commit` from its ledger and finishes the commits while the leases hold, else aborts.
+    `infra-failed: gang-incomplete`.
+  - *Bounded partial work, accepted.* No barrier over a lossy network can guarantee that every member
+    starts or none does (the two generals problem): a last ready message can be lost, so one member
+    starts while another times out. The rule accepts that, and bounds it. Partial work lasts at most
+    one barrier timeout (2 min) before the coordinator, or each member's own barrier timeout, ends every
+    member. The gang is then requeued **once**, recorded `gang-incomplete` with which members started;
+    a second incompleteness fails it. A restarted coordinator reads `commit` from its ledger and finishes
+    the commits while the leases hold, else ends all members. Ending gang members is a named cause of
+    tman ending a run (INV-R1, `gang-incomplete`).
   - Promises (§15) are used only to choose a moment for phase 1, never as the reservation itself.
 - **G4. testwalk's drain is per worker.** A worker that voids 3 batches in 10 min drains its machine
   (as Phase 1 does), and its unreported tests go back to the front of the shared queue with that
@@ -883,9 +924,10 @@ for anything else that spans machines.
   partitioned worker that returns) is recorded and discarded, so every test reports once.
 
 **Invariants.**
-- `INV-G1 no-partial-gang`: no gang member does work unless every member has passed the barrier; no
-  machine starts a member without a held prepared reservation; and no prepared reservation outlives
-  its lease by more than one pass.
+- `INV-G1 bounded-partial-gang`: no machine starts a member without a held prepared reservation; no
+  prepared reservation outlives its lease by more than one pass; partial work (some members working,
+  not all) lasts at most one barrier timeout, after which every member is ended; and a gang is requeued
+  at most once.
 - `INV-G2 voided-work-moves`: a test voided on worker w is next tried on a worker ≠ w, if one exists.
 
 **Verified by.**
@@ -946,7 +988,8 @@ runner for maintenance. The user, for everything else.
 **Invariants.**
 - `INV-R1 no-scheduling-kill`: tman ends no run to make room for another. The causes tman may end a
   run with are the run's own bounds (`limits`, `run-ceiling`, `--max-time`, `--stall`), its caller
-  leaving (`caller-gone`), the queue timeout, and `memory-shed`. None is chosen by line position.
+  leaving (`caller-gone`), the queue timeout, and `memory-shed`. `gang-incomplete` (§9 G3) ends the members of a gang that did not all start. None is chosen by line
+  position.
 - `INV-R2 drain-admits-nothing`: while drained for maintenance, only running holds are admitted.
 
 **Verified by.**
@@ -1075,13 +1118,15 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   machine's tman then reopens admission gradually (1, 2, 4 per pass, the pressure gate's ramp). The ramp is enforced by the
   machine itself, since there is no fleet-wide coordinator; waiters that move to it and do not start
   move on at the next reprobe.
-- **N9. A black hole is placed last.** A runner with 3 or more `infra-failed` starts in 10 min (from
-  its own records, reported in the probe) is ranked after every healthy runner that can take the run,
+- **N9. A black hole is placed last.** A runner with 3 or more `infra-failed` starts in 10 min, from **2 or
+  more distinct submitters or commits** in that window (from its own records, reported in the probe),
+  is ranked after every healthy runner that can take the run,
   and raised to the state review, until it has 10 clean minutes. If it is the only runner that can take
   the run, the run waits rather than go there, and says so. After 10 min it gets one canary placement;
   a clean canary restores it, a failed one restarts the 10 min. A run that ends with a failing verdict
   in under a tenth of its key's median duration counts as an infra failure for this rule (a broken
-  toolchain fails builds fast).
+  toolchain fails builds fast); the distinct-submitter rule keeps one agent's broken commit from
+  demoting a healthy runner for everyone.
 
 **Invariants.**
 - `INV-N1 runs-once`: an attempt of an intent is started on at most one machine (`move.kdl` and
@@ -1438,15 +1483,13 @@ both limits are settings.
   admission. Refusal happens only for a newcomer that would cross a moment *and* take the room. There is
   no late-guard window: a late guard lets a long run admitted just before it opens cross the moment.
   Its cost is managed by PM1's threshold and `within` (W3), and measured.
-- **PM3a. The older commitment wins, at every pass.** A waiter's commitment time is when it began
-  draining; a promise's is when it was made; a plain waiter has none. `Keeps` (PM3) applies only to
-  runs whose commitment is younger than the promise or absent. A drainer older than the promise is
-  never refused on its account, at any pass, not only at the moment: if it starts and crosses the
-  moment, the promise is re-made by PM2's scan with cause `yielded-to-older` (counted, not an alert).
-  Conversely, at its moment a promised run is not held behind a waiter whose commitment is younger
-  than the promise or absent (A6 row 8). So between a promise and a drainer exactly one is ahead, by
-  commitment time (then run id), and neither waits for the other: no deadlock.
-- **PM4. An unprojectable promise is never made.** Promises use booked figures only (§1.6). If no
+- **PM3a. The one total order of commitments** (§3 S2) decides between a promise and a drainer:
+  earlier commitment time wins, then run id, at every pass. `Keeps` applies only to runs later in that
+  list or with no commitment. Neither can wait for the other, so there is no deadlock.
+- **PM4. An unprojectable promise is never made.** Promises use booked figures only (§1.6). That is
+  the conservative side, accepted: where bookings far exceed use (the runners with measured admission
+  on), fewer promises will be made than the room would allow. Revisit after measured admission has
+  data on how often a promise made on measured figures would have been missed (tracked in §19). If no
   interval fits on bookings within PM2's 60 min (for example because holds book the room), no promise
   is made, or an outstanding one is withdrawn with the cause `infeasible`; the run is an ordinary
   waiter, where S3's measured-room projection may still start it early. Nothing is ever refused for a
@@ -1568,7 +1611,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | **0.29 promises** (`Promises.cs`, FleetSim settings) | yes in purpose; three defects | **Change, then ship after gaps 1 and 2 and a held-out calibration:** `Keeps` from the moment of promise across all promises (PM2/PM3; `Keeps` already checks every promise), withdraw rather than freeze when unprojectable (PM4, fixing the `Earliest == null` → false freeze), record miss causes (PM7). Choose `within` from the sim. Do not adopt `ciowed`: it cost everyone and broke promises in the played weeks |
 | **finish-first placement** (dev-setup, uncommitted on `feat/finish-first`) | yes: placement proposes (N1), and the replay says it saves 31 of 108 hours | **Change, then ship after the intent ledger:** herd damping and the target's ETA in the move check (N2), seconds not clock times (N5), black-hole demotion (N9). Keep age on a move (N4, from the ledger) in the same change, which retires `keep_place` |
 | **User spawns start at once** (BeagleTerm branch) | yes: F5 | **Ship** |
-| **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `no-partial-gang` and `voided-work-moves` as its model invariants |
+| **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `bounded-partial-gang` and `voided-work-moves` as its model invariants |
 | Freezing, the cross-side gate (earlier proposal) | not yet | **Wait.** Their open problems stand (§2) |
 
 **Order of work.** Each step ships with its model and sim scenario from §18, and states its rollback.
@@ -1628,7 +1671,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | `hold.kdl` + owner starts work | tman | `no-self-wait` | 5, 8 |
 | `admission_lane.kdl` + exclusive with a time limit, capped blocker | tman | `exclusive-bounded`, `blocker-uncapped-first` | 5 |
 | `memory-shed.kdl` (new) | tman | `only-eligible-shed`, `one-shed-at-a-time`, `no-victim-is-recorded` | 7, 10 |
-| `gang.kdl` (new): joint runs A+B/B+A, two parents with opposite slots, lease holder queueing, retries | tman (lease half in BeagleTerm) | `no-hold-and-wait`, `progress` (TLC), `no-partial-gang`, `retry-terminates` | 8, 9 |
+| `gang.kdl` (new): joint runs A+B/B+A, two parents with opposite slots, lease holder queueing, retries | tman (lease half in BeagleTerm) | `no-hold-and-wait`, `progress` (TLC), `bounded-partial-gang`, `retry-terminates` | 8, 9 |
 | `drain.kdl` (new) | tman | `drain-admits-nothing`, `drained-only-when-empty`, `promise-moved-or-missed-with-cause` | 10 |
 | `move.kdl` + attempt id, client crash, second-runner retry | dev-setup | `runs-once` (by attempt), `age-kept` | 11 |
 | `partition.kdl` (new): client, ledger, two runners | dev-setup | `no-silent-loss`, `ledger-before-submit`, `started-run-survives-partition` | 11 |
@@ -1705,6 +1748,24 @@ FleetSim does not model reclaim or slowdown.
   body.
 - State docs: generated from the models (`tests/Statewalk/models/state-docs.sh` on the capped-admission
   branch), never drawn by hand. A drift fails the check.
+
+---
+
+## 19. Open questions (tracked as issues)
+
+Everything else in this document is a decided rule. These are the questions it leaves open, each with
+the data or decision that closes it:
+
+| Issue | Question | Section |
+|---|---|---|
+| #84 | Promises on measured figures, once measured admission has data | §15 PM4 |
+| #85 | Sim calibration per cohort and on a held-out full week; fitting the CPU-bound runner | §13 E3, §18 |
+| #86 | The runner's single linearization point for a started run, and its restart recovery | §11 N3 |
+| #87 | Fair-share penalty lag at the start of a flood (τ, the gate, F3's cap) | §4 F1–F3 |
+| #88 | Herd duration under repeated moves; shedding against earlyoom ordering | §11 N2, §7 A3, §13 E6 |
+| #89 | Attesting a moved run's waited time | §11 N4 |
+
+A change that closes one edits the section it names and this table, in the same pull request.
 
 ---
 
