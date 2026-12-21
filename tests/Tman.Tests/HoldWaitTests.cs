@@ -191,6 +191,84 @@ public class HoldWaitTests : IDisposable
     }
 
     [Fact]
+    public async Task Release_RecordsWhatTheOwnerMeasured_AsTheHoldsUse()
+    {
+        // a Windows CI job held from WSL: tman can sample only the owner, a sleeping WSL process; the job's figures come from its hook
+        var owner = Owner();
+        var id = await HoldFor(owner);
+        var released = await Tman("release", id, "--cpu-seconds", "1365.5", "--peak-mem", "3g", "--reason", "ci job completed");
+        Assert.True(released.Exit == 0, released.Err);
+        var run = await Run(id);
+        Assert.Equal("released", run.GetProperty("endReason").GetString());
+        Assert.Equal(1365.5, run.GetProperty("cpuSeconds").GetDouble());
+        Assert.Equal(3072, run.GetProperty("peakMemMb").GetInt64());
+        Assert.True(run.GetProperty("usageReported").GetBoolean());
+        Assert.Contains("ci job completed", run.GetProperty("killReason").GetString());
+    }
+
+    [Fact]
+    public async Task Release_WithoutFigures_IsNotReported_AndAReportedZeroIsKept()
+    {
+        var plain = await HoldFor(Owner());
+        Assert.Equal(0, (await Tman("release", plain)).Exit);
+        Assert.False((await Run(plain)).GetProperty("usageReported").GetBoolean());
+
+        var idle = await HoldFor(Owner());
+        Assert.Equal(0, (await Tman("release", idle, "--cpu-seconds", "0")).Exit);
+        var run = await Run(idle);
+        Assert.True(run.GetProperty("usageReported").GetBoolean());
+        Assert.Equal(0, run.GetProperty("cpuSeconds").GetDouble());
+    }
+
+    [Theory]
+    [InlineData("--cpu-seconds", "-1")]
+    [InlineData("--cpu-seconds", "NaN")]
+    [InlineData("--cpu-seconds", "1e12")]
+    [InlineData("--peak-mem", "lots")]
+    [InlineData("--peak-mem", "100000g")]
+    public async Task Release_RefusesFiguresThatAreNotAMeasurement_AndKeepsTheHold(string flag, string value)
+    {
+        var id = await HoldFor(Owner());
+        var r = await Tman("release", id, flag, value);
+        Assert.NotEqual(0, r.Exit);
+        Assert.Contains(flag, r.Err);
+        Assert.Equal("running", (await Run(id)).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task Release_RefusesFiguresForAHoldStillInLine()
+    {
+        await HoldFor(Owner());                                   // takes the agents queue's one slot
+        var owner = Owner();
+        var waiting = TmanProcess.Run(_home.Path, _cwd.Path, null,
+            ["hold", "--queue", "agents", "--pid", owner.Id.ToString(), "--wait", "--label", "sw=waiter"]);
+        string? id = null;
+        for (var i = 0; i < 100 && id is null; i++)
+        {
+            var list = await Tman("list", "--json", "--label", "sw=waiter");
+            id = Parse(list.Out).GetProperty("runs").EnumerateArray().Select(r => r.GetProperty("id").GetString()).FirstOrDefault();
+            if (id is null) await Task.Delay(100);
+        }
+        Assert.NotNull(id);
+        var r = await Tman("release", id!, "--cpu-seconds", "10");
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("still waiting", r.Err);
+        Assert.Equal(0, (await Tman("release", id!)).Exit);       // without figures it goes, as ever
+        await waiting.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task Release_RefusesOneJobsFiguresForSeveralHolds()
+    {
+        var a = await HoldFor(Owner());
+        var b = await Tman("hold", "--queue", "default", "--cores", "1", "--mem", "1g", "--pid", Owner().Id.ToString(), "--wait");
+        Assert.True(b.Exit == 0, b.Err);
+        var r = await Tman("release", a, b.Out.Trim(), "--cpu-seconds", "10");
+        Assert.NotEqual(0, r.Exit);
+        Assert.Contains("one hold", r.Err);
+    }
+
+    [Fact]
     public async Task ReleaseRefusesARun_AndAnUnknownId()
     {
         var r = await Tman("release", "nosuchhold00");

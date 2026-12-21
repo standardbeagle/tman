@@ -59,6 +59,19 @@ public sealed partial class Confinement
             throw new Win32Exception(Marshal.GetLastWin32Error(), "SetInformationJobObject(completion port)");
     }
 
+    /// <summary>The job's hard CPU rate widened to <paramref name="cores"/>, or lifted at the whole machine (<see cref="RaiseCpuQuota"/>).</summary>
+    [SupportedOSPlatform("windows")]
+    bool RaiseJobCpuRate(double cores)
+    {
+        if (_job == IntPtr.Zero) return false;
+        var rate = new JobObjectCpuRateControlInformation
+        {
+            ControlFlags = cores >= Host.MachineCpus ? 0 : JobObjectCpuRateControlEnable | JobObjectCpuRateControlHardCap,
+            CpuRate = CpuRateOf(Math.Min(cores, Host.MachineCpus), Host.MachineCpus),
+        };
+        return SetInformationJobObject(_job, JobObjectCpuRateControlInformationClass, ref rate, Marshal.SizeOf<JobObjectCpuRateControlInformation>());
+    }
+
     /// <summary>
     /// Starts the child and puts it in the job. Process.Start cannot create a process suspended, so
     /// the child runs for the instant between its creation and its assignment; a process it starts

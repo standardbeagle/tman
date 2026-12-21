@@ -856,10 +856,14 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   memory growth for 2 h, with no live descendant, is flagged `idle-hold` to the state review, which
   asks its owner. Nothing ends it (a hold books work tman did not start).
 
-- **D5. A nested run uses only what its parent holds.** A nested run that needs a counted slot its
-  parent did not book is refused at once with `nested-needs-slot: <name>`, never queued. The parent
-  books it up front with `--also-queue`. (A parent may also release its whole booking and re-join with
-  the larger set; it re-joins at its original line time, D2.)
+- **D5. A nested run whose parent holds a slot uses only what its parent holds.** A nested run that
+  needs a counted slot its parent did not book is refused at once with `nested-needs-slot`, never
+  queued, when the parent holds at least one slot. The parent books it up front with `--also-queue`.
+  (A parent may also release its whole booking and re-join with the larger set; it re-joins at its
+  original line time, D2.) A parent that holds no slot cannot be part of a circular wait, so its
+  children book and wait for slots as any run does: CI steps nest under `TMAN_RUN_ID=ci-<runner>`,
+  a parent with no record, and they need slots such as a database's. Model:
+  `tests/Statewalk/models/nested-slot.kdl` (`no-slot-holder-waits`, `no-circular-wait`).
 - **D6. Every retry has a cap and backoff.** Release-and-retry (D2, G3): at most 5 attempts, with N7's
   backoff; then the principal fails with `infra-failed: gave-up` and names what it waited for. Moves:
   at most 3 (as today). Shed-and-retry: once. A model invariant checks that each loop terminates.
@@ -1266,7 +1270,7 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   (`restPeakMb`). CI job holds: p90 peak × 1.25 (`JobHeadroom`). Agent holds (fleet-run
   `agent-holds.py`): the kind's p90 × 1.25 after 12 samples, else 512 MB.
 - *Cold start.* key → shape → work → stem (0.28) → pooled → few (2 runs, highest × 1.25) → the
-  queue default. A filtered test run learns only from filtered runs (0.28). The replays: the stem level
+  queue default. A filtered test run learns only from filtered runs (0.28); of its own key, shape or work, runs of unknown focus (filed before 0.28) count until 3 known-filtered ones exist (0.28.1). The replays: the stem level
   serves 129 runs, booked 33 GB-h for 23 used, against 37 before.
 - *Sizes from past use* (`sizes "on"` for test/build/lint): 5 memory-clean runs book their highest
   need × 1.25, never above what was asked (0.28).
@@ -1336,6 +1340,37 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   over the last minute. Each run's charge then reflects
   how far through its curve it is. Logged with E4 (predicted to-come against what came), and gated on
   the peaks-together scenario.
+- **E5a. A run with no prediction is charged what it has shown.** E5 needs a curve, and a run that joined
+  with no prediction has none: every first run of anything, and every run whose name is unique to it
+  (`qgrouprepos-4`). Such a run was charged its booking less its use for its whole life. On the 32-core
+  runner (2026-12-21 01:46Z) two of them, booked 3 GB each and using about 200 MB, held 5 GB of the
+  queue's room, and 22 runs waited with measured free at −4.0 GB. The rule must not depend on callers
+  booking well, so: once such a run has run `young-charge-after` (N), its memory to come is
+  `min(booking, k × the most it has needed so far) − use`, never below its growth over the last minute;
+  before N, its booking less its use, as now. A run with a prediction keeps E5's charge.
+
+  *N and k, from recorded need curves* (each history entry's need per tenth of its life, `memNeedCurve`,
+  with its duration; the peak seen by N counts only tenths wholly past by N, so it errs low). Of the runs
+  still going at N, the share whose final peak outgrew k × the peak seen by N:
+
+  | runner | N | k = 2.0 | k = 2.5 | k = 3.0 |
+  |---|---|---|---|---|
+  | 32-core (1705 runs with a curve) | 3 min | 9.0% (29 of 322) | 3.4% | 1.2% |
+  | 32-core | 5 min | 7.9% (18 of 228) | **0.9% (2 of 228)** | 0.4% |
+  | 12-core (148 runs) | 3 min | 17.0% (9 of 53) | 9.4% | 5.7% |
+  | 12-core | 5 min | 9.5% (4 of 42) | **0% (0 of 42)** | 0% |
+
+  **N = 5 min, k = 2.5.** At 3 minutes the 12-core runner's runs are still climbing (p90 ratio 2.18);
+  at 5 the misses are under 1% on both, and a run shorter than 5 minutes (86% of the 32-core runner's
+  runs with a curve) ends before the rule could act, so nothing is lost by waiting for it. The two
+  figures are settings (`young-charge-after`, `young-charge-k`); turning the rule off (`young-charge
+  "off"`) restores the booking charge. A miss is bounded where it lands: the run grows past what was
+  charged, the floor and the shedding of §7 act, and E4's log records the to-come it outgrew.
+
+  Model: `tests/Statewalk/models/young-charge.kdl` (`fresh-charged-its-booking`,
+  `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`), each failing in its unprotected
+  variant (`young-charge-unprotected.sh`). Replay: `tman-replay queue-now` on the moment above. Ships
+  in 0.28.1, ahead of the rest of step 3, because it is the case that needs no history to fix.
 - **E6. One owner per memory reserve.** The budget is the host's share for tman (set by the machine's
   setup); the measured margin is tman's allowance for prediction error (tuned only by the state
   review, A2); earlyoom is the host's last resort and is set below the floor, so it fires only after
@@ -1629,7 +1664,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 7 | Finish-first herds placers and favours a black hole; the move check ignores the target | the 31 of 108 hours it saves can be lost; flapping | N2 (score with `lasts_on`, own sends, target ETA; moves correct herds) and N9 | fleet-run | |
 | 8 | A lapsed reservation never drains again | a big run that asked for priority waits behind a plain one | S1: drop the lapse exclusion in `Drains` | tman | yes, in progress |
 | 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4). Its cheapest form, any `TMAN_RUN_ID` nesting past queue, booking and ceiling, is closed by I1a | tman, fleet-run | |
-| 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot` | tman | yes, in progress |
+| 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot`, when the parent holds a slot | tman | yes, in progress |
 | 11 | No fair share between projects | one project's flood takes a runner | F1/F2: decayed dominant-resource penalty, 0 to 15 min | tman | |
 | 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook (the real hold id, not `ci-<runner>`) and the daemon's agent holds; I1a: tman nests only under a live parent that books cost, and a slots-only hold's work books its own cores and memory | fleet-run, daemon, tman | yes, in progress |
 | 13 | Three ETAs and lossy wait reasons | the user cannot tell why a run waits or when it may start | O1/O2 | tman, daemon | |
@@ -1641,6 +1676,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 19 | Projection bias unmeasured; sim calibrated on aggregate hours with no held-out week | rules judged on evidence that may not hold per class | E3 per-cohort calibration with a holdout; E4 | tman | |
 | 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per repository | fleet-run | |
 | 21 | Young runs are charged their whole predicted peak as memory to come | live: measured free −0.86 GB while the kernel reported 11 GB available, 18 runs waiting (harm between gaps 4 and 5) | E5: charge the quantile of per-run growth from the same tenth | tman | |
+| 21a | A young run with no prediction is charged its whole booking as memory to come, for its whole life | live: two runs booked 3 GB each, used 200 MB, held 5 GB of room while 22 waited (2026-12-21) | E5a: after 5 min, min(booking, 2.5 × its peak so far) | tman | 0.28.1 |
 | 22 | A hold whose remote owner died books memory for ever | leaked bookings; `INV-D3` cannot hold | D7: owner lease plus local evidence the work is gone | tman | |
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |
@@ -1813,6 +1849,7 @@ the data or decision that closes it:
 | #87 | Fair-share penalty lag at the start of a flood (τ, the gate, F3's cap) | §4 F1–F3 |
 | #88 | Herd duration under repeated moves; shedding against earlyoom ordering | §11 N2, §7 A3, §13 E6 |
 | #89 | Attesting a moved run's waited time | §11 N4 |
+| #104 | A lane for tiny services with its own seat budget: a service never builds the history the light lane admits by, and would fill its seats for good | §1 (light lane), §3 |
 
 A change that closes one edits the section it names and this table, in the same pull request.
 

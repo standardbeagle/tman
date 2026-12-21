@@ -35,16 +35,19 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 
 | model | what it holds tman to |
 |---|---|
-| `run.kdl` | a run in a 1-slot queue: queued, running, exited ok / failed, killed while running, cancelled while queued; the waiter is admitted when the slot frees; `booked.slots` always equals the admitted runs; kill on a finished run is refused (exit 3) |
+| `run.kdl` | a run in a 1-slot queue: queued, running, exited ok / failed, killed while running, cancelled while queued, stopped by SIGTERM (queued or running: the owner's cancel, never "runner died"); the waiter is admitted when the slot frees; `booked.slots` always equals the admitted runs; kill on a finished run is refused (exit 3) |
 | `also-queue.kdl` | `--also-queue`: a joint run books its cores in q and its slot in pg once each; one waiting for pg books nothing anywhere; a plain run that fits goes past it |
 | `hold.kdl` | `tman hold --wait`: held, waiting, released (exit 0; 75 for a waiter), killed (held) or cancelled (waiting), owner gone; release or kill of an ended hold is refused |
 | `hold-idle.kdl` | a hold whose work does nothing for two hours is charged no cores, and its booking again at the first CPU seen; work tman cannot see is never idle. check and TLC only: the CLI cannot move the clock |
+| `outcome-declared.kdl` | a queue timeout, an exit 75 and a release are fleet faults by their facts, except where the caller declared otherwise: `queue-timeout=retry` on an attempt it books again, the exit hint `busy`, the release reason `no-room:` (a fault). Never from timing: its unprotected variant (`unprotected/outcome-declared-timing.kdl`) calls every 5-minute timeout retrying and fails `the-give-up-is-a-fault`. check and TLC only: `OutcomeTests` has the rule |
 | `backfill.kdl` | a later run passes a waiter past `backfill-until` only when that one is projected to start no later for it: it ends first, or fits beside it. check and TLC only: `BackfillTests.cs` has the projection |
 | `nesting.kdl` | a run nests under its TMAN_RUN_ID (no queue, booking or ceiling) only while that names a live run that books cost; a slots-only hold's work books its own cores and memory under the ceiling, and a made-up, ended or queued parent's, or an unbooked parent's with no memory scope, books as its own (`unknown-parent`, `parent-unbounded`). check and TLC only: `NestingTests.cs` drives the rule. A slots-only hold's work that needs a slot its hold lacks is refused (`nested-needs-slot`), so two holds' work never wait on each other's slots. A `peer:<id>` step nests only on an answer from the peer's store. Its unprotected variants (`models/unprotected/nesting-*.kdl`: any id nests; a slots-only parent skips the ceiling; a slots-only parent's work waits for a slot; a peer id trusted without an answer) must fail check |
+| `sizes.kdl` | a run books less than was asked only after the clean runs that show what the work needs; one near its size gives the cut back, and a run still on the old cut counts for nothing. check and TLC only: `SizingTests.cs` has the figures |
 | `singleton.kdl` | `--name`: a second start is refused while the name is held; `--replace` kills the holder |
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 | `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |
 | `admission.kdl`, `admission_lane.kdl` | admission past the bookings, replayed from build3's own traces: see "The admission models" below |
+| `cpu-cap.kdl` | CPU-capped admission: a run that waits only on cores starts at the free cores, never under the floor, never with its memory short, never past a draining head whose start it would delay, judged on its stretched duration; once its projection fails and it is in the head's way, it is raised before anything else is admitted (`blocker-uncapped-first`, design §5 I5). check and TLC only (`CpuCapTests.cs` has the arithmetic); each protection taken out must fail check (`cpu-cap-unprotected.sh`); its page, [docs/state/cpu-cap.md](../../docs/state/cpu-cap.md), is generated (`state-docs.sh`) |
 
 ### Race models
 
@@ -78,7 +81,10 @@ release and the unit tests' build carry no seam, not even a check that one is of
 reads the test build's assembly for the seam names, and CI's smoke step reads the published binary for them.
 The driver gives each scenario a directory in `TMAN_SEAMS_DIR`; creating `<point>.arm` there makes the first
 process to reach the point take the arm, write `<point>.<pid>.hit` and wait for `<point>.<pid>.go` (two minutes
-at most); `<point>.off` switches a point off.
+at most); `<point>.off` switches a point off. The driver waits for the hit on the arm, never on a clock: while
+`<point>.arm` is still there the process is on its way, however slow the machine; once it is gone, the process
+holds the point or another process took it, and the step says which at once. Only a process still on its way
+after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 
 | point | where | holds |
 |---|---|---|
@@ -151,7 +157,12 @@ is judged now; a pressure gate still closed or reopening in observe mode after t
 memory floor's gate is read by the room itself, so a floor that is not open closes it.)
 
 Not modelled: work that joins behind an exclusive waiter, reservations, the starvation bound and backfill (unit tests), cores (the
-replay's are checked never to decide), and `--also-queue`.
+replay's are checked never to decide, so CPU-capped admission, which only cores start, is `cpu-cap.kdl`'s), and `--also-queue`.
+
+**State pages.** `docs/state/<model>.md` is generated from the model by `state-docs.sh` (its opening comment, a diagram per machine
+from `statewalk check`, and `statewalk contract`), never written by hand; the admission tier runs `state-docs.sh --check`, which fails
+when a page is not what its model generates. After a model change: `sh tests/Statewalk/models/state-docs.sh`. Today it covers
+`cpu-cap.kdl`; add a model to its `models` list to give it a page.
 
 #### `host.usage`
 

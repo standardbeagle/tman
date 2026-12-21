@@ -208,17 +208,31 @@ public class ReservationTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
-    public async Task AReservation_Lapses_AfterTheMaxWait_AndThenDrainsNothing()
+    public async Task AReservation_Lapses_AfterTheMaxWait_AndNoLongerHoldsTheQueue()
     {
         Admission.MaxReservationWait = TimeSpan.FromMilliseconds(200);
-        Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
+        // backfill-until 30 s: the reserver below is past its lapse and well short of backfill-until, so nothing drains for it
+        // (past backfill-until it drains as any waiter does: the next test)
+        Admission.StarvationBound = TimeSpan.FromSeconds(10);
         Occupy("finite000001", cores: 4, memMb: 4096);
-        // reserved a second ago, joined ten: past both the lapse and the starvation bound. A lapsed
-        // reserver must not drain as a starving run either, or the lapse would change nothing
-        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(10), reserve: true,
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true,
             reservedUtc: DateTime.UtcNow - TimeSpan.FromSeconds(1));
         Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
         Assert.True(await Claim(Small("small")), "a lapsed reservation still held the queue");
+    }
+
+    // docs/design/scheduling.md §3, S1: a lapsed reserver used to drain nothing, ever, so a big run that asked for priority ended below a
+    // plain waiter of the same age. Past backfill-until it now drains as any waiter does: only a run that ends before it could start passes.
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ALapsedReserver_PastBackfillUntil_DrainsAsAnyWaiterOfItsAgeDoes()
+    {
+        Admission.MaxReservationWait = TimeSpan.FromMilliseconds(200);
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(20), reserve: true,
+            reservedUtc: DateTime.UtcNow - TimeSpan.FromSeconds(1));
+        Assert.Null(Admission.ReservationHolder("q", Store.LoadAll()));
+        Assert.False(await Claim(Small("suite")), "a run of no history passed a lapsed reserver twenty minutes in line");
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
     }
 
     [UnixFact("writes records this process's runner owns")]
@@ -289,6 +303,56 @@ public class ReservationTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatPassesADrainer_RecordsTheProjectionItWasAdmittedOn_AndTheDrainerItsProjectedStart()
+    {
+        // scheduling.md §13, E4: the pass is judged later against what really happened
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        var lint = Small("lint", p90: TimeSpan.FromMinutes(2));
+        var before = DateTime.UtcNow;
+        Assert.True(await Claim(lint));
+        var passed = Store.Load(lint.Id)!.Passed;
+        Assert.NotNull(passed);
+        Assert.Equal("reserver0001", passed!.Drainer);
+        Assert.Equal("ends-first", passed.Rule);
+        Assert.InRange(passed.EndUtc!.Value, before.AddMinutes(2), DateTime.UtcNow.AddMinutes(2));
+        var drainer = Store.Load("reserver0001")!;
+        Assert.NotNull(drainer.ProjectedStartUtc);
+        Assert.Equal(passed.DrainerStartUtc, drainer.ProjectedStartUtc);
+        // about ten minutes off, when the admitted run is due to end
+        Assert.InRange(drainer.ProjectedStartUtc!.Value, before.AddMinutes(9), DateTime.UtcNow.AddMinutes(11));
+    }
+
+    [Fact]
+    public void TheProjectionReport_SaysHowLateThePassesEnded_AndTheDrainersStarted()
+    {
+        var t0 = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+        RunRecord Passer(int lateSeconds) => new()
+        {
+            Id = "p" + lateSeconds, Command = "x", Args = [], AdmittedUtc = t0, WallSeconds = 120 + lateSeconds,
+            Passed = new PassNote { Drainer = "d", Rule = "ends-first", EndUtc = t0.AddSeconds(120) },
+        };
+        var runs = new List<RunRecord>
+        {
+            Passer(-30), Passer(0), Passer(60), Passer(300),
+            new() { Id = "b", Command = "x", Args = [], AdmittedUtc = t0, Passed = new PassNote { Drainer = "d", Rule = "beside" } },
+            new() { Id = "d", Command = "x", Args = [], AdmittedUtc = t0.AddMinutes(12), ProjectedStartUtc = t0.AddMinutes(10) },
+            // admitted before the window: not counted
+            new() { Id = "old", Command = "x", Args = [], AdmittedUtc = t0.AddDays(-9), WallSeconds = 1000,
+                Passed = new PassNote { Drainer = "d", Rule = "ends-first", EndUtc = t0.AddDays(-9) } },
+        };
+        var r = ProjectionErrors.Of(runs, t0.AddDays(-7));
+        Assert.Equal(4, r.EndsFirst!.Runs);
+        Assert.Equal(0, r.EndsFirst.P50Seconds, 3);
+        Assert.Equal(300, r.EndsFirst.P90Seconds, 3);
+        Assert.Equal(0.5, r.EndsFirst.LateShare, 3);
+        Assert.Equal(1, r.Beside);
+        Assert.Equal(1, r.DrainerStart!.Runs);
+        Assert.Equal(120, r.DrainerStart.WorstSeconds, 3);
+        Assert.Contains(ProjectionErrors.Lines(r), l => l.StartsWith("runs that passed a drainer to end first: 4 runs"));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
     public async Task Backfill_PastAReservation_IsRefused_WhenTheRunWouldOutlastTheDrain()
     {
         Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
@@ -307,13 +371,23 @@ public class ReservationTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
-    public async Task Backfill_PastAReservation_IsRefused_WhenTheDrainIsNotPredictable()
+    public async Task Backfill_PastAReservation_IsRefused_WhenTheDrainIsAHold()
     {
-        // the admitted run has no history, so when the reserver could start is unknown
-        Occupy("finite000001", cores: 4, memMb: 4096);
+        // the admitted run is a hold that is not a CI job's: when the reserver could start is unknown
+        Occupy("finite000001", cores: 4, memMb: 4096, hold: true);
         Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
         Assert.False(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))),
             "a run passed a reservation whose start cannot be predicted");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAReservation_WhoseDrainHasNoHistory_IsAllowedOnlyForARunThatEndsBeforeItsAgeAgain()
+    {
+        // since 0.28 an admitted run with no history is expected to take its age again, at least 2 minutes
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of two minutes");
+        Assert.False(await Claim(Small("suite", p90: TimeSpan.FromMinutes(20))), "a twenty-minute run passed a reservation due in two");
     }
 
     [UnixFact("writes records this process's runner owns")]
@@ -331,7 +405,7 @@ public class ReservationTests : IDisposable
     [UnixTheory("writes records this process's runner owns")]
     [InlineData(9, false)]     // a median of 10 minutes: one to go
     [InlineData(12, false)]    // past it: its p90, 15 minutes, is the estimate, three to go
-    [InlineData(20, true)]     // past that too: nobody knows when it ends, so it holds nobody back
+    [InlineData(20, true)]     // past that too: it is expected to take its age again, 20 minutes, and the 5-minute run ends first
     public async Task ARunPastItsHistory_NoLongerKeepsARunThatFitsWaiting(int minutesIn, bool passes)
     {
         var running = Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
@@ -339,9 +413,9 @@ public class ReservationTests : IDisposable
         Store.Save(running);
         Wait("largewait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1));
         Assert.Equal(passes, await Claim(Small("suite", p90: TimeSpan.FromMinutes(5))));
-        // a waiter that drains the queue is passed only on a prediction, and there is none for it
+        // a waiter that drains the queue is passed only by a run that ends before its projected start: 20 minutes on, beside the first passer
         Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
-        if (passes) Assert.False(await Claim(Small("later", p90: TimeSpan.FromMinutes(5))), "a run passed a starving waiter with no known start");
+        if (passes) Assert.False(await Claim(Small("later", p90: TimeSpan.FromMinutes(30))), "a run passed a starving waiter it would outlast");
     }
 
     [UnixFact("writes records this process's runner owns")]
@@ -370,7 +444,15 @@ public class ReservationTests : IDisposable
         Assert.Contains("holds the queue's reservation", text);
 
         using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
+        // docs/design/scheduling.md §11, N5: this machine's clock, and every absolute time in seconds from it, for a reader with another clock
+        Assert.Equal(now, doc.RootElement.GetProperty("now").GetDateTime().ToUniversalTime(), TimeSpan.FromMilliseconds(1));
         var q = doc.RootElement.GetProperty("queues")[0];
+        var end = q.GetProperty("admitted")[0];
+        Assert.InRange(end.GetProperty("predictedEndInSeconds").GetDouble(), 590, 600);
+        Assert.Equal((end.GetProperty("predictedEndAt").GetDateTime().ToUniversalTime() - now).TotalSeconds,
+            end.GetProperty("predictedEndInSeconds").GetDouble(), 0);
+        Assert.True(q.GetProperty("waiting")[1].TryGetProperty("predictedStartInSeconds", out _));
+        Assert.True(q.GetProperty("probe").TryGetProperty("expectedStartInSeconds", out _));
         Assert.True(q.GetProperty("draining").GetBoolean());
         var res = q.GetProperty("reservation");
         Assert.Equal("reserver0001", res.GetProperty("holderId").GetString());

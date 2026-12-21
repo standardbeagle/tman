@@ -79,9 +79,14 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -e
-          if [ -z "$NODE_AUTH_TOKEN" ]; then echo "NPM_TOKEN not set; skipping"; exit 0; fi
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::warning title=npm not published::NPM_TOKEN missing; $GITHUB_REF_NAME was not published to npm"
+            echo "- npm: not published, NPM_TOKEN missing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
           npm publish --access public
+          echo "- npm: published ${GITHUB_REF_NAME#v}" >> "$GITHUB_STEP_SUMMARY"
 
   publish-pypi:
     needs: release
@@ -97,11 +102,16 @@ jobs:
           PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
         run: |
           set -e
-          if [ -z "$PYPI_TOKEN" ]; then echo "PYPI_TOKEN not set; skipping"; exit 0; fi
+          if [ -z "$PYPI_TOKEN" ]; then
+            echo "::warning title=PyPI not published::PYPI_TOKEN missing; $GITHUB_REF_NAME was not published to PyPI"
+            echo "- PyPI: not published, PYPI_TOKEN missing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           sed -i "s/^version = \".*\"/version = \"${GITHUB_REF_NAME#v}\"/" pyproject.toml
           pip install build twine
           python -m build
           twine upload -u __token__ -p "$PYPI_TOKEN" dist/*
+          echo "- PyPI: published ${GITHUB_REF_NAME#v}" >> "$GITHUB_STEP_SUMMARY"
 
   publish-psgallery:
     needs: release
@@ -114,7 +124,12 @@ jobs:
           PSGALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
         shell: pwsh
         run: |
-          if ([string]::IsNullOrEmpty($env:PSGALLERY_API_KEY)) { Write-Host "PSGALLERY_API_KEY not set; skipping"; exit 0 }
+          if ([string]::IsNullOrEmpty($env:PSGALLERY_API_KEY)) {
+            Write-Host "::warning title=PSGallery not published::PSGALLERY_API_KEY missing; $env:GITHUB_REF_NAME was not published to the PowerShell Gallery"
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '- PSGallery: not published, PSGALLERY_API_KEY missing'
+            exit 0
+          }
           $v = $env:GITHUB_REF_NAME -replace '^v', ''
           (Get-Content tman.psd1) -replace "ModuleVersion = '.*'", "ModuleVersion = '$v'" | Set-Content tman.psd1
           Publish-Module -Path . -NuGetApiKey $env:PSGALLERY_API_KEY
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- PSGallery: published $v"

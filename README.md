@@ -533,16 +533,20 @@ scheduler {
 - **One per queue.** A later reserver waits in arrival order behind the holder and takes the
   reservation when the holder is admitted, cancelled, killed, or its runner (a hold's owner) dies.
   Nothing has to release it: the reservation is read from the waiters' records on every attempt.
-- **Bounded.** A reservation lapses 30 minutes after it began. The run then waits as a plain waiter that
-  drains nothing — starving or not — so later runs that fit are admitted past it again, and it says so:
+- **Bounded.** A reservation lapses 30 minutes after it began. The run then waits as a plain waiter: it no longer
+  holds the queue, and past `backfill-until` it drains as any waiter of its age does. It says so:
   `tman: reservation in 'default' lapsed after 30m00s without starting; waiting in normal order ...`.
+  Until 0.28 a lapsed reserver drained nothing, ever, so a big run that asked for priority ended below a plain
+  waiter of the same age (docs/design/scheduling.md §3, S1).
   A reserver that cannot fit, or waits on an admitted run that never ends, cannot hold a machine idle.
 
 **Backfill by predicted duration.** When a large run waits, a smaller later run that fits the gap starts
 ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
-duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
-`backfill-until` — a run with no history, or behind admitted runs with none, waits. Past a plain
+duration from admission (`tman predict` shows both). An admitted run with no history, or past its p90, is
+expected to take its age again (at least 2 minutes), and a CI job's hold to last as long as that job has (its
+p90); other holds and services never end. Past a draining waiter — a reservation or a run past
+`backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
@@ -594,7 +598,9 @@ card. The queue is declared like any other (`queue "pg" { slots 2 }`) and must c
   named queue. A slot the parent does not hold it books itself, and says so in one line naming the parent and what it keeps while the nested
   run waits. It cannot wait for ever on the parent once every holder of such a slot was admitted in all its queues at once (a holder
   never waits for cores or memory while it holds one); that argument does not cover a holder that took the slot by another means, a lock
-  file for instance, which is why such a mix should be short.
+  file for instance, which is why such a mix should be short. A parent that itself holds a slot is the exception: its nested run is
+  refused a slot the parent lacks, at once (`nested-needs-slot`, exit 77), because two such parents holding slots A and B, each with a
+  child waiting for the other's, would wait for ever (docs/design/scheduling.md §8, D5). Have the parent book the slot too.
 - **Reports.** `tman ls` says which other queues a run books and which it waits for; `--json` carries `alsoQueues` and `waitingForQueue`;
   `tman queue pg` lists the runs that hold its slots (for their slots only, no cores) and the runs waiting for them.
 - **An older tman on the same store.** While a run waits in several queues its record is saved as a schema an older tman leaves
@@ -738,6 +744,9 @@ free memory = budget − memory in use − Σ what admitted work may still add �
 free cores  = budget − busy cores − Σ cores of runs too new to show
 ```
 
+Memory in use and busy cores are the host's, less the user's own load inside their `user-reserve`: the budget leaves the reserve out
+already, so load within it is not the queue's (`reserveMb`, `reserveCores`). Load past the reserve is charged, as the bookings charge it.
+
 What an admitted run **may still add**: a run younger than a minute, or with no sample yet, its whole booking; a warm run, a
 minute of its present growth, or the rest of its predicted peak if that is more. The rest of the peak comes from the run's
 history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,
@@ -771,7 +780,12 @@ less what a would-start was logged as taking; the pressure watcher, the floor, s
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
-for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration).
+for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
+on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside every other
+waiter, each run taken to last its p90; null when nothing can be said. Every absolute time in `tman queue --json`
+(`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
+document carries `now`, this machine's clock: a placer comparing machines compares the seconds, never two clocks
+(docs/design/scheduling.md §11, N5).
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
@@ -786,11 +800,52 @@ behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take 
 lane, nor does a pooled prediction (other work). A program the config names waits for no `max-parallel` slot either. The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
 logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
 
+**CPU-capped admission.** A run whose memory fits, but which waits only on cores, starts at the cores that are free — the fewer of
+what it asked for and what the bookings leave (with `measured "on"`, or what the measured room leaves, if more) — and is held to them
+by a CPU quota: the same systemd scope, delegated cgroup or Windows Job Object that holds `max-cpu` (see
+[Kernel-enforced limits](#kernel-enforced-limits)). Overrunning memory kills a run; overrunning cores only slows it, so a run that
+would fit on fewer cores need not wait for all of them. On one runner (2026-12-20) a filtered `dotnet test` predicted at 5.3 cores
+waited behind 6.9 cores of bookings in a 6-core queue, with 3.3 cores busy and 7.9 GB free, and its caller gave up on it 73 times;
+about 2 cores would have run it.
+
+- It never starts under the floor: half its predicted cores, and at least one core (`Admission.CapFloor`). Replayed over two runners' records, a floor of one core alone or of a quarter of the prediction admitted more runs capped (670-735 against 528 on the busier runner) and made CI jobs wait longer (p90 +34-50%), where half held CI where it was. Under that it waits as before.
+- Its memory and slots are booked in full; its cores are booked at the grant, so the queue's `free` and every placer read the grant.
+- It is judged by the same rule as any run of that size (`Admission.Admits`): line order, a reservation, `backfill-until`, a
+  starving waiter and an admitted exclusive run hold it as before, and a waiter ahead that drains the queue is passed only when it is
+  projected to start no later beside it, or the capped run to end first on its **stretched** duration.
+- Its predicted duration is stretched wherever an end is projected: a reservation's ETA, backfill, `predictedEndAt`, `expectedStartAt`, the measured
+  room's memory curve. The stretch follows the work's CPU curve, learned from its uncapped runs (mean cores in each tenth of a run's
+  life, the p90 over runs): the mean over its tenths of max(1, cores ÷ grant). A test phase near one core runs at its own speed under a
+  cap of two, and a build phase at eight runs four times as long. Without a curve the stretch is the p90 peak cores ÷ grant, else
+  predicted ÷ granted. Planning errs late (`Admission.Stretch`).
+- A capped run that others wait behind is raised first (`Admission.Uncaps`). That is one holding a counted slot a waiter wants, or any
+  capped run while a waiter drains the queue (holds the reservation, waited past `backfill-until`, or is starving). When cores free
+  up, the pass raises it toward its prediction before admitting anything new, and its runner widens the quota within 5 seconds. A
+  grant never goes down. `admittedCores` is then the raised grant, `cappedAtCores` the one it started at, from which its end stays
+  projected. `measured.jsonl` logs `uncapped`.
+- Holds, exclusive runs, services, runs joined to another queue and light runs are never capped, nor is any run on macOS, which
+  cannot hold a tree to a quota. Where a quota cannot be set at start (no systemd user session, no delegated cgroup), the run is
+  started anyway and is only slower than the bookings say; tman never culls it for going over its grant.
+- The record says so: `admittedCores` is the grant, `cappedAtCores` the grant it started at and `cappedFromCores` what it was predicted at (`tman show`: "held to them;
+  predicted N"); the run says "admitted at N of its predicted M cores" as it starts; `measured.jsonl` logs `capped`; the history
+  reads a capped run that used its whole grant at its prediction, so capping never lowers the next prediction to the grant.
+  `tman queue --json`'s probe carries `cappedAdmitsAtCores`.
+
+```kdl
+scheduler { cpu-capped "off" }   // on | observe (logs would-cap, admits nothing) | off
+```
+
+Unset, it is `on` where `measured "on"` and `observe` elsewhere: a machine that admits on its measured room is one whose record the
+replay reproduces, and elsewhere the cap is watched before it acts.
+
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
-duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off.
+duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
+admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter
+records the start it was projected to have when it was first passed, and the report gives how late each was (p50, p90, share late,
+worst). This is the evidence the slip budget is set from (`docs/design/scheduling.md` §13 E4, §6 H4).
 
 ### One machine, two surfaces (WSL and Windows)
 
@@ -1151,6 +1206,17 @@ name each run their own way, and `./test` is the same suite whoever runs it), th
 runs on this host class that run the same program (the shape's first word, up to 128 of them): a pool
 across commands sized `echo hi` by the repository's test suites.
 
+At every step a run that filters its tests learns only from runs that did, and any other run only from runs not
+known to filter theirs. A filtered run is one whose `size.focus` label says `filtered` (fleet-run sets `filtered` or
+`full` on test and e2e runs), else one whose command line carries a test filter: `--filter`, `-k`, `-g`/`--grep`,
+`--testNamePattern`, `-run`, `--tests`, or an xUnit name expression (`FullyQualifiedName~`), a `bash -c` script's text
+included. The two are one command and one shape: pooled together, a focused run that peaked at 674 MB was predicted
+5.2 GB, the repository's full suites. A history entry keeps `focused`; an entry filed before 0.28 has none. Of its own
+command (its key, its shape, its work), a filtered run with fewer than 3 runs known to filter also learns from those of
+unknown focus, which there are most likely the same command filtered: beagle-term's `tman testf` builds before it filters,
+peaks at 3.3 GB with ~5.6 cores busy, and booked fleet-run's 1 core and 1G while they were left out. The stem and the pool
+stay strict, so a one-file pytest is not sized by the repository's other python3 work.
+
 A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
 called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
 repository's runs of the same program (`pooled`, floored by this command's own few peaks). The repository is read
@@ -1237,11 +1303,10 @@ before, under any run name. `observe` (the default) books what was asked and kee
 summary (`AskedMemMb`, `SizedMemMb`), so it can be held against what the run then needed. `on` books the size. `off`
 does neither. It needs `samples`.
 
-- Nothing changes before 5 memory-clean runs. Then the size falls by a fifth, and by another after 5 more clean runs.
-- It stops at 1.15 × the highest need among the kept runs, plus the file cache in use, at most 1 GB. Where the kernel
-  does not say how much cache is in use, it assumes 512 MB and says so.
-- One run that comes within 5% of its size takes the last cut back at once. The size then rests for 7 days, and the
-  next cut is half as deep.
+- Nothing changes before 5 memory-clean runs. From then on a run books the highest need among the kept runs × 1.25, and
+  never more than was asked.
+- One run that comes within 5% of its size gives the cut back: the next runs book what was asked, until 5 clean ones have
+  shown what the work needs when nothing holds it.
 - With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
   what a run uses outside its own processes, such as a database in a container, which its history does not show.
 - `sizes-kinds "test" "build"` beside `sizes "on"` books the size only for runs whose `kind` label is one of those; every
@@ -1450,6 +1515,15 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `tests/Tman.Tests/outcome-vectors.json`, which BeagleTerm's fleet stats and dev-setup's fleet-run
   share to classify records an older tman wrote. The same three fields are in the record file and
   `tman status --json` (`Outcome`, `OutcomeCause`, `CancelledBy`), and `tman status <id>` shows them.
+- **What the caller declares refines the outcome; tman never guesses it from timing.** A run labelled
+  `queue-timeout=retry` (`--label queue-timeout=retry`) is one its caller books again if it times out
+  waiting: that timeout is `cancelled` / `retrying` by `relocated`, and only the attempt the caller does
+  not retry (no label) counts as `queue-timeout`. A program may write one word to the file
+  `$TMAN_EXIT_HINT_FILE` names before it exits: `busy` before an exit 75 says the exit is a busy exit by
+  design (`cancelled` / `busy` by `owner`), not `tempfail`. tman reads the hint only for an exit the
+  program made, records it as `exitHint`, and removes the file. A hold released with a reason starting
+  `no-room:` (`tman release --reason "no-room: …"`, the CI hook giving up after its whole wait) is
+  `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent (only a live parent that books; see [Nesting needs a live parent that books](#nesting-needs-a-live-parent-that-books)).
   `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a slots-only hold, or an unbooked run with no memory scope): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see

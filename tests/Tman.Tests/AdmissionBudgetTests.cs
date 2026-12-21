@@ -1240,10 +1240,11 @@ public class AdmissionBudgetTests : IDisposable
         var prev = Admission.MeasureHost;
         try
         {
-            // a 1-core admitted run, and 6 more cores busy that no run accounts for (a build server
-            // reparented to init): 1 + 6 + 2 does not fit in 8
+            // a 1-core admitted run, and 6.5 more cores busy that no run accounts for (a build server
+            // reparented to init): 1 + 6.5 + 2 does not fit in 8, and the half core left is under the
+            // floor a run waiting only on cores may start capped at (Admission.CapFloor: 1 core of 2)
             Occupy("occupy000001", cores: 1, memMb: 512);
-            Admission.MeasureHost = () => new Host.Usage(7, 1024);
+            Admission.MeasureHost = () => new Host.Usage(7.5, 1024);
             var held = Runner.NewRecord("go", ["test"], new Caps(), "held", null, "held@/h", "/tmp");
             Assert.False(await Admission.ClaimAdmission(held, q, new Admission.AdmissionCost(2, 512), false, null, null, default),
                 "a run was admitted onto a host its admitted runs alone do not explain");

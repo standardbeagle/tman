@@ -3,7 +3,25 @@ name: ci
 on:
   push:
     branches: [main]
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/ci.yml"
   pull_request:
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 concurrency:
@@ -11,6 +29,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request's CHANGELOG lines go under [Unreleased]. A rebase onto a release commit can carry an entry into the
+  # section just released without a conflict; this catches it (.github/scripts/changelog-unreleased.sh).
+  changelog:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the pull request's merge commit and its first parent, the base it would land on
+          fetch-depth: 2
+      - name: added CHANGELOG lines are under [Unreleased]
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # the label is read now, not from the event, so labelling the PR and re-running this job is enough
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qx 'changelog-edit-released'; then
+            echo "labelled changelog-edit-released: not checked"; exit 0
+          fi
+          bash .github/scripts/changelog-unreleased.sh HEAD^1 HEAD
+
   test:
     strategy:
       fail-fast: false
@@ -52,7 +95,7 @@ jobs:
           set -euo pipefail
           BIN="bin/Release/net10.0/${{ matrix.rid }}/publish/tman"
           [ "${{ runner.os }}" = "Windows" ] && BIN="$BIN.exe"
-          export TMAN_HOME="$(mktemp -d)/tman"
+          TMAN_HOME="$(mktemp -d)/tman"; export TMAN_HOME
           "$BIN" --version
           "$BIN" run --name smoke -- "$BIN" --version
           "$BIN" list --all
@@ -61,6 +104,6 @@ jobs:
           # the statewalk race models' pause points (Seams.cs) are compiled only into the models tier's build;
           # a release binary carrying one, even switched off, is a build that went wrong. Their names are string
           # literals, so they would be in the binary as UTF-16 (SeamsCompiledOutTests checks the test build)
-          if [ "${{ runner.os }}" = "Linux" ] && LC_ALL=C strings -a -el "$BIN" | grep -q 'TMAN_SEAMS_DIR'; then
+          if [ "${{ runner.os }}" = "Linux" ] && grep -q 'TMAN_SEAMS_DIR' < <(LC_ALL=C strings -a -el "$BIN"); then
             echo "::error::the published tman carries the statewalk seams (TMAN_SEAMS_DIR)"; exit 1
           fi

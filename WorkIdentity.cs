@@ -10,6 +10,18 @@ namespace Tman;
 /// </summary>
 public static class WorkIdentity
 {
+    static readonly System.Text.RegularExpressions.Regex FilterRe = new(
+        @"FullyQualifiedName[~=!]|(^|[\s'""])(--filter|--grep|-g|-k|--testNamePattern|--test-name-pattern|-run|--tests)([\s=]|$)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// True when the command line runs a filtered part of a suite: a test filter flag (<c>dotnet test --filter</c>, pytest <c>-k</c>,
+    /// playwright <c>-g</c>/<c>--grep</c>, jest <c>-t</c>'s long form, <c>go test -run</c>) or an xUnit/MSTest name expression anywhere in it,
+    /// a <c>bash -c</c> script's text included. A run that names none is not known to be filtered (false).
+    /// </summary>
+    public static bool Filtered(string command, IReadOnlyList<string> args) =>
+        FilterRe.IsMatch(command) || args.Any(a => FilterRe.IsMatch(a));
+
     /// <summary>Directories walked up from a scope directory looking for its <c>.git</c>.</summary>
     const int MaxDepth = 64;
     /// <summary>Lines of a git config read for its origin: a config is a few dozen lines, and a bound costs nothing.</summary>

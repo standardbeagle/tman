@@ -88,6 +88,12 @@ public sealed class RunRecord
     public DateTime LastOutputUtc { get; set; }
     public RunState State { get; set; } = RunState.Running;
     public int? ExitCode { get; set; }
+    /// <summary>
+    /// What the program itself said its exit means, written to <see cref="Runner.ExitHintEnvVar"/>'s file before it exited
+    /// (<c>busy</c>: an exit 75 by design, see <see cref="RunOutcome"/>); null when it said nothing. Read only for an exit
+    /// the program chose, never for a kill.
+    /// </summary>
+    public string? ExitHint { get; set; }
     /// <summary>The effective caps this run was started under — the same shape the config parses into.</summary>
     public Caps Caps { get; set; } = new();
     public long PeakMemMb { get; set; }
@@ -147,6 +153,8 @@ public sealed class RunRecord
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
     /// </summary>
     public long[]? MemNeedCurve { get; set; }
+    /// <summary>The mean cores it used in each tenth of its life (<see cref="RunSampler"/>), for a capped run's stretch. Null when not measured.</summary>
+    public double[]? CpuCurve { get; set; }
     /// <summary>
     /// Its place in line, set while it waits (`tman prio`): each step is <see cref="Admission.PriorityStep"/> of head start, -9 to 9. Null: the
     /// <c>prio</c> label it was started with, else 0.
@@ -160,6 +168,13 @@ public sealed class RunRecord
     public string? StartNowBy { get; set; }
     /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
     public DateTime? MeasuredSinceUtc { get; set; }
+    /// <summary>
+    /// The projection this run was admitted on, when it passed a waiter that drains the queue (docs/design/scheduling.md §13, E4): which
+    /// waiter, by which rule, and when this run was projected to end. Null when it passed no drainer.
+    /// </summary>
+    public PassNote? Passed { get; set; }
+    /// <summary>When this waiter was projected to start the first time a later run passed it while it drained; null when nobody did.</summary>
+    public DateTime? ProjectedStartUtc { get; set; }
     /// <summary>Started on the light lane (<see cref="LightLane"/>): tiny control work admitted past the line and the bookings. Null for no.</summary>
     public bool? OnLightLane { get; set; }
     /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
@@ -298,6 +313,20 @@ public sealed class RunRecord
     public long? AdmittedMemMb { get; set; }
 
     /// <summary>
+    /// The cores this run was predicted at when it was admitted at fewer (<see cref="Admission.CoreCapped"/>): its memory fitted and the
+    /// cores did not, so it started at <see cref="AdmittedCores"/>, held to them by a CPU quota, and is expected to take this ÷
+    /// <see cref="AdmittedCores"/> times as long (<see cref="Admission.Stretch"/>). Null for a run admitted at what it asked for.
+    /// </summary>
+    public double? CappedFromCores { get; set; }
+
+    /// <summary>
+    /// The cores a capped run was granted when it was admitted. <see cref="AdmittedCores"/> starts there and may only rise toward
+    /// <see cref="CappedFromCores"/>, when the run blocks a waiter and cores free up (<see cref="Admission.Uncaps"/>); its projected end
+    /// stays stretched from this one, since the time it ran at it is spent (<see cref="Admission.Stretch"/>). Null for an uncapped run.
+    /// </summary>
+    public double? CappedAtCores { get; set; }
+
+    /// <summary>
     /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,
     /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
     /// </summary>
@@ -378,6 +407,14 @@ public sealed class RunRecord
 
     /// <summary>The hold was ended by `tman release`, not killed: its owner gave its booking back.</summary>
     public bool Released { get; set; }
+
+    /// <summary>
+    /// <see cref="CpuSeconds"/> and <see cref="PeakMemMb"/> are what the hold's owner measured of the work it booked for, given with
+    /// `tman release --cpu-seconds --peak-mem`, not what tman sampled. A hold books for work tman does not run and often cannot see: a
+    /// Windows CI job held from the machine's WSL surface runs on Windows, and the owner tman can sample is a WSL process that sleeps
+    /// (beagle-ab, 2026-12-21: 284 such holds recorded 0.5 CPU-hours between them, so every used-against-booked figure read high).
+    /// </summary>
+    public bool UsageReported { get; set; }
 
     /// <summary>
     /// The owner pid a `tman hold transfer` last took the hold from; null for a hold never handed on.
@@ -493,6 +530,18 @@ public sealed class RunRecord
 }
 
 /// <summary>A queue a run books besides its own, and how many of its slots.</summary>
+/// <summary>A run admitted past a draining waiter: whom, by which rule, and the projection it relied on (E4).</summary>
+public sealed class PassNote
+{
+    public string Drainer { get; set; } = "";
+    /// <summary><c>ends-first</c> (its p90 ends before the drainer could start) or <c>beside</c> (the drainer's start moves no later with it).</summary>
+    public string Rule { get; set; } = "";
+    /// <summary>When it was projected to end (admission plus its p90), for <c>ends-first</c>; null for <c>beside</c>, which assumes it never ends.</summary>
+    public DateTime? EndUtc { get; set; }
+    /// <summary>When the drainer was projected to start, at this admission.</summary>
+    public DateTime? DrainerStartUtc { get; set; }
+}
+
 public sealed class AlsoQueue
 {
     public required string Name { get; set; }
@@ -876,6 +925,45 @@ public static class Store
 
     static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
 
+    /// <summary>Where a run's program may leave its exit hint (<see cref="RunRecord.ExitHint"/>); its runner reads and removes it.</summary>
+    internal static string ExitHintPathFor(string id) => Path.Combine(RunsDir, id + ".exit-hint");
+
+    /// <summary>The longest exit hint read: a word, never a report.</summary>
+    internal const int MaxExitHintBytes = 64;
+
+    /// <summary>
+    /// The exit hint the program left for run <paramref name="id"/>, removed as it is read; null when there is none or it is
+    /// not one short kebab-case word. Anything else is not a hint and is not kept, but never silently: tman says so on stderr.
+    /// </summary>
+    public static string? TakeExitHint(string id)
+    {
+        var hint = TakeExitHint(id, out var refused);
+        if (refused is not null) Console.Error.WriteLine($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
+        return hint;
+    }
+
+    internal static string? TakeExitHint(string id, out string? refused)
+    {
+        refused = null;
+        var path = ExitHintPathFor(id);
+        string? text = null;
+        try
+        {
+            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buf = new byte[MaxExitHintBytes + 1];
+            var n = f.ReadAtLeast(buf, buf.Length, throwOnEndOfStream: false);
+            if (n <= MaxExitHintBytes) text = System.Text.Encoding.UTF8.GetString(buf, 0, n).Trim();
+            else refused = $"over {MaxExitHintBytes} bytes";
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { refused = $"cannot read it: {e.Message}"; }
+        finally { Delete(path); }
+        if (text is null) return null;
+        if (text.Length is > 0 and <= 32 && text.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-')) return text;
+        refused = text.Length == 0 ? "the file is empty" : "not one lower-case word";
+        return null;
+    }
+
     /// <summary>
     /// Asks a run to end as killed, for <paramref name="reason"/>. A live runner is the only writer
     /// of its record — a second writer saving the outcome loses it to the runner's next save of the
@@ -1169,6 +1257,7 @@ public static class Store
             Retention.AfterCompactionSummaryForTest?.Invoke(id);
             if (Delete(live)) Retention.CountCompacted(text.Length);
             Delete(KillRequestPathFor(id));
+            Delete(ExitHintPathFor(id));
             return true;
         }
         if (!alreadyArchived) AppendToIndex(r);
@@ -1183,8 +1272,9 @@ public static class Store
         try { StoreRename.Replace(live, archived); }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
-        // a kill request for a run that has ended is moot
+        // a kill request (or an exit hint) for a run that has ended is moot
         Delete(KillRequestPathFor(id));
+        Delete(ExitHintPathFor(id));
         if (r.HeartbeatUtc > DateTime.UnixEpoch && r.HeartbeatUtc <= DateTime.UtcNow)
         {
             try { File.SetLastWriteTimeUtc(archived, r.HeartbeatUtc); }
@@ -1224,6 +1314,7 @@ public static class Store
         Delete(PathFor(id));
         Delete(ArchivePathFor(id));
         Delete(KillRequestPathFor(id));
+        Delete(ExitHintPathFor(id));
     }
 
     /// <summary>

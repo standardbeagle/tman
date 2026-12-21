@@ -73,6 +73,13 @@ sealed partial class TmanDriver : IAsyncDisposable
 {
     /// <summary>How long a step may take to show its effect before the driver hands over to observe.</summary>
     static readonly TimeSpan Settle = TimeSpan.FromSeconds(double.Parse(Environment.GetEnvironmentVariable("SW_SETTLE_SECONDS") ?? "10"));
+    /// <summary>
+    /// How long a process may stay on its way to an armed pause point (<see cref="HoldAsync"/>) before the step says it is
+    /// stuck. Not a guess at how slow a machine may be: the step must answer inside statewalk's per-request deadline
+    /// (testwalk.kdl's --deadline 60; a reply after it desynchronises every request that follows), and saying which point
+    /// the process never reached is more use than that deadline's own fault.
+    /// </summary>
+    static readonly TimeSpan HoldBudget = TimeSpan.FromSeconds(40);
     /// <summary>The deadline model's real timeouts (4s) plus tman's own tick.</summary>
     static readonly TimeSpan DeadlineWait = TimeSpan.FromSeconds(15);
 
@@ -210,11 +217,34 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await SettleAsync(expect, DeadlineWait);
                 return Reply.Done();
 
+            // run.kdl: the caller stops the run with SIGTERM to its tman, as fleet-run's lifeline does
+            case "terminate" or "terminateHandoff":
+            {
+                if (!_launched.TryGetValue(inst, out var l)) return Reply.Fault($"{inst} was never started");
+                if (l.Tman.HasExited) return Reply.Fault($"{inst}'s tman has already exited");
+                var sent = await RunAsync("kill", ["-TERM", l.Tman.Id.ToString()], TimeSpan.FromSeconds(5));
+                if (sent.Code != 0) return Reply.Fault($"kill -TERM {l.Tman.Id}: {sent.Err.Trim()}");
+                try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst}'s tman did not exit within {Settle.TotalSeconds}s of SIGTERM"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
             case var a when a.StartsWith("ownerExits"):
             {
                 if (!_launched.TryGetValue(inst, out var l) || l.Owner == null) return Reply.Fault($"{inst} has no owner process");
                 l.Owner.Kill(entireProcessTree: true);
                 await l.Owner.WaitForExitAsync();
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
+            case "releaseReported":
+            {
+                var id = await IdOfAsync(inst);
+                if (id == null) return Reply.Fault($"no record carries the label sw={inst}");
+                var res = await TmanAsync(["release", id, "--cpu-seconds", "60", "--peak-mem", "512m"]);
+                if (res.Code != 0) return Refusal(res);
                 await SettleAsync(expect);
                 return Reply.Done();
             }
@@ -252,7 +282,7 @@ sealed partial class TmanDriver : IAsyncDisposable
                 Arm("runner.final");
                 var res = await TmanAsync(["kill", id]);
                 if (res.Code != 0) { Disarm("runner.final"); return Refusal(res); }
-                if (!await HitAsync("runner.final", l.Tman)) return Reply.Fault($"{inst}'s runner never reached runner.final after the kill");
+                if (await HoldAsync("runner.final", l.Tman) is { } why) return Reply.Fault($"{inst}'s runner never reached runner.final after the kill: {why}");
                 await SettleAsync(expect);
                 return Reply.Done();
             }
@@ -303,7 +333,7 @@ sealed partial class TmanDriver : IAsyncDisposable
                 if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
                 Arm("run.named");
                 var l = await StartRunAsync(inst, ["--no-queue", "--name", "svc"]);
-                if (!await HitAsync("run.named", l.Tman)) return Reply.Fault($"{inst} never reached run.named");
+                if (await HoldAsync("run.named", l.Tman) is { } why) return Reply.Fault($"{inst} never reached run.named: {why}");
                 await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
                 return Reply.Done();
             }
@@ -353,10 +383,10 @@ sealed partial class TmanDriver : IAsyncDisposable
         Arm(point);
         var p = Start(_tman, args, null);
         _helpers[inst] = p;
-        if (!await HitAsync(point, p))
+        if (await HoldAsync(point, p) is { } why)
         {
             Disarm(point);
-            return Reply.Fault($"{inst} (tman {string.Join(' ', args)}) never reached {point}" + (p.HasExited ? $"; it exited {p.ExitCode}" : ""));
+            return Reply.Fault($"{inst} (tman {string.Join(' ', args)}) never reached {point}: {why}");
         }
         await SettleAsync(expect.Where(e => e.Instance != inst).ToList());
         return Reply.Done();
@@ -373,17 +403,37 @@ sealed partial class TmanDriver : IAsyncDisposable
 
     void Go(string point, Process p) => File.WriteAllText(Path.Combine(_seams, $"{point}.{p.Id}.go"), "");
 
-    /// <summary>Waits until <paramref name="p"/> is held at <paramref name="point"/>; false when it exits first or the settle time passes.</summary>
-    async Task<bool> HitAsync(string point, Process p)
+    /// <summary>
+    /// Waits until <paramref name="p"/> is held at <paramref name="point"/>: null once it is, else why it never will be.
+    /// The arm decides, not a clock. Seams.Pause takes it with one rename to <c>&lt;point&gt;.&lt;pid&gt;.hit</c>, so
+    /// while the arm is still there nobody has reached the point yet and <paramref name="p"/> is on its way, however
+    /// long a busy machine takes to bring it there; once it is gone, either <paramref name="p"/> holds it or another
+    /// process took it, and that is known at once. This waited out the settle time (10s) instead, and so failed
+    /// race-outcome on a busy runner: a `tman list` still starting up was reported as one that never reaches
+    /// reap.loaded. The one bound left is <see cref="HoldBudget"/>, for a process stuck on its way.
+    /// </summary>
+    async Task<string?> HoldAsync(string point, Process p)
     {
-        var deadline = DateTime.UtcNow + Settle;
-        while (DateTime.UtcNow < deadline)
+        var arm = Path.Combine(_seams, point + ".arm");
+        var since = DateTime.UtcNow;
+        while (true)
         {
-            if (Paused(point, p)) return true;
-            if (p.HasExited) return false;
+            // the arm first: a rename takes it and leaves the hit in one step, so an arm seen here and gone by the
+            // check below means the hit is there to see
+            var armed = File.Exists(arm);
+            if (Paused(point, p)) return null;
+            if (p.HasExited) return $"it exited {p.ExitCode} before reaching {point}";
+            if (!armed)
+            {
+                var taker = Directory.EnumerateFiles(_seams, $"{point}.*.hit").Select(Path.GetFileName).FirstOrDefault();
+                return taker is null
+                    ? $"the arm for {point} is gone and nobody holds it"
+                    : $"another process took the arm for {point} first ({taker})";
+            }
+            if (DateTime.UtcNow - since > HoldBudget)
+                return $"it is alive and still on its way to {point} after {HoldBudget.TotalSeconds:0}s, the arm untaken: stuck before the point";
             await Task.Delay(20);
         }
-        return false;
     }
 
     /// <summary>What the driver knows of a process it holds, for the instances tman has no record of.</summary>
@@ -416,6 +466,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             _ when text.Contains("no live hold") || text.Contains("no matching live runs") => "not-live",
             _ when text.Contains("is a run, not a hold") => "not-a-hold",
             _ when text.Contains("no waiting run matches") => "not-waiting",
+            _ when text.Contains("is still waiting, so nothing ran behind it") => "still-waiting",
             _ => $"exit-{res.Code}",
         };
         return Reply.Refused(code, text);
@@ -532,6 +583,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         if (rec == null) return Reply.Ok(HelperState(machine, inst) ?? "Absent");
         var fields = new Dictionary<string, JsonNode?>();
         if (rec["tmanExit"] is { } exit) fields["exit"] = exit.GetValue<int>();
+        fields["reported"] = rec["usageReported"]?.GetValue<bool>() == true ? 1 : 0;
         return Reply.Ok(StateOf(machine, rec), fields);
     }
 
@@ -551,6 +603,9 @@ sealed partial class TmanDriver : IAsyncDisposable
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
                 _ => $"Other({state}/{end}/{killReason})",
             };
+        // a run its caller stopped with SIGTERM ends its own record and says so (run.kdl's Stopped); the
+        // sweep's "runner died while queued" for a tman that died of the signal is not it
+        if (end is "killed" or "cancelled" && killReason is "terminated" or "cancelled while queued: terminated") return "Stopped";
         // a kill on request exits 75 (Runner.ExitStoppedByTman); one read back as 130 is the race models' Lost
         if (end is "killed" or "cancelled" && rec["tmanExit"]?.GetValue<int>() == 130) return "Lost";
         return (state, end) switch

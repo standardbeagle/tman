@@ -68,10 +68,11 @@ internal static class HoldUsage
         StoreRename.Replace(tmp, path);
     }
 
-    /// <summary>What a report says a hold used: its own record's figures, else its side file's (a detached hold's).</summary>
+    /// <summary>What a report says a hold used: what its owner reported at release, else its own record's figures, else its side file's
+    /// (a detached hold's). A reported zero is an answer, not a gap the sampler fills.</summary>
     internal static (long PeakMemMb, double PeakCores, double CpuSeconds) Reported(RunRecord r)
     {
-        if (!r.Hold || r.PeakMemMb > 0 || r.CpuSeconds > 0 || ReadSide(r.Id) is not { } u) return (r.PeakMemMb, r.PeakCores, r.CpuSeconds);
+        if (!r.Hold || r.UsageReported || r.PeakMemMb > 0 || r.CpuSeconds > 0 || ReadSide(r.Id) is not { } u) return (r.PeakMemMb, r.PeakCores, r.CpuSeconds);
         return (u.PeakMemMb, u.PeakCores, u.CpuSeconds);
     }
 

@@ -11,6 +11,11 @@
 // A run killed while still queued ends `cancelled`, not `killed` (Queued -> Cancelled): nothing was started
 // for it, so nothing failed. Its tman still exits 75. A `kill` of a run that is no longer live is refused
 // (tman exits 3, "no matching live runs").
+//
+// A run whose caller stops it with SIGTERM (fleet-run's lifeline when its caller goes, an agent's tool) ends
+// its own record as Stopped, the owner's cancel: queued, "cancelled while queued: terminated"; running, its
+// child's tree killed and "terminated". tman exits 130, as for Ctrl+C. Its default used to end tman with the
+// record open, for the next sweep to write "runner died while queued" or reap the orphan: a lost run.
 model "tman-run"
 fixture "q-slots-1"
 
@@ -33,6 +38,7 @@ machine "Run" {
     state "Failed" terminal=#true observe="state exited, endReason exit, exitCode non-zero"
     state "Killed" terminal=#true observe="state exited, endReason killed (killRequested)"
     state "Cancelled" terminal=#true observe="state exited, endReason cancelled (killRequested): ended while still queued, nothing was started"
+    state "Stopped" terminal=#true observe="endReason cancelled (queued) or killed (running), killReason 'cancelled while queued: terminated' or 'terminated': its caller sent SIGTERM; never 'runner died'"
 
     field "exit" type="int" initial=-1 observe="tmanExit: what that run's tman exited with (null while live)"
 
@@ -86,7 +92,7 @@ machine "Run" {
         roles "caller"
         requires "self is Queued or count(Run, Queued) == 0" bound=#true
         set "exit" "75"
-        refusal "not-live" from="Succeeded,Failed,Killed,Cancelled" reason="state" text="there is no live run to kill"
+        refusal "not-live" from="Succeeded,Failed,Killed,Cancelled,Stopped" reason="state" text="there is no live run to kill"
     }
     // Its Queued move is never taken (the guard needs self Running); it is there so that killing a queued
     // run is not probed as a refusal of this variant, which is the same command as `kill`.
@@ -97,7 +103,27 @@ machine "Run" {
         requires "self is Running and count(Run, Queued) >= 1" bound=#true
         effect machine="Run" from="Queued" to="Running"
         set "exit" "75"
-        refusal "not-live" from="Succeeded,Failed,Killed,Cancelled" reason="state"
+        refusal "not-live" from="Succeeded,Failed,Killed,Cancelled,Stopped" reason="state"
+    }
+    // a signal from the caller, not a tman command: its tman is the one signalled, so there is nothing
+    // to refuse once that tman has exited
+    action "terminate" environment=#true description="kill -TERM <its tman>: a queued run ends without its command starting, a running one with its command's tree killed; tman exits 130" {
+        move from="Running" to="Stopped" {
+            add "q.booked" "-1"
+        }
+        move from="Queued" to="Stopped"
+        roles "caller"
+        requires "self is Queued or count(Run, Queued) == 0" bound=#true
+        set "exit" "130"
+    }
+    // as killHandoff: its Queued move is never taken
+    action "terminateHandoff" environment=#true description="kill -TERM on the running run's tman while another waits: the slot passes to the waiter" {
+        move from="Running" to="Stopped"
+        move from="Queued" to="Stopped"
+        roles "caller"
+        requires "self is Running and count(Run, Queued) >= 1" bound=#true
+        effect machine="Run" from="Queued" to="Running"
+        set "exit" "130"
     }
 }
 

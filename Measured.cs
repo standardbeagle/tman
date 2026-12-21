@@ -85,7 +85,8 @@ public static class Measured
     internal static long? RestPeak(RunRecord r, TimeSpan age)
     {
         if (r.Prediction is not { } p) return null;
-        var median = p.MedianWallSeconds > 0 ? p.MedianWallSeconds : p.WallSeconds;
+        // a run held to fewer cores than predicted goes through its curve that much slower (Admission.Stretch)
+        var median = (p.MedianWallSeconds > 0 ? p.MedianWallSeconds : p.WallSeconds) * Admission.Stretch(r);
         if (median > 0 && age.TotalSeconds >= PastPeakAfter * median) return 0;
         if (p.RestPeakMb is { Length: > 0 } curve && median > 0)
         {
@@ -123,7 +124,12 @@ public static class Measured
             : booked;
 
     /// <summary>The room a pass judges by. Never null: a room that is closed says why.</summary>
-    internal static Room RoomOf(NamedQueue budget, IEnumerable<RunRecord> admitted, PressureState? pressure, Host.Usage? host, double margin, DateTime now)
+    /// <param name="reserve">The host load the user's reserve covers (<see cref="Admission.ReserveLoad(List{RunRecord}, Capacity.Surface, Host.Usage?)"/>):
+    /// the budget already leaves the reserve out, so this load is not the queue's. Charged as in use, it counted the user's own work twice: on the
+    /// hub (2026-12-21), whose default queue is 2 of 8 cores once the user's 6 are reserved, the agents' 2.9 busy cores made the room
+    /// -1.5 cores free while the queue's own runs used 0.6.</param>
+    internal static Room RoomOf(NamedQueue budget, IEnumerable<RunRecord> admitted, PressureState? pressure, Host.Usage? host, double margin, DateTime now,
+        Admission.AdmissionCost? reserve = null)
     {
         var room = new Room { Margin = margin, BudgetCores = budget.Cores, BudgetMemMb = budget.MemMb };
         // work booked here that runs on the peer surface (Capacity.RunsOnPeer: a WSL hold for a Windows CI job or E2E run) is in neither this
@@ -135,9 +141,10 @@ public static class Measured
         room.MarginMb = (long)(margin * budget.MemMb);
         if (host is { } h)
         {
-            (room.InUseMb, room.BusyCores) = (h.MemMb, Math.Round(h.Cores, 2));
-            room.FreeMemMb = budget.MemMb - h.MemMb - room.ToComeMb - room.MarginMb;
-            room.FreeCores = Math.Round(budget.Cores - h.Cores - room.ToComeCores, 2);
+            (room.ReserveMb, room.ReserveCores) = (reserve?.MemMb ?? 0, Math.Round(reserve?.Cores ?? 0, 2));
+            (room.InUseMb, room.BusyCores) = (Math.Max(0, h.MemMb - room.ReserveMb), Math.Round(Math.Max(0, h.Cores - room.ReserveCores), 2));
+            room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
+            room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
         }
         room.Closed = host is null ? "this host's use is not measured here"
             : pressure is null ? "no fresh judgement of this machine's pressure (no watcher, or pressure and floor are off)"
@@ -164,7 +171,7 @@ public static class Measured
             (cores, mem) = (cores - b.Cores, mem - b.MemMb);
         }
         var at = now;
-        foreach (var (run, end) in admitted.Where(r => !Admission.Undrainable(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
+        foreach (var (run, end) in admitted.Where(r => Admission.Projected(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
         {
             if (need.MemMb <= mem && need.Cores <= cores + 1e-9) return at;
             if (end is not { } e) return null;
@@ -175,13 +182,56 @@ public static class Measured
         return need.MemMb <= mem && need.Cores <= cores + 1e-9 ? at : null;
     }
 
+    /// <summary>
+    /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
+    /// until its p90 (stretched when it is capped) and each other waiter as if it started now. What a scheduler over several machines compares, an estimate and never a
+    /// promise: the line's own rules decide who starts. A run past its p90, or with no history, is expected to take its age again. Null when the
+    /// room is closed or a hold, a service or a waiter of unknown length stands in its way for good; a CI job's hold ends as its job has
+    /// (<see cref="Admission.Projected"/>).
+    /// </summary>
+    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> waiting, IEnumerable<RunRecord> admitted, DateTime now)
+    {
+        if (room.Closed is not null) return null;
+        var need = CandidateCost(run, Admission.CostOf(run));
+        var (cores, mem) = (room.FreeCores, room.FreeMemMb);
+        var ends = new List<(DateTime At, double Cores, long MemMb)>();
+        foreach (var r in admitted.Where(Admission.Projected))
+            ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + ToComeMb(r, now)));
+        foreach (var w in waiting.Where(w => w.Id != run.Id))
+        {
+            var c = CandidateCost(w, Admission.CostOf(w));
+            (cores, mem) = (cores - c.Cores, mem - c.MemMb);
+            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, c.MemMb));
+        }
+        bool Fits() => need.MemMb <= mem && need.Cores <= cores + 1e-9;
+        if (Fits()) return now;
+        foreach (var (at, c, m) in ends.OrderBy(e => e.At))
+        {
+            (cores, mem) = (cores + c, mem + m);
+            if (Fits()) return at;
+        }
+        return null;
+    }
+
+    static DateTime EndOf(RunRecord r, DateTime now)
+    {
+        var admitted = r.AdmittedUtc ?? now;
+        // a capped run is slowed by its cap: its p90 stretches as every other projected end does (Admission.Stretch)
+        if (r.Prediction is { WallSeconds: > 0 } p && admitted.AddSeconds(p.WallSeconds * Admission.Stretch(r)) is var end && end > now) return end;
+        return now + TimeSpan.FromMinutes(Math.Max(2, (now - admitted).TotalMinutes));
+    }
+
     /// <summary>The room measured admission judges by in one pass, taken from as the pass admits.</summary>
     public sealed class Room
     {
         public double BudgetCores { get; set; }
         public long BudgetMemMb { get; set; }
+        /// <summary>What the host uses and how busy it is, less what the user's reserve covers.</summary>
         public long InUseMb { get; set; }
         public double BusyCores { get; set; }
+        /// <summary>The host load the user's reserve covers, left out of <see cref="InUseMb"/> and <see cref="BusyCores"/>.</summary>
+        public long ReserveMb { get; set; }
+        public double ReserveCores { get; set; }
         public long ToComeMb { get; set; }
         public double ToComeCores { get; set; }
         public long MarginMb { get; set; }
@@ -201,7 +251,8 @@ public static class Measured
 
         public string Describe() => Closed is { } why ? $"closed: {why}"
             : $"free {FreeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores, {Canon.Mem(FreeMemMb)} " +
-              $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy; " +
+              $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy" +
+              (ReserveMb > 0 || ReserveCores > 0 ? $", beyond the user's {Canon.Mem(ReserveMb)}, {ReserveCores.ToString("0.#", CultureInfo.InvariantCulture)} cores in their reserve" : "") + "; " +
               $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores; margin {Canon.Mem(MarginMb)})";
 
         public void Write(System.Text.Json.Utf8JsonWriter w)
@@ -210,6 +261,8 @@ public static class Measured
             w.WriteNumber("freeMemMb", FreeMemMb);
             w.WriteNumber("inUseMb", InUseMb);
             w.WriteNumber("busyCores", BusyCores);
+            w.WriteNumber("reserveMb", ReserveMb);
+            w.WriteNumber("reserveCores", ReserveCores);
             w.WriteNumber("toComeMb", ToComeMb);
             w.WriteNumber("toComeCores", ToComeCores);
             w.WriteNumber("marginMb", MarginMb);
@@ -239,6 +292,7 @@ public static class Measured
         (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
             (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
         (line["busyCores"], line["toComeCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.BudgetCores);
+        (line["reserveMb"], line["reserveCores"]) = (room.ReserveMb, room.ReserveCores);
     }
 
     /// <summary>How often a queue with waiters logs a <c>sample</c> line.</summary>

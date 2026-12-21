@@ -4,7 +4,9 @@
 //
 // The rule (Admission.KeepsTheHeadsStart): take the passer as running for ever; it may pass when the head is still projected to
 // start no later than without it, in memory, cores and slots alike, beside everyone admitted already, earlier passers included. A
-// head whose start nobody can project (it waits for a run with no history) is never passed.
+// head whose start nobody can project is never passed. Since 0.28 that is a head waiting for a hold or a service (a CI job's hold whose
+// job has a recorded duration ends as the job has); a run with no history, or past its p90, is expected to take its age again
+// (Admission.PredictedEnd), so it no longer makes a start unprojectable.
 //
 // Checked: one admitted run, whose end the head waits for; beside the head there is then room for one more unit of memory, one of
 // cores and one slot. Two passers, each taking one unit of one of them (Mem, Cores, Slot), or more than there is (Wide), and each
@@ -31,11 +33,25 @@ machine "Admitted" {
 
 machine "Projection" {
     state "Known" initial=#true terminal=#true observe="the admitted run has a predicted end"
-    state "Unknown" terminal=#true observe="it has none"
+    state "Unknown" terminal=#true observe="it has none: a hold or a service"
     instance "start"
     action "isUnknown" environment=#true {
         requires "p1 is Behind and p2 is Behind"
         move from="Known" to="Unknown"
+        roles "work"
+    }
+}
+
+// The head may hold a reservation that lapses (30 min, Admission.LapsedReserver) while it waits. A lapsed reserver no longer holds the
+// queue, but past backfill-until it drains as any waiter does (docs/design/scheduling.md §3, S1): no passer's rule looks at the lapse.
+// Until 0.28 it drained nothing, ever; backfill-unprotected.sh puts that back and the invariants below must fail.
+machine "Reservation" {
+    state "Held" initial=#true terminal=#true observe="the head reserved the queue"
+    state "Lapsed" terminal=#true observe="its reservation lapsed: it no longer holds the queue, and drains as any waiter past backfill-until"
+    instance "res"
+    action "lapses" environment=#true {
+        requires "h is Waits"
+        move from="Held" to="Lapsed"
         roles "work"
     }
 }

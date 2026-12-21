@@ -23,8 +23,26 @@ name: models
 on:
   push:
     branches: [main]
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/models.yml"
   pull_request:
     types: [opened, synchronize, reopened, closed]
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/models.yml"
   workflow_dispatch:
 
 concurrency:
@@ -78,7 +96,7 @@ jobs:
                 Admission.cs|Arbiter.cs|Measured.cs|LightLane.cs|Pressure.cs|Watcher.cs|Capacity.cs|Seams.cs|\
                 History.cs|HistoryKey.cs|WorkIdentity.cs|Sizing.cs|Labels.cs|Config.cs|Host.cs|HostLoad.cs|\
                 LiveQueue.cs|QueuePriority.cs|QueueReport.cs|JsonReport.cs|BookingLimits.cs|HoldUsage.cs|HoldTransfer.cs|\
-                Store.cs|Reaper.cs|tests/Statewalk/*|testwalk.kdl|.github/workflows/models.yml) admission=true ;;
+                Store.cs|Reaper.cs|tests/Statewalk/*|docs/state/*|testwalk.kdl|.github/workflows/models.yml) admission=true ;;
               esac
             done <<< "$files"
           fi

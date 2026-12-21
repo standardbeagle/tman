@@ -147,13 +147,25 @@ public sealed class WorkIdentityTests : IDisposable
     [Fact]
     public void ANewArgumentShapeFallsBackOnTheRepositorysRunsOfTheSameProgram_FlooredByItsOwnFewRuns()
     {
-        for (var i = 0; i < 9; i++) History.Record(Run(Arm("a" + i), "h" + i, ["FullyQualifiedName~X"], 1000));
+        for (var i = 0; i < 9; i++) History.Record(Run(Arm("a" + i), "h" + i, ["--quick"], 1000));
         var clone = Arm("new");
         History.Record(Run(clone, "n", ["--all", "--slow"], 9000));
         var p = History.Predict(null, RunKey.For("n2", "build-and-test.sh", clone), Run(clone, "n2", ["--all", "--slow"], 0))!;
         Assert.Equal("pooled", p.Source);
         Assert.Equal(9984, p.MemMb); // its own run's 9000 over the pool's p90 1000: 9900 -> 9984
         Assert.Contains("repository's build-and-test.sh commands", p.Why);
+    }
+
+    [Fact]
+    public void AFilteredRunIsNotPooledWithFullOnes_NorAFullOneWithFilteredOnes()
+    {
+        for (var i = 0; i < 9; i++) History.Record(Run(Arm("f" + i), "f" + i, ["FullyQualifiedName~X"], 600));
+        for (var i = 0; i < 9; i++) History.Record(Run(Arm("w" + i), "w" + i, ["--all"], 5000));
+        var clone = Arm("new");
+        var focused = History.Predict(null, RunKey.For("n", "build-and-test.sh", clone), Run(clone, "n", ["FullyQualifiedName~Y"], 0))!;
+        Assert.Equal(768, focused.MemMb);   // the filtered runs' 600 x 1.1 -> 768, not the full runs' 5000
+        var full = History.Predict(null, RunKey.For("n", "build-and-test.sh", clone), Run(clone, "n", ["--slow"], 0))!;
+        Assert.Equal(5632, full.MemMb);     // 5000 x 1.1 = 5500 -> 5632
     }
 
     [Fact]

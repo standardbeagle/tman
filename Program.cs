@@ -408,14 +408,17 @@ public static partial class Program
 
         // Ctrl+C while queued ends the run as cancelled, with a record saying so, instead of killing
         // tman where it stands. Held through the run too, so there is no instant between admission
-        // and the runner's own handler where the signal takes the .NET default.
+        // and the runner's own handler where the signal takes the .NET default. SIGTERM and SIGHUP
+        // the same: they are how a caller that went away (fleet-run's lifeline, an agent's tool, a
+        // closed terminal) stops its run, and a record left open for the sweep reads as a lost run
         using var interrupt = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) =>
         {
             e.Cancel = true;
             interrupt.Cancel();
         };
-        Interrupt.Listen(onCancel);
+        Action onStop = interrupt.Cancel;
+        Interrupt.Listen(onCancel, onStop);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
@@ -436,12 +439,16 @@ public static partial class Program
             }
             // A nested run, or the work of a hold, books nothing of its own: it is its parent's work, and takes the slots the parent holds. A slot the
             // parent does not hold is booked by the nested run itself, and the parent keeps what it holds while this waits for it, so the warning
-            // names both. (It cannot wait for ever on the parent: every holder of such a slot was admitted in all its queues at once, so it
-            // never waits for cores or memory while it holds one.)
+            // names both. It cannot wait for ever on the parent while the parent holds no slot: every holder of such a slot was admitted in all
+            // its queues at once, so it never waits for cores or memory while it holds one. A parent that holds a slot is refused that wait
+            // (docs/design/scheduling.md §8, D5): two parents holding slots A and B, each with a nested run waiting for the other's, would wait
+            // for ever. Refusing it breaks hold-and-wait for slot holders, so no circular wait can form (model nested-slot.kdl).
             if (booked && queue?.Also is { Count: > 0 } wanted)
             {
                 var parent = sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? "");
-                var missing = wanted.Where(a => parent?.AlsoQueues?.Any(h => h.Name == a.Name) != true).ToList();
+                var held = NestedSlot.HeldBy(parent);
+                var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
+                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
                     var holds = parent is null ? "something" : parent.Queue is null ? "its booking"
@@ -456,6 +463,10 @@ public static partial class Program
                         return Runner.ExitCodeFor(record);
                 }
             }
+            if (booked && (expectedCores is not null || expectedMemMb is not null)
+                && NestedAsk.Warning(NestedAsk.BookedAncestor(sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? ""), Store.Load),
+                    expectedCores, expectedMemMb) is { } overAsk)
+                Console.Error.WriteLine(overAsk);
             if (!booked && queue is not null)
             {
                 if (Nesting.SlotRefusal(nesting, queue.Queue.Name, queue.Slots, queue.Also) is { } slotRefusal) throw slotRefusal;
@@ -477,7 +488,7 @@ public static partial class Program
         }
         finally
         {
-            Interrupt.Unlisten(onCancel);
+            Interrupt.Unlisten(onCancel, onStop);
             if (slotFile is not null) Store.ReleaseLock(slotFile);
             if (lockFile is not null) Store.ReleaseLock(lockFile);
         }
@@ -830,6 +841,8 @@ public static partial class Program
     {
         Reaper.Sweep(Retention(), quiet: true);
         string? why = null;
+        double? cpuSeconds = null;
+        long? peakMemMb = null;
         var targets = new List<string>();
         for (var i = 0; i < argv.Length; i++)
         {
@@ -840,10 +853,29 @@ public static partial class Program
                 why = argv[++i];
                 continue;
             }
+            if (argv[i] == "--cpu-seconds")
+            {
+                cpuSeconds = i + 1 < argv.Length
+                    && double.TryParse(argv[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var c)
+                    && double.IsFinite(c) && c >= 0 && c <= MaxReportedCpuSeconds
+                    ? c : throw new FormatException($"--cpu-seconds needs a number of seconds from 0 to {MaxReportedCpuSeconds:0}");
+                i++;
+                continue;
+            }
+            if (argv[i] == "--peak-mem")
+            {
+                peakMemMb = i + 1 < argv.Length && Caps.ParseMemMb(argv[i + 1]) is { } m and >= 0 and <= MaxReportedPeakMemMb
+                    ? m : throw new FormatException($"--peak-mem needs a size (2048, 2g, 512m) up to {MaxReportedPeakMemMb / 1024} GB");
+                i++;
+                continue;
+            }
             if (argv[i].StartsWith('-')) throw new FormatException($"unknown flag {argv[i]} for 'release' (see tman release --help)");
             targets.Add(argv[i]);
         }
         if (targets.Count == 0) throw new FormatException("release requires <hold-id>...");
+        var reported = cpuSeconds is not null || peakMemMb is not null;
+        // one job's figures describe one hold: given for several they would be booked against each
+        if (reported && targets.Count > 1) throw new FormatException("--cpu-seconds and --peak-mem describe one hold's work: release one hold with them");
         var reason = why is null ? ReleasedReason : $"{ReleasedReason}: {why}";
         var failed = 0;
         foreach (var target in targets)
@@ -862,9 +894,18 @@ public static partial class Program
             }
             foreach (var r in matches)
             {
+                if (reported && r.State == RunState.Queued)
+                {
+                    // nothing ran behind a hold still in line: figures for it would be some other work's
+                    Console.Error.WriteLine($"tman: hold {r.Id} is still waiting, so nothing ran behind it; release it without --cpu-seconds/--peak-mem");
+                    failed++;
+                    continue;
+                }
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
                 if (r.Detached)
                 {
+                    // in the one write that ends it: a live hold's record is rewritten whole by whoever releases, transfers or ends it
+                    if (reported) ApplyReported(r, cpuSeconds, peakMemMb);
                     Reaper.EndDetachedHold(r, RunState.Exited, reason, released: true);
                     continue;
                 }
@@ -875,9 +916,27 @@ public static partial class Program
                 while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
                     await Task.Delay(100);
                 if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason)) failed++;
+                // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
+                else if (reported && Store.Load(r.Id) is { IsFinished: true } done)
+                {
+                    ApplyReported(done, cpuSeconds, peakMemMb);
+                    Store.Save(done);
+                }
             }
         }
         return failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>Bounds on what an owner may report: a framing check, far past any real job, never a judgement of the figures.</summary>
+    internal const double MaxReportedCpuSeconds = 1e9;
+    internal const long MaxReportedPeakMemMb = 64L * 1024 * 1024;
+
+    /// <summary>The owner's measurement of the work behind a hold, in place of what tman sampled of the owner itself.</summary>
+    static void ApplyReported(RunRecord r, double? cpuSeconds, long? peakMemMb)
+    {
+        if (cpuSeconds is { } c) r.CpuSeconds = c;
+        if (peakMemMb is { } m) r.PeakMemMb = m;
+        r.UsageReported = true;
     }
 
     /// <summary>How long a kept hold is given to end itself on a release before it is killed.</summary>
@@ -894,7 +953,7 @@ public static partial class Program
     /// </summary>
     static int CmdPredict(string[] argv)
     {
-        var args = ReadReportArgs("predict", argv, ["--json", "--errors"], positionals: 0, valued: ["--since"]);
+        var args = ReadReportArgs("predict", argv, ["--json", "--errors", "--projection"], positionals: 0, valued: ["--since"]);
         if (args.Switches.Contains("--errors")) return PredictErrors(args);
         var labels = args.Filter.Count > 0 ? args.Filter : null;
         var p = History.Predict(labels, null);
@@ -922,6 +981,10 @@ public static partial class Program
             ? Caps.ParseDuration(sv) is { } d && d > TimeSpan.Zero ? d : throw new FormatException($"bad --since \"{sv}\": expected a duration such as 7d")
             : TimeSpan.FromDays(7);
         var (all, bySource, worst) = History.Errors(DateTime.UtcNow - span);
+        // the ends backfill relied on, beside the sizes and durations (scheduling.md §13, E4)
+        var projection = args.Switches.Contains("--projection")
+            ? ProjectionErrors.Of(Store.LoadHistory(r => r.Passed is not null || r.ProjectedStartUtc is not null), DateTime.UtcNow - span)
+            : null;
         static void Stats(System.Text.Json.Utf8JsonWriter w, History.ErrorStats s)
         {
             w.WriteNumber("runs", s.Runs);
@@ -950,11 +1013,13 @@ public static partial class Program
                 w.WriteStartArray("worst");
                 foreach (var k in worst) { w.WriteStartObject(); w.WriteString("key", k.Key); Stats(w, k.Stats); w.WriteEndObject(); }
                 w.WriteEndArray();
+                if (projection is not null) ProjectionErrors.WriteJson(w, projection);
                 w.WriteEndObject();
             }
             Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
             return 0;
         }
+        if (projection is not null) foreach (var l in ProjectionErrors.Lines(projection)) Console.WriteLine(l);
         if (all is null) { Console.WriteLine($"no run with a prediction filed in the last {Canon.Duration(span)}"); return 0; }
         string Line(History.ErrorStats s) =>
             $"{s.Runs} runs: peak/predicted p50 {s.MemRatioP50:0.00} p90 {s.MemRatioP90:0.00}, {s.UnderShare:P0} outgrew it; " +
@@ -1360,6 +1425,7 @@ public static partial class Program
             : Admission.Position(r, Store.LoadLive()) is { } position ? $"{r.Queue} (position {position})" : r.Queue);
         Row("admitted", r.AdmittedUtc is null ? null
             : $"{r.AdmittedCores:0.#} cores, {Canon.Mem(r.AdmittedMemMb ?? 0)}" +
+              (r.CappedFromCores is { } from ? $" (held to them; predicted {from:0.#})" : "") +
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);

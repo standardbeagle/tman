@@ -97,6 +97,9 @@ public sealed partial class Confinement : IDisposable
                 if (!limits.Enforce) record.LimitProposedMb = derived.ProposedMb;
             }
         }
+        // a run admitted at fewer cores than predicted is held to them (Admission.CoreCapped). Only the quota: tman never culls a tree for
+        // going over it, since the runner culls on the run's own caps alone, so where no quota can be set the run is only slower than planned
+        caps = WithAdmissionCap(caps, record, Host.MachineCpus);
         var limitsCpu = caps.MaxCpuPct is not null && !caps.KillsOnCpu();
         if (caps.LimitCpus is null && caps.LimitMemMb is null && !limitsCpu)
             return new Confinement(caps, null) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
@@ -135,6 +138,57 @@ public sealed partial class Confinement : IDisposable
             record.CpuLimitedBy = confinement._cpuHold.ToString().ToLowerInvariant();
         }
         return confinement;
+    }
+
+    /// <summary>
+    /// Whether this platform can hold a run's tree to a CPU quota at all (a systemd scope or delegated cgroup on Linux, a Job Object on
+    /// Windows). Where it cannot (macOS), no run is admitted at fewer cores than predicted: nothing would hold it to them.
+    /// </summary>
+    internal static bool CanHoldCpuQuota => OperatingSystem.IsLinux() || OperatingSystem.IsWindows();
+
+    /// <summary>
+    /// Widens the CPU quota this run's own scope, leaf or job holds it to, to <paramref name="cores"/>, never past an enclosing cgroup's or
+    /// the run's own <paramref name="ownCeiling"/> (its max-cpu): a capped run's grant raised because it blocks a waiter (design §5 I5).
+    /// A quota only ever widens. Returns the cores now held, or null when nothing changed: no quota of its own, not wider, or the
+    /// scope, file or job refused it, in which case the run goes on at its grant and is only slower than its booking says.
+    /// </summary>
+    internal double? RaiseCpuQuota(double cores, double? ownCeiling = null)
+    {
+        if (_cpuHold is not (CpuHold.Scope or CpuHold.Cgroup or CpuHold.Job) || _cpuQuotaCores is not { } held) return null;
+        if (_enclosingCpus is { } outer) cores = Math.Min(cores, outer);
+        if (ownCeiling is { } own) cores = Math.Min(cores, own);
+        if (cores <= held + 1e-9) return null;
+        var whole = cores >= Host.MachineCpus;
+        var ok = false;
+        if (_scope is not null)
+            ok = Systemctl("set-property", "--runtime", _scope,
+                whole ? "CPUQuota=" : string.Create(CultureInfo.InvariantCulture, $"CPUQuota={ScopeQuotaPercent(cores)}%")) is not null;
+        else if (_leaf is not null)
+            try
+            {
+                File.WriteAllText(Path.Combine(_leaf, "cpu.max"),
+                    whole ? $"max {CpuPeriodMicros}" : string.Create(CultureInfo.InvariantCulture, $"{QuotaMicros(cores)} {CpuPeriodMicros}"));
+                ok = true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        else if (OperatingSystem.IsWindows()) ok = RaiseJobCpuRate(cores);
+        if (!ok) return null;
+        _cpuQuotaCores = cores;
+        if (_scope is not null) _scopeQuotaCores = cores;
+        return cores;
+    }
+
+    /// <summary>
+    /// <paramref name="caps"/> with the CPU quota a capped admission was granted (<see cref="RunRecord.CappedFromCores"/>): max-cpu at
+    /// <see cref="RunRecord.AdmittedCores"/> of the machine's <paramref name="machineCpus"/>, held, never culled. A tighter max-cpu of the
+    /// run's own stands, and so does one it asked to be killed on; an uncapped run's caps are returned as they are.
+    /// </summary>
+    internal static Caps WithAdmissionCap(Caps caps, RunRecord record, int machineCpus)
+    {
+        if (record.CappedFromCores is null || record.AdmittedCores is not > 0 || machineCpus <= 0 || caps.KillsOnCpu()) return caps;
+        var pct = Math.Round(record.AdmittedCores.Value / machineCpus * 100.0, 4);
+        if (pct >= 100 || caps.MaxCpuPct is { } own && own <= pct) return caps;
+        return caps with { MaxCpuPct = pct, MaxCpuAction = "limit" };
     }
 
     double? _enclosingCpus;

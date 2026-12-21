@@ -18,6 +18,10 @@ public class BackfillTests
         Prediction = medianSeconds > 0 || wallSeconds > 0 ? new History.Prediction { MemMb = memMb, Cores = cores, MedianWallSeconds = medianSeconds, WallSeconds = wallSeconds } : null,
     };
 
+    // the clock moves between building a run and asking when it ends: a few ticks apart is the same moment
+    static void Near(DateTime expected, DateTime? actual) =>
+        Assert.True(actual is { } a && Math.Abs((a - expected).TotalSeconds) < 1, $"expected {expected:O}, got {actual:O}");
+
     static bool Starts(RunRecord who, RunRecord head, params RunRecord[] admitted) =>
         Admission.Admits(who, Box, Admission.CostOf(who), false, [.. admitted, head, who], [.. admitted], null);
 
@@ -35,9 +39,63 @@ public class BackfillTests
     [Fact]
     public void NobodyPassesAHeadWhoseStartCannotBeProjected()
     {
-        var running = Run("a", 4, 14 * 1024, admittedMinutes: 8);       // no history: no end
+        var hold = Run("a", 4, 14 * 1024, admittedMinutes: 8);           // a hold that is not a CI job's: it stays
+        hold.Hold = true;
         var head = Run("h", 4, 16 * 1024, waitedMinutes: 20);
-        Assert.False(Starts(Run("small", 1, 512), head, running));
+        Assert.False(Starts(Run("small", 1, 512), head, hold));
+    }
+
+    // build3, 2026-12-20: 20 runs waited behind a 10 GB run, 28 cores idle, because a 4 GB run of no history stood in its way
+    [Fact]
+    public void ARunOfNoHistoryIsExpectedToTakeItsAgeAgain()
+    {
+        var running = Run("a", 4, 14 * 1024, admittedMinutes: 8);
+        Near(Now.AddMinutes(8), Admission.PredictedEnd(running, Now));
+        var head = Run("h", 4, 16 * 1024, waitedMinutes: 20);
+        Assert.True(Starts(Run("small", 1, 512), head, running), "beside the head once the running one has ended");
+        Assert.False(Starts(Run("wide", 4, 9 * 1024), head, running), "a passer that would keep the head out still waits");
+        Near(Now.AddMinutes(2), Admission.PredictedEnd(Run("young", 1, 512, admittedMinutes: 0.5), Now));
+    }
+
+    // the hub, 2026-12-21: a 0.05-core status service waited 17 minutes behind a 1-core publish that had waited 37, past backfill-until,
+    // because a 1-core server of no history, admitted 35 hours before, had no predicted end and so neither had the head's start
+    [Fact]
+    public void ATinyServicePassesAHeadWaitingOnARunOfNoHistory_WhenTheyFitTogetherOnceItEnds()
+    {
+        var hub = new NamedQueue("q", 2, 24 * 1024, TimeSpan.FromHours(8), 1, 1024);
+        var holds = Enumerable.Range(0, 6).Select(i => { var h = Run("hold" + i, 0.1, 768, admittedMinutes: 600); h.Hold = h.HeldRunning = true; return h; }).ToList();
+        var server = Run("server", 1, 1024, admittedMinutes: 35 * 60);
+        var head = Run("publish", 1, 1024, waitedMinutes: 37);
+        var status = Run("status", 0.05, 219, waitedMinutes: 17);
+        status.Service = true;
+        RunRecord[] admitted = [.. holds, server];
+        bool StartsHere(RunRecord who) => Admission.Admits(who, hub, Admission.CostOf(who), false, [.. admitted, head, status], [.. admitted], null);
+        Assert.False(StartsHere(head), "0.4 cores are free and the head needs 1");
+        Assert.True(StartsHere(status), "the head starts when the server ends, the status service beside it or not");
+        try
+        {
+            Admission.UnknownTakesItsAge = false;   // the rule before 0.28: the server never ends, the head's start is unknown
+            Assert.False(StartsHere(status));
+        }
+        finally { Admission.UnknownTakesItsAge = true; }
+    }
+
+    [Fact]
+    public void ARunPastItsP90IsExpectedToTakeItsAgeAgain() =>
+        Near(Now.AddMinutes(20), Admission.PredictedEnd(Run("late", 4, 1024, admittedMinutes: 20, medianSeconds: 300, wallSeconds: 600), Now));
+
+    [Fact]
+    public void ACiJobsHoldEndsAsItsJobHasAndOtherHoldsStay()
+    {
+        var ci = Run("ci", 2, 5 * 1024, admittedMinutes: 3);
+        ci.Hold = true;
+        Assert.Null(Admission.PredictedEnd(ci, Now));
+        ci.Prediction = new History.Prediction { Source = "job", MemMb = 4096, WallSeconds = 900, MedianWallSeconds = 600 };
+        Near(Now.AddMinutes(7), Admission.PredictedEnd(ci, Now));
+        Assert.True(Admission.Projected(ci));
+        var service = Run("svc", 1, 512, admittedMinutes: 3);
+        service.Service = true;
+        Assert.False(Admission.Projected(service));
     }
 
     [Fact]

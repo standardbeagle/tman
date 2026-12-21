@@ -274,6 +274,18 @@ public static class Admission
         Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
 
     /// <summary>
+    /// The part of the host's unattributed load the user's reserve covers: the user's own work, which the queue's budget already left
+    /// out (<see cref="Capacity.Effective"/>), so measured admission must not charge it again. Null where the host cannot be measured.
+    /// </summary>
+    internal static AdmissionCost? ReserveLoad(List<RunRecord> admitted, Capacity.Surface surface, Host.Usage? host) =>
+        ReserveLoad(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
+
+    internal static AdmissionCost? ReserveLoad(AdmissionCost? unattributed, Capacity.Surface surface) =>
+        unattributed is { } u && Capacity.BeyondReserve(u, surface) is { } beyond
+            ? new AdmissionCost(Math.Max(0, u.Cores - beyond.Cores), Math.Max(0, u.MemMb - beyond.MemMb))
+            : null;
+
+    /// <summary>
     /// Unattributed load less the work the peer booked to run here (<see cref="Capacity.PeerReading.Here"/>):
     /// the surface's budget already has that booking off, so its load must not be charged a second time.
     /// </summary>
@@ -476,7 +488,7 @@ public static class Admission
             if (Store.ReadKillRequest(record.Id) is { } requested)
             { LeaveQueue(record, requested, killRequested: true); return false; }
             if (ct.IsCancellationRequested)
-            { LeaveQueue(record, CancelledReason); return false; }
+            { LeaveQueue(record, Interrupt.Reason(CancelledReason)); return false; }
             // a place held for a caller that is gone is held for nobody (see Caller): checked on every
             // wake, so at the latest one backstop after the caller went, and always before an admission
             if (callerGone?.Invoke() is { } gone)
@@ -557,7 +569,7 @@ public static class Admission
             {
                 Console.Error.WriteLine(
                     $"tman: reservation in '{queue.Name}' lapsed after {Canon.Duration(MaxReservationWait)} without starting; " +
-                    "waiting in normal order, so later runs that fit are admitted past it again");
+                    "waiting in normal order: past backfill-until it drains as any waiter of its age does");
                 saidLapsed = true;
             }
             // said when it starts and when it ends: an idle queue that admits nobody looks broken
@@ -661,6 +673,7 @@ public static class Admission
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null,
         Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
+        t_passNote = null;
         var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
         // (see RunRecord.HeldRunning): it takes no place in line and is never refused room, only a
@@ -688,12 +701,14 @@ public static class Admission
         var starving = Starving(candidate);
         var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
-        // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run
-        // that has waited past the queue's backfill-until — except a reserver whose reservation lapsed, which drains nothing
+        // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
+        // backfill-until. A reserver whose reservation lapsed is the second kind: it no longer holds the queue, but it drains past
+        // backfill-until as any waiter of its age does (docs/design/scheduling.md §3, S1). It used to drain nothing, ever: since a
+        // reservation lapses at 30 min and backfill-until is 15, a big run that asked for priority ended below a plain waiter.
         // A hold past the bound drains nothing: it waits for room like any hold (below), and work its
         // admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers
         // would wait on itself
-        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold && !LapsedReserver(o, now));
+        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold);
         if (exclusive)
         {
             // an exclusive run starts once no finite run is admitted, whatever holds and outside
@@ -753,9 +768,20 @@ public static class Admission
                     var drainers = earlier.Where(Drains).ToList();
                     if (drainers.Count > 0)
                     {
+                        PassNote? note = null;
                         foreach (var d in drainers)
-                            if (BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is not true
-                                && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
+                        {
+                            var endsFirst = BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
+                            if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
+                            // the first drainer in line is the one whose start the projection error lands on (E4)
+                            note ??= new PassNote
+                            {
+                                Drainer = d.Id, Rule = endsFirst ? "ends-first" : "beside",
+                                EndUtc = endsFirst && candidate.Prediction is { WallSeconds: > 0 } p ? now + TimeSpan.FromSeconds(p.WallSeconds) : null,
+                                DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _),
+                            };
+                        }
+                        t_passNote = note;
                     }
                     else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
                         return false;
@@ -807,6 +833,23 @@ public static class Admission
     /// may be queued behind it, or a service, which never ends.
     /// </summary>
     internal static bool Undrainable(RunRecord run) => run.Hold || run.Service;
+
+    /// <summary>
+    /// Whether a projection of when a waiter starts may count on <paramref name="run"/> ending: every run, and a CI job's hold whose job has a
+    /// recorded duration. Other holds and services are projected to stay.
+    /// </summary>
+    internal static bool Projected(RunRecord run) => !run.Service && (!run.Hold || UnknownTakesItsAge && JobHoldsEnd && run.Prediction is { Source: "job", WallSeconds: > 0 });
+
+    /// <summary>The rule of 0.27.1 (<see cref="PredictedEnd"/>); off only in a replay that compares it with the rule before.</summary>
+    internal static bool UnknownTakesItsAge = true;
+
+    /// <summary>A run with no history, or past its p90, is expected to take its age again, and at least <see cref="AgainAtLeast"/>.</summary>
+    internal static TimeSpan Again(TimeSpan age) => age > AgainAtLeast ? age : AgainAtLeast;
+
+    internal static TimeSpan AgainAtLeast = TimeSpan.FromMinutes(2);
+
+    /// <summary>Whether a CI job's hold is projected to end as its job has; off only in a replay that compares the parts.</summary>
+    internal static bool JobHoldsEnd = true;
 
     /// <summary>
     /// True when <paramref name="waiter"/> and a booking costing <paramref name="cost"/> both take
@@ -883,6 +926,16 @@ public static class Admission
     internal static bool LapsedReserver(RunRecord run, DateTime now) =>
         run.Reserve && run.ReservedUtc is { } at && now - at >= MaxReservationWait;
 
+    [ThreadStatic] static PassNote? t_passNote;
+
+    /// <summary>The drainer the last <see cref="Admits"/> on this thread let its candidate pass, and on what projection; taken once.</summary>
+    internal static PassNote? TakePassNote()
+    {
+        var n = t_passNote;
+        t_passNote = null;
+        return n;
+    }
+
     [ThreadStatic] static bool t_passSet;
     [ThreadStatic] static QueuePriority? t_pass;
 
@@ -951,11 +1004,125 @@ public static class Admission
         if (candidate.Prediction is not { WallSeconds: > 0 } p) return null;
         if (StartEta(CostOf(blocker), admitted, outside, queue, now, out _, out var fits) is not { } eta) return null;
         if (onlyWhenItFits && !fits) return null;
-        return now + TimeSpan.FromSeconds(p.WallSeconds) <= eta;
+        // a run admitted at fewer cores than predicted takes longer by as much (Stretch)
+        return now + TimeSpan.FromSeconds(p.WallSeconds * Stretch(candidate)) <= eta;
     }
 
     /// <summary>Off only in a replay of the rule before it (tests/Tman.Replay).</summary>
     internal static bool PassBeside = true;
+
+    /// <summary>
+    /// How many times longer than predicted a capped run takes: 1 for an uncapped one. Over the work's uncapped CPU curve
+    /// (<see cref="History.Prediction.CpuCurve"/>), the mean over its tenths of max(1, cores ÷ grant): a test phase near one core runs at
+    /// its own speed under a cap above it, a build phase at eight runs four times as long under two (design §7 A4). Without a curve, the
+    /// p90 peak cores ÷ grant, else predicted ÷ granted; never under 1. The grant is the one it started at (<see cref="RunRecord.CappedAtCores"/>):
+    /// a grant raised later shortens what is left, and projecting the whole run by it would err early. Errs late (design P5).
+    /// </summary>
+    internal static double Stretch(RunRecord r)
+    {
+        if (r.CappedFromCores is not { } from || (r.CappedAtCores ?? r.AdmittedCores) is not { } granted || granted <= 0 || from <= granted) return 1;
+        if (r.Prediction?.CpuCurve is { Length: > 0 } curve) return curve.Average(c => Math.Max(1, c / granted));
+        if (r.Prediction is { PeakCores: > 0 } p) return Math.Max(1, p.PeakCores / granted);
+        return from / granted;
+    }
+
+    /// <summary>
+    /// The least share of its predicted cores a run is ever admitted at (<see cref="CapFloor"/>). Settable for the replay; production never
+    /// changes it. Replayed over two runners' records (2026-12-20), a floor of one core alone or of a quarter capped 670-735 runs on the
+    /// busier runner and made its CI jobs wait longer (p90 +34-50%); half capped 528 and held CI where it was. On the other runner every
+    /// floor gave the same 45.
+    /// </summary>
+    internal static double CapFloorShare = 0.5;
+
+    /// <summary>The fewest cores a run is ever admitted at, whatever its share (<see cref="CapFloor"/>). Settable for the replay.</summary>
+    internal static double CapFloorCores = 1;
+
+    /// <summary>
+    /// The fewest cores a run predicted at <paramref name="predicted"/> cores is admitted at: <see cref="CapFloorShare"/> of them, and never under
+    /// <see cref="CapFloorCores"/> (nor over <paramref name="predicted"/>). A sliver of a core would only stretch the run past its caller's
+    /// patience while it holds its memory the whole time. Chosen by replay over two runners' lines of 2026-12-20 (CHANGELOG 0.28).
+    /// </summary>
+    internal static double CapFloor(double predicted) => Math.Min(predicted, Math.Max(CapFloorCores, CapFloorShare * predicted));
+
+    /// <summary>
+    /// True when <paramref name="w"/> may be admitted at fewer cores than it asked for: finite work tman can hold to a CPU quota. A hold
+    /// books work that runs elsewhere, an exclusive run starts whatever the budget, a service never ends (so its stretch is no plan), and a
+    /// run joined to other queues or on the light lane is admitted by rules of their own.
+    /// </summary>
+    static bool Cappable(RunRecord w) =>
+        !w.Hold && !w.Exclusive && !w.Service && w.OnLightLane != true && w.AlsoQueues is not { Count: > 0 } && w.CappedFromCores is null;
+
+    /// <summary>
+    /// CPU-capped admission: <paramref name="w"/>, which <see cref="Admits"/> keeps waiting at <paramref name="cost"/>, as it would be admitted
+    /// at the cores that are free — the fewer of what it asked for and what the bookings (or, given <paramref name="roomFreeCores"/>, the
+    /// measured room) leave — or null when it would not be. Its memory and slots are booked in full; it is admitted only when the rule
+    /// admits it at those cores, so the line, the reservation, backfill-until and a starving waiter hold it exactly as they hold any run
+    /// of that size, and a waiter ahead that drains the queue is passed only if it is projected to start no later, or the capped run to
+    /// end first on its STRETCHED duration (the candidate carries <see cref="RunRecord.CappedFromCores"/>, so every projection reads it
+    /// through <see cref="Stretch"/>). Never under <see cref="CapFloor"/>, never for a run that would fit at what it asked for.
+    /// The candidate returned is a copy of <paramref name="w"/> as it would be admitted; nothing is written.
+    /// </summary>
+    internal static (RunRecord Candidate, AdmissionCost Cost)? CoreCapped(RunRecord w, NamedQueue queue, AdmissionCost cost,
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, double? roomFreeCores = null,
+        Func<RunRecord, AdmissionCost, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
+    {
+        if (!Cappable(w) || cost.Cores <= 0) return null;
+        var free = FreeCores(queue, admitted, outside);
+        if (roomFreeCores is { } room && room > free) free = room;
+        // tenths of a core, rounded down: the quota is a share of a period, and a grant must never be more than was free
+        var granted = Math.Floor(Math.Min(cost.Cores, free) * 10 + 1e-9) / 10;
+        if (granted >= cost.Cores || granted < CapFloor(cost.Cores) - 1e-9) return null;
+        var capped = CappedAt(w, granted, cost.Cores);
+        var c = cost with { Cores = granted };
+        Func<AdmissionCost, bool>? fits = measured is null ? null : x => measured(capped, x);
+        return Admits(capped, queue, c, false, all, admitted, outside, fits, measuredStart) ? (capped, c) : null;
+    }
+
+    /// <summary>The cores the bookings leave in <paramref name="queue"/>: its budget less what each admitted run is charged and outside load.</summary>
+    /// <summary>
+    /// The capped runs of <paramref name="queue"/> to raise before anything new is admitted, and the cores to raise each to (design §5 I5):
+    /// one that holds a counted slot another waiter wants, or any while a waiter drains the queue (the reservation's holder, one past
+    /// backfill-until, or a starving one), takes the cores the bookings leave free, oldest admission first, toward its prediction and never
+    /// past it. A grant never goes down. A slow run that others wait behind ends sooner; a cap that blocks nobody stays as it is.
+    /// </summary>
+    internal static List<(RunRecord Run, double Cores)> Uncaps(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
+    {
+        var raised = new List<(RunRecord, double)>();
+        var below = admitted.Where(r => r.CappedFromCores is { } f && r.AdmittedCores is { } g && g < f).OrderBy(r => r.AdmittedUtc).ToList();
+        if (below.Count == 0) return raised;
+        var now = Clock.UtcNow;
+        var holder = ReservationHolder(queue.Name, all, now);
+        var waiting = all.Where(o => o is { State: RunState.Queued, AdmittedUtc: null } && o.Queue == queue.Name).ToList();
+        var drained = waiting.Any(o => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold && !LapsedReserver(o, now)) || Starving(o));
+        var slotWanted = queue.Slots is not null && waiting.Any(o => (o.AdmittedSlots ?? 0) > 0);
+        var free = FreeCores(queue, admitted, outside);
+        foreach (var r in below)
+        {
+            if (!(drained || slotWanted && (r.AdmittedSlots ?? 0) > 0)) continue;
+            var to = Math.Floor(Math.Min(r.CappedFromCores!.Value, r.AdmittedCores!.Value + free) * 10 + 1e-9) / 10;
+            if (to <= r.AdmittedCores.Value + 1e-9) continue;
+            free -= to - r.AdmittedCores.Value;
+            raised.Add((r, to));
+        }
+        return raised;
+    }
+
+    internal static double FreeCores(NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside)
+    {
+        var used = admitted.Sum(r => ChargeOf(r).Cores);
+        // as FitsBesideOutside: outside load under the noise floor is none while nothing is admitted
+        if (outside is { } o) used += admitted.Count == 0 && o.Cores < OutsideNoiseFloor.Cores ? 0 : o.Cores;
+        return queue.Cores - used;
+    }
+
+    /// <summary><paramref name="w"/> as it is admitted at <paramref name="granted"/> of <paramref name="predicted"/> cores (never saved: a reading).</summary>
+    internal static RunRecord CappedAt(RunRecord w, double granted, double predicted)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize(
+            System.Text.Json.JsonSerializer.Serialize(w, RunRecordJsonContext.Default.RunRecord), RunRecordJsonContext.Default.RunRecord)!;
+        (copy.AdmittedCores, copy.CappedAtCores, copy.CappedFromCores) = (granted, granted, predicted);
+        return copy;
+    }
 
     /// <summary>
     /// True when <paramref name="head"/> is projected to start no later with <paramref name="candidate"/> admitted, taken to run for ever, than
@@ -991,16 +1158,22 @@ public static class Admission
 
     /// <summary>
     /// When an admitted run is predicted to end: its admission plus its median duration, or, once that has passed, plus its
-    /// p90; null when unknown. A run past its p90 has outrun its history, so its end is unknown too: taken as "any moment",
-    /// it kept every later run that fitted waiting until it ended, however long that was (build3, 2026-12-15: 3.9 GB and 19
-    /// cores idle behind a 6 minute build in its tenth minute).
+    /// p90. A run with no history, or past its p90, is expected to take its age again (<see cref="Again"/>): taken as unknown, it
+    /// let nobody pass a waiter behind it, however much was free (build3, 2026-12-20: 20 runs waited behind a 10 GB run, 28 cores
+    /// idle, because a 4 GB run of no history stood in its way). A CI job's hold ends as its job has; other holds and services
+    /// never (null).
     /// </summary>
     internal static DateTime? PredictedEnd(RunRecord r, DateTime now)
     {
+        if (!Projected(r)) return null;
+        if (UnknownTakesItsAge && r.AdmittedUtc is { } admitted && (r.Prediction is not { MedianWallSeconds: > 0 } || admitted + TimeSpan.FromSeconds(r.Prediction.WallSeconds) <= now))
+            return now + Again(now - admitted);
         if (r.AdmittedUtc is not { } at || r.Prediction is not { MedianWallSeconds: > 0 } p) return null;
-        var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds);
+        // a run held to fewer cores than predicted is predicted to take longer by as much (Stretch)
+        var stretch = Stretch(r);
+        var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds * stretch);
         if (median > now) return median;
-        var late = at + TimeSpan.FromSeconds(p.WallSeconds);
+        var late = at + TimeSpan.FromSeconds(p.WallSeconds * stretch);
         return late > now ? late : null;
     }
 
@@ -1028,7 +1201,7 @@ public static class Admission
         waitingOn = [];
         fits = FitsBeside();
         if (fits) return now;
-        var finite = admitted.Where(r => !Undrainable(r) && stays?.Invoke(r) is not true)
+        var finite = admitted.Where(r => Projected(r) && stays?.Invoke(r) is not true)
             .Select(r => (Run: r, End: PredictedEnd(r, now)))
             .OrderBy(e => e.End ?? DateTime.MaxValue).ThenBy(e => e.Run.Id, StringComparer.Ordinal)
             .ToList();
@@ -1154,7 +1327,7 @@ public static class Admission
             if (Store.ReadKillRequest(record.Id) is { } requested)
                 return EndQueued(record, requested, killRequested: true);
             if (ct.IsCancellationRequested)
-                return EndQueued(record, CancelledReason);
+                return EndQueued(record, Interrupt.Reason(CancelledReason));
             if (callerGone?.Invoke() is { } gone)
                 return EndQueued(record, $"{CancelledReason}: {gone}");
             if (tryClaim() is { } slot) return slot;

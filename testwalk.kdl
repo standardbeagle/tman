@@ -71,6 +71,12 @@ tier "models-hold" {
   statewalk "check" "tests/Statewalk/models/hold.kdl"
   statewalk "check" "tests/Statewalk/models/singleton.kdl"
   statewalk "check" "tests/Statewalk/models/deadline.kdl"
+  // backfill.kdl is check-only; each of its protections taken out must fail check
+  statewalk "check" "tests/Statewalk/models/backfill.kdl"
+  build "sh" "tests/Statewalk/models/backfill-unprotected.sh"
+  // nested-slot.kdl is check-only; with its protection taken out it must fail check
+  statewalk "check" "tests/Statewalk/models/nested-slot.kdl"
+  build "sh" "tests/Statewalk/models/nested-slot-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
@@ -81,7 +87,7 @@ tier "models-hold" {
 // carries. Three tiers, one model's scenarios each, run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the three models that are checked only (race-lock-claim, hold-idle, backfill). Their builds are the models tiers', to the same paths.
+// checks the six models that are checked only (race-lock-claim, hold-idle, backfill, sizes, outcome-declared, young-charge). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -94,6 +100,11 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/nesting.kdl"
+  statewalk "check" "tests/Statewalk/models/sizes.kdl"
+  statewalk "check" "tests/Statewalk/models/outcome-declared.kdl"
+  // young-charge.kdl is check-only; each of its protections taken out must fail check
+  statewalk "check" "tests/Statewalk/models/young-charge.kdl"
+  build "sh" "tests/Statewalk/models/young-charge-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
@@ -130,10 +141,15 @@ tier "admission" {
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
   build "sh" "tests/Statewalk/models/admission-walks.sh" ".statewalk/features/admission"
+  // cpu-cap.kdl (check and TLC only, like backfill.kdl): each of its protections taken out must fail check, and its state page
+  // (docs/state/cpu-cap.md) must be what the model generates today
+  build "sh" "tests/Statewalk/models/cpu-cap-unprotected.sh"
+  build "sh" "tests/Statewalk/models/state-docs.sh" "--check"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   env "SW_ADMISSION_REPLAY" "{repo}/tests/Statewalk/replay/admission.json"
   statewalk "check" "tests/Statewalk/models/admission.kdl"
   statewalk "check" "tests/Statewalk/models/admission_lane.kdl"
+  statewalk "check" "tests/Statewalk/models/cpu-cap.kdl"
   statewalk "run" "tests/Statewalk/models/admission.kdl" ".statewalk/features/admission/admission.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
   statewalk "run" "tests/Statewalk/models/admission_lane.kdl" ".statewalk/features/admission/admission_lane.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
 }
@@ -155,6 +171,9 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/backfill.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting.kdl"
+  statewalk "tlc" "tests/Statewalk/models/sizes.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission_lane.kdl"
+  statewalk "tlc" "tests/Statewalk/models/outcome-declared.kdl"
+  statewalk "tlc" "tests/Statewalk/models/cpu-cap.kdl"
 }

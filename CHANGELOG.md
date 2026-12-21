@@ -11,12 +11,30 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
-- **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
-  figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
-  while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.
+- CPU-capped admission: a run whose memory fits, but which waits only on cores, starts at the cores that are free, held to them by a
+  CPU quota (the scope, cgroup or Job Object that holds `max-cpu`), its memory booked in full. Never under half its predicted cores and at least one; judged by
+  the same rule as any run of that size, so the line, a reservation, `backfill-until` and a starving waiter hold it as before, and a
+  draining waiter ahead is passed only when its start is kept or the capped run ends first on its stretched duration. Every projected
+  end (a reservation's ETA, backfill, `predictedEndAt`, `expectedStartAt`, the measured memory curve) stretches a capped run by the work's uncapped CPU
+  curve, now recorded per tenth of each run's life (the record's `CpuCurve`, the history's `cpuCurve`): the mean of max(1, cores ÷ grant). Without a curve the stretch is the
+  p90 peak ÷ grant. A capped run that holds a slot a waiter wants, or any while a waiter drains the queue, is raised toward its
+  prediction from freed cores before anything new is admitted, and its runner widens the quota; a grant never goes down. The record
+  carries `cappedFromCores` and `cappedAtCores`; `measured.jsonl` logs `capped` and `uncapped`; `tman queue --json`'s probe carries
+  `cappedAdmitsAtCores`. Unset, `scheduler { cpu-capped }` is `on` where measured admission is on and `observe` elsewhere (`observe` logs
+  `would-cap`); `"off"` turns it off. Design: docs/design/scheduling.md §5 I5, §7 A4, §17. Never on macOS, nor for holds, exclusive runs, services,
+  joint or light runs. On one runner a filtered test run predicted at 5.3 cores re-queued 73 times behind bookings while 2.7 cores and
+  7.9 GB stood idle. Replayed over two runners' records of 2026-12-20 (bookings only): on the one the replay reproduces (31 cores), 45
+  runs started capped, waits fell from 138 to 121 hours, the small runs' p90 from 107 s to 91 s, the big runs' from 504 s to 482 s, CI's
+  6.9 to 6.3 hours; the capped runs took 0.03 hours longer in all. With measured admission on, the measured room already admitted all but
+  4 of them. On the other (9.4 cores), which the replay does not reproduce (its simulated waits are ten times the recorded), waits fell
+  from 2257 to 1696 hours and CI's from 380 to 350.
 
 ### Changed
 
+- **A nested run is refused a slot its parent lacks when the parent holds a slot itself** (`nested-needs-slot`, exit 77). It used to book
+  the slot and wait for it while the parent kept its own: two parents holding slots A and B, each with a nested run waiting for the
+  other's, would wait for ever. A parent holding no slot (a plain booking, a CI job's hold) still lets its nested run book and wait for
+  one, which is safe because slot holders wait for nothing (docs/design/scheduling.md §8, D5; gap 10; model `nested-slot.kdl`).
 - `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
   cores or memory) books its own cores and memory under the run-ceiling, skipping only the hold's slot, and its record's
   `outerId` names the hold. A parent still queued, or an id no live record has, nests nothing: the run books as its own and
@@ -26,7 +44,67 @@ below 1.0, behavior changes land in minor releases.
   its job's hold in WSL): it is read from the peer's store and judged the same way, and a peer that cannot be asked nests
   nothing. Before, any value nested, a made-up one included, and skipped every
   queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must
-  export its hold's real id first.
+  export its hold's real id first. A slots-only hold's work that needs a slot its hold lacks is refused at once
+  (`nested-needs-slot`), as a nested run is.
+
+## [0.28.1] - 2026-12-21
+
+### Fixed
+
+- **A filtered run learns from its own command's runs filed before 0.28.** 0.28's focus rule kept a filtered run's prediction to runs
+  known to filter, and every run filed before 0.28 has no focus, so a filtered run of a known command started over: beagle-term's 16
+  `tman testf` runs on beagle-ab (peak 3.3 GB, ~5.6 cores busy, since testf builds before it filters) stopped counting, and the next
+  booked fleet-run's 1 core and 1G. Of its own key, shape or work, a filtered run with fewer than 3 known-filtered runs now also learns
+  from runs of unknown focus. The stem and the pool stay strict, so a one-file pytest still gets no repository-wide floor.
+- **A `tman run` stopped with SIGTERM or SIGHUP ends its own record.** fleet-run's lifeline ends a queued run with SIGTERM when its
+  caller goes, agents' tools kill tman the same way, and a closed terminal sends SIGHUP. tman answered only SIGINT, so it died with
+  the record open and the next sweep wrote "runner died while queued", a run the fleet lost (146 fleet-run and 182 direct runs on the
+  hub in three days), or reaped a running run's child as an orphan. Now a queued run ends `cancelled while queued: terminated` (SIGHUP:
+  `its terminal closed`) and a running one has its child's tree killed and records `terminated`; both are the owner's cancel
+  (`outcome` cancelled, `cancelledBy` owner), and tman exits 130 as for Ctrl+C. SIGKILL and crashes still read "runner died".
+
+### Added
+
+- **`tman release --cpu-seconds S --peak-mem M`: a hold's owner reports what its work used.** A hold books for work tman does not
+  run, and the owner tman samples may not be that work: a Windows CI job held from WSL runs on Windows, and on beagle-ab 284 such
+  holds recorded 0.5 CPU-hours between them, so used-against-booked figures read high. The figures become the hold's `cpuSeconds` and
+  `peakMemMb`, marked `usageReported`, in the write that ends it; one admitted hold at a time, bounded.
+
+### Changed
+
+- **A lapsed reservation drains as any waiter of its age does.** A reserver whose reservation lapsed (30 min) drained nothing, ever, past
+  `backfill-until` (15 min) too, so a big run that asked for priority ended below a plain waiter of the same age. It no longer holds the
+  queue, and past `backfill-until` it drains as any waiter does (docs/design/scheduling.md §3, S1; gap 8).
+- **`tman predict --errors --projection` says how far the projections backfill relied on were off.** A run admitted past a
+  draining waiter now records which waiter, by which rule and the end it was projected to reach (`passed` in its record); the
+  waiter records the start it was projected to have when it was first passed (`projectedStartUtc`). Once both have run, the
+  report gives how late each was. The cutoff's slip budget is set from these figures (`docs/design/scheduling.md` §13 E4).
+
+## [0.28.0] - 2026-12-21
+
+### Fixed
+
+- **Measured admission leaves the user's reserve out of the room, as the bookings do.** A queue's budget already leaves the reserve
+  out (`user-reserve`), but the measured room charged everything the host used, the user's own work included, against that budget:
+  on the hub (8 cores, 6 reserved, a default queue of 2) the agents' 2.9 busy cores read as the queue's, and the room was -1.5 cores
+  free while the queue's runs used 0.6. On a runner it understated free memory by up to the reserve (2 GB on build3, 8 GB on
+  beagle-ab). The host load the reserve covers (unattributed load up to the reserve, as `Capacity.BeyondReserve` reckons it) is now left
+  out of `inUseMb` and `busyCores`; `tman queue --json` and `measured.jsonl` carry it as `reserveMb` and `reserveCores`.
+
+### Added
+
+- **The caller declares what an end means, and the outcome believes it.** A run labelled `queue-timeout=retry` is one its caller
+  books again if it times out waiting: that timeout is `cancelled` / `retrying` by `relocated`, not a `queue-timeout` fault. A program
+  may write `busy` to the file `$TMAN_EXIT_HINT_FILE` names before an exit 75: the run is `cancelled` / `busy` by its owner, not
+  `tempfail`, and its record carries `exitHint`. A hold released with a reason starting `no-room:` is `infra-failed` / `no-room`, not
+  `passed`. Three days of fleet stats counted ~640 faults that were neither: the CI hook's retried 5-minute hold attempts and five's
+  busy exits. Nothing is read from timing. Model `outcome-declared.kdl`, with an unprotected variant that reads timing and fails.
+- **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
+  figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
+  while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.
+
+### Changed
+
 - The change factor (a change's test projects over the history's median) scales nothing: no longer a prediction's cores or duration. A
   run's mean cores is CPU-seconds over wall time, and more test projects make a run longer, not wider: one runner booked a test gate 4.7
   cores at 4 test projects and 7.1 at 6 for a 3.5-core p90 mean, its test phase measured at 0.77. Replayed over two runners' 10038
@@ -36,6 +114,37 @@ below 1.0, behavior changes land in minor releases.
   two runners; with measured admission on, waits were unchanged on one (99 hours) and fell from 1685 to 1530 hours on the other. On
   bookings alone one runner's waits rose from 138 to 164 hours, all of it from the duration half (backfill and reservations
   projecting ends from the runs' own p90 rather than the scaled one): cores alone left them at 138.
+
+- **`sizes "on"` books past use plus 25% at once.** A command with 5 memory-clean runs books their highest need × 1.25, never
+  more than was asked. It took up to seven steps of 5 runs each before, down to × 1.15 plus a file-cache allowance. A run within 5%
+  of its size still gives the cut back, now until 5 clean runs at the asked figure have shown the need, not for 7 days.
+
+- `tman queue --json` says when a run would start here: `expectedStartAt` on `probe` (the size asked about) and on each waiter, so that a
+  scheduler over several machines can send a run where it ends first.
+
+- **A run that filters its tests is predicted from runs that did.** `dotnet test --filter X` and the full suite are one command and one
+  shape, and a prediction pooled them: a focused run that peaked at 674 MB was predicted 5.2 GB, the p90 of the repository's full suites.
+  A filtered run (label `size.focus=filtered`, else a test filter on its command line) now learns only from filtered runs, any other run
+  only from runs not known to be filtered. History entries keep `focused`.
+
+- A nested run (one started inside a tman run, or the work of a hold) that asks for more cores or memory than its parent holds is told so as
+  it starts. It books nothing of its own and runs within its parent's booking, so it got less than it asked without a word.
+
+- **A command new to a machine is predicted from its likeliest relatives first.** With too few runs of its own, a run fell from its shape
+  to every run of the same program in its repository: `go vet ./internal/mocks` was booked from the pool of all go commands. It now takes
+  the repository's runs of the same program and first word (`go vet`, `dotnet test`) when there are 3, before the whole pool (source `stem`).
+  Replayed on build3 and beagle-ab, the 129 runs it serves were booked 33 GB-h for 23 used, against 37 before.
+
+- **A run with no history no longer makes the line's start unprojectable.** A waiter whose start could not be projected was passed by
+  nobody, and an admitted run with no history, or past its p90, made any start unprojectable: on build3, 20 runs waited behind a 10 GB
+  run with 28 cores idle because a 4 GB run of no history stood in its way. Such a run is now expected to take its age again, at least
+  2 minutes, and a CI job's hold to last as long as that job has (its p90, now kept with the job's memory). Other holds and services still
+  never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
+  every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
+
+- **Times on the wire are relative too.** `tman queue --json` carries `now` (this machine's clock) and, beside each absolute time
+  (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`), its seconds from now (`expectedStartInSeconds`, ...). A placer comparing two
+  runners compared two clocks; it now compares seconds (docs/design/scheduling.md §11, N5; gap 15).
 
 ## [0.27.0] - 2026-12-20
 

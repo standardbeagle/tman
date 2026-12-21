@@ -112,17 +112,19 @@ public class QueueBudgetReloadTests : IDisposable
         // the queue-timeout is the run's own and stays as it joined: the file's (8h by default) does
         // not replace it, so this wait still ends in about two seconds
         var q = Config.Queue("q") with { Timeout = TimeSpan.FromSeconds(2) };
-        Occupy("finiteocc001", "q", cores: 1, memMb: 512);
-        Occupy("finiteocc002", "q", cores: 1, memMb: 512);
+        // 1.2 cores each: what is left free stays under the 1 core of 2 a run may start capped at (Admission.CapFloor)
+        // under the budget in force, and is over it under the one the waiter joined with
+        Occupy("finiteocc001", "q", cores: 1.2, memMb: 512);
+        Occupy("finiteocc002", "q", cores: 1.2, memMb: 512);
 
         var waiter = Runner.NewRecord("go", ["test"], new Caps(), "x", null, "x@/x", "/tmp");
         var claim = Admission.ClaimAdmission(waiter, q, new Admission.AdmissionCost(2, 512), false, null, null, default);
         await InLine(waiter);
-        Assert.False(claim.IsCompleted, "the waiter fit beside 2 of 3 cores booked");
+        Assert.False(claim.IsCompleted, "the waiter fit beside 2.4 of 3 cores booked");
 
         Deploy("queue \"q\" {\n    cores 2\n    mem 8g\n}\n");
         await Task.Delay(300);
-        // under the budget it joined with, 1 + 2 cores fit in 3; under the one in force they do not
+        // under the budget it joined with, 1.8 of 3 cores are free, enough to start it capped; under the one in force 0.8 of 2
         Clear("finiteocc002");
 
         Assert.False(await claim.WaitAsync(TimeSpan.FromSeconds(10)), "the waiter was admitted against the budget it joined with");

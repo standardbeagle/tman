@@ -196,4 +196,97 @@ public class QueuedRunTests : IDisposable
             if (!tman.HasExited) tman.Kill(entireProcessTree: true);
         }
     }
+
+    /// <summary>
+    /// SIGTERM and SIGHUP are how a caller that went away stops its queued run: fleet-run's lifeline, an
+    /// agent's tool, a closed terminal. Their default ended tman with the record still queued, and the
+    /// next sweep wrote "runner died while queued" — a run the fleet lost, 328 of them in three days on
+    /// the hub, for what was a caller stopping its own work. The run ends its own record, saying which
+    /// signal, and it reads as its owner's cancel.
+    /// </summary>
+    [UnixTheory("delivers SIGTERM/SIGHUP with `kill` to a queued tman apphost")]
+    [InlineData("TERM", "terminated")]
+    [InlineData("HUP", "its terminal closed")]
+    public async Task AStopSignalWhileQueued_EndsTheRecordAsTheOwnersCancel(string signal, string words)
+    {
+        _ = Sleep(OneSlot);
+        await Await(r => r is { State: RunState.Running, ChildStartUtc: not null });
+
+        var psi = new ProcessStartInfo(AppHost.Path)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = _scope,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        foreach (var a in new[] { "run", "--max-parallel", "1", "--", "sleep", "30" }) psi.ArgumentList.Add(a);
+        using var tman = AppHost.Start(psi);
+        var stderr = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            var queued = await Await(r => r.State == RunState.Queued);
+            Assert.Equal(tman.Id, queued.RunnerPid);
+            using (var kill = Process.Start("kill", [$"-{signal}", tman.Id.ToString()])!) kill.WaitForExit();
+
+            Assert.True(tman.WaitForExit(15_000), $"tman did not end its wait on SIG{signal}");
+            var reason = $"{Admission.CancelledReason}: {words}";
+            Assert.Contains($"tman: {reason}", await stderr);
+            // read after a sweep, which is what wrote "runner died while queued" before
+            await Captured(() => Program.Main(["list"]));
+            var ended = Store.Load(queued.Id)!;
+            Assert.Equal(RunState.Killed, ended.State);
+            Assert.Equal(reason, ended.KillReason);
+            Assert.Null(ended.ChildStartUtc);
+            Assert.Equal("cancelled", JsonReport.EndReason(ended));
+            Assert.Equal(new RunOutcome.Verdict(RunOutcome.Cancelled, "cancelled", "owner"), RunOutcome.Of(ended));
+            Assert.Equal(Runner.ExitKilled, tman.ExitCode);
+        }
+        finally
+        {
+            if (!tman.HasExited) tman.Kill(entireProcessTree: true);
+        }
+    }
+
+    /// <summary>
+    /// The same signals on a run whose child has started: tman kills the child's tree and records the
+    /// stop, as it does for Ctrl+C. Before, tman died where it stood and left the child running for the
+    /// sweep to reap as an orphan ("runner died; orphan reaped", a lost run).
+    /// </summary>
+    [UnixTheory("delivers SIGTERM/SIGHUP with `kill` to a running tman apphost")]
+    [InlineData("TERM", "terminated")]
+    [InlineData("HUP", "its terminal closed")]
+    public async Task AStopSignalWhileRunning_KillsTheChildAndRecordsTheStop(string signal, string words)
+    {
+        var psi = new ProcessStartInfo(AppHost.Path)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = _scope,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        foreach (var a in new[] { "run", "--", "sleep", "30" }) psi.ArgumentList.Add(a);
+        using var tman = AppHost.Start(psi);
+        var stderr = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            var running = await Await(r => r is { State: RunState.Running, ChildStartUtc: not null });
+            Assert.Equal(tman.Id, running.RunnerPid);
+            using (var kill = Process.Start("kill", [$"-{signal}", tman.Id.ToString()])!) kill.WaitForExit();
+
+            Assert.True(tman.WaitForExit(15_000), $"tman did not end its run on SIG{signal}");
+            _ = await stderr;
+            await Captured(() => Program.Main(["list"]));
+            var ended = Store.Load(running.Id)!;
+            Assert.Equal(RunState.Killed, ended.State);
+            Assert.Equal(words, ended.KillReason);
+            Assert.Equal(new RunOutcome.Verdict(RunOutcome.Cancelled, "cancelled", "owner"), RunOutcome.Of(ended));
+            Assert.NotEqual(ProcessIdentity.Mine, ProcUtil.Identify(ended.Pid, ended.ChildStartUtc, ended.ChildStartTicks));
+        }
+        finally
+        {
+            if (!tman.HasExited) tman.Kill(entireProcessTree: true);
+        }
+    }
 }

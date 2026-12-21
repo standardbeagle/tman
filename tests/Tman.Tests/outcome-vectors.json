@@ -294,6 +294,62 @@
   "cancelledBy": "owner"
  },
  {
+  "name": "terminated while queued (SIGTERM)",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "cancelled while queued: terminated",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "terminal closed while queued (SIGHUP)",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "cancelled while queued: its terminal closed",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "terminated while running (SIGTERM)",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "terminated",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "terminal closed while running (SIGHUP)",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "its terminal closed",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
   "name": "exit 0",
   "input": {
    "endReason": "exit",
@@ -627,6 +683,148 @@
   },
   "outcome": "infra-failed",
   "cause": "limit-culled",
+  "cancelledBy": null
+ },
+ {
+  "name": "queue timeout of an attempt its caller retries",
+  "input": {
+   "endReason": "queue-timeout",
+   "started": false,
+   "exitCode": null,
+   "killReason": "queue timeout waiting for queue 'default'",
+   "hold": true,
+   "testwalk": false,
+   "labels": {
+    "kind": "ci",
+    "queue-timeout": "retry"
+   }
+  },
+  "outcome": "cancelled",
+  "cause": "retrying",
+  "cancelledBy": "relocated"
+ },
+ {
+  "name": "queue timeout of the attempt its caller does not retry",
+  "input": {
+   "endReason": "queue-timeout",
+   "started": false,
+   "exitCode": null,
+   "killReason": "queue timeout waiting for queue 'default'",
+   "hold": true,
+   "testwalk": false,
+   "labels": {
+    "kind": "ci"
+   }
+  },
+  "outcome": "infra-failed",
+  "cause": "queue-timeout",
+  "cancelledBy": null
+ },
+ {
+  "name": "retry label on a run that ran and failed",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 1,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "labels": {
+    "queue-timeout": "retry"
+   }
+  },
+  "outcome": "failed-verdict",
+  "cause": "exit-1",
+  "cancelledBy": null
+ },
+ {
+  "name": "retry label with another value",
+  "input": {
+   "endReason": "queue-timeout",
+   "started": false,
+   "exitCode": null,
+   "killReason": "queue timeout waiting for queue 'default'",
+   "hold": false,
+   "testwalk": false,
+   "labels": {
+    "queue-timeout": "yes"
+   }
+  },
+  "outcome": "infra-failed",
+  "cause": "queue-timeout",
+  "cancelledBy": null
+ },
+ {
+  "name": "busy exit 75 the program declared",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 75,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "busy"
+  },
+  "outcome": "cancelled",
+  "cause": "busy",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "busy hint on an exit other than 75",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 1,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "busy"
+  },
+  "outcome": "failed-verdict",
+  "cause": "exit-1",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 75 with a hint that is not busy",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 75,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "later"
+  },
+  "outcome": "infra-failed",
+  "cause": "tempfail",
+  "cancelledBy": null
+ },
+ {
+  "name": "hold released after its whole wait found no room",
+  "input": {
+   "endReason": "released",
+   "started": true,
+   "exitCode": 0,
+   "killReason": "released via tman release: no-room: no runner had room in 45m",
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "no-room",
+  "cancelledBy": null
+ },
+ {
+  "name": "hold released with another reason",
+  "input": {
+   "endReason": "released",
+   "started": true,
+   "exitCode": 0,
+   "killReason": "released via tman release: job finished",
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "passed",
+  "cause": "released",
   "cancelledBy": null
  }
 ]

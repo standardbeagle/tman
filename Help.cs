@@ -49,7 +49,8 @@ public static class Help
                               not after the starvation bound. No later run starts ahead of it
                               unless its history says it ends before this run could start; one
                               reservation per queue (later reservers wait in line behind it); it
-                              lapses after 30m, and the run then waits in normal order
+                              lapses after 30m, and the run then waits in normal order (draining
+                              past backfill-until, as any waiter does)
           --service           a run that never ends (a dev server, a watch): booked in the queue
                               like a hold, so no exclusive or starving run waits for it to end;
                               an alias whose block sets `service true` does the same
@@ -272,13 +273,23 @@ public static class Help
             (`tman kill`, queue timeout), 130 when cancelled or refused.
             """),
         new("release",
-            ["tman release <hold-id>... [--reason <text>]"],
+            ["tman release <hold-id>... [--reason <text>]",
+             "tman release <hold-id> [--cpu-seconds S] [--peak-mem M] [--reason <text>]"],
             "give a hold's booking back",
             """
             Ends a hold, recording it released (endReason "released", exit status 0) rather than
             killed. A hold --wait left is ended at once; one a tman process keeps is asked to end
             and does within a second (killed after 5s if not). Refuses anything that is not a hold:
             a run is ended with `tman kill`. Holds are named by id or id prefix, never by name.
+
+            A hold books for work tman does not run, and the owner tman samples may not be that work
+            (a Windows CI job held from WSL). The owner that measured the work says what it used:
+
+              --cpu-seconds S     CPU seconds the work used; recorded as the hold's cpuSeconds
+              --peak-mem M        its peak memory (2048, 2g, 512m); recorded as peakMemMb
+
+            Either marks the record usageReported, written in the same write that ends the hold. One
+            hold at a time, and only an admitted one: a hold still in line ran nothing.
 
             exit: 0, or 1 when a target is not a live hold.
             """),
@@ -328,7 +339,7 @@ public static class Help
             exit: 0, or 127 for an undeclared queue or a bad flag.
             """),
         new("predict",
-            ["tman predict [--label K=V]... [--json]", "tman predict --errors [--since 7d] [--json]"],
+            ["tman predict [--label K=V]... [--json]", "tman predict --errors [--projection] [--since 7d] [--json]"],
             "what a run with these labels is predicted to use here",
             """
             Reads the history tman keeps of finished runs (<store>/history/, the last 32 runs per key)
@@ -343,6 +354,9 @@ public static class Help
               --errors            how far the predictions of runs filed in the last --since (7d) were
                                   from what they used: peak/predicted and duration/predicted ratios,
                                   overall, by source, and the keys furthest off
+              --projection        with --errors: how late the runs that passed a draining waiter ended
+                                  against the end they were admitted on, and how late those waiters
+                                  started against the start projected when first passed
             """),
         new("prio",
             ["tman prio <id|name|--label K=V>... <n> [--json]"],

@@ -39,6 +39,8 @@ public sealed class RunSummary
     public string CommandHash { get; set; } = "";
     public RunState State { get; set; }
     public int? ExitCode { get; set; }
+    /// <summary>The program's own word on its exit (<see cref="RunRecord.ExitHint"/>), which its outcome is judged by.</summary>
+    public string? ExitHint { get; set; }
     public string? KillReason { get; set; }
     public bool Hold { get; set; }
     /// <summary>A hold of work already running took no place in line, which a replay of the queue has to know.</summary>
@@ -56,7 +58,11 @@ public sealed class RunSummary
     public long PeakMemMb { get; set; }
     public double? AdmittedCores { get; set; }
     public long? AdmittedMemMb { get; set; }
+    public double? CappedFromCores { get; set; }
+    public double? CappedAtCores { get; set; }
     public double? QueuedSeconds { get; set; }
+    public PassNote? Passed { get; set; }
+    public DateTime? ProjectedStartUtc { get; set; }
     public string[]? RemovedContainers { get; set; }
     // the rest of what `tman list --json` reports of a finished run (JsonReport.WriteRun), so a run read
     // back from the index reports as it did from its record, the cut command line aside
@@ -74,6 +80,7 @@ public sealed class RunSummary
     public DateTime? ReservedUtc { get; set; }
     public bool Detached { get; set; }
     public bool Released { get; set; }
+    public bool UsageReported { get; set; }
     public int? OwnerPid { get; set; }
     public DateTime? OwnerStartUtc { get; set; }
     public long? OwnerStartTicks { get; set; }
@@ -122,6 +129,7 @@ public sealed class RunSummary
             CommandHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(full)))[..16],
             State = r.State,
             ExitCode = r.ExitCode,
+            ExitHint = r.ExitHint,
             KillReason = r.KillReason is { Length: > 400 } k ? k[..400] + "…" : r.KillReason,
             Hold = r.Hold,
             HeldRunning = r.HeldRunning,
@@ -137,7 +145,11 @@ public sealed class RunSummary
             PeakMemMb = r.PeakMemMb,
             AdmittedCores = r.AdmittedCores,
             AdmittedMemMb = r.AdmittedMemMb,
+            CappedFromCores = r.CappedFromCores,
+            CappedAtCores = r.CappedAtCores,
             QueuedSeconds = r.QueuedSeconds,
+            Passed = r.Passed,
+            ProjectedStartUtc = r.ProjectedStartUtc,
             RemovedContainers = r.RemovedContainers,
             AgentSession = r.AgentSession,
             RunnerPid = r.RunnerPid,
@@ -153,6 +165,7 @@ public sealed class RunSummary
             ReservedUtc = r.ReservedUtc,
             Detached = r.Detached,
             Released = r.Released,
+            UsageReported = r.UsageReported,
             OwnerPid = r.OwnerPid,
             OwnerStartUtc = r.OwnerStartUtc,
             OwnerStartTicks = r.OwnerStartTicks,
@@ -203,6 +216,7 @@ public sealed class RunSummary
         Args = Args,
         State = State,
         ExitCode = ExitCode,
+        ExitHint = ExitHint,
         KillReason = KillReason,
         Hold = Hold,
         HeldRunning = HeldRunning,
@@ -218,7 +232,11 @@ public sealed class RunSummary
         PeakMemMb = PeakMemMb,
         AdmittedCores = AdmittedCores,
         AdmittedMemMb = AdmittedMemMb,
+        CappedFromCores = CappedFromCores,
+        CappedAtCores = CappedAtCores,
         QueuedSeconds = QueuedSeconds,
+        Passed = Passed,
+        ProjectedStartUtc = ProjectedStartUtc,
         RemovedContainers = RemovedContainers,
         AgentSession = AgentSession,
         RunnerPid = RunnerPid,
@@ -234,6 +252,7 @@ public sealed class RunSummary
         ReservedUtc = ReservedUtc,
         Detached = Detached,
         Released = Released,
+        UsageReported = UsageReported,
         OwnerPid = OwnerPid,
         OwnerStartUtc = OwnerStartUtc,
         OwnerStartTicks = OwnerStartTicks,
