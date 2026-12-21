@@ -164,6 +164,7 @@ Every policy below applies one of these.
 |---|---|---|
 | A standing run's end, for passes and projections | **proposed:** p90, then its age again; CI hold: its job's p90; other holds and services: never. **Today** (checked): median, then p90, then age again | `Admission.PredictedEnd` (0.28 branch). Moving to p90 makes projected starts later, so promises and `P0` err late; it changes which passes qualify in both directions, measured by stream-of-shorts |
 | A passer's end | p90 (stretched by §7 A4 if capped); a passer with no duration history has no end and may only fit beside | `BackfillEndsFirst`; errs late |
+| A later hold's end, passing a hold past `S0` (0.28.2) | its job's p90 wall time: a CI hold's from its job's history, a peer surface's CI hold (`on=peer`) from wall-only history of that job (`bucket\|ci:<job>\|<class>\|peer`); no history, or a waiting hold whose start cannot be projected, and it may not pass | `BackfillEndsFirst` must be true; a waiting hold drains nothing, so finite runs still pass it by the plain rules. A peer job's use is measured on the peer, so none is filed here |
 | A drainer's projected start | the earlier of the booked projection and (where `measured "on"`) the measured one | admission accepts a run that fits by either (`Admits`), so the start is when the first of them fits; built from the ends above, so it inherits their late bias |
 | The ETA shown to people (`expectedStartAt`) | the waiter's projected start with every waiter and promise ahead of it standing (earlier drainers at their projected starts and p90 durations) | one figure, the one the line protects (§14 O2) |
 | Promises (`Earliest`, `Keeps`) | booked figures (bookings and predictions), not measured room | a promise must hold even if measured use grows to the booking |
@@ -174,7 +175,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff, `starving-beside-holds.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -242,6 +243,22 @@ Every policy below applies one of these.
   take its age again, at least 2 min (`PredictedEnd`). A CI job's hold ends as that job has. Before
   this, one such run made every start unprojectable, and nothing passed.
 - *Reservations* lapse after 30 min (`LapsedReserver`).
+- *A starvation bound for holds* (0.28.2). A waiting hold drains nothing: its admitted peers'
+  owners may queue finite work behind it, which must still pass it. A later **hold**, though, used to
+  pass it whenever the projection could not say it would still be running when the waiting hold could
+  start (`BackfillEndsFirst` null passed). A hold with no wall prediction, or beside admitted holds whose
+  end nobody predicts, always got null, so a stream of small holds could pass a big one for ever:
+  beagle-ab 2026-12-21, a 4-core, 8 GB CI hold waited 45 min and was given back `no-room` while later
+  holds (lint jobs, peer-surface CI jobs, a 30-min model job) were admitted at once. Past `S0` a waiting
+  hold now keeps its place against later holds: one passes only when `BackfillEndsFirst` is true. Finite
+  runs pass it as before. To keep the safe passes, a peer surface's CI hold (`on=peer`) is now predicted
+  its job's wall time from wall-only history (its use is the peer's, so none is filed). A queued CI hold
+  on this surface already carries its job's prediction from the moment it joins (`History.PredictJob`).
+  No cycle: the waiting hold waits only on admitted bookings, and admitted holds end with their owners'
+  work, which runs nested on their bookings or as finite runs that still pass it. The cost is a later
+  hold's wait. A waiting hold that never fits (it needs room day-long holds keep) holds the holds behind
+  it until its owner gives it back (a CI job's hook does so `no-room` at its time budget, I2a); finite
+  runs keep passing. Model: `hold-starvation-bound.kdl`.
 
 **Falls short.**
 1. *No cutoff once a waiter drains.* Each pass is judged on projections, and every error that
