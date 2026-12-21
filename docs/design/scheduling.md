@@ -825,10 +825,14 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   memory growth for 2 h, with no live descendant, is flagged `idle-hold` to the state review, which
   asks its owner. Nothing ends it (a hold books work tman did not start).
 
-- **D5. A nested run uses only what its parent holds.** A nested run that needs a counted slot its
-  parent did not book is refused at once with `nested-needs-slot: <name>`, never queued. The parent
-  books it up front with `--also-queue`. (A parent may also release its whole booking and re-join with
-  the larger set; it re-joins at its original line time, D2.)
+- **D5. A nested run whose parent holds a slot uses only what its parent holds.** A nested run that
+  needs a counted slot its parent did not book is refused at once with `nested-needs-slot`, never
+  queued, when the parent holds at least one slot. The parent books it up front with `--also-queue`.
+  (A parent may also release its whole booking and re-join with the larger set; it re-joins at its
+  original line time, D2.) A parent that holds no slot cannot be part of a circular wait, so its
+  children book and wait for slots as any run does: CI steps nest under `TMAN_RUN_ID=ci-<runner>`,
+  a parent with no record, and they need slots such as a database's. Model:
+  `tests/Statewalk/models/nested-slot.kdl` (`no-slot-holder-waits`, `no-circular-wait`).
 - **D6. Every retry has a cap and backoff.** Release-and-retry (D2, G3): at most 5 attempts, with N7's
   backoff; then the principal fails with `infra-failed: gave-up` and names what it waited for. Moves:
   at most 3 (as today). Shed-and-retry: once. A model invariant checks that each loop terminates.
@@ -1629,7 +1633,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 7 | Finish-first herds placers and favours a black hole; the move check ignores the target | the 31 of 108 hours it saves can be lost; flapping | N2 (score with `lasts_on`, own sends, target ETA; moves correct herds) and N9 | fleet-run | |
 | 8 | A lapsed reservation never drains again | a big run that asked for priority waits behind a plain one | S1: drop the lapse exclusion in `Drains` | tman | yes, in progress |
 | 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4) | tman, fleet-run | |
-| 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot` | tman | yes, in progress |
+| 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot`, when the parent holds a slot | tman | yes, in progress |
 | 11 | No fair share between projects | one project's flood takes a runner | F1/F2: decayed dominant-resource penalty, 0 to 15 min | tman | |
 | 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook and the daemon's agent holds | fleet-run, daemon | yes, in progress |
 | 13 | Three ETAs and lossy wait reasons | the user cannot tell why a run waits or when it may start | O1/O2 | tman, daemon | |
