@@ -427,9 +427,9 @@ queue is the only limit they all share. A machine that declares no `default` que
   taken inside an admitted run (its `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in
   line at all, since that run may be what a waiter ahead waits for (one whose `TMAN_RUN_ID` names no
   admitted run, a stale environment, keeps its place like any hold).
-  A waiting hold drains nothing (finite runs its peers' owners queue behind it must pass it), but past
-  the starvation bound it keeps its place against later holds: one passes it only when its history says
-  it ends before the waiting hold could start.
+  A waiting hold drains nothing for finite runs (its peers' owners may queue theirs behind it), but past
+  `backfill-until` it drains for later holds: one passes it only when its history says it ends before the
+  waiting hold could start, or it fits beside it then.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
@@ -537,7 +537,8 @@ p90 duration against the time the admitted runs free enough room, each projected
 duration from admission (`tman predict` shows both). An admitted run with no history, or past its p90, is
 expected to take its age again (at least 2 minutes), and a CI job's hold to last as long as that job has (its
 p90; for a job on the other surface, `on=peer`, from the wall time of its past holds alone, since its use is
-measured there); other holds and services never end. Past a draining waiter — a reservation or a run past
+measured there: its `predicted` object says `wallOnly: true`, with `cores` and `memMb` null, and `tman queue` shows
+its wall time); other holds and services never end. Past a draining waiter — a reservation or a run past
 `backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
