@@ -95,7 +95,7 @@ public static class QueueReport
         admits &= !refused;
         // not admitted at what it asks for: the cores a pass would admit it at, held to them (Admission.CoreCapped), as the arbiter judges it
         double? capped = null;
-        if (!admits && !refused && Confinement.CanHoldCpuQuota && Arbiter.CpuCapping() == Config.Switch.On
+        if (!admits && !refused && Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On
             && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
                 mode == Config.Switch.On && room.Closed is null ? room.FreeCores : null,
                 mode == Config.Switch.On ? (cand, c) => room.Fits(Measured.CandidateCost(cand, c)) : null,

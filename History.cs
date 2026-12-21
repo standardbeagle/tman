@@ -101,6 +101,8 @@ public static class History
         public bool? CpuClean { get; set; }
         /// <summary>The most it needed in each tenth of its life (<see cref="RunRecord.MemNeedCurve"/>).</summary>
         public long[]? MemNeedCurve { get; set; }
+        /// <summary>The mean cores in each tenth of its life (<see cref="RunRecord.CpuCurve"/>); null for a capped run, whose curve is its grant.</summary>
+        public double[]? CpuCurve { get; set; }
         /// <summary>What it booked, and what its history predicted when it joined: the prediction's error is measured against these.</summary>
         public long? BookedMemMb { get; set; }
         public long? PredictedMemMb { get; set; }
@@ -212,6 +214,13 @@ public static class History
         /// whose curve was recorded, × <see cref="CurveHeadroom"/>, in MB. Null under <see cref="MinRuns"/> such runs (<see cref="Measured.RestPeak"/>).
         /// </summary>
         public long[]? RestPeakMb { get; set; }
+        /// <summary>
+        /// For each tenth of a typical run's life, the cores it uses: the p90 over uncapped runs of the work whose curve was recorded. Null
+        /// under <see cref="MinRuns"/> such runs, and for a pool. A capped run's stretch is read from it (<see cref="Admission.Stretch"/>).
+        /// </summary>
+        public double[]? CpuCurve { get; set; }
+        /// <summary>The p90 of the work's peak cores; 0 for a pool. A capped run without a <see cref="CpuCurve"/> is stretched by it.</summary>
+        public double PeakCores { get; set; }
         public string Why { get; set; } = "";
     }
 
@@ -364,6 +373,8 @@ public static class History
             MemClean = r.MemClean,
             CpuClean = r.CpuClean,
             MemNeedCurve = r.MemNeedCurve,
+            // a capped run's curve is its quota, not what the work would take: it would make every stretch 1 (design §7 A4)
+            CpuCurve = r.CappedFromCores is null ? r.CpuCurve : null,
             BookedMemMb = r.AdmittedMemMb,
             PredictedMemMb = r.Prediction?.MemMb,
             PredictedWallSeconds = r.Prediction?.WallSeconds,
@@ -628,6 +639,8 @@ public static class History
             Key = key, Source = source, Runs = entries.Count, Factor = Math.Round(factor, 2),
             MemMb = memMb, Cores = cores, WallSeconds = wall, MedianWallSeconds = medianWall, CpuSeconds = cpu, Why = why,
             RestPeakMb = pooled ? null : RestPeak(entries),
+            CpuCurve = pooled ? null : CpuCurveOf(entries),
+            PeakCores = pooled ? 0 : Math.Round(P90(entries.Select(e => e.PeakCores)), 1),
         };
     }
 
@@ -690,6 +703,20 @@ public static class History
             rest[d] = (long)Math.Ceiling(p90 * CurveHeadroom);
         }
         return rest;
+    }
+
+    /// <summary>The p90, at each tenth of a run's life, of the mean cores uncapped runs of this work used (<see cref="Prediction.CpuCurve"/>).</summary>
+    internal static double[]? CpuCurveOf(IReadOnlyList<Entry> entries)
+    {
+        var curves = entries.Select(e => e.CpuCurve).Where(c => c is { Length: RunSampler.CurveTenths }).Select(c => c!).ToList();
+        if (curves.Count < MinRuns) return null;
+        var curve = new double[RunSampler.CurveTenths];
+        for (var d = 0; d < curve.Length; d++)
+        {
+            var at = d;
+            curve[d] = Math.Round(P90(curves.Select(c => c[at])), 2);
+        }
+        return curve;
     }
 
     static int? IntLabel(IReadOnlyDictionary<string, string>? labels, string key) =>

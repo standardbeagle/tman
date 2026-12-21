@@ -424,7 +424,24 @@ public static class Arbiter
         if (room is not null) Measured.Sample(queueName, room, line.Count, now);
         var lightPrograms = LightPrograms();
         // CPU-capped admission (Admission.CoreCapped), where a CPU quota can hold the run to what it is granted
-        var capping = Confinement.CanHoldCpuQuota ? CpuCapping() : Config.Switch.Off;
+        var capping = Confinement.CanHoldCpuQuota ? CpuCapping(measuredMode) : Config.Switch.Off;
+        // design §5 I5: a capped run that blocks a waiter takes the cores that have freed up before anything new is admitted; this
+        // pass then judges every waiter against the raised booking. Written under the record lock; its runner takes the grant up
+        // (RaisedGrant) and raises its quota. A heartbeat that lands first overwrites it, and the next pass raises it again: the booking
+        // is never below the quota the runner holds, only, for a moment, above it
+        foreach (var (run, to) in Admission.Uncaps(effective, all, admitted, outside))
+        {
+            var was = run.AdmittedCores;
+            if (Store.ChangeIfStill(run.Id, d =>
+                {
+                    if (d is not { AdmittedUtc: not null, CappedFromCores: not null } || (d.AdmittedCores ?? 0) >= to) return false;
+                    d.AdmittedCores = to;
+                    return true;
+                }) is null) continue;
+            run.AdmittedCores = to;
+            Measured.Log("uncapped", run, measuredMode, room, now, l =>
+                (l["fromCores"], l["toCores"], l["predictedCores"]) = (was, to, run.CappedFromCores));
+        }
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -520,7 +537,7 @@ public static class Arbiter
                 if (capping == Config.Switch.On)
                 {
                     (cappedFrom, cost, real, admit) = (cost.Cores, cap.Cost, Measured.CandidateCost(cap.Candidate, cap.Cost), true);
-                    (w.AdmittedCores, w.CappedFromCores) = (cap.Cost.Cores, cappedFrom);
+                    (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cappedFrom);
                 }
                 else
                 {
@@ -629,12 +646,24 @@ public static class Arbiter
         return Outcome.Done;
     }
 
-    /// <summary>The machine config's cpu-capped switch; off when the file cannot be read, which never stops a pass.</summary>
-    internal static Config.Switch CpuCapping()
+    /// <summary>
+    /// The machine config's cpu-capped switch; unset, <c>on</c> where measured admission is on and <c>observe</c> elsewhere (design §17: on a
+    /// machine whose record the replay does not reproduce, the cap is watched before it acts). Off when the file cannot be read, which
+    /// never stops a pass.
+    /// </summary>
+    internal static Config.Switch CpuCapping(Config.Switch measured)
     {
-        try { return Config.MachineSwitches().CpuCapped; }
+        try { return Config.MachineSwitches().CpuCapped ?? (measured == Config.Switch.On ? Config.Switch.On : Config.Switch.Observe); }
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return Config.Switch.Off; }
     }
+
+    /// <summary>
+    /// The grant a capped run's runner takes up from <paramref name="disk"/>, which a pass may have raised (<see cref="Admission.Uncaps"/>):
+    /// only a higher one, never a lower; null for an uncapped run or no change.
+    /// </summary>
+    internal static double? RaisedGrant(RunRecord mine, RunRecord disk) =>
+        mine.CappedFromCores is { } from && disk.CappedFromCores is not null && disk.AdmittedCores is { } raised
+        && raised > (mine.AdmittedCores ?? 0) + 1e-9 ? Math.Min(raised, from) : null;
 
     /// <summary>The machine config's light programs (<see cref="LightLane"/>); none when the file cannot be read, which never stops a pass.</summary>
     internal static IReadOnlySet<string>? LightPrograms()
@@ -667,7 +696,7 @@ public static class Arbiter
             (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);
         // so are a capped admission's cores: without them the run books, and is held to, what it asked for
         if (disk.CappedFromCores is not null)
-            (mine.CappedFromCores, mine.AdmittedCores) = (disk.CappedFromCores, disk.AdmittedCores);
+            (mine.CappedFromCores, mine.CappedAtCores, mine.AdmittedCores) = (disk.CappedFromCores, disk.CappedAtCores, disk.AdmittedCores);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
         return true;
     }

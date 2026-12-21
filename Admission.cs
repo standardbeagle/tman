@@ -1012,14 +1012,19 @@ public static class Admission
     internal static bool PassBeside = true;
 
     /// <summary>
-    /// How much longer than predicted a run held to fewer cores than predicted is expected to take: predicted ÷ granted cores
-    /// (<see cref="RunRecord.CappedFromCores"/> ÷ <see cref="RunRecord.AdmittedCores"/>), 1 for a run admitted at what it asked for. Every
-    /// projection of when a run ends reads its prediction through this (<see cref="PredictedEnd"/>, <see cref="BackfillEndsFirst"/>,
-    /// <see cref="Measured.RestPeak"/>), so a capped run is never planned as if it had its cores. A run whose work never used its
-    /// prediction ends sooner than that; the planning errs late, toward whoever waits for it.
+    /// How many times longer than predicted a capped run takes: 1 for an uncapped one. Over the work's uncapped CPU curve
+    /// (<see cref="History.Prediction.CpuCurve"/>), the mean over its tenths of max(1, cores ÷ grant): a test phase near one core runs at
+    /// its own speed under a cap above it, a build phase at eight runs four times as long under two (design §7 A4). Without a curve, the
+    /// p90 peak cores ÷ grant, else predicted ÷ granted; never under 1. The grant is the one it started at (<see cref="RunRecord.CappedAtCores"/>):
+    /// a grant raised later shortens what is left, and projecting the whole run by it would err early. Errs late (design P5).
     /// </summary>
-    internal static double Stretch(RunRecord r) =>
-        r.CappedFromCores is { } from && r.AdmittedCores is > 0 and var granted && from > granted ? from / granted : 1;
+    internal static double Stretch(RunRecord r)
+    {
+        if (r.CappedFromCores is not { } from || (r.CappedAtCores ?? r.AdmittedCores) is not { } granted || granted <= 0 || from <= granted) return 1;
+        if (r.Prediction?.CpuCurve is { Length: > 0 } curve) return curve.Average(c => Math.Max(1, c / granted));
+        if (r.Prediction is { PeakCores: > 0 } p) return Math.Max(1, p.PeakCores / granted);
+        return from / granted;
+    }
 
     /// <summary>
     /// The least share of its predicted cores a run is ever admitted at (<see cref="CapFloor"/>). Settable for the replay; production never
@@ -1074,6 +1079,34 @@ public static class Admission
     }
 
     /// <summary>The cores the bookings leave in <paramref name="queue"/>: its budget less what each admitted run is charged and outside load.</summary>
+    /// <summary>
+    /// The capped runs of <paramref name="queue"/> to raise before anything new is admitted, and the cores to raise each to (design §5 I5):
+    /// one that holds a counted slot another waiter wants, or any while a waiter drains the queue (the reservation's holder, one past
+    /// backfill-until, or a starving one), takes the cores the bookings leave free, oldest admission first, toward its prediction and never
+    /// past it. A grant never goes down. A slow run that others wait behind ends sooner; a cap that blocks nobody stays as it is.
+    /// </summary>
+    internal static List<(RunRecord Run, double Cores)> Uncaps(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside)
+    {
+        var raised = new List<(RunRecord, double)>();
+        var below = admitted.Where(r => r.CappedFromCores is { } f && r.AdmittedCores is { } g && g < f).OrderBy(r => r.AdmittedUtc).ToList();
+        if (below.Count == 0) return raised;
+        var now = Clock.UtcNow;
+        var holder = ReservationHolder(queue.Name, all, now);
+        var waiting = all.Where(o => o is { State: RunState.Queued, AdmittedUtc: null } && o.Queue == queue.Name).ToList();
+        var drained = waiting.Any(o => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold && !LapsedReserver(o, now)) || Starving(o));
+        var slotWanted = queue.Slots is not null && waiting.Any(o => (o.AdmittedSlots ?? 0) > 0);
+        var free = FreeCores(queue, admitted, outside);
+        foreach (var r in below)
+        {
+            if (!(drained || slotWanted && (r.AdmittedSlots ?? 0) > 0)) continue;
+            var to = Math.Floor(Math.Min(r.CappedFromCores!.Value, r.AdmittedCores!.Value + free) * 10 + 1e-9) / 10;
+            if (to <= r.AdmittedCores.Value + 1e-9) continue;
+            free -= to - r.AdmittedCores.Value;
+            raised.Add((r, to));
+        }
+        return raised;
+    }
+
     internal static double FreeCores(NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside)
     {
         var used = admitted.Sum(r => ChargeOf(r).Cores);
@@ -1087,8 +1120,7 @@ public static class Admission
     {
         var copy = System.Text.Json.JsonSerializer.Deserialize(
             System.Text.Json.JsonSerializer.Serialize(w, RunRecordJsonContext.Default.RunRecord), RunRecordJsonContext.Default.RunRecord)!;
-        copy.AdmittedCores = granted;
-        copy.CappedFromCores = predicted;
+        (copy.AdmittedCores, copy.CappedAtCores, copy.CappedFromCores) = (granted, granted, predicted);
         return copy;
     }
 

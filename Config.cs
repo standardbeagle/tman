@@ -408,7 +408,7 @@ public static class Config
     /// held to them (<see cref="Admission.CoreCapped"/>). On unless the file says otherwise; observing logs `would-cap` and admits nothing.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
-        Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null, Switch CpuCapped = Switch.On);
+        Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null, Switch? CpuCapped = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
