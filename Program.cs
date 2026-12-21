@@ -445,16 +445,18 @@ public static partial class Program
             // for ever. Refusing it breaks hold-and-wait for slot holders, so no circular wait can form (model nested-slot.kdl).
             if (booked && queue?.Also is { Count: > 0 } wanted)
             {
-                var parent = sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? "");
-                var held = NestedSlot.HeldBy(parent);
+                // the run whose booking covers this one (Nesting walks up through nested runs that book nothing); a peer's slots are its own queues
+                var parent = sameWork ?? nesting.Parent;
+                var prefix = sameWork is null && nesting.OnPeer ? Nesting.PeerPrefix : "";
+                var held = NestedSlot.HeldBy(parent).Select(h => prefix + h).ToList();
                 var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
-                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing) is { } slotRefusal) throw slotRefusal;
+                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing, prefix) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
                     var holds = parent is null ? "something" : parent.Queue is null ? "its booking"
                         : $"{parent.AdmittedCores ?? 0:0.#} cores and {Canon.Mem(parent.AdmittedMemMb ?? 0)} of '{parent.Queue}'";
                     Console.Error.WriteLine(
-                        $"tman: this run is part of {(parent is null ? "its parent" : $"run {parent.Id}")}, which holds no slot of " +
+                        $"tman: this run is part of {(parent is null ? "its parent" : $"run {prefix}{parent.Id}")}, which holds no slot of " +
                         $"{string.Join(", ", missing.Select(m => $"'{m.Name}'"))}: it books its own, and the parent keeps {holds} while this run waits for it");
                     var first = Config.MachineQueues().First(q => q.Name == missing[0].Name) with { Timeout = queue.Queue.Timeout };
                     Config.KeepLastGoodMachineConfig = true;
