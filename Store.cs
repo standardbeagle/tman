@@ -80,6 +80,12 @@ public sealed class RunRecord
     public DateTime LastOutputUtc { get; set; }
     public RunState State { get; set; } = RunState.Running;
     public int? ExitCode { get; set; }
+    /// <summary>
+    /// What the program itself said its exit means, written to <see cref="Runner.ExitHintEnvVar"/>'s file before it exited
+    /// (<c>busy</c>: an exit 75 by design, see <see cref="RunOutcome"/>); null when it said nothing. Read only for an exit
+    /// the program chose, never for a kill.
+    /// </summary>
+    public string? ExitHint { get; set; }
     /// <summary>The effective caps this run was started under — the same shape the config parses into.</summary>
     public Caps Caps { get; set; } = new();
     public long PeakMemMb { get; set; }
@@ -868,6 +874,45 @@ public static class Store
 
     static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
 
+    /// <summary>Where a run's program may leave its exit hint (<see cref="RunRecord.ExitHint"/>); its runner reads and removes it.</summary>
+    internal static string ExitHintPathFor(string id) => Path.Combine(RunsDir, id + ".exit-hint");
+
+    /// <summary>The longest exit hint read: a word, never a report.</summary>
+    internal const int MaxExitHintBytes = 64;
+
+    /// <summary>
+    /// The exit hint the program left for run <paramref name="id"/>, removed as it is read; null when there is none or it is
+    /// not one short kebab-case word. Anything else is not a hint and is not kept, but never silently: tman says so on stderr.
+    /// </summary>
+    public static string? TakeExitHint(string id)
+    {
+        var hint = TakeExitHint(id, out var refused);
+        if (refused is not null) Console.Error.WriteLine($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
+        return hint;
+    }
+
+    internal static string? TakeExitHint(string id, out string? refused)
+    {
+        refused = null;
+        var path = ExitHintPathFor(id);
+        string? text = null;
+        try
+        {
+            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buf = new byte[MaxExitHintBytes + 1];
+            var n = f.ReadAtLeast(buf, buf.Length, throwOnEndOfStream: false);
+            if (n <= MaxExitHintBytes) text = System.Text.Encoding.UTF8.GetString(buf, 0, n).Trim();
+            else refused = $"over {MaxExitHintBytes} bytes";
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { refused = $"cannot read it: {e.Message}"; }
+        finally { Delete(path); }
+        if (text is null) return null;
+        if (text.Length is > 0 and <= 32 && text.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-')) return text;
+        refused = text.Length == 0 ? "the file is empty" : "not one lower-case word";
+        return null;
+    }
+
     /// <summary>
     /// Asks a run to end as killed, for <paramref name="reason"/>. A live runner is the only writer
     /// of its record — a second writer saving the outcome loses it to the runner's next save of the
@@ -1161,6 +1206,7 @@ public static class Store
             Retention.AfterCompactionSummaryForTest?.Invoke(id);
             if (Delete(live)) Retention.CountCompacted(text.Length);
             Delete(KillRequestPathFor(id));
+            Delete(ExitHintPathFor(id));
             return true;
         }
         if (!alreadyArchived) AppendToIndex(r);
@@ -1175,8 +1221,9 @@ public static class Store
         try { StoreRename.Replace(live, archived); }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
-        // a kill request for a run that has ended is moot
+        // a kill request (or an exit hint) for a run that has ended is moot
         Delete(KillRequestPathFor(id));
+        Delete(ExitHintPathFor(id));
         if (r.HeartbeatUtc > DateTime.UnixEpoch && r.HeartbeatUtc <= DateTime.UtcNow)
         {
             try { File.SetLastWriteTimeUtc(archived, r.HeartbeatUtc); }
@@ -1216,6 +1263,7 @@ public static class Store
         Delete(PathFor(id));
         Delete(ArchivePathFor(id));
         Delete(KillRequestPathFor(id));
+        Delete(ExitHintPathFor(id));
     }
 
     /// <summary>

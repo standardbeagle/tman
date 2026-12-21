@@ -69,6 +69,12 @@ public static class Runner
     /// </summary>
     public const string ExitStatusUnknownReason = "child exit status unknown";
 
+    /// <summary>
+    /// The file a run's program may write one word to before it exits, saying what its exit means (<see cref="RunRecord.ExitHint"/>):
+    /// <c>busy</c> before a busy exit 75. The program declares it; tman never guesses it.
+    /// </summary>
+    public const string ExitHintEnvVar = "TMAN_EXIT_HINT_FILE";
+
     const int MonitorTickMs = 1000;
 
     /// <summary>
@@ -201,6 +207,8 @@ public static class Runner
         };
         foreach (var a in record.Args) psi.ArgumentList.Add(a);
         psi.Environment[ParentIdEnvVar] = record.Id;
+        // this run's own, never an outer run's: a hint is about the exit of the program this run started
+        psi.Environment[ExitHintEnvVar] = Store.ExitHintPathFor(record.Id);
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
@@ -570,6 +578,7 @@ public static class Runner
             {
                 record.State = RunState.Exited;
                 record.ExitCode = exitCode;
+                record.ExitHint = Store.TakeExitHint(record.Id);
             }
             else
             {
