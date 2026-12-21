@@ -758,7 +758,10 @@ run started with the label `prio=N` has that priority until then. `tman queue --
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
 on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside every other
-waiter, each run taken to last its p90; null when nothing can be said.
+waiter, each run taken to last its p90; null when nothing can be said. Every absolute time in `tman queue --json`
+(`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
+document carries `now`, this machine's clock: a placer comparing machines compares the seconds, never two clocks
+(docs/design/scheduling.md §11, N5).
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the

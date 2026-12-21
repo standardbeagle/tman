@@ -54,6 +54,10 @@ below 1.0, behavior changes land in minor releases.
   never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
   every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
 
+- **Times on the wire are relative too.** `tman queue --json` carries `now` (this machine's clock) and, beside each absolute time
+  (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`), its seconds from now (`expectedStartInSeconds`, ...). A placer comparing two
+  runners compared two clocks; it now compares seconds (docs/design/scheduling.md §11, N5; gap 15).
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed
