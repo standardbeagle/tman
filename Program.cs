@@ -434,8 +434,9 @@ public static partial class Program
             if (booked && queue?.Also is { Count: > 0 } wanted)
             {
                 var parent = sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? "");
-                var missing = wanted.Where(a => parent?.AlsoQueues?.Any(h => h.Name == a.Name) != true).ToList();
-                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing) is { } refusal) throw refusal;
+                var held = NestedSlot.HeldBy(parent);
+                var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
+                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
                     var holds = parent is null ? "something" : parent.Queue is null ? "its booking"

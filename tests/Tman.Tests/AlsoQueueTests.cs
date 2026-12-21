@@ -567,6 +567,38 @@ public sealed class AlsoQueueTests : IDisposable
     }
 
     [UnixFact("runs a real tman apphost")]
+    public async Task ANestedRunWhoseParentsOnlySlotIsInItsMainQueue_IsRefusedASlotItLacks_AtOnce()
+    {
+        // an agent hold books its slot in its main queue (`tman hold --queue agents --slots 1`), with no also-queue: it holds a slot all the same
+        var parent = Holder("parenta00002", "alpha", [], cores: 0, memMb: 0);
+        parent.AdmittedSlots = 1;
+        Store.Save(parent);
+        Holder("parentb00002", "default", ["beta"]);
+        var (proc, err) = StartTman("parenta00002", "run", "--queue", "default", "--also-queue", "beta", "--", "true");
+        try
+        {
+            Assert.True(proc.WaitForExit(30_000), "the nested run waited for beta while its parent held a slot of alpha");
+            Assert.Equal(Runner.ExitRefused, proc.ExitCode);
+            Assert.Contains("which holds a slot of 'alpha' but none of 'beta'", await err);
+        }
+        finally
+        {
+            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
+    public void WhatAParentHolds_IsItsMainQueuesSlot_AndEachAlsoQueue()
+    {
+        Assert.Empty(NestedSlot.HeldBy(null));
+        Assert.Empty(NestedSlot.HeldBy(new RunRecord { Id = "a", Command = "x", Args = [], Queue = "default", AdmittedCores = 2 }));
+        Assert.Equal(["agents"], NestedSlot.HeldBy(new RunRecord { Id = "b", Command = "x", Args = [], Queue = "agents", AdmittedSlots = 1 }));
+        var joint = Waiter("joint0000009", "default", ["pg", "beta"]);
+        Assert.Equal(["pg", "beta"], NestedSlot.HeldBy(joint));
+        Assert.Null(NestedSlot.Refusal(new RunRecord { Id = "c", Command = "x", Args = [], Queue = "default", AdmittedCores = 2 }, [new AlsoQueue { Name = "pg" }]));
+    }
+
+    [UnixFact("runs a real tman apphost")]
     public async Task ARealJointRunIsSavedAsAnOrdinaryRunWhileItRuns_SoAnOlderTmanCountsItsCoresAndMemory()
     {
         // found by running the older binary beside the new one: the run's own copy of its record still said "waiting" and every heartbeat

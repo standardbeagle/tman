@@ -9,12 +9,25 @@ namespace Tman;
 /// </summary>
 static class NestedSlot
 {
+    /// <summary>
+    /// The queues whose slot <paramref name="parent"/> holds: its main queue when it booked slots there (an agent hold, `tman hold --queue
+    /// agents --slots 1`, books its slot so, with no also-queue), and each also-queue.
+    /// </summary>
+    internal static IReadOnlyList<string> HeldBy(RunRecord? parent)
+    {
+        if (parent is null) return [];
+        var held = new List<string>();
+        if (parent.AdmittedSlots is > 0 && parent.Queue is { } main) held.Add(main);
+        foreach (var a in parent.AlsoQueues ?? []) if (!held.Contains(a.Name)) held.Add(a.Name);
+        return held;
+    }
+
     /// <summary>The refusal for a nested run whose parent holds a slot and that needs <paramref name="missing"/>; null when it may wait.</summary>
     internal static KnownError? Refusal(RunRecord? parent, IReadOnlyList<AlsoQueue> missing)
     {
-        if (parent?.AlsoQueues is not { Count: > 0 } held || missing.Count == 0) return null;
+        if (HeldBy(parent) is not { Count: > 0 } held || missing.Count == 0) return null;
         var lacks = string.Join(", ", missing.Select(m => $"'{m.Name}'"));
-        var has = string.Join(", ", held.Select(h => $"'{h.Name}'"));
+        var has = string.Join(", ", held.Select(h => $"'{h}'"));
         return new KnownError(
             $"nested-needs-slot: this run is part of run {parent.Id}, which holds a slot of {has} but none of {lacks}; a nested run may not " +
             "wait for a slot while its parent holds one, or two such parents could wait on each other for ever",
