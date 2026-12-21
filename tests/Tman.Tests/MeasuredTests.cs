@@ -226,4 +226,30 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(2, rest[9]);    // 1 x 1.1
         Assert.Null(History.RestPeak(entries[..2]));
     }
+
+    // beagle-ab, 2026-12-20: the replay could not tell how busy its cores were while its runs waited, since nothing was logged between admissions
+    [Fact]
+    public void AQueueWithWaitersLogsItsRoom_BusyCoresIncluded_AtMostOnceAMinute()
+    {
+        var room = new Measured.Room { BudgetCores = 11, BusyCores = 10.6, ToComeCores = 1.5, FreeCores = -1.1, InUseMb = 5000, FreeMemMb = 22000 };
+        var log = Path.Combine(Store.Root, Measured.LogName);
+        string[] Lines() => File.Exists(log) ? File.ReadAllLines(log) : [];
+
+        Measured.Sample("q", room, waiting: 0, T0);
+        Assert.Empty(Lines());   // nothing waits: nothing to explain
+
+        Measured.Sample("q", room, waiting: 3, T0);
+        var line = System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(Lines()))!;
+        Assert.Equal("sample", (string?)line["event"]);
+        Assert.Equal(3, (int)line["waiting"]!);
+        Assert.Equal(10.6, (double)line["busyCores"]!);
+        Assert.Equal(1.5, (double)line["toComeCores"]!);
+        Assert.Equal(11, (double)line["budgetCores"]!);
+
+        Measured.Sample("q", room, waiting: 3, T0.AddSeconds(30));
+        Measured.Sample("other", room, waiting: 1, T0.AddSeconds(30));   // another queue samples on its own clock
+        Assert.Equal(2, Lines().Length);
+        Measured.Sample("q", room, waiting: 2, T0 + Measured.SampleEvery);
+        Assert.Equal(3, Lines().Length);
+    }
 }
