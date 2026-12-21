@@ -75,8 +75,10 @@ public static class Measured
     internal static long? ShownCharge(RunRecord r, TimeSpan age, long needNow)
     {
         var yc = YoungCharge();
-        if (yc.Mode != Config.Switch.On || age < yc.After) return null;
-        var seen = Math.Max(r.MemNeedMb ?? 0, needNow);
+        // a nested run is its parent's work, as the floor reads it (Watcher); and with no sampler (samples "off") there is no "most it
+        // has needed so far", only its use now, which a run between two phases can have dropped far below its peak: both keep the booking
+        if (yc.Mode != Config.Switch.On || age < yc.After || r.ParentId is not null || r.MemNeedMb is not { } shown) return null;
+        var seen = Math.Max(shown, needNow);
         return seen > 0 ? Math.Min(r.AdmittedMemMb ?? 0, Charged(seen, yc.K)) : null;
     }
 
@@ -111,7 +113,8 @@ public static class Measured
     {
         if (r.Hold || r.ParentId is not null || r.MemNeedAtChargeMb is not { } atN || atN <= 0 || RestPeak(r, TimeSpan.Zero) is not null) return;
         var yc = YoungCharge();
-        if (yc.Mode == Config.Switch.Off) return;
+        // with measured admission off nothing was charged by what the run had shown: a line would read as a charge that never was
+        if (yc.Mode == Config.Switch.Off || Settings().Mode == Config.Switch.Off) return;
         var charged = Charged(atN, yc.K);
         var booked = r.AdmittedMemMb ?? 0;
         if (booked <= 0 || charged >= booked) return;   // its booking was the smaller figure: E5a never charged it

@@ -738,8 +738,8 @@ minute of its present growth, or the rest of its predicted peak if that is more.
 history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,
 for each tenth, the p90 of what runs of the same work still needed from there to the end (`restPeakMb`), so a build whose peak is
 behind it is not charged for it again. Without a curve it is the whole predicted peak until the run has gone 1.5 × its median
-duration; with no prediction at all, its booking until it has run `young-charge-after` (5 minutes), then `young-charge-k` (2.5)
-times the most it has needed so far, if that is less. A run whose name is new each time is never predicted: on build3 (2026-12-21)
+duration; with no memory prediction at all, its booking until it has run `young-charge-after` (5 minutes), then `young-charge-k` (2.5)
+times the most it has needed so far, if that is less (a nested run, and a run with no sampler, keep their booking). A run whose name is new each time is never predicted: on build3 (2026-12-21)
 two such runs booked 3 GB, used 200 MB and held 5 GB of the room for their whole lives. 5 minutes and 2.5 are fitted from the
 runners' recorded need curves: of the runs still going at 5 minutes, under 1% later needed more than 2.5 times what they had by
 then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it ends (`needAtChargeMb`, `k`, `chargedMb`,

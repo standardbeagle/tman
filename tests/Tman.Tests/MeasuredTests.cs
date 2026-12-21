@@ -269,6 +269,19 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(400, Measured.ToComeMb(older, T0));           // 3 x 200, less 200
     }
 
+    // review of #99: with no sampler the most it has needed is unknown, and use now can be far below an earlier peak; a nested run is
+    // its parent's work. Both keep the booking, never k x a dip
+    [Fact]
+    public void ARunWithNoSampler_OrANestedRun_KeepsItsBooking()
+    {
+        var unsampled = Admitted("a", 4, 3072, TimeSpan.FromMinutes(6), need: null);
+        unsampled.CurrentMemMb = 150;                               // it reached 2 GB, and is between phases now
+        Assert.Equal(3072 - 150, Measured.ToComeMb(unsampled, T0));
+        var nested = Admitted("b", 4, 3072, TimeSpan.FromMinutes(6), need: 200);
+        (nested.MemNeedMb, nested.ParentId) = (220, "parent000001");
+        Assert.Equal(3072 - 200, Measured.ToComeMb(nested, T0));
+    }
+
     [Theory]
     [InlineData("young-charge-k 0.5")]
     [InlineData("young-charge-k 11")]
@@ -285,6 +298,12 @@ public sealed class MeasuredTests : IDisposable
     {
         var log = Path.Combine(Store.Root, Measured.LogName);
         string[] Lines() => File.Exists(log) ? File.ReadAllLines(log) : [];
+        // measured admission off (the default): nothing was charged, so nothing is logged as charged
+        var unserved = Admitted("z", 4, 3072, TimeSpan.FromMinutes(20), need: 100);
+        (unserved.MemNeedAtChargeMb, unserved.MemNeedMb) = (200, 480);
+        Measured.LogYoungCharge(unserved, T0);
+        Assert.Empty(Lines());
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { measured \"observe\" }\n");
         var kept = Admitted("a", 4, 3072, TimeSpan.FromMinutes(20), need: 100);
         (kept.MemNeedAtChargeMb, kept.MemNeedMb) = (200, 480);
         Measured.LogYoungCharge(kept, T0);

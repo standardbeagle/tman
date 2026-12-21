@@ -1339,7 +1339,14 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   Model: `tests/Statewalk/models/young-charge.kdl` (`fresh-charged-its-booking`,
   `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`), each failing in its unprotected
   variant (`young-charge-unprotected.sh`). Replay: `tman-replay queue-now` on the moment above. Ships
-  in 0.28.1, ahead of the rest of step 3, because it is the case that needs no history to fix.
+  in 0.28.2, ahead of the rest of step 3, because it is the case that needs no history to fix.
+
+  "No prediction" means no memory prediction: a prediction with no memory figure and no curve is charged
+  this way too. A nested run keeps its booking (it is its parent's work, as the floor reads it), and so
+  does a run with no sampler (`samples "off"`), which has no peak so far, only its use now. `observe`
+  logs what it would have charged and charges the booking; every run it served logs a `young-charge`
+  line at its end (`needAtChargeMb`, `k`, `chargedMb`, `finalNeedMb`, `outgrown`) while measured
+  admission is not off, which is how the 0.9% is checked live.
 - **E6. One owner per memory reserve.** The budget is the host's share for tman (set by the machine's
   setup); the measured margin is tman's allowance for prediction error (tuned only by the state
   review, A2); earlyoom is the host's last resort and is set below the floor, so it fires only after
