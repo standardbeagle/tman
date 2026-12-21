@@ -123,6 +123,7 @@ public static class JsonReport
         w.WriteString("state", StateName(r));
         String(w, "endReason", EndReason(r));
         Number(w, "exitCode", r.ExitCode);
+        String(w, "exitHint", r.ExitHint);
         Number(w, "tmanExit", r.IsFinished ? Runner.ExitCodeFor(r) : null);
         String(w, "killReason", r.KillReason);
         // what the end means for the fleet (RunOutcome): a failing test is a verdict delivered, not a fault

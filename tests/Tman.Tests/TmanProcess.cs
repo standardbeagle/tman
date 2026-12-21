@@ -15,7 +15,7 @@ static class TmanProcess
     /// tman: under `tman test` this suite carries TMAN_RUN_ID, and a child that inherited it would
     /// read itself as nested and skip its queue.
     /// </summary>
-    static readonly string[] Inherited = ["TMAN_RUN_ID", "TMAN_WRAPPER_RUN", "TMAN_LABELS", "CLAUDE_CODE_SESSION_ID"];
+    static readonly string[] Inherited = ["TMAN_RUN_ID", "TMAN_WRAPPER_RUN", "TMAN_LABELS", "TMAN_EXIT_HINT_FILE", "CLAUDE_CODE_SESSION_ID"];
 
     public sealed record Result(int Exit, string Out, string Err);
 

@@ -39,6 +39,8 @@ public sealed class RunSummary
     public string CommandHash { get; set; } = "";
     public RunState State { get; set; }
     public int? ExitCode { get; set; }
+    /// <summary>The program's own word on its exit (<see cref="RunRecord.ExitHint"/>), which its outcome is judged by.</summary>
+    public string? ExitHint { get; set; }
     public string? KillReason { get; set; }
     public bool Hold { get; set; }
     /// <summary>A hold of work already running took no place in line, which a replay of the queue has to know.</summary>
@@ -122,6 +124,7 @@ public sealed class RunSummary
             CommandHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(full)))[..16],
             State = r.State,
             ExitCode = r.ExitCode,
+            ExitHint = r.ExitHint,
             KillReason = r.KillReason is { Length: > 400 } k ? k[..400] + "…" : r.KillReason,
             Hold = r.Hold,
             HeldRunning = r.HeldRunning,
@@ -203,6 +206,7 @@ public sealed class RunSummary
         Args = Args,
         State = State,
         ExitCode = ExitCode,
+        ExitHint = ExitHint,
         KillReason = KillReason,
         Hold = Hold,
         HeldRunning = HeldRunning,

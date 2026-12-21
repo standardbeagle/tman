@@ -33,7 +33,11 @@ public class OutcomeTests
             i.GetProperty("exitCode") is { ValueKind: JsonValueKind.Number } c ? c.GetInt32() : null,
             Str(i, "killReason"),
             i.GetProperty("hold").GetBoolean(),
-            i.GetProperty("testwalk").GetBoolean());
+            i.GetProperty("testwalk").GetBoolean(),
+            i.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Object
+                ? l.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!)
+                : null,
+            i.TryGetProperty("exitHint", out var h) && h.ValueKind == JsonValueKind.String ? h.GetString() : null);
         Assert.True(Str(v, "outcome") == got.Outcome && Str(v, "cause") == got.Cause && Str(v, "cancelledBy") == got.CancelledBy,
             $"{name}: expected {Str(v, "outcome")}/{Str(v, "cause")}/{Str(v, "cancelledBy")}, got {got.Outcome}/{got.Cause}/{got.CancelledBy}");
     }
@@ -116,5 +120,79 @@ public class OutcomeTests
         r.EndOnQueueTimeout("queue timeout waiting for queue 'default'", TimeSpan.FromSeconds(100));
         Assert.Equal("infra-failed", r.Outcome);
         Assert.Equal("queue-timeout", r.OutcomeCause);
+    }
+
+    [Fact]
+    public void AQueueTimeout_OfAnAttemptItsCallerRetries_IsRetrying_NotAFault()
+    {
+        // the CI hook's 5-minute attempts: 241 of 333 timeouts in three days were admitted on a later attempt of the same job
+        var r = Finished(RunState.Queued);
+        r.Pid = 0;
+        r.Hold = true;
+        r.Labels = new(StringComparer.Ordinal) { ["kind"] = "ci", [RunOutcome.QueueTimeoutLabel] = RunOutcome.QueueTimeoutRetry };
+        r.EndOnQueueTimeout("queue timeout waiting for queue 'default'", TimeSpan.FromMinutes(5));
+        Assert.Equal(("cancelled", "retrying", "relocated"), (r.Outcome, r.OutcomeCause, r.CancelledBy));
+    }
+
+    [Fact]
+    public void ADeclaredBusyExit_IsCancelledByItsOwner()
+    {
+        var r = Finished(RunState.Exited, 75);
+        r.ExitHint = RunOutcome.BusyHint;
+        Assert.Equal(("cancelled", "busy", "owner"), (r.Outcome, r.OutcomeCause, r.CancelledBy));
+    }
+}
+
+/// <summary>A program declares what its own exit means through the file <see cref="Runner.ExitHintEnvVar"/> names.</summary>
+public class OutcomeExitHintRunTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly TempDir _cwd = new();
+    string _lastErr = "";
+
+    public void Dispose()
+    {
+        _home.Dispose();
+        _cwd.Dispose();
+    }
+
+    async Task<JsonElement> OnlyRun(string script)
+    {
+        var ran = await TmanProcess.Run(_home.Path, _cwd.Path, null, "run", "--no-queue", "--", "sh", "-c", script);
+        Assert.True(ran.Exit == 75, ran.Err);
+        _lastErr = ran.Err;
+        var list = await TmanProcess.Run(_home.Path, _cwd.Path, null, "list", "--all", "--json");
+        Assert.Equal(0, list.Exit);
+        return Assert.Single(JsonDocument.Parse(list.Out).RootElement.GetProperty("runs").EnumerateArray()).Clone();
+    }
+
+    static string? Str(JsonElement e, string n) => e.GetProperty(n) is { ValueKind: JsonValueKind.String } s ? s.GetString() : null;
+
+    [UnixFact("runs sh through the built tman")]
+    public async Task AProgramsDeclaredBusyExit_IsRecorded_AndIsNotAFault()
+    {
+        var run = await OnlyRun("printf 'busy\\n' > \"$TMAN_EXIT_HINT_FILE\"; exit 75");
+        Assert.True(Str(run, "exitHint") == "busy", run.GetRawText() + "\n" + _lastErr);
+        Assert.Equal(("cancelled", "busy", "owner"), (Str(run, "outcome"), Str(run, "outcomeCause"), Str(run, "cancelledBy")));
+        // read once and removed: nothing is left beside the record
+        Assert.Empty(Directory.EnumerateFiles(_home.Path, "*.exit-hint", SearchOption.AllDirectories));
+    }
+
+    [UnixFact("runs sh through the built tman")]
+    public async Task AnExit75WithNoHint_IsStillTempfail()
+    {
+        var run = await OnlyRun("exit 75");
+        Assert.Null(Str(run, "exitHint"));
+        Assert.Equal(("infra-failed", "tempfail"), (Str(run, "outcome"), Str(run, "outcomeCause")));
+    }
+
+    [UnixFact("runs sh through the built tman")]
+    public async Task AHintThatIsNotOneWord_IsNotKept()
+    {
+        var run = await OnlyRun("echo 'busy: the database is down' > \"$TMAN_EXIT_HINT_FILE\"; exit 75");
+        Assert.Null(Str(run, "exitHint"));
+        Assert.Equal("tempfail", Str(run, "outcomeCause"));
+        Assert.Contains("exit hint ignored: not one lower-case word", _lastErr);
+        Assert.Empty(Directory.EnumerateFiles(_home.Path, "*.exit-hint", SearchOption.AllDirectories));
     }
 }

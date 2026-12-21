@@ -1450,6 +1450,15 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `tests/Tman.Tests/outcome-vectors.json`, which BeagleTerm's fleet stats and dev-setup's fleet-run
   share to classify records an older tman wrote. The same three fields are in the record file and
   `tman status --json` (`Outcome`, `OutcomeCause`, `CancelledBy`), and `tman status <id>` shows them.
+- **What the caller declares refines the outcome; tman never guesses it from timing.** A run labelled
+  `queue-timeout=retry` (`--label queue-timeout=retry`) is one its caller books again if it times out
+  waiting: that timeout is `cancelled` / `retrying` by `relocated`, and only the attempt the caller does
+  not retry (no label) counts as `queue-timeout`. A program may write one word to the file
+  `$TMAN_EXIT_HINT_FILE` names before it exits: `busy` before an exit 75 says the exit is a busy exit by
+  design (`cancelled` / `busy` by `owner`), not `tempfail`. tman reads the hint only for an exit the
+  program made, records it as `exitHint`, and removes the file. A hold released with a reason starting
+  `no-room:` (`tman release --reason "no-room: …"`, the CI hook giving up after its whole wait) is
+  `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise.

@@ -81,7 +81,7 @@ tier "models-hold" {
 // carries. Three tiers, one model's scenarios each, run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the three models that are checked only (race-lock-claim, hold-idle, backfill). Their builds are the models tiers', to the same paths.
+// checks the six models that are checked only (race-lock-claim, hold-idle, backfill, sizes, outcome-declared, young-charge). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -94,6 +94,7 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/sizes.kdl"
+  statewalk "check" "tests/Statewalk/models/outcome-declared.kdl"
   // young-charge.kdl is check-only; each of its protections taken out must fail check
   statewalk "check" "tests/Statewalk/models/young-charge.kdl"
   build "sh" "tests/Statewalk/models/young-charge-unprotected.sh"
@@ -160,4 +161,5 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/sizes.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission.kdl"
   statewalk "tlc" "tests/Statewalk/models/admission_lane.kdl"
+  statewalk "tlc" "tests/Statewalk/models/outcome-declared.kdl"
 }
