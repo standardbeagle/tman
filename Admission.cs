@@ -705,21 +705,35 @@ public static class Admission
         var onlyUndrainable = admitted.All(Undrainable);
         var starving = Starving(candidate);
         // the starvation rule (applied to the candidate at the end): a run past the bound starts beside undrainable work whatever it
-        // books, once no finite run is admitted; never a hold beside other bookings, never while the peer surface is busy, and never
-        // into a queue already over its budget. One copy, because a hold keeps no place behind a waiter only while this rule will
-        // start that waiter whatever holds are admitted (StartsBesideHolds below)
-        bool StarvesPastHolds(RunRecord w) => Starving(w) && (!w.Hold || admitted.Count == 0) && !queue.PeerBusy;
-        bool StarvationStarts(RunRecord w) => onlyUndrainable && StarvesPastHolds(w);
+        // books, once no finite run is admitted and the peer surface is idle; never a hold beside other bookings, and never into a
+        // queue already over its budget. One copy, because whether a hold keeps its place behind a waiter is judged by what this rule
+        // (or the exclusive rule, the same past the budget) needs of the queue (StartsBesideHolds below)
+        bool StarvesPastHolds(RunRecord w) => Starving(w) && (!w.Hold || admitted.Count == 0);
+        bool StarvationStarts(RunRecord w) => onlyUndrainable && StarvesPastHolds(w) && !queue.PeerBusy;
         bool PastBudgetAllowed(AdmissionCost c) => !(overBudget && admitted.Count > 0) && SlotsFit(c, costs.Sum(x => x.Slots), queue);
-        // a waiter that starts once no finite run is admitted, beside any holds, whatever they book, so no hold can delay it: an
-        // exclusive run, or a starving one the starvation rule starts now or as soon as the finite runs end, and this candidate leaves
-        // the bookings within the budget (one admitted past it by the measured room would hold the waiter's start back). A starving
-        // run the rule cannot start (the peer is busy, the queue is over its budget) waits for room like any waiter, and a hold behind
-        // it keeps its place: beagle-ab 2026-12-21, a 4-core build run waited 52 minutes past the bound, the peer surface busy,
-        // while later holds were admitted at once
+        // a waiter the rule starts beside any holds, whatever they book, once the admitted finite runs end (and, for a starving run,
+        // the peer is idle): an exclusive run, or a starving finite one. A hold behind it delays it only by what the rule needs of the
+        // queue: the bookings within the budget, and its slots. So a hold that leaves the bookings within the budget keeps no place
+        // behind it; one admitted past the budget on the measured room, or while the bookings are past it, keeps its place like any
+        // later run (beagle-ab 2026-12-21: a 4-core build run waited 52 minutes past the bound while later holds were admitted,
+        // some on the measured room past the budget). Whether the peer is busy is not asked: a hold within the budget does not move
+        // the run's start, and keeping it waiting for the peer would make a hold the peer's own CI job took here wait on itself
         var candidateKeepsTheBudget = bookedCores + cost.Cores <= queue.Cores && bookedMemMb + cost.MemMb <= queue.MemMb;
         bool StartsBesideHolds(RunRecord w) =>
-            w.Exclusive || (!w.Hold && StarvesPastHolds(w) && PastBudgetAllowed(CostOf(w)) && candidateKeepsTheBudget);
+            (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(CostOf(w)) && candidateKeepsTheBudget;
+        // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
+        // (only services, holds no history ends and outside load left), or, for a run the starvation or exclusive rule starts, what is
+        // left keeps the bookings within the budget and its slots free; a hold, past the bound, starts on an empty queue. A waiter
+        // nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with room for it
+        // (design §8, INV-D3)
+        bool StartReachable(RunRecord w)
+        {
+            var stays = admitted.Where(r => !Projected(r)).Select(ChargeOf).ToList();
+            var need = CostOf(w);
+            if (Fits(need, stays, queue)) return true;
+            if (w.Hold) return stays.Count == 0;
+            return stays.Sum(c => c.Cores) <= queue.Cores && stays.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, stays.Sum(c => c.Slots), queue);
+        }
         var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
@@ -756,20 +770,22 @@ public static class Admission
             // take: the earlier waiter's own cost is what the gap is judged against, so an equal or
             // larger newcomer always queues behind it
             var position = Position(candidate, all);
-            if (position is > 1)
+            // a hold taken by an admitted run's own work (a CI job's step, a tman run's child: RunRecord.WithinRun) keeps no place in
+            // line: that run may be waiting on it, and a waiter ahead may be waiting for that run to end. Room is all it waits for
+            if (position is > 1 && !(candidate.Hold && candidate.WithinRun is not null))
             {
                 // a run keeps its place only ahead of waiters it could delay. An exclusive waiter
                 // waits for finite runs to drain, not for room, so judging a newcomer against its
                 // cost — which always fits — refused everyone behind it for as long as it waited.
-                // A hold delays no waiter that starts beside holds whatever they book (an exclusive
-                // one, or a starving one the starvation rule starts now); a finite run passes an exclusive waiter until it starves, and
-                // from then on waits, so the host drains for it
+                // A hold delays no waiter that starts beside holds whatever they book (an exclusive or
+                // starving one, while the hold leaves the bookings within the budget), nor one nothing can ever start; a finite run
+                // passes an exclusive waiter until it starves, and from then on waits, so the host drains for it
                 // in a queue that counts slots, a waiter that needs a slot is delayed by any booking
                 // that takes one, a hold included, so it keeps its place ahead of slot-costing holds
                 // even while it would otherwise start beside them
                 var earlier = EarlierWaiters(candidate, all)
                     .Where(o => candidate.Hold
-                        ? !StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)
+                        ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
                         : !o.Exclusive || Drains(o))
                     .ToList();
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
