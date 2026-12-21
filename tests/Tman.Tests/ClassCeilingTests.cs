@@ -42,13 +42,14 @@ public sealed class ClassCeilingTests : IDisposable
 
     static readonly TimeSpan Gate = TimeSpan.FromSeconds(5);
 
-    static RunRecord Rec(string id, long memMb, bool admitted, string? kind = "ci", TimeSpan? joinedAgo = null, bool reserve = false, bool hold = false)
+    static RunRecord Rec(string id, long memMb, bool admitted, string? kind = "ci", TimeSpan? joinedAgo = null, bool reserve = false, bool hold = false,
+        string queue = "q")
     {
         var me = ProcUtil.OwnStart();
         var at = DateTime.UtcNow - (joinedAgo ?? TimeSpan.FromSeconds(1));
         var r = new RunRecord
         {
-            Id = id, Name = id, Command = "/bin/sh", Args = [], Group = "g@" + id, Queue = "q", Cwd = "/tmp",
+            Id = id, Name = id, Command = "/bin/sh", Args = [], Group = "g@" + id, Queue = queue, Cwd = "/tmp",
             State = admitted ? RunState.Running : RunState.Queued, AdmittedCores = 1, AdmittedMemMb = memMb,
             QueuedUtc = at, StartedUtc = at, HeartbeatUtc = DateTime.UtcNow, AdmittedUtc = admitted ? at : null, Arbitrated = true,
             Reserve = reserve, Hold = hold,
@@ -234,6 +235,157 @@ public sealed class ClassCeilingTests : IDisposable
         Pass();
         Assert.Null(Reload(w).AdmittedUtc);
         Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+    }
+
+    // ---- the review of #113: the guarantees C3, C4 and INV-C2 held only in one queue, and only for a waiter the pass judged
+
+    /// <summary>
+    /// C4 across queues: a member past backfill-until in queue x keeps the class's room once it fits, and a later member in queue y does
+    /// not take it on the pass y's own release wakes (x passes only on its backstop). The drainer used to count only while it did not
+    /// fit, so the next small member of y passed it every time room came back. Model: class-ceiling-passes.kdl, cross-queue-drain.
+    /// </summary>
+    [Fact]
+    public void AMemberPastBackfillUntilInAnotherQueue_KeepsTheRoomItFits_FromALaterMember()
+    {
+        _home.WriteFile("tman.kdl", Queue + "queue \"y\" { cores 16; mem \"64g\" }\n" + Ci);
+        var big = Rec("member00big1", 6 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(40));
+        var small = Rec("member0small", 4 * 1024, admitted: false, queue: "y");
+
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("y", null, Gate));
+
+        Assert.Null(Reload(small).AdmittedUtc);
+        Assert.Contains("member00big1", Reload(small).Waiting?.Gate);
+        Assert.Null(Reload(big).AdmittedUtc);   // y's pass does not admit x's waiter: x's pass does, when it is woken
+    }
+
+    /// <summary>A member that fits beside the past-B member's need still passes it: only what would take its room is held.</summary>
+    [Fact]
+    public void ALaterMemberThatLeavesThePastBMemberItsRoom_StillPasses()
+    {
+        _home.WriteFile("tman.kdl", Queue + "queue \"y\" { cores 16; mem \"64g\" }\n" + Ci);
+        Rec("member00big1", 6 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(40));
+        var small = Rec("member0small", 2 * 1024, admitted: false, queue: "y");
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("y", null, Gate));
+        Assert.NotNull(Reload(small).AdmittedUtc);
+    }
+
+    /// <summary>A member ending wakes every queue, so a member waiting in another queue is judged at once, not at its backstop.</summary>
+    [Fact]
+    public void AMemberEnding_WakesTheOtherQueues()
+    {
+        _home.WriteFile("tman.kdl", Queue + "queue \"y\" { cores 16; mem \"64g\" }\n" + Ci);
+        var ending = Rec("member000001", 2 * 1024, admitted: true, queue: "y");
+        var evt = Store.QueueEventPath(Admission.QueueKey("q"));
+        var before = File.Exists(evt) ? File.ReadAllText(evt) : null;
+        Thread.Sleep(20);
+        ending.State = RunState.Exited;
+        ending.ExitCode = 0;
+        Store.Save(ending);
+        Assert.True(File.Exists(evt));
+        Assert.NotEqual(before, File.ReadAllText(evt));
+    }
+
+    /// <summary>
+    /// INV-C2 with a joint member: a pass for its own queue alone leaves the joint member to the joint pass, and used to leave it in the
+    /// line too, unjudged by its class, so a non-member behind it waited for a member the class holds. Model: class-ceiling-passes.kdl,
+    /// joint-unjudged.
+    /// </summary>
+    [Fact]
+    public void ANonMemberBehindAJointMemberTheClassHolds_IsNotHeldBehindIt_InAPassOfItsOwnQueue()
+    {
+        _home.WriteFile("tman.kdl", Queue + "queue \"r\" { slots 2 }\n" + Ci);
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var joint = Rec("member0joint", 4 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(2));
+        joint.AlsoQueues = [new AlsoQueue { Name = "r" }];
+        Store.Save(joint);
+        var other = Rec("other0000001", 4 * 1024, admitted: false, kind: null);
+
+        Pass();   // the queue's own pass, not the joint one
+
+        Assert.Null(Reload(joint).AdmittedUtc);
+        Assert.NotNull(Reload(other).AdmittedUtc);
+    }
+
+    /// <summary>
+    /// C3: a reserver its class holds does not hold the queue's reservation, so its lapse clock is not started and no waiter's note names
+    /// it as the holder. Model: class-ceiling-passes.kdl, held-reserver.
+    /// </summary>
+    [Fact]
+    public void AClassBlockedReserver_IsNotStampedAsTheReservationsHolder_NorNamedAsIt()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var reserver = Rec("member000001", 4 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        // a non-member that waits on the queue's own budget, so its note is written
+        var other = Rec("other0000001", 60 * 1024, admitted: false, kind: null);
+        Pass();
+        Assert.Null(Reload(reserver).ReservedUtc);
+        Assert.NotEqual(reserver.Id, Reload(other).Waiting?.ReservationHolder);
+    }
+
+    /// <summary>
+    /// A run whose parent is admitted is not held for a past-B member of its class: its parent waits on it, and holding it keeps the
+    /// parent's booking, and so the class's room, for as long as the parent waits (a deadlock when the parent is a member hold whose job's
+    /// runs inherit its labels). The ceiling still holds it. Model: class-ceiling-passes.kdl, child-drained.
+    /// </summary>
+    [Fact]
+    public void AChildOfAnAdmittedRun_IsNotHeldForAPastBMember_OnlyByTheCeiling()
+    {
+        var parent = Rec("parenthold01", 4 * 1024, admitted: true, hold: true);
+        Rec("member00big1", 6 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(40), hold: true);
+        var child = Rec("child0000001", 2 * 1024, admitted: false);
+        child.ParentId = parent.Id;
+        Store.Save(child);
+        Pass();
+        Assert.NotNull(Reload(child).AdmittedUtc);
+    }
+
+    /// <summary>A pass whose line holds no member does not wait for the class lock: the class cannot change by it.</summary>
+    [Fact]
+    public void APassWithNoMemberInItsLine_DoesNotWaitForTheClassLock()
+    {
+        var other = Rec("other0000001", 1024, admitted: false, kind: null);
+        using var held = Admission.ClaimGate(Arbiter.ClassesGate, TimeSpan.FromSeconds(2));
+        Assert.NotNull(held);
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromMilliseconds(200)));
+        Assert.NotNull(Reload(other).AdmittedUtc);
+    }
+
+    /// <summary>start-now is one more door: it passes the line and the bookings, never the class's ceiling.</summary>
+    [Fact]
+    public void StartNow_DoesNotPassTheCeiling()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var w = Rec("member000001", 4 * 1024, admitted: false);
+        w.StartNowUtc = DateTime.UtcNow;
+        Store.Save(w);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+    }
+
+    /// <summary>A member over its booking is charged what it uses: the class's room is what the slice really holds.</summary>
+    [Fact]
+    public void AMemberOverItsBooking_IsChargedWhatItUses()
+    {
+        var over = Rec("held00000001", 2 * 1024, admitted: true);
+        over.CurrentMemMb = 7 * 1024;
+        Store.Save(over);
+        var w = Rec("member000001", 2 * 1024, admitted: false);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+    }
+
+    /// <summary>The report's count of members waiting on the class leaves out holds of running work, which no pass holds.</summary>
+    [Fact]
+    public void TheReport_DoesNotCountAHoldOfRunningWork_AsWaitingOnTheClass()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var running = Rec("member000001", 4 * 1024, admitted: false, hold: true);
+        running.HeldRunning = true;
+        Store.Save(running);
+        var all = Store.LoadLive();
+        var report = RunClass.Report(Config.MachineClasses(), all, DateTime.UtcNow, TimeSpan.FromMinutes(30));
+        Assert.Equal(0, Assert.Single(report).Waiting);
     }
 
     // ---- size.learned

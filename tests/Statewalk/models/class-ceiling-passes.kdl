@@ -1,0 +1,293 @@
+// The class's ceiling as the passes decide it (RunClass.Blocker, Arbiter.PassHeld): one pass per queue, each judging its own line, with
+// the code's own rules as the guards, written as the arithmetic the code does (a member's charge in units; `have` is what the class's
+// admitted members are charged). class-ceiling.kdl states what a class guarantees; this model is how the passes keep it, and it exists
+// because that one could not fail: its guards were its invariants, it had one queue, every member was judged by the pass that saw it,
+// and the review of #113 found three ways the code broke the guarantees it checked (docs/design/scheduling.md §6.1, "Why the model
+// missed them").
+//
+// Each guarantee here is checked on the VERDICT a pass reaches, recorded with what it was judged on: a pass that admits a member into
+// the room a past-B member needs lands it in TookRoom, a non-member told to wait behind a member its class holds lands in
+// ToldBehindHeldMember, and so on. The invariants forbid those verdicts; whether a guard can reach one is what the rule decides.
+//
+// Four classes, independent (their own members and ceilings), one per finding:
+// - Class A, ceiling 3: a member d of 2 units in queue x that ages past backfill-until (B), and two members of 1 unit in queue y. Only
+//   y's pass admits s1/s2 and only x's pass admits d: y's release wakes y, and x passes only on its backstop.
+// - Class B, ceiling 3: a keeper k of 2 units, a joint member j of 2 (`--also-queue`: only the joint pass admits it), a reserver r of 2,
+//   all in queue q, and a non-member n in q behind them. The single-queue pass of q judges n.
+// - Class D, ceiling 3: a member hold h of 2 units past B, an admitted member hold p of 2 units whose job waits on its child run c of
+//   1 unit (a member: it inherited the hold's labels), which ends only after c has run.
+// class-ceiling-passes-unprotected.sh puts back the rule as the code had it at the review; each variant must fail its invariant.
+model "class-ceiling-passes"
+fixture "ci-class-passes"
+actor "passX" role="passX"
+actor "passY" role="passY"
+actor "passQ" role="passQ"
+actor "passJoint" role="passJoint"
+actor "work" role="work"
+
+// ---- Class A: the drain for a past-B member, across two queues
+
+machine "Drainer" {
+    state "Young" initial=#true terminal=#true observe="a member of 2 units waiting in queue x, younger than backfill-until"
+    state "PastB" terminal=#true observe="still waiting, past backfill-until: the class keeps its room for it"
+    state "Admitted" terminal=#true observe="admitted by x's pass"
+    instance "d"
+    action "ages" environment=#true description="it waits past backfill-until" {
+        move from="Young" to="PastB"
+        roles "work"
+    }
+    action "admitYoungD" description="x's pass: have + 2 <= 3" {
+        requires "count(Small, Admitted) + count(Small, TookRoom) + 2 <= 3"
+        move from="Young" to="Admitted"
+        roles "passX"
+    }
+    action "admitPastD" description="x's pass: have + 2 <= 3" {
+        requires "count(Small, Admitted) + count(Small, TookRoom) + 2 <= 3"
+        move from="PastB" to="Admitted"
+        roles "passX"
+    }
+    action "endsD" environment=#true description="and the next member like it joins x's line" {
+        move from="Admitted" to="Young"
+        roles "work"
+    }
+}
+
+machine "Small" {
+    state "Waits" initial=#true terminal=#true observe="a member of 1 unit waiting in queue y"
+    state "Admitted" terminal=#true observe="admitted by y's pass, leaving the class room for d"
+    state "TookRoom" terminal=#true observe="admitted by y's pass into the room d, past backfill-until, needed"
+    instance "s1"
+    instance "s2"
+    // d young or admitted: the ceiling alone
+    action "admitS" description="y's pass, d not past B: have + 1 <= 3" {
+        requires "not (d is PastB) and count(Small, Admitted) + count(Small, TookRoom) + count(Drainer, Admitted) + count(Drainer, Admitted) + 1 <= 3"
+        move from="Waits" to="Admitted"
+        roles "passY"
+    }
+    // d past B: RunClass.Blocker refuses this member when have + need(d) + need(this) > ceiling (d's room is kept until x's pass comes)
+    action "admitSBesideD" description="y's pass, d past B and the drain permits it; d still fits after: have + 1 + 2 <= 3" {
+        requires "d is PastB and count(Small, Admitted) + count(Small, TookRoom) + 2 + 1 <= 3 and count(Small, Admitted) + count(Small, TookRoom) + 1 + 2 <= 3"
+        move from="Waits" to="Admitted"
+        roles "passY"
+    }
+    action "admitSOverD" description="y's pass, d past B and the drain permits it; d no longer fits after: have + 1 + 2 > 3" {
+        requires "d is PastB and count(Small, Admitted) + count(Small, TookRoom) + 2 + 1 <= 3 and count(Small, Admitted) + count(Small, TookRoom) + 1 + 2 > 3 and count(Small, Admitted) + count(Small, TookRoom) + 1 <= 3"
+        move from="Waits" to="TookRoom"
+        roles "passY"
+    }
+    action "endsS" environment=#true description="and the next member like it joins y's line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+    action "endsSOver" environment=#true description="and the next member like it joins y's line" {
+        move from="TookRoom" to="Waits"
+        roles "work"
+    }
+}
+
+// ---- Class B: what a single-queue pass sees of a joint member and a reserver its class holds
+
+machine "Keeper" {
+    state "Waits" initial=#true terminal=#true observe="a member of 2 units, in line"
+    state "Admitted" terminal=#true observe="admitted: 2 units of class B"
+    instance "k"
+    action "admitK" description="q's pass: have + 2 <= 3" {
+        requires "count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3"
+        move from="Waits" to="Admitted"
+        roles "passQ"
+    }
+    action "endsK" environment=#true description="and the next member like it joins the line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Joint" {
+    state "Waits" initial=#true terminal=#true observe="a member of 2 units in q that also books a slot of r; only the joint pass admits it"
+    state "Admitted" terminal=#true observe="admitted by the joint pass"
+    instance "j"
+    action "admitJ" description="the joint pass: have + 2 <= 3" {
+        requires "count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3"
+        move from="Waits" to="Admitted"
+        roles "passJoint"
+    }
+    action "endsJ" environment=#true description="and the next joint member joins the line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Reserver" {
+    state "Waits" initial=#true terminal=#true observe="a member of 2 units with --reserve, not the queue's reservation holder yet"
+    state "Stamped" terminal=#true observe="the queue's reservation holder, stamped (its lapse clock runs), judged so while its class had room"
+    state "StampedHeld" terminal=#true observe="stamped as the queue's reservation holder while its class held it"
+    state "Admitted" terminal=#true observe="admitted"
+    instance "r"
+    // the holder is chosen over the line less the members their class holds (Arbiter: classBlocked, computed before the stamp)
+    action "stampR" description="q's pass stamps it the holder: its class has room for it" {
+        requires "count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3"
+        move from="Waits" to="Stamped"
+        roles "passQ"
+    }
+    action "stampHeldR" description="q's pass stamps it the holder while its class holds it" {
+        requires "count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 > 3 and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3"
+        move from="Waits" to="StampedHeld"
+        roles "passQ"
+    }
+    action "admitR" description="q's pass: have + 2 <= 3" {
+        requires "count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3"
+        move from="Stamped" to="Admitted"
+        roles "passQ"
+    }
+    action "endsR" environment=#true description="it ends, and the next reserver joins the line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+    action "unstampR" environment=#true description="the reservation lapses or another pass judges it again" {
+        move from="Stamped" to="Waits"
+        roles "work"
+    }
+    action "unstampHeldR" environment=#true description="the reservation lapses or another pass judges it again" {
+        move from="StampedHeld" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Queue" {
+    state "Room" initial=#true terminal=#true observe="q's own budget has room for n"
+    state "Full" terminal=#true observe="q's own budget has none"
+    instance "q"
+    action "fills" environment=#true description="other work takes q's room" {
+        move from="Room" to="Full"
+        roles "work"
+    }
+    action "frees" environment=#true description="and gives it back" {
+        move from="Full" to="Room"
+        roles "work"
+    }
+}
+
+machine "Other" {
+    state "Behind" initial=#true terminal=#true observe="a non-member in q's line behind j"
+    state "Admitted" terminal=#true observe="admitted"
+    state "Told" terminal=#true observe="told to wait: q has no room"
+    state "ToldBehindMember" terminal=#true observe="told to wait behind j, which its class does not hold and q has room for: j goes first"
+    state "ToldBehindHeldMember" terminal=#true observe="told to wait behind j while j's class holds it"
+    instance "n"
+    // q's own pass sees j in the line unless its class holds it (classBlocked over the whole line, before the loop)
+    action "admitN" description="q's pass: room, and j is not ahead of it in the line it sees" {
+        requires "q is Room and not (j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3)"
+        move from="Behind" to="Admitted"
+        roles "passQ"
+    }
+    action "tellN" description="q's pass: no room" {
+        requires "q is Full"
+        move from="Behind" to="Told"
+        roles "passQ"
+    }
+    action "tellNBehindJ" description="q's pass: j is ahead and fits, its class having room for it" {
+        requires "q is Room and j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3"
+        move from="Behind" to="ToldBehindMember"
+        roles "passQ"
+    }
+    action "tellNBehindHeldJ" description="q's pass: j is ahead in the line it sees while j's class holds it" {
+        requires "q is Room and j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 > 3 and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3"
+        move from="Behind" to="ToldBehindHeldMember"
+        roles "passQ"
+    }
+    action "againN" environment=#true description="the next pass judges it again, or it ends and the next non-member joins" {
+        move from="Told" to="Behind"
+        roles "work"
+    }
+    action "againNBehind" environment=#true description="the next pass judges it again" {
+        move from="ToldBehindMember" to="Behind"
+        roles "work"
+    }
+    action "againNBehindHeld" environment=#true description="the next pass judges it again" {
+        move from="ToldBehindHeldMember" to="Behind"
+        roles "work"
+    }
+    action "endsN" environment=#true description="it ends, and the next non-member joins" {
+        move from="Admitted" to="Behind"
+        roles "work"
+    }
+}
+
+// ---- Class D: a past-B member hold, and an admitted member hold whose job waits on its own child run
+
+machine "PastHold" {
+    state "PastB" initial=#true terminal=#true observe="a member hold of 2 units waiting past backfill-until"
+    state "Admitted" terminal=#true observe="admitted"
+    instance "h"
+    action "admitH" description="have + 2 <= 3" {
+        requires "count(Parent, Running) + count(Parent, Running) + count(Child, Admitted) + 2 <= 3"
+        move from="PastB" to="Admitted"
+        roles "passQ"
+    }
+    action "endsH" environment=#true description="and the next one waits past backfill-until" {
+        move from="Admitted" to="PastB"
+        roles "work"
+    }
+}
+
+machine "Parent" {
+    state "Running" initial=#true terminal=#true observe="an admitted member hold of 2 units whose job waits on its child run"
+    state "Done" terminal=#true observe="its job ended, after its child ran"
+    instance "p"
+    action "endsP" environment=#true description="its job ends once its child has run" {
+        requires "c is Admitted"
+        move from="Running" to="Done"
+        roles "work"
+    }
+    action "againP" environment=#true description="the next job's hold is admitted" {
+        requires "c is Waits and count(PastHold, Admitted) + count(PastHold, Admitted) + 2 <= 3"
+        move from="Done" to="Running"
+        roles "work"
+    }
+}
+
+machine "Child" {
+    state "Waits" initial=#true terminal=#true observe="a run of 1 unit, a member by the labels it inherited"
+    state "Admitted" terminal=#true observe="admitted"
+    state "HeldForDrainer" terminal=#true observe="held for h, its parent not admitted"
+    state "HeldUnderParent" terminal=#true observe="held for h while its admitted parent waits on it"
+    instance "c"
+    // the drain holds it when h is past B and taking it leaves h no room: have + 2 + 1 > 3; never a run whose parent is admitted
+    action "admitC" description="the ceiling has room and the drain does not hold it" {
+        requires "count(Parent, Running) + count(Parent, Running) + count(Child, Admitted) + count(PastHold, Admitted) + count(PastHold, Admitted) + 1 <= 3 and not (h is PastB and count(Parent, Running) + count(Parent, Running) + 2 + 1 > 3 and not (p is Running))"
+        move from="Waits" to="Admitted"
+        roles "passQ"
+    }
+    action "holdC" description="the drain holds it, its parent not admitted" {
+        requires "not (p is Running) and h is PastB and count(Parent, Running) + count(Parent, Running) + 2 + 1 > 3 and not (p is Running)"
+        move from="Waits" to="HeldForDrainer"
+        roles "passQ"
+    }
+    action "holdCUnderParent" description="the drain holds it while its parent is admitted" {
+        requires "p is Running and h is PastB and count(Parent, Running) + count(Parent, Running) + 2 + 1 > 3 and not (p is Running)"
+        move from="Waits" to="HeldUnderParent"
+        roles "passQ"
+    }
+    action "endsC" environment=#true description="it ends; the next job's child joins the line" {
+        requires "p is Done"
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+    action "againC" environment=#true description="the next pass judges it again" {
+        move from="HeldForDrainer" to="Waits"
+        roles "work"
+    }
+    action "againCUnder" environment=#true description="the next pass judges it again" {
+        move from="HeldUnderParent" to="Waits"
+        roles "work"
+    }
+}
+
+// C4 across queues: no pass admits a member into the room a member past backfill-until needs, in any queue
+invariant "past-b-member-keeps-its-room" "count(Small, TookRoom) == 0"
+// INV-C2: a non-member is never told to wait behind a member its class holds, joint or not
+invariant "nonmember-not-held-by-class" "count(Other, ToldBehindHeldMember) == 0"
+// C3: a member its class holds is never the queue's reservation holder
+invariant "held-member-holds-no-reservation" "count(Reserver, StampedHeld) == 0"
+// the drain never holds a run its admitted parent waits on: that holds the parent's room, which the drainer waits for
+invariant "child-of-admitted-run-not-drained" "count(Child, HeldUnderParent) == 0"
