@@ -380,7 +380,15 @@ public class ReservationTests : IDisposable
         Assert.Contains("holds the queue's reservation", text);
 
         using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
+        // docs/design/scheduling.md §11, N5: this machine's clock, and every absolute time in seconds from it, for a reader with another clock
+        Assert.Equal(now, doc.RootElement.GetProperty("now").GetDateTime().ToUniversalTime(), TimeSpan.FromMilliseconds(1));
         var q = doc.RootElement.GetProperty("queues")[0];
+        var end = q.GetProperty("admitted")[0];
+        Assert.InRange(end.GetProperty("predictedEndInSeconds").GetDouble(), 590, 600);
+        Assert.Equal((end.GetProperty("predictedEndAt").GetDateTime().ToUniversalTime() - now).TotalSeconds,
+            end.GetProperty("predictedEndInSeconds").GetDouble(), 0);
+        Assert.True(q.GetProperty("waiting")[1].TryGetProperty("predictedStartInSeconds", out _));
+        Assert.True(q.GetProperty("probe").TryGetProperty("expectedStartInSeconds", out _));
         Assert.True(q.GetProperty("draining").GetBoolean());
         var res = q.GetProperty("reservation");
         Assert.Equal("reserver0001", res.GetProperty("holderId").GetString());
