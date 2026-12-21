@@ -33,6 +33,12 @@ for (var i = 0; i < args.Length; i++)
         case "--from": from = Time(args[++i]); break;
         case "--to": to = Time(args[++i]); break;
         case "--measured": measured = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        // CPU-capped admission (Admission.CoreCapped) at a floor of <cores>:<share>, e.g. 1:0 (one core), 0:0.25, 0:0.5, 1:0.5; off when not given
+        case "--cap":
+            var floor = args[++i].Split(':');
+            Simulator.CpuCapped = true;
+            (Admission.CapFloorCores, Admission.CapFloorShare) = (double.Parse(floor[0], CultureInfo.InvariantCulture), double.Parse(floor[1], CultureInfo.InvariantCulture));
+            break;
         case "--rules": rules = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal); break;
         case "--cap-mem":
             var cap = args[++i].Split('=', ':');
@@ -70,7 +76,25 @@ foreach (var line in lines)
     Console.WriteLine($"  first in line: {Simulator.HeadWaits.Count} runs waited there, {Simulator.HeadWaits.Sum():0.0} h in all, longest {(Simulator.HeadWaits.Count == 0 ? 0 : Simulator.HeadWaits.Max() * 60):0} min; waited in all by booked size: "
         + string.Join(", ", new (string, long, long)[] { ("under 2G", 0, 2048), ("2-5G", 2048, 5120), ("5G and more", 5120, long.MaxValue) }.Select(b =>
             $"{b.Item1} {waits.Where(w => (w.Run.AdmittedMemMb ?? 0) >= b.Item2 && (w.Run.AdmittedMemMb ?? 0) < b.Item3).Sum(w => w.Replayed.TotalHours):0.0} h")));
+    // small jobs, big jobs and CI, as the scheduler's promises name them: a CI job's hold; a run booked 4 cores or 5G and more; the rest
+    foreach (var (cls, pick) in new (string, Func<Wait, bool>)[]
+             {
+                 ("small", w => !IsCi(w.Run) && !IsBig(w.Run)), ("big", w => !IsCi(w.Run) && IsBig(w.Run)), ("ci", w => IsCi(w.Run)),
+                 // short: not CI, predicted to run 3 minutes or less (median), booked 2G or less: such a run should start within about a minute
+                 ("short", w => !IsCi(w.Run) && w.Run.Prediction is { MedianWallSeconds: > 0 and <= 180 } && (w.Run.AdmittedMemMb ?? 0) <= 2048),
+             })
+    {
+        var some = waits.Where(pick).ToList();
+        Console.WriteLine($"  {cls,-6} {some.Count,5} waits: p50 {Simulator.Percentile(some.Select(w => w.Replayed), 0.5),6:0}s, p90 {Simulator.Percentile(some.Select(w => w.Replayed), 0.9),6:0}s, " +
+                          $"{some.Sum(w => w.Replayed.TotalHours),6:0.0} h in all, {(some.Count == 0 ? 0 : some.Count(w => w.Replayed.TotalSeconds <= 60) / (double)some.Count),4:P0} within 60s " +
+                          $"(recorded {(some.Count == 0 ? 0 : some.Count(w => w.Recorded.TotalSeconds <= 60) / (double)some.Count):P0}; p50 {Simulator.Percentile(some.Select(w => w.Recorded), 0.5):0}s, p90 {Simulator.Percentile(some.Select(w => w.Recorded), 0.9):0}s)");
+    }
+    if (Simulator.CpuCapped)
+        Console.WriteLine($"  capped admissions: {Simulator.Capped}; their runs took {Simulator.CappedExtraHours:0.0} h longer in all");
 }
+
+static bool IsCi(RunRecord r) => r.Hold && r.Labels is { } l && l.TryGetValue("kind", out var k) && k == "ci";
+static bool IsBig(RunRecord r) => (r.AdmittedCores ?? 0) >= 4 || (r.AdmittedMemMb ?? 0) >= 5120;
 if (lines.Count > 1) ok &= Report("all", everyone, judged: true);
 Console.WriteLine(ok ? $"reproduced within {Tolerance:P0}" : $"NOT reproduced within {Tolerance:P0}");
 return ok ? 0 : 1;

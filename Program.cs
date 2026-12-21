@@ -1407,6 +1407,7 @@ public static partial class Program
             : Admission.Position(r, Store.LoadLive()) is { } position ? $"{r.Queue} (position {position})" : r.Queue);
         Row("admitted", r.AdmittedUtc is null ? null
             : $"{r.AdmittedCores:0.#} cores, {Canon.Mem(r.AdmittedMemMb ?? 0)}" +
+              (r.CappedFromCores is { } from ? $" (held to them; predicted {from:0.#})" : "") +
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);

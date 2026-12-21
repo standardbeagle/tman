@@ -76,6 +76,8 @@ public static class Runner
     public const string ExitHintEnvVar = "TMAN_EXIT_HINT_FILE";
 
     const int MonitorTickMs = 1000;
+    /// <summary>How often a capped run looks for a grant a pass raised (<see cref="Arbiter.RaisedGrant"/>): a read of its own record.</summary>
+    static readonly TimeSpan GrantLookEvery = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// How long a live run's record may stay held by another process, heartbeat after heartbeat,
@@ -322,6 +324,7 @@ public static class Runner
 
         var lastOutput = record.LastOutputUtc;
         var lastProgress = startedAt;
+        var lastGrantLook = DateTime.MinValue;
         var prevOutputBytes = 0L;
         var haveSample = TrySample(sampler, record.Pid, out var prevSample);
         var lastJiffies = haveSample ? prevSample.CpuJiffies : -1;
@@ -403,6 +406,19 @@ public static class Runner
                     if (throttle.Now && throttle.OwnCgroup) progressed = true;
                 }
                 samples?.Tick(record, record.WallSeconds ?? 0);
+                // design §5 I5: a pass may have raised this capped run's grant because a waiter needs what it holds; take it up and widen
+                // the quota. Its own max-cpu, if tighter, still stands
+                if (record.CappedFromCores is { } capFrom && (record.AdmittedCores ?? 0) < capFrom && nowUtc - lastGrantLook >= GrantLookEvery)
+                {
+                    lastGrantLook = nowUtc;
+                    if (Store.Load(record.Id) is { } onDisk && Arbiter.RaisedGrant(record, onDisk) is { } grant)
+                    {
+                        record.AdmittedCores = grant;
+                        var own = caps.MaxCpuPct is { } pct && !caps.KillsOnCpu() ? pct / 100.0 * Host.MachineCpus : (double?)null;
+                        if (confinement.RaiseCpuQuota(grant, own) is { } heldNow) record.CpuLimitCores = Math.Round(heldNow, 2);
+                        Console.Error.WriteLine($"tman: raised to {grant:0.#} of its predicted {capFrom:0.#} cores: a waiter needs what it holds");
+                    }
+                }
                 if (memPressure.Sample(record.Pid) is { } held)
                 {
                     record.MemHighEvents = held.HighEvents;

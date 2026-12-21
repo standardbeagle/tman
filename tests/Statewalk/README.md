@@ -46,6 +46,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 | `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |
 | `admission.kdl`, `admission_lane.kdl` | admission past the bookings, replayed from build3's own traces: see "The admission models" below |
+| `cpu-cap.kdl` | CPU-capped admission: a run that waits only on cores starts at the free cores, never under the floor, never with its memory short, never past a draining head whose start it would delay, judged on its stretched duration; once its projection fails and it is in the head's way, it is raised before anything else is admitted (`blocker-uncapped-first`, design §5 I5). check and TLC only (`CpuCapTests.cs` has the arithmetic); each protection taken out must fail check (`cpu-cap-unprotected.sh`); its page, [docs/state/cpu-cap.md](../../docs/state/cpu-cap.md), is generated (`state-docs.sh`) |
 
 ### Race models
 
@@ -155,7 +156,12 @@ is judged now; a pressure gate still closed or reopening in observe mode after t
 memory floor's gate is read by the room itself, so a floor that is not open closes it.)
 
 Not modelled: work that joins behind an exclusive waiter, reservations, the starvation bound and backfill (unit tests), cores (the
-replay's are checked never to decide), and `--also-queue`.
+replay's are checked never to decide, so CPU-capped admission, which only cores start, is `cpu-cap.kdl`'s), and `--also-queue`.
+
+**State pages.** `docs/state/<model>.md` is generated from the model by `state-docs.sh` (its opening comment, a diagram per machine
+from `statewalk check`, and `statewalk contract`), never written by hand; the admission tier runs `state-docs.sh --check`, which fails
+when a page is not what its model generates. After a model change: `sh tests/Statewalk/models/state-docs.sh`. Today it covers
+`cpu-cap.kdl`; add a model to its `models` list to give it a page.
 
 #### `host.usage`
 

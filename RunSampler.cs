@@ -79,6 +79,7 @@ internal sealed class RunSampler
             if (_struggling()) r.PressureSeconds = Math.Round((r.PressureSeconds ?? 0) + atSeconds - _asked, 1);
             _asked = atSeconds;
         }
+        CpuTick(atSeconds - _begun, r.CpuSeconds);
         if (_look(r.Pid) is not { } now) return;
         // a child that has not yet reached its own cgroup is read from the host; the figures of one place are
         // never subtracted from the other's
@@ -130,6 +131,7 @@ internal sealed class RunSampler
         }
         (r.MemClean, r.CpuClean) = Clean(r);
         if (_bins.Count > 0) r.MemNeedCurve = Tenths(_bins, _binSeconds, r.WallSeconds ?? _bins.Count * _binSeconds);
+        if (_cpuBins.Count > 0) r.CpuCurve = CpuTenths(_cpuBins, _cpuBinSeconds, r.WallSeconds ?? _cpuBins.Count * _cpuBinSeconds);
         (r.MemNeedNowMb, r.MemGrowthNowMbPerMin) = (null, null);
     }
 
@@ -157,6 +159,43 @@ internal sealed class RunSampler
         // a bin with no sample (a gap in reading) takes the one before it: memory does not vanish for a tick nobody read
         while (_bins.Count <= bin) _bins.Add(_bins.Count > 0 ? _bins[^1] : 0);
         _bins[bin] = Math.Max(_bins[bin], need);
+    }
+
+    // the CPU-seconds the tree used in each bin of time; bins merge by adding, as the memory curve's merge by the most
+    readonly List<double> _cpuBins = [];
+    double _cpuBinSeconds = 1, _cpuLast = double.NaN;
+
+    /// <summary>Files the CPU-seconds used since the last tick in the bin of <paramref name="at"/> (<see cref="RunRecord.CpuCurve"/>).</summary>
+    void CpuTick(double at, double cpuSeconds)
+    {
+        if (at < 0) return;
+        var used = double.IsNaN(_cpuLast) ? 0 : Math.Max(0, cpuSeconds - _cpuLast);
+        _cpuLast = cpuSeconds;
+        var bin = (int)(at / _cpuBinSeconds);
+        while (bin >= MaxBins)
+        {
+            var merged = new List<double>((_cpuBins.Count + 1) / 2);
+            for (var i = 0; i < _cpuBins.Count; i += 2) merged.Add(_cpuBins[i] + (i + 1 < _cpuBins.Count ? _cpuBins[i + 1] : 0));
+            _cpuBins.Clear();
+            _cpuBins.AddRange(merged);
+            _cpuBinSeconds *= 2;
+            bin = (int)(at / _cpuBinSeconds);
+        }
+        // what a tick reports was used over the second before it: filed in that second's bin, not the next; a
+        // tick on a boundary opens no bin of its own, or the run's last tick would stretch the curve by an empty one
+        var into = at > 0 && bin > 0 && at % _cpuBinSeconds == 0 ? bin - 1 : bin;
+        while (_cpuBins.Count <= into) _cpuBins.Add(0);
+        _cpuBins[into] += used;
+    }
+
+    /// <summary>The CPU bins as <see cref="CurveTenths"/> points over <paramref name="wall"/> seconds: the mean cores in each tenth.</summary>
+    internal static double[] CpuTenths(IReadOnlyList<double> bins, double binSeconds, double wall)
+    {
+        var span = Math.Max(wall, bins.Count * binSeconds) / CurveTenths;
+        var cpu = new double[CurveTenths];
+        for (var i = 0; i < bins.Count; i++)
+            cpu[(int)Math.Min(CurveTenths - 1, (i + 0.5) * binSeconds / span)] += bins[i];
+        return cpu.Select(c => span > 0 ? Math.Round(c / span, 2) : 0).ToArray();
     }
 
     /// <summary>The bins as <see cref="CurveTenths"/> points over <paramref name="wall"/> seconds: the most in each tenth.</summary>

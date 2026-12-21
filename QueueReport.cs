@@ -38,7 +38,8 @@ public static class QueueReport
         bool MeasuredAdmitsProbe = false,
         bool BookedAdmitsProbe = false,
         Config.Switch MeasuredMode = Config.Switch.Off,
-        DateTime? ProbeStart = null);
+        DateTime? ProbeStart = null,
+        double? CappedProbeCores = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -92,9 +93,17 @@ public static class QueueReport
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
         var refused = pressure?.Refusing(probe, all, now) is not null;
         admits &= !refused;
+        // not admitted at what it asks for: the cores a pass would admit it at, held to them (Admission.CoreCapped), as the arbiter judges it
+        double? capped = null;
+        if (!admits && !refused && Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On
+            && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
+                mode == Config.Switch.On && room.Closed is null ? room.FreeCores : null,
+                mode == Config.Switch.On ? (cand, c) => room.Fits(Measured.CandidateCost(cand, c)) : null,
+                mode == Config.Switch.On ? startOf : null) is { } cap)
+            capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, now));
+            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, now), capped);
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
@@ -146,6 +155,8 @@ public static class QueueReport
                 w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
                 // when such a run is expected to start here, the waiters counted as ahead of it (Measured.ExpectedStart): what a scheduler over several machines compares
                 JsonReport.Time(w, "expectedStartAt", q.ProbeStart, now);
+                // admitted now at fewer cores, held to them (cpu-capped); null when it is admitted in full, or would wait anyway
+                if (q.CappedProbeCores is { } cc) w.WriteNumber("cappedAdmitsAtCores", cc); else w.WriteNull("cappedAdmitsAtCores");
                 w.WriteEndObject();
                 if (q.Room is { } room)
                 {

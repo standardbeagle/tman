@@ -145,6 +145,8 @@ public sealed class RunRecord
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
     /// </summary>
     public long[]? MemNeedCurve { get; set; }
+    /// <summary>The mean cores it used in each tenth of its life (<see cref="RunSampler"/>), for a capped run's stretch. Null when not measured.</summary>
+    public double[]? CpuCurve { get; set; }
     /// <summary>
     /// Its place in line, set while it waits (`tman prio`): each step is <see cref="Admission.PriorityStep"/> of head start, -9 to 9. Null: the
     /// <c>prio</c> label it was started with, else 0.
@@ -301,6 +303,20 @@ public sealed class RunRecord
 
     /// <summary>The memory in MiB this run was admitted with.</summary>
     public long? AdmittedMemMb { get; set; }
+
+    /// <summary>
+    /// The cores this run was predicted at when it was admitted at fewer (<see cref="Admission.CoreCapped"/>): its memory fitted and the
+    /// cores did not, so it started at <see cref="AdmittedCores"/>, held to them by a CPU quota, and is expected to take this ÷
+    /// <see cref="AdmittedCores"/> times as long (<see cref="Admission.Stretch"/>). Null for a run admitted at what it asked for.
+    /// </summary>
+    public double? CappedFromCores { get; set; }
+
+    /// <summary>
+    /// The cores a capped run was granted when it was admitted. <see cref="AdmittedCores"/> starts there and may only rise toward
+    /// <see cref="CappedFromCores"/>, when the run blocks a waiter and cores free up (<see cref="Admission.Uncaps"/>); its projected end
+    /// stays stretched from this one, since the time it ran at it is spent (<see cref="Admission.Stretch"/>). Null for an uncapped run.
+    /// </summary>
+    public double? CappedAtCores { get; set; }
 
     /// <summary>
     /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,

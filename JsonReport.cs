@@ -145,6 +145,8 @@ public static class JsonReport
         Number(w, "queuedSeconds", r.QueuedSeconds);
         Number(w, "admittedCores", r.AdmittedCores);
         Number(w, "admittedMemMb", r.AdmittedMemMb);
+        Number(w, "cappedFromCores", r.CappedFromCores);
+        Number(w, "cappedAtCores", r.CappedAtCores);
         Number(w, "admittedSlots", r.AdmittedSlots);
         AlsoQueues(w, r);
         w.WriteBoolean("exclusive", r.Exclusive);

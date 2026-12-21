@@ -58,6 +58,8 @@ public sealed class RunSummary
     public long PeakMemMb { get; set; }
     public double? AdmittedCores { get; set; }
     public long? AdmittedMemMb { get; set; }
+    public double? CappedFromCores { get; set; }
+    public double? CappedAtCores { get; set; }
     public double? QueuedSeconds { get; set; }
     public PassNote? Passed { get; set; }
     public DateTime? ProjectedStartUtc { get; set; }
@@ -143,6 +145,8 @@ public sealed class RunSummary
             PeakMemMb = r.PeakMemMb,
             AdmittedCores = r.AdmittedCores,
             AdmittedMemMb = r.AdmittedMemMb,
+            CappedFromCores = r.CappedFromCores,
+            CappedAtCores = r.CappedAtCores,
             QueuedSeconds = r.QueuedSeconds,
             Passed = r.Passed,
             ProjectedStartUtc = r.ProjectedStartUtc,
@@ -228,6 +232,8 @@ public sealed class RunSummary
         PeakMemMb = PeakMemMb,
         AdmittedCores = AdmittedCores,
         AdmittedMemMb = AdmittedMemMb,
+        CappedFromCores = CappedFromCores,
+        CappedAtCores = CappedAtCores,
         QueuedSeconds = QueuedSeconds,
         Passed = Passed,
         ProjectedStartUtc = ProjectedStartUtc,

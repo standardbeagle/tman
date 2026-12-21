@@ -56,4 +56,14 @@ public class ExpectedStartTests
         hold.Prediction = new History.Prediction { Source = "job", MemMb = 4096, MedianWallSeconds = 300, WallSeconds = 600 };
         Assert.Equal(6, Minutes(Room(0, 0), Run("r", 4, 4096), [], hold));
     }
+
+    [Fact]
+    public void ACappedRunInTheWay_EndsByItsStretchedP90()
+    {
+        // predicted at 4 cores, held to 2 and no curve: its 10-minute p90 stretches to 20, so 4 in, it has 16 to go
+        var capped = Run("a", 2, 4096, p90Minutes: 10, admittedMinutes: 4);
+        capped.Prediction!.Cores = 4;
+        (capped.CappedFromCores, capped.CappedAtCores) = (4, 2);
+        Assert.Equal(16, Minutes(Room(0, 0), Run("r", 2, 4096), [], capped));
+    }
 }
