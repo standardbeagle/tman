@@ -129,7 +129,7 @@ public static class QueueReport
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
                 w.WriteBoolean("draining", q.Reservation is not null
-                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && !r.Hold && !Admission.LapsedReserver(r, now)));
+                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && !r.Hold));
                 if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
                 else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
@@ -286,7 +286,7 @@ public static class QueueReport
                     sb.AppendLine($"  {"",-4}holds the queue's reservation" +
                         (r.ReservedUtc is { } at ? $" (lapses in {Canon.Duration(at + Admission.MaxReservationWait - now)})" : ""));
                 else if (Admission.LapsedReserver(r, now))
-                    sb.AppendLine($"  {"",-4}its reservation lapsed after {Canon.Duration(Admission.MaxReservationWait)}: it waits in normal order");
+                    sb.AppendLine($"  {"",-4}its reservation lapsed after {Canon.Duration(Admission.MaxReservationWait)}: it waits in normal order, and drains past backfill-until as any waiter does");
             }
         }
         return sb.ToString().TrimEnd();

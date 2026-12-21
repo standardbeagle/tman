@@ -49,7 +49,8 @@ public static class Help
                               not after the starvation bound. No later run starts ahead of it
                               unless its history says it ends before this run could start; one
                               reservation per queue (later reservers wait in line behind it); it
-                              lapses after 30m, and the run then waits in normal order
+                              lapses after 30m, and the run then waits in normal order (draining
+                              past backfill-until, as any waiter does)
           --service           a run that never ends (a dev server, a watch): booked in the queue
                               like a hold, so no exclusive or starving run waits for it to end;
                               an alias whose block sets `service true` does the same

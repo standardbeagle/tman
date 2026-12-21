@@ -516,9 +516,11 @@ scheduler {
 - **One per queue.** A later reserver waits in arrival order behind the holder and takes the
   reservation when the holder is admitted, cancelled, killed, or its runner (a hold's owner) dies.
   Nothing has to release it: the reservation is read from the waiters' records on every attempt.
-- **Bounded.** A reservation lapses 30 minutes after it began. The run then waits as a plain waiter that
-  drains nothing — starving or not — so later runs that fit are admitted past it again, and it says so:
+- **Bounded.** A reservation lapses 30 minutes after it began. The run then waits as a plain waiter: it no longer
+  holds the queue, and past `backfill-until` it drains as any waiter of its age does. It says so:
   `tman: reservation in 'default' lapsed after 30m00s without starting; waiting in normal order ...`.
+  Until 0.28 a lapsed reserver drained nothing, ever, so a big run that asked for priority ended below a plain
+  waiter of the same age (docs/design/scheduling.md §3, S1).
   A reserver that cannot fit, or waits on an admitted run that never ends, cannot hold a machine idle.
 
 **Backfill by predicted duration.** When a large run waits, a smaller later run that fits the gap starts

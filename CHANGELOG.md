@@ -54,6 +54,10 @@ below 1.0, behavior changes land in minor releases.
   never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
   every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
 
+- **A lapsed reservation drains as any waiter of its age does.** A reserver whose reservation lapsed (30 min) drained nothing, ever, past
+  `backfill-until` (15 min) too, so a big run that asked for priority ended below a plain waiter of the same age. It no longer holds the
+  queue, and past `backfill-until` it drains as any waiter does (docs/design/scheduling.md §3, S1; gap 8).
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed
