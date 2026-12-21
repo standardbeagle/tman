@@ -128,8 +128,146 @@ public sealed class CpuCapTests : IDisposable
     {
         _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\nscheduler { cpu-capped \"off\" }\n");
         Assert.Equal(Config.Switch.Off, Config.MachineSwitches().CpuCapped);
+        Assert.Equal(Config.Switch.Off, Arbiter.CpuCapping(Config.Switch.On));
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\nscheduler { cpu-capped \"on\" }\n");
+        Assert.Equal(Config.Switch.On, Arbiter.CpuCapping(Config.Switch.Off));
+    }
+
+    [Fact]
+    public void Unset_ItIsOnWhereMeasuredAdmissionIsOn_AndObservesElsewhere()
+    {
+        // design §17: a machine whose record the replay does not match observes; one that admits on measured room caps
         _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\n");
-        Assert.Equal(Config.Switch.On, Config.MachineSwitches().CpuCapped);
+        Assert.Null(Config.MachineSwitches().CpuCapped);
+        Assert.Equal(Config.Switch.On, Arbiter.CpuCapping(Config.Switch.On));
+        Assert.Equal(Config.Switch.Observe, Arbiter.CpuCapping(Config.Switch.Observe));
+        Assert.Equal(Config.Switch.Observe, Arbiter.CpuCapping(Config.Switch.Off));
+    }
+
+    [Fact]
+    public void TheStretch_FollowsTheWorksUncappedCpuCurve()
+    {
+        // design §7 A4: half its life at 4 cores, half at 1, granted 2: the first half runs twice as long, the second at its own speed
+        var r = Run("c", 2, 2048, admittedMinutes: 0, medianSeconds: 600, wallSeconds: 900);
+        r.CappedFromCores = 4;
+        r.Prediction!.CpuCurve = [4, 4, 4, 4, 4, 1, 1, 1, 1, 1];
+        Assert.Equal(1.5, Admission.Stretch(r), 3);
+        var end = Admission.PredictedEnd(r, Now)!.Value;
+        Assert.InRange((end - r.AdmittedUtc!.Value).TotalSeconds, 899, 901);
+        // a test phase near one core is not slowed by a cap above it
+        r.Prediction.CpuCurve = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+        Assert.Equal(1, Admission.Stretch(r), 3);
+    }
+
+    [Fact]
+    public void WithoutACurve_TheStretchIsThePeakOverTheGrant_ElsePredictedOverGranted()
+    {
+        var r = Run("c", 2, 2048, admittedMinutes: 0, medianSeconds: 600);
+        r.CappedFromCores = 4;
+        r.Prediction!.PeakCores = 6;
+        Assert.Equal(3, Admission.Stretch(r), 3);
+        r.Prediction.PeakCores = 0;
+        Assert.Equal(2, Admission.Stretch(r), 3);
+    }
+
+    [Fact]
+    public void ARaisedGrant_StillStretchesByTheGrantItStartedAt()
+    {
+        // the time it ran at the lower grant is spent: projecting by the raised one would err early (P5)
+        var r = Run("c", 3, 2048, admittedMinutes: 0, medianSeconds: 600);
+        (r.CappedFromCores, r.CappedAtCores) = (4, 2);
+        Assert.Equal(2, Admission.Stretch(r), 3);
+    }
+
+    [Fact]
+    public void ACappedRunThatHoldsASlotOthersWaitFor_IsRaisedFirst_FromTheFreedCores()
+    {
+        // design §5 I5: the slot queue's capped run takes freed cores before anything new is admitted
+        var slots = Box with { Slots = 2 };
+        var capped = Run("cap", 2, 2048, admittedMinutes: 5, medianSeconds: 600);
+        (capped.CappedFromCores, capped.CappedAtCores, capped.AdmittedSlots) = (4, 2, 1);
+        var other = Run("other", 1, 1024, admittedMinutes: 1);
+        other.AdmittedSlots = 1;
+        var waiter = Run("w", 1, 1024, waitedMinutes: 1);
+        waiter.AdmittedSlots = 1;
+        var all = new List<RunRecord> { capped, other, waiter };
+        var raised = Admission.Uncaps(slots, all, [capped, other], null);
+        var (run, cores) = Assert.Single(raised);
+        Assert.Same(capped, run);
+        Assert.Equal(4, cores, 2); // 6 cores less 2 + 1 booked leaves 3: enough to raise it to its prediction
+    }
+
+    [Fact]
+    public void ACappedRunBeforeADrainingWaiter_IsRaisedFirst_ButNeverPastItsPrediction_NorTheFreeCores()
+    {
+        var capped = Run("cap", 2, 2048, admittedMinutes: 5, medianSeconds: 600);
+        (capped.CappedFromCores, capped.CappedAtCores) = (5, 2);
+        var big = Run("big", 3, 1024, admittedMinutes: 1);
+        var holder = Run("holder", 5, 4096, waitedMinutes: 3, reserve: true);
+        var all = new List<RunRecord> { capped, big, holder };
+        var (_, cores) = Assert.Single(Admission.Uncaps(Box, all, [capped, big], null));
+        Assert.Equal(3, cores, 2); // 6 − 2 − 3 = 1 free: 2 + 1
+    }
+
+    [Fact]
+    public void ACappedRunThatBlocksNobody_StaysAtItsGrant()
+    {
+        var capped = Run("cap", 2, 2048, admittedMinutes: 5, medianSeconds: 600);
+        (capped.CappedFromCores, capped.CappedAtCores) = (4, 2);
+        var fresh = Run("w", 1, 1024, waitedMinutes: 0.1);
+        Assert.Empty(Admission.Uncaps(Box, [capped, fresh], [capped], null));
+    }
+
+    [Fact]
+    public void TheHistory_LearnsTheCpuCurveOnlyFromUncappedRuns()
+    {
+        var curve = new double[] { 4, 4, 4, 3, 2, 1, 1, 1, 1, 1 };
+        var labels = new Dictionary<string, string> { [History.ShapeLabel] = "dotnet_test", [History.RepoLabel] = "r" };
+        for (var i = 0; i < 3; i++)
+        {
+            var r = new RunRecord { Id = "h" + i, Command = "dotnet", Args = [], Labels = new(labels), State = RunState.Exited, ExitCode = 0,
+                WallSeconds = 100, CpuSeconds = 220, PeakCores = 4, PeakMemMb = 1000, HeartbeatUtc = Now, CpuCurve = curve };
+            History.Record(r);
+        }
+        var capped = new RunRecord { Id = "hc", Command = "dotnet", Args = [], Labels = new(labels), State = RunState.Exited, ExitCode = 0,
+            WallSeconds = 200, CpuSeconds = 400, PeakCores = 2, PeakMemMb = 1000, HeartbeatUtc = Now, CpuCurve = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+            AdmittedCores = 2, CappedFromCores = 4 };
+        History.Record(capped);
+        var p = History.Predict(labels, "g")!;
+        Assert.Equal(curve, p.CpuCurve);
+        Assert.Equal(4, p.PeakCores, 2);
+    }
+
+    [Fact]
+    public void TheSampler_RecordsMeanCoresInEachTenth()
+    {
+        var s = new RunSampler(look: _ => null, struggling: () => false);
+        var r = new RunRecord { Id = "s", Command = "x", Args = [] };
+        for (var t = 0; t <= 100; t++)
+        {
+            r.CpuSeconds = t <= 50 ? t * 4.0 : 200 + (t - 50) * 1.0;
+            s.Tick(r, t);
+        }
+        r.WallSeconds = 100;
+        s.Finish(r);
+        Assert.NotNull(r.CpuCurve);
+        Assert.Equal(4, r.CpuCurve![0], 1);
+        Assert.Equal(1, r.CpuCurve[9], 1);
+    }
+
+    [Fact]
+    public void ARaisedGrant_IsWhatTheRunnerTakesUp_NeverALowerOne()
+    {
+        var mine = Run("m", 2, 2048, admittedMinutes: 1);
+        (mine.CappedFromCores, mine.CappedAtCores) = (4, 2);
+        var disk = Run("m", 3, 2048, admittedMinutes: 1);
+        (disk.CappedFromCores, disk.CappedAtCores) = (4, 2);
+        Assert.Equal(3, Arbiter.RaisedGrant(mine, disk));
+        disk.AdmittedCores = 1.5;
+        Assert.Null(Arbiter.RaisedGrant(mine, disk));
+        mine.CappedFromCores = null;
+        disk.AdmittedCores = 3;
+        Assert.Null(Arbiter.RaisedGrant(mine, disk));
     }
 
     [Fact]
@@ -149,7 +287,7 @@ public sealed class CpuCapTests : IDisposable
     [UnixFact("identifies runners through /proc and ps")]
     public void TheArbiter_AdmitsItCapped_AndBooksTheGrant()
     {
-        _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\nscheduler { pressure \"observe\"; floor \"observe\" }\n");
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; cpu-capped \"on\" }\n");
         Admission.MeasureHost = () => new Host.Usage(3.3, 4000);
         var me = ProcUtil.OwnStart();
         RunRecord Rec(string id, RunState state, double cores, long mem) => new()
@@ -168,6 +306,7 @@ public sealed class CpuCapTests : IDisposable
         Assert.NotNull(after.AdmittedUtc);
         Assert.Equal(2.5, after.AdmittedCores!.Value, 2);
         Assert.Equal(4, after.CappedFromCores!.Value, 2);
+        Assert.Equal(2.5, after.CappedAtCores!.Value, 2);
         Assert.Equal(6144, after.AdmittedMemMb);
         Assert.Contains("\"event\":\"capped\"", File.ReadAllText(Path.Combine(_home.Path, Measured.LogName)));
     }
