@@ -673,6 +673,7 @@ public static class Admission
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null,
         Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
+        t_passNote = null;
         var costs = admitted.Select(ChargeOf).ToList();
         // a hold of work already running books load that is there whether it is admitted or not
         // (see RunRecord.HeldRunning): it takes no place in line and is never refused room, only a
@@ -767,9 +768,20 @@ public static class Admission
                     var drainers = earlier.Where(Drains).ToList();
                     if (drainers.Count > 0)
                     {
+                        PassNote? note = null;
                         foreach (var d in drainers)
-                            if (BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is not true
-                                && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
+                        {
+                            var endsFirst = BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
+                            if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
+                            // the first drainer in line is the one whose start the projection error lands on (E4)
+                            note ??= new PassNote
+                            {
+                                Drainer = d.Id, Rule = endsFirst ? "ends-first" : "beside",
+                                EndUtc = endsFirst && candidate.Prediction is { WallSeconds: > 0 } p ? now + TimeSpan.FromSeconds(p.WallSeconds) : null,
+                                DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _),
+                            };
+                        }
+                        t_passNote = note;
                     }
                     else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
                         return false;
@@ -913,6 +925,16 @@ public static class Admission
     /// <summary>True when <paramref name="run"/> held a reservation for <see cref="MaxReservationWait"/>.</summary>
     internal static bool LapsedReserver(RunRecord run, DateTime now) =>
         run.Reserve && run.ReservedUtc is { } at && now - at >= MaxReservationWait;
+
+    [ThreadStatic] static PassNote? t_passNote;
+
+    /// <summary>The drainer the last <see cref="Admits"/> on this thread let its candidate pass, and on what projection; taken once.</summary>
+    internal static PassNote? TakePassNote()
+    {
+        var n = t_passNote;
+        t_passNote = null;
+        return n;
+    }
 
     [ThreadStatic] static bool t_passSet;
     [ThreadStatic] static QueuePriority? t_pass;

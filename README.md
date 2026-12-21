@@ -785,7 +785,10 @@ The margin can be set by an automated tuner without touching the machine config:
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
-duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off.
+duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
+admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter
+records the start it was projected to have when it was first passed, and the report gives how late each was (p50, p90, share late,
+worst). This is the evidence the slip budget is set from (`docs/design/scheduling.md` §13 E4, §6 H4).
 
 ### One machine, two surfaces (WSL and Windows)
 

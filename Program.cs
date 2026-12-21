@@ -884,7 +884,7 @@ public static partial class Program
     /// </summary>
     static int CmdPredict(string[] argv)
     {
-        var args = ReadReportArgs("predict", argv, ["--json", "--errors"], positionals: 0, valued: ["--since"]);
+        var args = ReadReportArgs("predict", argv, ["--json", "--errors", "--projection"], positionals: 0, valued: ["--since"]);
         if (args.Switches.Contains("--errors")) return PredictErrors(args);
         var labels = args.Filter.Count > 0 ? args.Filter : null;
         var p = History.Predict(labels, null);
@@ -912,6 +912,10 @@ public static partial class Program
             ? Caps.ParseDuration(sv) is { } d && d > TimeSpan.Zero ? d : throw new FormatException($"bad --since \"{sv}\": expected a duration such as 7d")
             : TimeSpan.FromDays(7);
         var (all, bySource, worst) = History.Errors(DateTime.UtcNow - span);
+        // the ends backfill relied on, beside the sizes and durations (scheduling.md §13, E4)
+        var projection = args.Switches.Contains("--projection")
+            ? ProjectionErrors.Of(Store.LoadHistory(r => r.Passed is not null || r.ProjectedStartUtc is not null), DateTime.UtcNow - span)
+            : null;
         static void Stats(System.Text.Json.Utf8JsonWriter w, History.ErrorStats s)
         {
             w.WriteNumber("runs", s.Runs);
@@ -940,11 +944,13 @@ public static partial class Program
                 w.WriteStartArray("worst");
                 foreach (var k in worst) { w.WriteStartObject(); w.WriteString("key", k.Key); Stats(w, k.Stats); w.WriteEndObject(); }
                 w.WriteEndArray();
+                if (projection is not null) ProjectionErrors.WriteJson(w, projection);
                 w.WriteEndObject();
             }
             Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
             return 0;
         }
+        if (projection is not null) foreach (var l in ProjectionErrors.Lines(projection)) Console.WriteLine(l);
         if (all is null) { Console.WriteLine($"no run with a prediction filed in the last {Canon.Duration(span)}"); return 0; }
         string Line(History.ErrorStats s) =>
             $"{s.Runs} runs: peak/predicted p50 {s.MemRatioP50:0.00} p90 {s.MemRatioP90:0.00}, {s.UnderShare:P0} outgrew it; " +

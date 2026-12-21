@@ -158,6 +158,13 @@ public sealed class RunRecord
     public string? StartNowBy { get; set; }
     /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
     public DateTime? MeasuredSinceUtc { get; set; }
+    /// <summary>
+    /// The projection this run was admitted on, when it passed a waiter that drains the queue (docs/design/scheduling.md §13, E4): which
+    /// waiter, by which rule, and when this run was projected to end. Null when it passed no drainer.
+    /// </summary>
+    public PassNote? Passed { get; set; }
+    /// <summary>When this waiter was projected to start the first time a later run passed it while it drained; null when nobody did.</summary>
+    public DateTime? ProjectedStartUtc { get; set; }
     /// <summary>Started on the light lane (<see cref="LightLane"/>): tiny control work admitted past the line and the bookings. Null for no.</summary>
     public bool? OnLightLane { get; set; }
     /// <summary>Time it ran while this side was struggling for memory or CPU, whoever caused it, in seconds. Null for none.</summary>
@@ -491,6 +498,18 @@ public sealed class RunRecord
 }
 
 /// <summary>A queue a run books besides its own, and how many of its slots.</summary>
+/// <summary>A run admitted past a draining waiter: whom, by which rule, and the projection it relied on (E4).</summary>
+public sealed class PassNote
+{
+    public string Drainer { get; set; } = "";
+    /// <summary><c>ends-first</c> (its p90 ends before the drainer could start) or <c>beside</c> (the drainer's start moves no later with it).</summary>
+    public string Rule { get; set; } = "";
+    /// <summary>When it was projected to end (admission plus its p90), for <c>ends-first</c>; null for <c>beside</c>, which assumes it never ends.</summary>
+    public DateTime? EndUtc { get; set; }
+    /// <summary>When the drainer was projected to start, at this admission.</summary>
+    public DateTime? DrainerStartUtc { get; set; }
+}
+
 public sealed class AlsoQueue
 {
     public required string Name { get; set; }

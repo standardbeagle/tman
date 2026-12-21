@@ -59,6 +59,8 @@ public sealed class RunSummary
     public double? AdmittedCores { get; set; }
     public long? AdmittedMemMb { get; set; }
     public double? QueuedSeconds { get; set; }
+    public PassNote? Passed { get; set; }
+    public DateTime? ProjectedStartUtc { get; set; }
     public string[]? RemovedContainers { get; set; }
     // the rest of what `tman list --json` reports of a finished run (JsonReport.WriteRun), so a run read
     // back from the index reports as it did from its record, the cut command line aside
@@ -141,6 +143,8 @@ public sealed class RunSummary
             AdmittedCores = r.AdmittedCores,
             AdmittedMemMb = r.AdmittedMemMb,
             QueuedSeconds = r.QueuedSeconds,
+            Passed = r.Passed,
+            ProjectedStartUtc = r.ProjectedStartUtc,
             RemovedContainers = r.RemovedContainers,
             AgentSession = r.AgentSession,
             RunnerPid = r.RunnerPid,
@@ -223,6 +227,8 @@ public sealed class RunSummary
         AdmittedCores = AdmittedCores,
         AdmittedMemMb = AdmittedMemMb,
         QueuedSeconds = QueuedSeconds,
+        Passed = Passed,
+        ProjectedStartUtc = ProjectedStartUtc,
         RemovedContainers = RemovedContainers,
         AgentSession = AgentSession,
         RunnerPid = RunnerPid,
