@@ -30,6 +30,21 @@ below 1.0, behavior changes land in minor releases.
   6.9 to 6.3 hours; the capped runs took 0.03 hours longer in all. With measured admission on, the measured room already admitted all but
   4 of them. On the other (9.4 cores), which the replay does not reproduce (its simulated waits are ten times the recorded), waits fell
   from 2257 to 1696 hours and CI's from 380 to 350.
+- **A memory ceiling for a class of runs: `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`.** A CI runner's jobs run in a
+  systemd slice with a `MemoryMax` of its own, while their holds were admitted against the whole host: tman could admit more CI holds
+  than the slice can hold (build3: booked CI-hold memory p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds over
+  16 GB). A run or hold whose labels match every `match-label` pair is a member, and no admission takes what the class's admitted
+  members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`: a member that would
+  waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
+  in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
+  it: it neither drains the queue nor holds its reservation. Inside the class, a member that has waited past `backfill-until` is not
+  passed by later members. `tman queue --json` reports `classes: [{name, ceilingMb, heldMb, waiting}]`, and `tman queue` a line per
+  class. Model: `tests/Statewalk/models/class-ceiling.kdl`, with an unprotected variant that must fail (docs/design/scheduling.md §6.1).
+- **Drop-in config files: `~/.tman/tman.d/*.kdl`** are read after `tman.kdl`, in file-name order, so a tool can own its part of the
+  machine's config (the CI hooks' `class "ci"`). A declaration made in two files is applied from neither and is a config error naming
+  both, on stderr, on `tman queue` and in `tman queue --json`'s `configErrors`; everything else in the files still applies.
+- **`size.learned=1` on a CI hold: its caller learned its size.** Such a hold is taken at its booking, not at its job's p90 history,
+  so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history.
 
 ### Changed
 
