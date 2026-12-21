@@ -1305,6 +1305,37 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   over the last minute. Each run's charge then reflects
   how far through its curve it is. Logged with E4 (predicted to-come against what came), and gated on
   the peaks-together scenario.
+- **E5a. A run with no prediction is charged what it has shown.** E5 needs a curve, and a run that joined
+  with no prediction has none: every first run of anything, and every run whose name is unique to it
+  (`qgrouprepos-4`). Such a run was charged its booking less its use for its whole life. On the 32-core
+  runner (2026-12-21 01:46Z) two of them, booked 3 GB each and using about 200 MB, held 5 GB of the
+  queue's room, and 22 runs waited with measured free at −4.0 GB. The rule must not depend on callers
+  booking well, so: once such a run has run `young-charge-after` (N), its memory to come is
+  `min(booking, k × the most it has needed so far) − use`, never below its growth over the last minute;
+  before N, its booking less its use, as now. A run with a prediction keeps E5's charge.
+
+  *N and k, from recorded need curves* (each history entry's need per tenth of its life, `memNeedCurve`,
+  with its duration; the peak seen by N counts only tenths wholly past by N, so it errs low). Of the runs
+  still going at N, the share whose final peak outgrew k × the peak seen by N:
+
+  | runner | N | k = 2.0 | k = 2.5 | k = 3.0 |
+  |---|---|---|---|---|
+  | 32-core (1705 runs with a curve) | 3 min | 9.0% (29 of 322) | 3.4% | 1.2% |
+  | 32-core | 5 min | 7.9% (18 of 228) | **0.9% (2 of 228)** | 0.4% |
+  | 12-core (148 runs) | 3 min | 17.0% (9 of 53) | 9.4% | 5.7% |
+  | 12-core | 5 min | 9.5% (4 of 42) | **0% (0 of 42)** | 0% |
+
+  **N = 5 min, k = 2.5.** At 3 minutes the 12-core runner's runs are still climbing (p90 ratio 2.18);
+  at 5 the misses are under 1% on both, and a run shorter than 5 minutes (86% of the 32-core runner's
+  runs with a curve) ends before the rule could act, so nothing is lost by waiting for it. The two
+  figures are settings (`young-charge-after`, `young-charge-k`); turning the rule off (`young-charge
+  "off"`) restores the booking charge. A miss is bounded where it lands: the run grows past what was
+  charged, the floor and the shedding of §7 act, and E4's log records the to-come it outgrew.
+
+  Model: `tests/Statewalk/models/young-charge.kdl` (`fresh-charged-its-booking`,
+  `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`), each failing in its unprotected
+  variant (`young-charge-unprotected.sh`). Replay: `tman-replay queue-now` on the moment above. Ships
+  in 0.28.1, ahead of the rest of step 3, because it is the case that needs no history to fix.
 - **E6. One owner per memory reserve.** The budget is the host's share for tman (set by the machine's
   setup); the measured margin is tman's allowance for prediction error (tuned only by the state
   review, A2); earlyoom is the host's last resort and is set below the floor, so it fires only after
@@ -1610,6 +1641,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 19 | Projection bias unmeasured; sim calibrated on aggregate hours with no held-out week | rules judged on evidence that may not hold per class | E3 per-cohort calibration with a holdout; E4 | tman | |
 | 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per repository | fleet-run | |
 | 21 | Young runs are charged their whole predicted peak as memory to come | live: measured free −0.86 GB while the kernel reported 11 GB available, 18 runs waiting (harm between gaps 4 and 5) | E5: charge the quantile of per-run growth from the same tenth | tman | |
+| 21a | A young run with no prediction is charged its whole booking as memory to come, for its whole life | live: two runs booked 3 GB each, used 200 MB, held 5 GB of room while 22 waited (2026-12-21) | E5a: after 5 min, min(booking, 2.5 × its peak so far) | tman | 0.28.1 |
 | 22 | A hold whose remote owner died books memory for ever | leaked bookings; `INV-D3` cannot hold | D7: owner lease plus local evidence the work is gone | tman | |
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |
