@@ -1782,6 +1782,7 @@ the data or decision that closes it:
 | #87 | Fair-share penalty lag at the start of a flood (τ, the gate, F3's cap) | §4 F1–F3 |
 | #88 | Herd duration under repeated moves; shedding against earlyoom ordering | §11 N2, §7 A3, §13 E6 |
 | #89 | Attesting a moved run's waited time | §11 N4 |
+| #106 | **Review 2026-12-23.** The hub enforces the pressure gate and floor from 2026-12-20, with agent slots at 12 as a backstop (dev-setup #265), while the runners stay on observe. Compare the hub's CPU and memory stall (median, p90), the gate's hold count and length, agent-slot waits and user-terminal start times against the 2026-12-13..20 baseline in the issue, then decide the runners | §7, §3 S0, §4 F5 |
 
 A change that closes one edits the section it names and this table, in the same pull request.
 
