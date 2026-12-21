@@ -8,7 +8,8 @@
 // agent's, 0 cores and 0 memory) let its work run unbooked and unceilinged.
 //
 // p is the record the child's TMAN_RUN_ID names. It starts Unknown (no live record has the id); the environment may
-// make it a live cost-booking run, a live slots-only hold, or a run still queued, and may end it. c is the child; its
+// make it a live cost-booking run (or an unbooked one inside its own memory scope, which holds its whole tree), an unbooked
+// run with no scope, a live slots-only hold, or a run still queued, and may end it. c is the child; its
 // ceiling (cl) is applied when it books as its own.
 //
 // Safety:
@@ -26,7 +27,8 @@ actor "runner" role="runner"
 
 machine "Parent" {
     state "Unknown" initial=#true observe="no live record has the child's TMAN_RUN_ID"
-    state "CostLive" observe="tman list: the parent runs, admitted with cores or memory"
+    state "CostLive" observe="tman list: the parent runs, admitted with cores or memory, or unbooked inside its own memory scope"
+    state "Unbounded" observe="tman list: the parent runs unbooked, with no memory scope of its own"
     state "SlotsLive" observe="tman list: the parent is a hold with a slot and no cores or memory"
     state "Queued" observe="tman list: the parent waits in its queue"
     state "Ended" terminal=#true observe="tman list: the parent's record is finished"
@@ -38,6 +40,14 @@ machine "Parent" {
     }
     action "holdsASlot" environment=#true description="tman hold --slots 1 with no cores or memory is admitted" {
         move from="Unknown" to="SlotsLive"
+        roles "runner"
+    }
+    action "startsUnbounded" environment=#true description="a run with the id starts with no queue and no scope (no limit, no systemd user session, Windows)" {
+        move from="Unknown" to="Unbounded"
+        roles "runner"
+    }
+    action "unboundedEnds" environment=#true description="the unbounded parent ends" {
+        move from="Unbounded" to="Ended"
         roles "runner"
     }
     action "queues" environment=#true description="the parent joins its queue and waits" {
@@ -89,10 +99,10 @@ machine "Child" {
         requires "p is SlotsLive" bound=#true
         effect instance="cl" from="Unapplied" to="Applied"
     }
-    action "nestsUnderAnyId" environment=#true description="0.27: any TMAN_RUN_ID nests, a made-up or ended one included" {
+    action "nestsUnderAnyId" environment=#true description="0.27: any TMAN_RUN_ID nests, a made-up, ended or unbounded one included" {
         move from="Asked" to="NestedRun"
         roles "runner"
-        requires "p in (Unknown, Ended)" bound=#true
+        requires "p in (Unknown, Ended, Unbounded)" bound=#true
     }
     action "booksParentNotAdmitted" environment=#true description="parent-not-admitted: the parent still waits; the child books as its own" {
         move from="Asked" to="Waiting"

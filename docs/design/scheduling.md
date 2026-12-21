@@ -548,8 +548,15 @@ for agent holds.
   stays as the fallback.
 - **I1a. Nesting needs a real parent that pays** (`Nesting.cs`, model `nesting.kdl`). `TMAN_RUN_ID`
   is a claim, so tman checks it against the live records before it skips anything:
-  - a live run (or hold) that books cores or memory, or a run tman started un-nested: nested as
-    before, with no queue, no project slot, no booking and no ceiling;
+  - a live run (or hold) that books cores or memory: nested as before, with no queue, no project
+    slot, no booking and no ceiling;
+  - a live run tman started un-nested that books nothing (no queue): nested only while the child is
+    inside that run's own memory scope (`TMAN_MEM_SCOPE` names `tman-<its id>`). The bound is the
+    scope: a nested run never leaves it (its own `limit-mem` is dropped, a `max-cpu` it would need a
+    new cgroup for is culled instead), so the whole tree stays under the parent's ceiling and any CPU
+    quota the scope carries. Where that run has no scope (no limit or ceiling, no systemd user
+    session, Windows), nothing bounds its tree, and as a rule its children book as their own
+    (`parent-unbounded`). Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
   - a live hold that books a slot and no cores or memory (an agent hold): the run books its own cores
     and memory and is held to the ceiling, skipping only the slot of its hold's queue, which the hold
     already has. Its record names the hold (`holdId`), not a parent;

@@ -320,7 +320,9 @@ supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no
 
 | what the id names | the run |
 |---|---|
-| a live run or hold admitted with cores or memory, or a run tman started un-nested (up a chain of nested runs, the first that is not) | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
+| a live run or hold admitted with cores or memory (up a chain of nested runs, the first that is not) | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
+| a live run with no queue whose memory scope this run is in (`TMAN_MEM_SCOPE` names `tman-<its id>`) | nested: the scope holds the whole tree to that run's ceiling, and a nested run never leaves it |
+| a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded` |
 | a live hold with a slot and no cores or memory (an agent hold) | books its own cores and memory under the run-ceiling, skipping only the slot of the hold's queue; its record's `holdId` names the hold |
 | a parent still in its queue | books as its own, saying `parent-not-admitted` |
 | no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent` |
