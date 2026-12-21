@@ -1,0 +1,300 @@
+using System.Text.Json;
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// A memory ceiling for a class of runs (<c>class "ci" { match-label "kind" "ci"; mem-ceiling "8g" }</c>), the machine config's drop-in
+/// directory it is written in (<c>tman.d/*.kdl</c>), and the <c>size.learned=1</c> label of a CI hold sized by its caller. CI runner jobs
+/// run in a systemd slice whose MemoryMax is N, and their holds were admitted against the whole host: tman admitted more CI holds than
+/// the slice could hold. Model: tests/Statewalk/models/class-ceiling.kdl.
+/// </summary>
+[Collection("cwd")]
+public sealed class ClassCeilingTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly TempDir _cwd = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+    readonly Func<Host.Usage?> _prevHost = Admission.MeasureHost;
+
+    const string Queue = "queue \"q\" { cores 16; mem \"64g\" }\n";
+    const string Ci = "class \"ci\" { match-label \"kind\" \"ci\"; mem-ceiling \"8g\" }\n";
+
+    public ClassCeilingTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        // the host has room: outside load never holds a waiter here, only the class can
+        Admission.MeasureHost = () => null;
+        _home.WriteFile("tman.kdl", Queue + Ci);
+    }
+
+    public void Dispose()
+    {
+        Admission.MeasureHost = _prevHost;
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
+        _home.Dispose();
+        _cwd.Dispose();
+    }
+
+    static readonly TimeSpan Gate = TimeSpan.FromSeconds(5);
+
+    static RunRecord Rec(string id, long memMb, bool admitted, string? kind = "ci", TimeSpan? joinedAgo = null, bool reserve = false, bool hold = false)
+    {
+        var me = ProcUtil.OwnStart();
+        var at = DateTime.UtcNow - (joinedAgo ?? TimeSpan.FromSeconds(1));
+        var r = new RunRecord
+        {
+            Id = id, Name = id, Command = "/bin/sh", Args = [], Group = "g@" + id, Queue = "q", Cwd = "/tmp",
+            State = admitted ? RunState.Running : RunState.Queued, AdmittedCores = 1, AdmittedMemMb = memMb,
+            QueuedUtc = at, StartedUtc = at, HeartbeatUtc = DateTime.UtcNow, AdmittedUtc = admitted ? at : null, Arbitrated = true,
+            Reserve = reserve, Hold = hold,
+            Pid = admitted && !hold ? Environment.ProcessId : 0, ChildStartUtc = admitted && !hold ? me.Utc : null, ChildStartTicks = admitted && !hold ? me.Ticks : null,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+            OwnerPid = hold ? Environment.ProcessId : null, OwnerStartUtc = hold ? me.Utc : null, OwnerStartTicks = hold ? me.Ticks : null,
+            Labels = kind is null ? null : new(StringComparer.Ordinal) { ["kind"] = kind },
+        };
+        Store.Save(r);
+        return r;
+    }
+
+    static RunRecord Reload(RunRecord r) => Store.Load(r.Id)!;
+
+    static void Pass() => Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, Gate));
+
+    // ---- drop-ins
+
+    [Fact]
+    public void DropIns_AreReadAfterTheMainConfig_InFileNameOrder_AndOnlyKdlFiles()
+    {
+        _home.WriteFile("tman.kdl", "queue \"a\" { cores 1; mem 1g }\n");
+        _home.WriteFile(Path.Combine("tman.d", "20-c.kdl"), "queue \"c\" { cores 1; mem 1g }\n");
+        _home.WriteFile(Path.Combine("tman.d", "10-b.kdl"), "queue \"b\" { cores 1; mem 1g }\n");
+        _home.WriteFile(Path.Combine("tman.d", "README.txt"), "queue \"no\" { cores 1; mem 1g }\n");
+
+        Assert.Equal(["a", "b", "c"], Config.MachineQueues().Select(q => q.Name));
+    }
+
+    [Fact]
+    public void ADropInIsReadWithNoMainConfig()
+    {
+        File.Delete(Path.Combine(_home.Path, "tman.kdl"));
+        _home.WriteFile(Path.Combine("tman.d", "ci.kdl"), Queue);
+        Assert.Equal(64 * 1024, Config.Queue("q").MemMb);
+    }
+
+    [Fact]
+    public async Task ANodeDeclaredInTwoFiles_IsAppliedFromNeither_TheErrorNamesBoth_AndTheRestStillApplies()
+    {
+        _home.WriteFile("tman.kdl", Queue + "queue \"keep\" { cores 1; mem 1g }\n");
+        var dropIn = _home.WriteFile(Path.Combine("tman.d", "ci.kdl"), "queue \"q\" { cores 2; mem 2g }\n" + Ci);
+
+        Assert.Throws<FormatException>(() => Config.Queue("q"));            // neither copy wins
+        Assert.Equal(["keep"], Config.MachineQueues().Select(q => q.Name)); // the main file's other node applies
+        Assert.Equal(8 * 1024, ClassCeiling(await Queues()));               // and so does the drop-in's
+
+        var report = await Queues();
+        var error = Assert.Single(report.GetProperty("configErrors").EnumerateArray()).GetString()!;
+        Assert.Contains(Path.Combine(_home.Path, "tman.kdl"), error);
+        Assert.Contains(dropIn, error);
+        Assert.Contains("queue \"q\"", error);
+    }
+
+    [Fact]
+    public void ABlockDeclaredInTwoDropIns_IsAppliedFromNeither()
+    {
+        _home.WriteFile(Path.Combine("tman.d", "a.kdl"), "user-reserve { cores 1; mem 1g }\n");
+        _home.WriteFile(Path.Combine("tman.d", "b.kdl"), "user-reserve { cores 2; mem 2g }\n");
+        Assert.Null(Config.MachineUserReserve());
+        Assert.Single(Config.MachineQueues());
+    }
+
+    [Fact]
+    public void AClassWithoutAMemCeiling_OrWithoutALabelToMatch_IsRefused()
+    {
+        _home.WriteFile("tman.kdl", Queue + "class \"ci\" { match-label \"kind\" \"ci\" }\n");
+        Assert.Contains("mem-ceiling", Assert.Throws<FormatException>(() => Config.MachineQueues()).Message);
+        _home.WriteFile("tman.kdl", Queue + "class \"ci\" { mem-ceiling \"8g\" }\n");
+        Assert.Contains("match-label", Assert.Throws<FormatException>(() => Config.MachineQueues()).Message);
+    }
+
+    // ---- the ceiling
+
+    [Fact]
+    public void AMemberThatWouldPassTheCeiling_Waits_WithRoomOnTheHost_AndSaysWhichClassAndCeiling()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        var w = Rec("member000001", 4 * 1024, admitted: false);
+
+        Pass();
+
+        var after = Reload(w);
+        Assert.Null(after.AdmittedUtc);
+        Assert.Contains("class 'ci'", after.Waiting?.Gate);
+        Assert.Contains(Canon.Mem(8 * 1024), after.Waiting?.Gate);
+    }
+
+    [Fact]
+    public void AMemberThatFitsUnderTheCeiling_IsAdmitted_UpToTheCeilingExactly()
+    {
+        Rec("held00000001", 4 * 1024, admitted: true);
+        var w = Rec("member000001", 4 * 1024, admitted: false);
+        Pass();
+        Assert.NotNull(Reload(w).AdmittedUtc);
+    }
+
+    [Fact]
+    public void MembersAdmittedInOnePass_AreCountedTogether()
+    {
+        var a = Rec("member00000a", 5 * 1024, admitted: false, joinedAgo: TimeSpan.FromSeconds(3));
+        var b = Rec("member00000b", 5 * 1024, admitted: false, joinedAgo: TimeSpan.FromSeconds(2));
+        Pass();
+        Assert.NotNull(Reload(a).AdmittedUtc);
+        Assert.Null(Reload(b).AdmittedUtc);
+    }
+
+    [Fact]
+    public void NonMembersAreNotCharged_AndAreAdmittedPastTheCeiling()
+    {
+        Rec("held00000001", 8 * 1024, admitted: true);
+        var other = Rec("other0000001", 20 * 1024, admitted: false, kind: "test");
+        Pass();
+        Assert.NotNull(Reload(other).AdmittedUtc);
+    }
+
+    [Fact]
+    public void ANonMemberBehindAClassBlockedMember_IsNotHeldBehindIt_EvenPastBackfillUntil()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        // past backfill-until: an ordinary waiter of its age drains the queue; one waiting on its class must not
+        var blocked = Rec("member000001", 4 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(40));
+        var other = Rec("other0000001", 4 * 1024, admitted: false, kind: null, joinedAgo: TimeSpan.FromMinutes(1));
+
+        Pass();
+
+        Assert.Null(Reload(blocked).AdmittedUtc);
+        Assert.NotNull(Reload(other).AdmittedUtc);
+    }
+
+    [Fact]
+    public void AClassBlockedReserver_DoesNotHoldTheQueuesReservation()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        Rec("member000001", 4 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        var other = Rec("other0000001", 1024, admitted: false, kind: null);
+        Pass();
+        Assert.NotNull(Reload(other).AdmittedUtc);
+    }
+
+    [Fact]
+    public void AMemberPastBackfillUntilThatTheCeilingHolds_IsNotPassedByALaterMember()
+    {
+        Rec("held00000001", 4 * 1024, admitted: true);
+        var big = Rec("member00big1", 6 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(40));
+        var small = Rec("member0small", 2 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(1));
+        var other = Rec("other0000001", 2 * 1024, admitted: false, kind: null);
+
+        Pass();
+
+        Assert.Null(Reload(big).AdmittedUtc);
+        Assert.Null(Reload(small).AdmittedUtc);           // the class drains for the member that has waited past the bound
+        Assert.Contains("member00big1", Reload(small).Waiting?.Gate);
+        Assert.NotNull(Reload(other).AdmittedUtc);        // the queue does not
+    }
+
+    [Fact]
+    public void ALaterMemberPassesAYoungMemberTheCeilingHolds()
+    {
+        Rec("held00000001", 4 * 1024, admitted: true);
+        var big = Rec("member00big1", 6 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(2));
+        var small = Rec("member0small", 2 * 1024, admitted: false, joinedAgo: TimeSpan.FromMinutes(1));
+        Pass();
+        Assert.Null(Reload(big).AdmittedUtc);
+        Assert.NotNull(Reload(small).AdmittedUtc);
+    }
+
+    [Fact]
+    public void AMemberLargerThanTheCeiling_StartsAlone_ChargedAsTheWholeCeiling()
+    {
+        var huge = Rec("member0huge1", 12 * 1024, admitted: false, joinedAgo: TimeSpan.FromSeconds(3));
+        var next = Rec("member0next1", 512, admitted: false, joinedAgo: TimeSpan.FromSeconds(2));
+        Pass();
+        Assert.NotNull(Reload(huge).AdmittedUtc);
+        Assert.Null(Reload(next).AdmittedUtc);
+    }
+
+    [Fact]
+    public void AWaitingHoldIsAMemberByItsLabels()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true, hold: true);
+        var w = Rec("member000001", 4 * 1024, admitted: false, hold: true);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+    }
+
+    // ---- size.learned
+
+    static RunRecord JobHold(string id, long peak, DateTime at, bool learned = false) => new()
+    {
+        Id = id, Name = "hold", Command = "hold", Args = [], Hold = true, Detached = true, State = RunState.Exited,
+        Labels = learned
+            ? new SortedDictionary<string, string> { ["kind"] = "ci", ["agent"] = "ci:r1:acme/app:Checks/frontend", ["size.learned"] = "1" }
+            : new SortedDictionary<string, string> { ["kind"] = "ci", ["agent"] = "ci:r1:acme/app:Checks/frontend" },
+        AdmittedMemMb = 5376, AdmittedCores = 3, AdmittedUtc = at, HeartbeatUtc = at.AddMinutes(4), PeakMemMb = peak, OwnerPid = 1,
+    };
+
+    [Fact]
+    public void AHoldWhoseSizeItsCallerLearned_IsTakenAtItsBooking_NotAtItsJobsHistory_AndItsUseIsStillRecorded()
+    {
+        var t0 = new DateTime(2027, 1, 15, 7, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 3; i++) History.RecordJob(JobHold("h" + i, 2000 + 200 * i, t0.AddMinutes(i * 10)));
+        var now = t0.AddHours(1);
+
+        Assert.Equal(3000, History.PredictJob(JobHold("plain", 0, now), 5376)!.MemMb);   // 2400 x 1.25: the job's own history
+        var learned = History.PredictJob(JobHold("learned", 0, now, learned: true), 5376);
+        Assert.Equal(5376, learned!.MemMb);                                                // the booking as given
+        var waiter = JobHold("learned", 0, now, learned: true);
+        waiter.Prediction = learned;
+        Assert.Equal(5376, Measured.CandidateCost(waiter, new Admission.AdmissionCost(3, 5376)).MemMb);   // what measured admission judges it by
+
+        History.RecordJob(JobHold("h3", 2600, t0.AddMinutes(30), learned: true));
+        Assert.Equal(4, History.PredictJob(JobHold("plain", 0, now), 5376)!.Runs);       // its use joins the job's history
+    }
+
+    // ---- tman queue
+
+    [Fact]
+    public async Task TheQueueReport_SaysPerClassItsCeilingWhatItHoldsAndWhoWaitsOnIt()
+    {
+        Rec("held00000001", 6 * 1024, admitted: true);
+        Rec("member000001", 4 * 1024, admitted: false);
+        Rec("member000002", 1024, admitted: false);
+        Rec("other0000001", 4 * 1024, admitted: true, kind: null);
+
+        var report = await Queues();
+        var ci = Assert.Single(report.GetProperty("classes").EnumerateArray());
+        Assert.Equal("ci", ci.GetProperty("name").GetString());
+        Assert.Equal(8 * 1024, ci.GetProperty("ceilingMb").GetInt64());
+        Assert.Equal(6 * 1024, ci.GetProperty("heldMb").GetInt64());
+        Assert.Equal(1, ci.GetProperty("waiting").GetInt32());   // the 1 GB member fits under the ceiling: it waits on nothing of the class
+        Assert.Empty(report.GetProperty("configErrors").EnumerateArray());
+
+        var text = await TmanProcess.Run(_home.Path, _cwd.Path, null, "queue");
+        Assert.Equal(0, text.Exit);
+        Assert.Contains($"class \"ci\": ceiling {Canon.Mem(8 * 1024)}; held {Canon.Mem(6 * 1024)}; 1 waiting on the ceiling", text.Out);
+    }
+
+    async Task<JsonElement> Queues()
+    {
+        var result = await TmanProcess.Run(_home.Path, _cwd.Path, null, "queue", "--json");
+        Assert.True(result.Exit == 0, result.Err);
+        return JsonDocument.Parse(result.Out).RootElement.Clone();
+    }
+
+    static long ClassCeiling(JsonElement report) =>
+        report.GetProperty("classes").EnumerateArray().Single(c => c.GetProperty("name").GetString() == "ci").GetProperty("ceilingMb").GetInt64();
+}
