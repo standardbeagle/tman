@@ -81,7 +81,7 @@ public static class QueueReport
         // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
-        var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now);
+        var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
         var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);

@@ -57,6 +57,29 @@ public class BackfillTests
         Near(Now.AddMinutes(2), Admission.PredictedEnd(Run("young", 1, 512, admittedMinutes: 0.5), Now));
     }
 
+    // the hub, 2026-12-21: a 0.05-core status service waited 17 minutes behind a 1-core publish that had waited 37, past backfill-until,
+    // because a 1-core server of no history, admitted 35 hours before, had no predicted end and so neither had the head's start
+    [Fact]
+    public void ATinyServicePassesAHeadWaitingOnARunOfNoHistory_WhenTheyFitTogetherOnceItEnds()
+    {
+        var hub = new NamedQueue("q", 2, 24 * 1024, TimeSpan.FromHours(8), 1, 1024);
+        var holds = Enumerable.Range(0, 6).Select(i => { var h = Run("hold" + i, 0.1, 768, admittedMinutes: 600); h.Hold = h.HeldRunning = true; return h; }).ToList();
+        var server = Run("server", 1, 1024, admittedMinutes: 35 * 60);
+        var head = Run("publish", 1, 1024, waitedMinutes: 37);
+        var status = Run("status", 0.05, 219, waitedMinutes: 17);
+        status.Service = true;
+        RunRecord[] admitted = [.. holds, server];
+        bool StartsHere(RunRecord who) => Admission.Admits(who, hub, Admission.CostOf(who), false, [.. admitted, head, status], [.. admitted], null);
+        Assert.False(StartsHere(head), "0.4 cores are free and the head needs 1");
+        Assert.True(StartsHere(status), "the head starts when the server ends, the status service beside it or not");
+        try
+        {
+            Admission.UnknownTakesItsAge = false;   // the rule before 0.28: the server never ends, the head's start is unknown
+            Assert.False(StartsHere(status));
+        }
+        finally { Admission.UnknownTakesItsAge = true; }
+    }
+
     [Fact]
     public void ARunPastItsP90IsExpectedToTakeItsAgeAgain() =>
         Near(Now.AddMinutes(20), Admission.PredictedEnd(Run("late", 4, 1024, admittedMinutes: 20, medianSeconds: 300, wallSeconds: 600), Now));

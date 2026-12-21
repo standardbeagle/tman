@@ -200,6 +200,31 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(0.2, Measured.Settings().Margin);
     }
 
+    // the hub, 2026-12-21: 8 cores, 6 reserved for the user, a default queue of 2. The agents' sessions kept 2.9 cores busy, all inside
+    // the reserve, and the room read -1.5 cores free while the queue's own runs used 0.6
+    [Fact]
+    public void TheUsersLoadInsideTheirReserve_IsNotTheQueues()
+    {
+        var hub = new NamedQueue("q", Cores: 2, MemMb: 24 * 1024, TimeSpan.FromHours(1), 1, 1024);
+        var surface = new Capacity.Surface(new UserReserve(6, 6 * 1024), null, null, 2, 24 * 1024);
+        var server = Admitted("a", 1, 1024, TimeSpan.FromHours(35), need: 20, curCores: 0.6);
+        var usage = new Host.Usage(3.5, 6 * 1024);
+        var reserve = Admission.ReserveLoad([server], surface, usage);
+        Assert.Equal(2.9, reserve!.Value.Cores, 2);
+        var room = Measured.RoomOf(hub, [server], Calm(), usage, 0.1, T0, reserve);
+        Assert.Equal(0.6, room.BusyCores, 2);
+        Assert.Equal(1.4, room.FreeCores, 2);
+        Assert.True(room.Fits(new Admission.AdmissionCost(1, 1024)));
+        // load past the reserve is the queue's to make room for, as the bookings charge it (Capacity.BeyondReserve)
+        var heavy = new Host.Usage(9.6, 6 * 1024);
+        var past = Measured.RoomOf(hub, [server], Calm(), heavy, 0.1, T0, Admission.ReserveLoad([server], surface, heavy));
+        Assert.Equal(6, past.ReserveCores, 2);
+        Assert.Equal(3.6, past.BusyCores, 2);
+        Assert.False(past.Fits(new Admission.AdmissionCost(0.05, 219)));
+        // no reserve configured: as before
+        Assert.Equal(3.5, Measured.RoomOf(hub, [server], Calm(), usage, 0.1, T0, Admission.ReserveLoad([server], new Capacity.Surface(null, null, null, null, null), usage)).BusyCores, 2);
+    }
+
     [Fact]
     public void ABadMargin_InTheConfig_IsRefused()
     {

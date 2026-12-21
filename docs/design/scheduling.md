@@ -1782,6 +1782,7 @@ the data or decision that closes it:
 | #87 | Fair-share penalty lag at the start of a flood (τ, the gate, F3's cap) | §4 F1–F3 |
 | #88 | Herd duration under repeated moves; shedding against earlyoom ordering | §11 N2, §7 A3, §13 E6 |
 | #89 | Attesting a moved run's waited time | §11 N4 |
+| #104 | A lane for tiny services with its own seat budget: a service never builds the history the light lane admits by, and would fill its seats for good | §1 (light lane), §3 |
 
 A change that closes one edits the section it names and this table, in the same pull request.
 

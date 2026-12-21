@@ -725,6 +725,9 @@ free memory = budget − memory in use − Σ what admitted work may still add �
 free cores  = budget − busy cores − Σ cores of runs too new to show
 ```
 
+Memory in use and busy cores are the host's, less the user's own load inside their `user-reserve`: the budget leaves the reserve out
+already, so load within it is not the queue's (`reserveMb`, `reserveCores`). Load past the reserve is charged, as the bookings charge it.
+
 What an admitted run **may still add**: a run younger than a minute, or with no sample yet, its whole booking; a warm run, a
 minute of its present growth, or the rest of its predicted peak if that is more. The rest of the peak comes from the run's
 history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,

@@ -392,6 +392,8 @@ public static class Arbiter
         // not started, so the host does not show its load yet, and it is booked by its cost instead
         var host = Admission.MeasureHost();
         var outside = Admission.OutsideLoad(admitted, surface, host);
+        // the user's own load inside their reserve: the budget already leaves it out, so the measured room does too
+        var reserveLoad = Admission.ReserveLoad(admitted, surface, host);
 
         // the holder's reservation is stamped when it begins, under the gate, so the lapse is measured
         // from the moment it started draining the queue, not from a wait behind an earlier reserver.
@@ -413,10 +415,10 @@ public static class Arbiter
         var pressure = PressureState.Current(now);
         // the room the machine really has, taken from as this pass admits (Measured); off: none
         var (measuredMode, margin) = Measured.Settings();
-        var room = measuredMode == Config.Switch.Off ? null : Measured.RoomOf(effective, admitted, pressure, host, margin, now);
+        var room = measuredMode == Config.Switch.Off ? null : Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
         // observing, the would-start log takes from a room of its own, as `on` would have admitted: a waiter it only notes is
         // not admitted, so the room a real admission (start-now) is judged by must not lose what that waiter would have taken
-        var shadow = measuredMode == Config.Switch.Observe ? Measured.RoomOf(effective, admitted, pressure, host, margin, now) : null;
+        var shadow = measuredMode == Config.Switch.Observe ? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad) : null;
         if (room is not null) Measured.Sample(queueName, room, line.Count, now);
         var lightPrograms = LightPrograms();
         foreach (var w in line)
@@ -471,7 +473,7 @@ public static class Arbiter
             var waitsToRunAlone = w.Exclusive && admitted.Any(r => !Admission.Undrainable(r));
             if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && !behindExclusive && !waitsToRunAlone)
             {
-                var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now);
+                var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
                 if (r0.Fits(real) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective))
                 {
@@ -570,7 +572,7 @@ public static class Arbiter
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
                     : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
-                    : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now)).Describe()}"
+                    : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad)).Describe()}"
                     : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
             };
