@@ -1,15 +1,16 @@
 #!/bin/sh
-# hold-starvation-bound.kdl with its protection taken out: every variant must fail statewalk check on the invariant that protection exists
-# for. A variant that passes means the model no longer tells the protected rule from the unprotected one.
+# hold-starvation-bound.kdl with its protection taken out: every variant must fail statewalk check on what that protection exists for
+# (an invariant, or a deadlock: a wait that never ends). A variant that passes means the model no longer tells the rule from the one
+# before it.
 set -u
 here=$(dirname "$0")
 model=$here/hold-starvation-bound.kdl
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
-# <name> <invariant it must break> <old text> <new text> [<old text> <new text>]...
+# <name> <what it must fail on: an extended regex> <old text> <new text> [<old text> <new text>]...
 variant() {
-  name=$1; invariant=$2; shift 2
+  name=$1; expect=$2; shift 2
   cp "$model" "$tmp/$name.kdl"
   while [ $# -ge 2 ]; do
     old=$1; new=$2; shift 2
@@ -18,15 +19,31 @@ variant() {
   done
   if out=$(statewalk check "$tmp/$name.kdl" --out "$tmp/out-$name" 2>&1); then
     echo "hold-starvation-bound-unprotected: $name: passed check without its protection" >&2; failed=1
-  elif printf '%s' "$out" | grep -qF "$invariant"; then
-    echo "hold-starvation-bound-unprotected: $name: fails on $invariant, as it must"
+  elif printf '%s' "$out" | grep -qE "$expect"; then
+    echo "hold-starvation-bound-unprotected: $name: fails on $(printf '%s' "$out" | grep -oE "$expect" | head -1), as it must"
   else
-    echo "hold-starvation-bound-unprotected: $name: failed, but not on $invariant:" >&2; printf '%s\n' "$out" >&2; failed=1
+    echo "hold-starvation-bound-unprotected: $name: failed, but not on $expect:" >&2; printf '%s\n' "$out" >&2; failed=1
   fi
 }
-# before 0.28.2 a later hold passed a waiting hold past the bound unless it was predicted to end after it could start: null passed (both
-# later holds' rules)
-variant null-passes no-later-hold-passes-a-starving-hold-unless-it-ends-first \
-  'h is Starving and kind1 is Short' 'h is Starving and not (kind1 is Late)' \
-  'h is Starving and kind2 is Short' 'h is Starving and not (kind2 is Late)'
+# the hold an admitted job's step took kept in line like any later hold with no prediction: the waiting hold waits for the admitted CI
+# hold, which waits for its job's step, which waits for the waiting hold (review of #115, finding 1: tman hold never nested)
+variant owners-work-in-line 'deadlock|NoDeadlock' \
+  'requires "cw is Queued"' 'requires "cw is Queued and (h is Young or h is Started or h is GivenBack or fit is Never)"'
+# a waiting hold that can never fit kept its place: later holds that fit waited for its queue timeout (finding 2, INV-D3)
+variant never-fits-keeps-its-place 'no-hold-waits-where-passing-delays-nothing' \
+  'h is GivenBack or fit is Never or kind1' 'h is GivenBack or kind1' \
+  'h is GivenBack or fit is Never or kind2' 'h is GivenBack or kind2'
+# only ending first passed it: a hold that fits beside its projected start was kept (finding 3)
+variant beside-lost 'no-hold-waits-where-passing-delays-nothing' \
+  'kind1 is Short or kind1 is Beside or' 'kind1 is Short or' \
+  'kind2 is Short or kind2 is Beside or' 'kind2 is Short or'
+# before 0.28.3 a later hold passed a waiting hold past backfill-until unless it was predicted to end after it could start: null passed
+variant null-passes 'no-later-hold-delays-the-waiting-hold' \
+  'kind1 is Short or kind1 is Beside or' 'kind1 is Short or kind1 is Beside or kind1 is Unknown or' \
+  'kind2 is Short or kind2 is Beside or' 'kind2 is Short or kind2 is Beside or kind2 is Unknown or'
+# #115 as reviewed (54667e1): the step's hold in line, no exclusion for a hold that never fits, ends-first only
+variant pr115-as-reviewed 'deadlock|NoDeadlock|no-hold-waits-where-passing-delays-nothing' \
+  'requires "cw is Queued"' 'requires "cw is Queued and (h is Young or h is Started or h is GivenBack)"' \
+  'h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or' 'h is GivenBack or kind1 is Short or' \
+  'h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or' 'h is GivenBack or kind2 is Short or'
 exit $failed

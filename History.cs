@@ -203,6 +203,8 @@ public static class History
         public long MemMb { get; set; }
         public double Cores { get; set; }
         public double WallSeconds { get; set; }
+        /// <summary>A prediction of duration alone (a CI job's hold on the peer surface: its use is the peer's): <see cref="Cores"/> and <see cref="MemMb"/> say nothing.</summary>
+        public bool WallOnly { get; set; }
         /// <summary>
         /// The median duration × the time factor: a run's typical length, which a reservation's ETA
         /// projects admitted runs to end by (0 in a record from before it was kept: unknown).

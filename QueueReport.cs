@@ -386,8 +386,10 @@ public static class QueueReport
     static void PredictedLine(StringBuilder sb, RunRecord r)
     {
         if (r.Prediction is { } p)
-            sb.AppendLine($"  {"",-4}predicted {Describe(p.Cores, p.MemMb)}, booked {Describe(Admission.CostOf(r))}: {p.Why}");
+            sb.AppendLine($"  {"",-4}{PredictionText(p)}, booked {Describe(Admission.CostOf(r))}: {p.Why}");
     }
+
+    internal static string PredictionText(History.Prediction p) => $"predicted {Describe(p.Cores, p.MemMb)}";
 
     /// <summary>A line for each gate that is not open; empty when both are.</summary>
     internal static string GateLines(PressureState s) => string.Join(Environment.NewLine,
