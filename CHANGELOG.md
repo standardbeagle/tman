@@ -40,6 +40,15 @@ below 1.0, behavior changes land in minor releases.
   Install with `uv tool install tman-runner` or `pipx install tman-runner`; the command is still `tman`. npm and the PowerShell
   Gallery keep their names.
 
+### Fixed
+
+- **The test suite runs as no outer tman's run.** A suite started under fleet-run or `tman test` inherited that run's `TMAN_LABELS`,
+  and every run a test started carried them. fleet-run gives a job `prio=1`, which moves a run five minutes up the line, so
+  `NamedQueueRunTests.AFreeAdmission_GoesToTheEarliestWaiter_NotToTheRunThatAskedFirst` saw its run ahead of a waiter it had placed
+  one minute earlier, and failed in every such full run on build3 while hosted CI, which starts the suite as no run, passed. The
+  suite's module initializer now clears what an outer run hands down (`TMAN_RUN_ID`, `TMAN_WRAPPER_RUN`, `TMAN_LABELS`,
+  `TMAN_EXIT_HINT_FILE`, `CLAUDE_CODE_SESSION_ID`), as it already cleared the memory scope; tman itself is unchanged.
+
 ## [0.28.1] - 2026-12-21
 
 ### Fixed
