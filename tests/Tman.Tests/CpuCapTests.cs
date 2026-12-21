@@ -284,7 +284,7 @@ public sealed class CpuCapTests : IDisposable
         Assert.Null(Confinement.WithAdmissionCap(new Caps(), r, 10).MaxCpuPct);
     }
 
-    [UnixFact("identifies runners through /proc and ps")]
+    [LinuxFact("identifies runners through /proc, and nothing is admitted capped on macOS")]
     public void TheArbiter_AdmitsItCapped_AndBooksTheGrant()
     {
         _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; cpu-capped \"on\" }\n");
