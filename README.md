@@ -325,7 +325,7 @@ supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no
 | a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded`; its record's `outerId` names that run, so a container it labels still goes with the outer run |
 | a live hold with a slot and no cores or memory (an agent hold) | books its own cores and memory under the run-ceiling, skipping only the slot of the hold's queue; its record's `outerId` names the hold |
 | a parent still in its queue | books as its own, saying `parent-not-admitted` |
-| no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent` |
+| no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent`. An id this store issued whose record is not there yet is waited for up to 2 s: an unqueued parent saves its record only once its child has started |
 | `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s; a peer that cannot be asked, or a non-hex id, is `unknown-parent` |
 
 A CI job or an agent that wants its steps nested exports its hold's own id (the `id` of the hold's `added` line), never a

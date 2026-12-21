@@ -118,9 +118,32 @@ internal static class Nesting
         return last == name || last == name + ".scope";
     }
 
-    /// <summary>The live record with this id, or null: an archived record is an ended run.</summary>
-    public static RunRecord? LoadLive(string id) =>
-        Store.LoadLive().FirstOrDefault(r => r.Id == id);
+    /// <summary>
+    /// How long a run waits for its parent's record to appear. An unqueued parent saves its record only once its child
+    /// has started (the record carries the child's pid and start), so a child that re-enters tman at once can look before
+    /// it is there: CI saw exactly that, and the run booked as its own beside a live parent.
+    /// </summary>
+    internal static readonly TimeSpan ParentSaveWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The record with this id (an archived one is an ended run, which the walk reads as no parent), or null. An id this
+    /// store issued with no record yet is waited for, up to <see cref="ParentSaveWait"/>: its run exists and is about to
+    /// save. Any other id is answered at once, so a made-up or foreign one costs nothing.
+    /// </summary>
+    public static RunRecord? LoadLive(string id) => LoadLive(id, ParentSaveWait);
+
+    internal static RunRecord? LoadLive(string id, TimeSpan wait)
+    {
+        // never a path component unless it is an id (the record's file name is the id): anything else is looked for among the records
+        if (!IsRecordId(id)) return Store.LoadLive().FirstOrDefault(r => r.Id == id);
+        var until = DateTime.UtcNow + wait;
+        while (true)
+        {
+            if (Store.Load(id) is { } r) return r;
+            if (!Store.Issued(id) || DateTime.UtcNow >= until) return null;
+            Thread.Sleep(20);
+        }
+    }
 
     /// <summary>
     /// What tman says about a run that is not nested though it named a parent; null when there is nothing to say.

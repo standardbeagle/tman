@@ -361,6 +361,28 @@ public class NestingRunTests : IDisposable
         Assert.Null(mine.ParentId);
     }
 
+    [Fact]
+    public async Task AParentWhoseRecordIsSavedJustAfterItsChildStarts_IsWaitedFor()
+    {
+        // an unqueued parent saves its record only once its child is running, and a child that re-enters tman at once looked
+        // first: CI's nested-container run booked as its own beside a live parent
+        var id = RunRecord.NewId();
+        var saved = Task.Run(async () => { await Task.Delay(200); LiveParent.Save(id); });
+        var found = await Task.Run(() => Nesting.LoadLive(id, TimeSpan.FromSeconds(30))).WaitAsync(TimeSpan.FromSeconds(20));
+        await saved;
+        Assert.Equal(id, found?.Id);
+    }
+
+    [Fact]
+    public async Task AnIdThisStoreNeverIssued_IsNotWaitedFor()
+    {
+        // a made-up or foreign id has no run of this store about to save it: it costs nothing, however long the wait allowed
+        var foreign = "0123456789" + (Store.Tag[0] == '0' ? '1' : '0') + Store.Tag[1..];
+        Assert.False(Store.Issued(foreign));
+        var found = await Task.Run(() => Nesting.LoadLive(foreign, TimeSpan.FromMinutes(5))).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Null(found);
+    }
+
     [UnixFact("runs the true binary")]
     public async Task AQueuedParent_ItsChildBooksAsItsOwn()
     {
