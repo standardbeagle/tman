@@ -476,7 +476,7 @@ public static class Admission
             if (Store.ReadKillRequest(record.Id) is { } requested)
             { LeaveQueue(record, requested, killRequested: true); return false; }
             if (ct.IsCancellationRequested)
-            { LeaveQueue(record, CancelledReason); return false; }
+            { LeaveQueue(record, Interrupt.Reason(CancelledReason)); return false; }
             // a place held for a caller that is gone is held for nobody (see Caller): checked on every
             // wake, so at the latest one backstop after the caller went, and always before an admission
             if (callerGone?.Invoke() is { } gone)
@@ -1154,7 +1154,7 @@ public static class Admission
             if (Store.ReadKillRequest(record.Id) is { } requested)
                 return EndQueued(record, requested, killRequested: true);
             if (ct.IsCancellationRequested)
-                return EndQueued(record, CancelledReason);
+                return EndQueued(record, Interrupt.Reason(CancelledReason));
             if (callerGone?.Invoke() is { } gone)
                 return EndQueued(record, $"{CancelledReason}: {gone}");
             if (tryClaim() is { } slot) return slot;

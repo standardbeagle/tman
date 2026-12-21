@@ -294,6 +294,62 @@
   "cancelledBy": "owner"
  },
  {
+  "name": "terminated while queued (SIGTERM)",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "cancelled while queued: terminated",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "terminal closed while queued (SIGHUP)",
+  "input": {
+   "endReason": "cancelled",
+   "started": false,
+   "exitCode": null,
+   "killReason": "cancelled while queued: its terminal closed",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "terminated while running (SIGTERM)",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "terminated",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
+  "name": "terminal closed while running (SIGHUP)",
+  "input": {
+   "endReason": "killed",
+   "started": true,
+   "exitCode": null,
+   "killReason": "its terminal closed",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "cancelled",
+  "cause": "cancelled",
+  "cancelledBy": "owner"
+ },
+ {
   "name": "exit 0",
   "input": {
    "endReason": "exit",

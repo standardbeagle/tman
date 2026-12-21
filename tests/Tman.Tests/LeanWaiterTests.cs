@@ -250,6 +250,10 @@ public sealed class LeanWaiterTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_proj.Path, "first")), "a run that was sent SIGTERM while queued started");
         var gone = Store.Load(firstRecord.Id)!;
         Assert.Null(gone.AdmittedUtc);
+        // it ended its own record: before, the sweep found it still queued and wrote "runner died while queued"
+        Assert.Equal($"{Admission.CancelledReason}: terminated", gone.KillReason);
+        Assert.Contains("tman: cancelled while queued: terminated", Text(first));
+        Assert.Equal(new RunOutcome.Verdict(RunOutcome.Cancelled, "cancelled", "owner"), RunOutcome.Of(gone));
     }
 
     [UnixFact("runs a real tman apphost")]

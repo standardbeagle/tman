@@ -9,6 +9,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `tman run` stopped with SIGTERM or SIGHUP ends its own record.** fleet-run's lifeline ends a queued run with SIGTERM when its
+  caller goes, agents' tools kill tman the same way, and a closed terminal sends SIGHUP. tman answered only SIGINT, so it died with
+  the record open and the next sweep wrote "runner died while queued", a run the fleet lost (146 fleet-run and 182 direct runs on the
+  hub in three days), or reaped a running run's child as an orphan. Now a queued run ends `cancelled while queued: terminated` (SIGHUP:
+  `its terminal closed`) and a running one has its child's tree killed and records `terminated`; both are the owner's cancel
+  (`outcome` cancelled, `cancelledBy` owner), and tman exits 130 as for Ctrl+C. SIGKILL and crashes still read "runner died".
+
 ### Added
 
 - **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
