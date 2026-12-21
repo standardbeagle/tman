@@ -49,26 +49,41 @@ may be stale by the time it acts, so it may only propose; tman disposes.
 | Resource | Compressible? | Consequence |
 |---|---|---|
 | **Cores** | Yes. Too few cores slow a job down; they never kill it. | May be overcommitted, capped by quota (`Confinement`), and shared. |
-| **Memory** | No. Too little memory means reclaim, swap thrash, and then the kernel or `limits` killing the job. | Admission must never knowingly overcommit memory. Measured admission still keeps a margin (`measured-margin`, 0.1 by default), and the floor and the pressure gate keep watch. |
+| **Memory** (tmpfs included: a RAM-backed `/tmp` is memory) | No. Too little memory means reclaim, swap thrash, and then the kernel or `limits` killing the job. | Admitted only within the booked budget or the measured room (with its margin), under the floor and the pressure gate. The named exceptions are listed below. |
 | **Slots** (`slots N`, `--also-queue pg`) | No. A slot is a counted thing: a database, a device. | Counted exactly. Starvation never passes a slot cap (`Admission.Admits`, the final branch). |
-| **Agent slots** (the daemon's 5) | No. An agent slot is the hub's attention and memory. | A cap for agent-launched work only. |
+| **Agent slots** (tman's `agents` queue, 5 slots on the hub) | No. An agent slot is the hub's attention and memory. | Booked by the daemon for agent-launched CLIs only. |
+| **Disk** | No. | Not booked by tman. fleet-run refuses a runner under its 20 GB disk floor at placement. |
 
-### 1.3 Job classes used throughout
+**Named memory overcommits.** These are the only ways memory is admitted beyond the bookings and the
+measured room. Each is bounded, and each is watched by the floor (which stops new admissions) and, under
+§7 A3, by memory shedding:
 
-The classes are disjoint. Each job falls in the first class that matches.
-
-| Class | Definition (where it is decided) |
+| Overcommit | Bound |
 |---|---|
-| **user** | A terminal or run the user started from the window, or a tman run given `prio`/`start-now` by the user. |
-| **light** | Program named by `scheduler { light … }`, or own history of 3 or more runs with peak ≤ 256 MB, ≤ 0.25 cores and p90 ≤ 30 s (`LightLane`). |
-| **CI** | Labelled `kind=ci` (a runner job's hold or its runs). |
-| **promised** | Books at least 35% of the machine's cores or memory, or its project declares promises (0.29, `Promises`). |
-| **big** | 5 GB or more, or 8 cores or more, booked. This is the replay's class (FleetSim `Score`), used for reporting. |
-| **short** | Predicted median ≤ 3 min and not CI. Also a replay class. |
-| **small** | Everything else that is finite. |
-| **hold / service** | Books work tman did not start (`tman hold`), or never ends (`--service`). It is undrainable (`Admission.Undrainable`). |
-| **exclusive** | Runs alone in its queue (`exclusive true`). |
-| **nested** | Started inside a tman run, or inside a hold's work. It books nothing and runs on its parent's booking (`NestedAsk`). |
+| The lone-run rule: a run larger than the whole budget starts alone | one run, on an otherwise empty queue |
+| The starvation start: a waiter past `S0` starts beside holds and services | one admission past the budget; none while the queue is over budget (`Admits`) |
+| A hold of running work | the work is already running; booking it only makes it visible |
+| CI's bypass after 300 s (`job-started.sh`, a running hold) | one per CI job; the job is already dispatched by GitHub |
+| Two surfaces admitting at the same instant | one admission per surface, until the next pass |
+
+### 1.3 Job attributes and reporting cohorts
+
+Attributes are orthogonal: a run can be CI, promised and exclusive at once. The policies read the
+attributes. Reports use one cohort per run.
+
+| Attribute | Values | Decided by |
+|---|---|---|
+| origin | user (started from the window, or acted on by the user's override), agent, CI, timer | the daemon's spawn decision; the `kind=ci` label; the caller identity (§14 O4) |
+| execution | finite, hold, service, nested | `tman run`, `tman hold`, `--service`, `TMAN_RUN_ID` (`Admission.Undrainable`, `NestedAsk`) |
+| exclusivity | ordinary, exclusive | `exclusive true` |
+| size | light (named, or 3+ runs ≤ 256 MB, ≤ 0.25 cores, p90 ≤ 30 s: `LightLane`); front-of-line (20 to 35% of the machine); promised (≥ 35%, or declared); other | the prediction, against the machine's budget |
+| commitment | none, draining, promised | §3, §15 |
+| owner | repository (from the checkout's git origin, as tman reads it since 0.26), then agent | §4 |
+
+Reporting cohorts, first match wins: **CI** (origin CI), **big** (≥ 5 GB or ≥ 8 cores in the recorded
+booking), **short** (predicted median ≤ 3 min), **small** (the rest of the finite runs). These are the
+classes FleetSim reports (`Score`), always taken from the recorded booking so that a rule that resizes
+bookings does not move runs between cohorts.
 
 ### 1.4 The constants that bound everything
 
@@ -80,41 +95,74 @@ cites this table.
 | Arbiter pass cadence / waiter backstop | 5 s / 10 s | `Arbiter.PassEvery`, `Admission.IdleBackstop` |
 | Starvation bound `S0` | 5 min of line time (time the pressure gate held the line does not count) | `Admission.StarvationBound`, `Admission.InLine` |
 | `backfill-until` `B` | 15 min by default, never under `S0` | `Admission.BackfillUntil` |
-| Reservation lapse `R` | 30 min | `Admission.MaxReservationWait` |
+| Reservation lapse `Rl` | 30 min | `Admission.MaxReservationWait` |
 | Queue timeout | 8 h | queue `queue-timeout` |
-| Priority step / range | 5 min / ±9, which is ±45 min of line time | `Admission.PriorityStep`, `MaxPriority` |
+| Priority step / range | 5 min / −9..+9, so up to 90 min apart between two runs | `Admission.PriorityStep`, `MaxPriority` |
 | CI head start | 10 min where configured (`priority { kind "ci"; head-start "10m" }`, on the two busiest runners; at most 2 h) | `QueuePriority` |
 | Light lane | 4 seats per queue, each at most 256 MB / 0.25 cores | `LightLane` |
 | Unknown end | "its age again", at least 2 min | `Admission.PredictedEnd`, `Again` |
 | Cap floor (CPU-capped admission) | half the predicted cores, and at least 1 | `Admission.CapFloor` (capped branch) |
 | Measured margin | 0.10 of the budget (0.02 to 0.5) | `Measured.DefaultMargin` |
 | Pressure reopen | 1, then 2, then 4 jobs, 30 s apart | README "A struggling machine" |
-| Promise threshold / window | 35% of a machine / start within 20 min (sim default) | FleetSim `Setting.Big`, `Within` (0.29) |
+| CI bypass | 300 s, then a running hold | dev-setup `job-started.sh` (`FLEET_CI_ADMIT_WAIT`) |
+| Promise threshold / window | 35% of a machine / start within 20 min (default; the early plays below used 20 and 30) | FleetSim `Setting.Big`, `Within` (0.29) |
+| Proposed: slip budget | 5 min initial, to be set from the projection-error data of §13 E4 | §3 S2 |
 
 ### 1.5 Principles
 
 Every policy below applies one of these.
 
 - **P1. Aging, never lanes.** A precedence is a bounded shift of a job's line time (`Admission.LineTime`):
-  the CI head start, `prio`, and the fair-share adjustment proposed in §4. A job that has waited
-  longer than the largest shift is ahead of every newcomer, so precedence alone cannot starve
-  anyone. Only three things bypass the line, and each is bounded on its own terms: the light lane
-  (4 tiny seats), the user's `start-now`, and a hold of work that is already running.
+  the CI head start, `prio`, the front-of-line shift of a 20 to 35% run, and the fair-share penalty
+  proposed in §4. Two runs' line times can differ from their join times by at most the *spread* of
+  these shifts (§3 INV-S4), so precedence alone cannot starve anyone. Four things bypass the line, each
+  bounded on its own terms: the light lane (4 tiny seats), the user's `start-now` (which still needs
+  measured room), a hold of work that is already running, and CI's bypass after 300 s (itself a running
+  hold).
 - **P2. Local admission is authoritative.** See §1.1.
 - **P3. Never hold while waiting.** A principal that holds a booking does not wait for another
   booking, slot or lock. If it must, the wait is bounded and everything is released on timeout. This
-  is the one rule that rules out deadlock (§8). It was learned the hard way: a test runner gridlocked
+  is the rule that rules out deadlock (§8). It was learned the hard way: a test runner gridlocked
   the 32-core runner by holding a queue booking while it waited for a Postgres slot.
 - **P4. Compress cores, never memory.** Overcommit and cap cores; book memory at a prediction that
-  errs high, with a margin.
-- **P5. Projections err late, and nothing is unprojectable.** Every projected end is the long end
-  (p90, the stretched duration of a capped run). A job with no estimate gets a pessimistic one
-  (its age again), not "unknown", because "unknown" froze the line (§3).
+  errs high, with a margin. The named overcommits of §1.2 are the only exceptions.
+- **P5. Ends err late, and nothing is unprojectable.** The ends of admitted runs and passers, which
+  decide who may pass whom, are long ends (p90, the stretched duration of a capped run). A run with no
+  estimate gets a pessimistic one (its age again), not "unknown", because "unknown" froze the line (§3).
 - **P6. Overcommit is expected; waiting is the signal.** Bookings over budget or a run over its
   booking are recorded for the predictions and alarm nobody. Action is taken on waits, sustained
   slowdown, or a severe spike (§14).
 - **P7. Offline is normal.** Every fleet action survives a machine sleeping, a network moving, or
   either end restarting. A timeout never loses work silently (§11).
+
+### 1.6 Which estimate is used where
+
+| Use | Estimate | Why |
+|---|---|---|
+| A standing run's end, for passes and projections | median from admission; past the median, p90; past p90 or with no history, its age again (≥ 2 min); a CI job's hold, its job's p90; other holds and services, never | `Admission.PredictedEnd`; errs late once a run is late |
+| A passer's end | p90 (stretched by §7 A4 if capped) | `BackfillEndsFirst`; errs late |
+| A drainer's projected start | the earlier of the booked projection and (where `measured "on"`) the measured one | admission accepts a run that fits by either (`Admits`), so the start is when the first of them fits; built from the ends above, so it inherits their late bias |
+| The ETA shown to people (`expectedStartAt`) | the drainer's projected start, for every waiter | one figure, the one the line protects (§14 O2) |
+| Memory booked | p90 peak × 1.1, latest peak as a floor; sizes: 5 clean runs' highest × 1.25 | `History.MemHeadroom`, `Sizing` |
+| Memory still to come for an admitted run | the rest-of-run p90 peak per tenth of its life (`restPeakMb`) | `Measured.ToComeMb` |
+
+### 1.7 Index: concern → policy → invariant → check
+
+| § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
+|---|---|---|---|---|---|---|
+| 3 | Starvation | S1–S5 | INV-S1..S5 | `backfill.kdl` + Cutoff | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
+| 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
+| 6 | HOL / backfill | H1–H4 | INV-S2, backfill.kdl's three | `backfill.kdl` | short-run-pass, projection-error | 1 |
+| 7 | Admission / overcommit | A1–A6 | INV-A1..A4 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl` | peaks-together, capped-stretch | 5 |
+| 8 | Deadlock, livelock, holds | D1–D6 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
+| 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
+| 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
+| 11 | Distributed | N1–N9 | INV-N1..N4 | `move.kdl`, `partition.kdl` | burst-after-return, herd, stale-earliest, partition, skew, black-hole | 6, 7, 15 |
+| 12 | Utilisation | W1–W3 | INV-W1 | admission models | pack-vs-spread | 18 |
+| 13 | Prediction | E1–E4 | INV-E1 | `sizes.kdl` | `tman-replay predict`, capped-stretch | 19 |
+| 14 | Observability, control | O1–O5 | INV-O1, O2 | admission models | recorded (reason breakdown), alert-replay | 3, 9, 13 |
+| 15 | Promises | PM1–PM8 | INV-P1..P4 | `promise.kdl` | promises, promise-behind-hold, two-promises | 2 |
 
 ---
 ## 2. Prior work this replaces or keeps
@@ -122,9 +170,10 @@ Every policy below applies one of these.
 - dev-setup `docs/fleet-scheduler.md` ("One scheduler for the fleet", a proposal) was scored by four
   reviewers over four versions. Its median rose from 6.0 to 6.7, short of the target. Kept from it:
   the owner table, the fixed Windows/WSL memory split, "no lock across a call between sides", and its
-  firm-job delay allowance, which becomes the slip budget of §3. Dropped: the Monte Carlo line
-  simulation (50 to 200 draws for every admission). Its result can be had from the p90 projections
-  tman already makes, plus a slip budget charged with the delay that really happened. The gate
+  firm-job delay allowance, which becomes the slip budget inside §3's cutoff. Dropped: the Monte Carlo
+  line simulation (50 to 200 draws for every admission). Its purpose, tolerating projection error, is
+  served by a cutoff after which no new run may delay a drainer, with the budget set from the measured
+  projection error (§13 E4). The gate
   between sides and freezing stay out of scope until their open problems close (§10).
 - The replay notes of the 0.28 work (FleetSim, tman PR #78) list six sim scenarios. All six are in §18.
 
@@ -136,8 +185,7 @@ Every policy below applies one of these.
 
 **Now.**
 - *Line order.* A waiter's place is its line time (`Admission.LineTime`): the time it joined, less
-  the CI head start, less `prio` × 5 min. `Admission.Position` and every reader order by it. P1
-  holds: no shift exceeds 45 min plus the CI head start.
+  the CI head start, less `prio` × 5 min. `Admission.Position` and every reader order by it.
 - *Backfill.* A later run may pass an earlier waiter that cannot fit. Against a plain waiter it
   passes unless both histories say it would still be running when the waiter could start
   (`BackfillEndsFirst`, `onlyWhenItFits`).
@@ -155,90 +203,126 @@ Every policy below applies one of these.
 - *Reservations* lapse after 30 min (`LapsedReserver`).
 
 **Falls short.**
-1. *No total bound once a waiter drains.* Each pass is judged on projections. Every error that
+1. *No cutoff once a waiter drains.* Each pass is judged on projections, and every error that
    lengthens the drainer's wait goes uncounted: a passer over its p90 (one in ten by definition), an
-   admitted run over its median, a hold admitted past, outside load that grows. A stream of passers,
-   each harmless on paper, adds up. The replay notes say so directly: "Per-pass bounds alone starve
-   big jobs (100 × 3 min)." Recorded: the longest big-job wait in the fleet replay was 104 min on the
-   recorded week under 0.27, and 378 min at 1.5× load. 0.28 cut those to 61 and 137 (PR #76, 16 shaken
-   plays). Shorter, but still unbounded.
-2. *A lapsed reservation drains nothing, ever.* `Drains` excludes a lapsed reserver even past
-   `backfill-until` ("waits as a plain waiter that drains nothing — starving or not", README
-   Reservations). A big run that asked for priority ends up below a plain waiter of the same age.
-3. *A head behind a never-ending hold.* `StartEta` projects holds and services never to end, so a head
+   admitted run over its median, a hold admitted past, outside load that grows. Passers keep coming,
+   each harmless on paper. The replay notes say so directly: "Per-pass bounds alone starve big jobs
+   (100 × 3 min)." Recorded: the longest big-job wait in the fleet replay was 104 min on the recorded
+   week under 0.27, and 378 min at 1.5× load; 0.28 cut those to 61 and 137 (PR #76, 16 shaken plays).
+   Shorter, but the set of runs that can delay a drainer still grows without limit.
+2. *A head behind a never-ending hold.* `StartEta` projects holds and services never to end, so a head
    whose missing memory is held by a container or agent hold has no projected start that "fits".
    `KeepsTheHeadsStart` then refuses every passer, while the starvation rule would start the head
    beside the hold the moment the finite runs end. The projection does not model the rule. The
    replay notes record this as the priority inversion actually seen (§5).
-4. *The queue timeout is the only hard bound, and it drops the job.* After 8 h a waiter ends as
-   `queue-timeout`. The outcome is right (`infra-failed`), but nothing warns before it. The
-   state review's `waited-past` and fleet.py's 15/45 min alerts are fleet-wide and generic.
+3. *A lapsed reservation drains nothing, ever.* `Drains` excludes a lapsed reserver even past
+   `backfill-until` (README Reservations: "waits as a plain waiter that drains nothing — starving or
+   not"). Since `Rl` (30 min) > `B` (15 min), a big run that asked for priority ends up below a plain
+   waiter of the same age.
+4. *The queue timeout is the only unconditional bound, and it drops the job.* After 8 h a waiter ends
+   as `queue-timeout`. The outcome is right (`infra-failed`), but nothing warns before it beyond the
+   fleet-wide 15/45 min alerts.
 5. *Pressure time is excluded without limit.* A machine whose gate stays closed for hours accrues no
-   line time, by design. It needs its own alarm, or the waiter stays at the head for nothing.
+   line time, by design. It needs its own alarm.
 
 **Policy.**
-- **S1. Everyone drains by `B`.** A finite waiter drains from `backfill-until` at the latest. A
-  lapsed reservation stops draining early, but it drains again at `B` like any other waiter. (A hold
-  still drains nothing: its owner's work may be queued behind it.)
-- **S2. A slip budget per drainer.** When a waiter starts to drain, tman stamps its projected start
-  `P0` on its record. From then on, a later run may pass only if (a) the existing per-pass rule
-  allows it, and (b) the drainer's *realised* slip, `max(0, now − P0)` while it still waits, is below
-  `slip-budget` (default 5 min). Once the budget is spent, nothing finite passes that drainer. Only
-  three things still get past it: the light lane, the user's `start-now`, and a hold of work that is
-  already running. This is EASY backfill's assumption ("passers end when predicted") with its error
-  charged to a budget, the firm-job allowance of the earlier proposal measured instead of simulated.
-- **S3. Project the rule, not just the resources.** A drainer past the starvation bound whose
+- **S1. Everyone drains by `B`.** A finite waiter drains from `backfill-until` at the latest. The
+  reservation lapse stops excluding a waiter from draining; since every reserver is past `B` when it
+  lapses, a lapse then ends nothing but the label. The lapse's purpose, that a reserver must not idle
+  the machine, is served by S2: fits-beside passes stay open after the cutoff. (A hold still drains
+  nothing: its owner's work may be queued behind it.)
+- **S2. A backfill cutoff per drainer.** When a waiter starts to drain, tman stamps on its record its
+  projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. Both are immutable: they survive
+  tman restarts (they are on the record) and moves (fleet-run carries them, §11 N4). The cutoff clock
+  pauses while the pressure gate holds the line, as line time does. Then:
+  - Before `C`, a later run may pass the drainer by either existing rule: it **ends first** (its p90
+    end ≤ the drainer's current projected start, *and* ≤ `C`), or it **fits beside** (the drainer's
+    projected start is no later with the passer taken to run for ever, `KeepsTheHeadsStart`).
+  - From `C` on, only fits-beside passes remain. Ends-first passes stop for good. A fits-beside passer
+    cannot delay the drainer in the bookings however long it runs, so the machine is not idled for it,
+    which was the freeze the unknown-end rule removed.
+  - Bypasses (light lane, user's `start-now`, running holds, CI's bypass) are not passes. They are
+    counted, and each one that crosses a drainer is named in its wait note.
+  - Between drainers: drainers start in line-time order. A later drainer may pass an earlier one only by
+    the earlier one's rule, at the earlier one's cutoff. After `B` this is conservative backfill for the
+    drainers only (each has its projected start protected), and aggressive backfill for everyone
+    younger than `B`. §6 discusses the cost.
+- **S3. Project the rule, not just the resources, but never past memory.** A drainer past `S0` whose
   blockers, once the finite runs end, are only holds, services and outside load is projected to start
-  at the last finite end (`fits` = true). That is when `Admits` would start it. Passers can then be
-  judged against it, and the head is no longer unprojectable for want of a hold's end.
-- **S4. Every class has a bounded wait and an alarm before it.** The bound is stated as a function of
-  what was running when the waiter drained, since a 40-min suite ahead of you is a real wait:
+  at the last finite end, which is when the starvation branch of `Admits` would start it, *provided it
+  fits the measured room at that moment* (holds charged at their measured use, as measured admission
+  charges them). If it does not fit even then, the hold is a named blocker (reason `hold <id>`, §14),
+  only fits-beside passes are allowed, and the starvation start stays guarded by the floor.
+- **S4. Guarantees per class, stated honestly.** Three different things are promised, and the table
+  keeps them apart: an *SLO* (a p90 target on the recorded load), a *conditional bound* (holds when
+  none of the listed exclusions apply), and the *unconditional bound* (the queue timeout, at which the
+  run ends `infra-failed` with an alarm before it).
 
-  | Class | Target (p90 of wait) | Hard bound | Alarm |
+  | Class | SLO (p90 wait, recorded load) | Conditional bound | Alarm |
   |---|---|---|---|
-  | user (window terminal) | 0 | not queued by the agent cap; a tman run of the user's uses `start-now` | — |
-  | light | next pass (≤ 5 s) | lane full: the 4th seat frees within 30 s (p90) | guard closed > 5 min |
-  | short | ≤ 2 min at 1× load | as small | 3× target |
-  | small | ≤ 10 min | `B` + D + slip budget | 2 × `B` |
-  | CI | ≤ 5 min | small's bound less the head start | 10 min (runner watch: 600 s) |
-  | big | ≤ 20 min | `B` (or 0 with `--reserve`) + D + slip budget | 45 min (fleet.py "severe") |
-  | promised | starts by its promised moment | promised moment + slip budget | promise missed (§15) |
+  | user terminal (window) | 0 | not queued by the agent cap (on the daemon branch) | — |
+  | light | next pass (≤ 5 s) | a seat frees when a light run ends (p90 ≤ 30 s; no hard end) | lane full or guard closed > 5 min |
+  | agent spawn (agent slot) | ≤ 5 min | next agent-slot release, FIFO among agents | 15 min (the daemon's `stalled`) |
+  | short | ≤ 2 min | as finite | 3× SLO |
+  | small | ≤ 10 min | as finite | 2 × `B` |
+  | CI | ≤ 5 min | 300 s, then the CI bypass | bypass rate > 10% of CI jobs in a day |
+  | big | ≤ 20 min (replays: p90 5 to 8 min, longest 61) | as finite | 45 min |
+  | promised | starts by its moment | its moment + grace | a miss (§15) |
+  | exclusive | ≤ `S0` + the admitted finite runs' ends | starts beside unfinished runs past `S0` | 2 × `S0` + D |
+  | hold | as finite | as finite, but drains nothing | as small |
+  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it | the reason, shown at once |
 
-  D is the longest remaining run time, at the moment the waiter drained, of the finite runs it waits
-  on. It is bounded per run by `--max-time`, `limits`, or the run's own end.
+  **The conditional bound for a finite drainer.** Let `T_pre` be the latest actual end of the finite
+  runs admitted before the drainer's cutoff `C` (the runs ahead of it, and passers admitted before
+  `C`). If the drainer is the earliest drainer in line, it starts no later than one pass after
+  `max(C, T_pre)`, unless one of these holds it: the guard is closed, the machine is drained for
+  maintenance, a slot cap, an admitted exclusive run, the peer surface's work, or a promise's moment
+  (§15). After `C` no new run can extend `T_pre`, so the set of runs it waits on is fixed and finite;
+  each is bounded by its own end, `--max-time` or `limits`. This is the classic EASY guarantee with the
+  projection error made explicit: the error moves `T_pre`, it no longer lets more runs in. A later
+  drainer's bound is the earlier drainers' bounds plus its own runs ahead.
 - **S5. A queue timeout is reached only through an alarm.** At half the queue timeout, tman marks the
   waiter `overdue` in `tman queue --json`, and fleet-run's state review raises it, naming the reason
   from the wait note (§14).
 
 **Invariants.**
 - `INV-S1 drains-by-B`: a finite waiter with line time ≥ `B` is a drainer.
-- `INV-S2 slip-bounded`: no admission made after a waiter began to drain leaves that waiter's
-  realised slip above the slip budget, except a light-lane, user start-now, or running-hold admission.
+- `INV-S2 no-pass-after-cutoff`: no run is admitted ahead of a drainer by the ends-first rule at or
+  after the drainer's cutoff `C`; every run admitted ahead of a drainer before `C` was projected to end
+  by `min(C, projected start)` or to fit beside it. (Bypasses excepted, and recorded.)
 - `INV-S3 starving-starts`: a waiter past `S0` with no finite run admitted is admitted at the next
   pass, unless a slot cap, an admitted exclusive run, the peer surface's work, or the guard holds it.
   This holds in `Admits` today.
-- `INV-S4 aging-bounded`: for any two finite waiters a, b, if a joined more than 45 min + head start
-  before b, then a is ahead of b.
+- `INV-S4 aging-bounded`: for any two finite waiters a and b, if a joined more than the shift spread
+  before b, a is ahead of b. The spread is the largest possible difference between two runs' total
+  shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
+  run can carry (10 min CI plus up to 20 min front-of-line), so 135 min. Nearly all of it is the user's
+  `prio`, which only the user can set (§14 O4); among agents' runs it is 45 + 15 + 30 = 90 min.
+- `INV-S5 every-waiter-starts` (liveness, TLC): under weak fairness of passes, with every finite run
+  ending, the guard reopening and no maintenance drain, every finite waiter is eventually admitted or
+  leaves the line.
 
 **Verified by.**
-- Model: extend `tests/Statewalk/models/backfill.kdl` with a `Slip` machine (Within, Spent), a passer
-  that overruns its p90, and a lapsed reserver. Add invariants `slip-bounded` and `drains-by-B`. Add a
-  `head-behind-hold` world for S3: one admitted finite run, one hold, a head that fits only once the
-  finite run ends.
+- Model: extend `tests/Statewalk/models/backfill.kdl` with a `Cutoff` machine (Before, After), a
+  passer that overruns its p90, a second drainer, and a lapsed reserver. Invariants
+  `no-pass-after-cutoff` and `drains-by-B`. Add a `head-behind-hold` world for S3 (one admitted finite
+  run, one hold, a head that fits the measured room only once the finite run ends) and one where it
+  does not fit even then. `every-waiter-starts` under TLC with the fairness assumptions above.
 - Sim: **stream-of-shorts** (100 runs of 3 min, one every 30 s, behind a 10 GB head on a 32-core
-  runner). Pass if the head's wait is ≤ D + slip budget + `B`, and short-run p90 ≤ 2 min.
-  **never-ending-hold** (a container hold holding the head's missing memory, plus the recorded short
-  stream). Pass if the head's start ≤ last finite end + 1 min, and passers run meanwhile. The recorded
-  week at 1× and 1.5× load, 16 shakes: longest big wait must not exceed 0.28's 61/137 min, and CI p90
-  must not rise more than 25% (the rollback rule PR #76 already states).
+  runner). Pass if the head starts within one pass of `max(C, T_pre)` in every play, short-run p90
+  ≤ 2 min, and short runs keep starting after `C` whenever they fit beside. **never-ending-hold** (a
+  container hold holding part of the head's memory, plus the recorded short stream). Pass if the head
+  starts ≤ last finite end + 1 min when it fits the measured room then, and passers run meanwhile.
+  **recorded** at 1× and 1.5×: longest big wait must not exceed 0.28's 61/137 min, and CI p90 must not
+  rise more than 25% (PR #76's rollback rule).
 
 ---
 
 ## 4. Fairness across projects, agents and the user
 
-**Owner:** tman decides order on each machine. fleet-run decides how much of the fleet a project may
-hold at once. The daemon decides the agent-launch cap. The user sits outside all three: see the
-user's precedence below.
+**Owner:** tman decides order on each machine, fair share included. fleet-run applies backpressure on
+submission. The daemon decides which spawns wait for an agent slot. The user sits outside all three:
+see the user's precedence below.
 
 **Now.**
 - *Order is first come, first served* by line time, plus the CI head start and `prio`
@@ -250,7 +334,9 @@ user's precedence below.
   so a fleet-run waiter ages twice as fast as one started with a bare `tman run`.
   `fleet-run prio --project` writes a priority file on the *caller's* machine only.
 - *Project caps:* `fleet-caps` warns about worker counts. It refuses nothing. The earlier proposal's
-  "a project over 60% of a side's cores or memory starts nothing more" was never built.
+  "a project over 60% of a side's cores or memory starts nothing more" was never built. (A fleet-wide
+  percentage cap does not fit this fleet: one 32-core runner is over half of its cores, so one project
+  using it alone would exceed any such cap.)
 - *Agents:* the daemon books every agent-launched CLI a slot in tman's `agents` queue (5 slots on the
   hub; `FleetAllocations.AdmitAgentAsync`), and fails open when tman is absent. The user decided on
   2026-12-20 that user-started terminals start at once, after a user's terminal waited 5 h 23 min
@@ -272,47 +358,52 @@ user's precedence below.
    counted in cores alone would favour the memory hog on the first, and the reverse on the second.
 
 **Policy.**
-- **F1. Dominant-resource share, per owner, per machine.** For each owner (the `repo` label, then the
-  `agent` label inside it), tman keeps a decayed sum of what that owner's admitted runs *used*: core
-  seconds and MB-seconds, with a 1-hour half-life, each divided by the machine's budget. The owner's
-  dominant share is the larger of the two (DRF). The data is already on the records (`CpuSeconds`,
-  memory curves), and each machine judges its own contention, which is where the contention is.
-- **F2. Fairness is aging too (P1).** An owner's deviation from an equal share among the owners
-  currently waiting or running shifts its waiters' line time by at most ±15 min:
-  `Δ = clamp(k × (share − fair), −15 min, +15 min)`, with k chosen so that a 2× fair share is
-  +15 min. It is applied in `LineTime` beside the head start and `prio`. The aging bound of `INV-S4`
-  becomes 45 + 15 min + head start. Nobody starves for it, and a lone project is never held back,
-  since with one owner the fair share is 100%.
-- **F3. A fleet-wide share cap in fleet-run.** No project may hold more than 60% of the fleet's
-  booked cores or memory while another project's runs wait. Over that, fleet-run places its new runs
-  last: it does not refuse them, it chooses the runner where they hurt least. This is the earlier
-  proposal's 60% rule, moved to the layer that sees the whole fleet.
+- **F1. Decayed dominant-resource usage, per owner, per machine.** This is decayed-usage fair share
+  with a dominant-resource metric. It is *not* DRF allocation and does not inherit DRF's
+  strategy-proofness; it only orders the line. For each owner o and resource r ∈ {cores, memory}, tman
+  keeps an exponentially weighted average of the fraction of the machine's budget the owner's admitted
+  runs *used* (measured cores; measured memory), with a 1-hour time constant:
+  `u(o,r) ← u(o,r) · e^(−Δt/τ) + (use(o,r) / budget(r)) · (1 − e^(−Δt/τ))`, τ = 3600 s,
+  updated at each pass. It is a dimensionless fraction of the machine, 0 to 1. The owner's dominant
+  usage is `U(o) = max_r u(o,r)`. Owners with nothing running decay toward 0. The owner is the
+  repository tman reads from the checkout's git origin (0.26's `repo`), then the agent (the daemon's
+  process identity, §14 O4), never a free-form label, so a flooder cannot reset its share by renaming
+  a label. Runs with no repository are one owner, "unowned".
+- **F2. Fairness is a bounded penalty in line time (P1).** Among the owners with a run waiting or
+  admitted (n of them), `share(o) = U(o) / Σ U`, `fair = 1/n`, and an owner's waiters move back by
+  `Δ(o) = clamp(15 min × (share(o)/fair − 1), 0, 15 min)`. It is only a penalty: an owner under its
+  share gets no bonus, so the shift spread stays 15 min. It applies only when n ≥ 2 and Σ U ≥ 0.25 (a
+  quarter of the machine in use), so a lone project, or a little work on an idle machine, is never
+  held back.
+- **F3. Backpressure, not refusal.** fleet-run counts an owner's waiting runs across the fleet from the
+  probes it already makes. Above 16 waiting runs per agent, a new submission waits on the client side,
+  holding nothing anywhere (P3), until the count falls. Nothing is refused, and no booking is taken
+  while it waits.
 - **F4. `prio` belongs to the user; aging belongs to tman.** `tman prio` and `start-now` record who
-  asked (they already log it). The daemon offers them only on the user's click. fleet-run's
-  `keep_place` stops raising `prio`: a waiter already ages in tman, and a moved waiter keeps its
-  original join time (§11). An agent may still set `prio` ≤ 0 on its own runs (yielding is always
-  allowed). A positive `prio` from a non-user caller is logged and refused once the identity plumbing
-  exists (§14).
+  asked. The daemon offers them only on the user's click; its rule that an agent may only *lower* its
+  own project (`FleetQueueControl`) moves into tman, the one owner (§14 O4). fleet-run's `keep_place`
+  stops raising `prio`: a waiter already ages in tman, and a moved waiter keeps its age (§11 N4).
 - **F5. The user's precedence is capacity, not order.** The user never competes in the line. The user
   gets (a) the `user-reserve` on each machine, which no queue may book, (b) window terminals that
-  never wait for the agent cap, and (c) `start-now`, the one way past the line for a run. Nothing an
-  agent does can take those away.
+  never wait for the agent cap, and (c) `start-now` and positive `prio`. Nothing an agent does can take
+  those away.
 
 **Invariants.**
-- `INV-F1 fair-shift-bounded`: |Δ| ≤ 15 min for every waiter. With one owner, Δ = 0.
+- `INV-F1 fair-shift-bounded`: 0 ≤ Δ(o) ≤ 15 min for every owner; Δ = 0 when n = 1 or Σ U < 0.25.
 - `INV-F2 no-agent-promotes`: no waiter's priority is above 0 unless the user set it.
-- `INV-F3 user-reserve-unbooked`: Σ booked ≤ budget − user reserve, except through the lone-run rule
-  or a running hold, as today.
+- `INV-F3 backpressure-holds-nothing`: a submission held by F3 has no booking, hold or queue entry on
+  any machine.
 
 **Verified by.**
-- Model: a new `fairness.kdl`, with two owners, one flooding, the other arriving late, and a
-  `Share` machine (Under, Fair, Over). Invariants: the late owner's first run is ahead of the
-  flooder's later runs within one step, and `fair-shift-bounded`.
-- Sim: **one-project-flood** (one project submits 200 short runs at once on the recorded week).
-  Pass if the other projects' p90 wait rises no more than 20% against the week without the flood,
-  and the flooder's own total wait is no more than FCFS gave it plus the shift bound.
-  **mixed-dimensions** (the CPU-bound and memory-bound runners played together). Pass if neither
-  dimension's heavy owner holds a dominant share above 2× fair for more than 30 min while others wait.
+- Model: a new `fairness.kdl`, with two owners, one flooding and one arriving late, and a `Share`
+  machine per owner (Under, Fair, Over). Invariants: `fair-shift-bounded`; the late owner's first run
+  is ahead of every flooder run that joined less than 15 min before it.
+- Sim: **one-project-flood** (one project submits 200 short runs at once on the recorded week). Pass if
+  the other projects' p90 wait rises no more than 20% against the week without the flood, and the
+  flooder's own total wait is no more than FCFS gave it plus 15 min per run. **mixed-dimensions** (the
+  CPU-bound and memory-bound runners played together; informational until the 12-core runner is
+  calibrated, §13 E3). Pass if no owner's dominant usage stays above 2× fair for more than 30 min while
+  another owner waits. FleetSim gains a per-owner breakdown of waits for both.
 
 ---
 
@@ -329,6 +420,7 @@ for agent holds.
 | A hold's own work queued behind other work while the hold's booking sits idle | the holder waits on the waiters | `HoldOfSameWork` lets a run with the same `task`/`step`/`run` labels use the hold's booking; otherwise it books again |
 | A CI job's hold waits, then the hook re-books it `--running` past the budget after 300 s | CI jumps the line over everyone, uncounted | `job-started.sh` re-books with a `::warning` |
 | A low-priority exclusive run holds the queue | everything waits for one run | bounded by the exclusive run's own end; no `--max-time` required |
+| A CPU-capped run holds a slot or runs exclusive | a slow run holds what others need, slower because of the cap | the quota stays at its floor until the run ends |
 | A reservation's holder is low-priority | later high-priority runs wait behind it | the holder is the first reserver by line time, so `prio` moves it; non-reservers wait or pass by the per-pass rule |
 | A nested run waits for a slot its parent does not hold | the parent's booking idles while its child waits | the nested run books the slot itself and says so; bounded, since no slot holder waits for cores (README "One run in several queues") |
 | The five gridlock: tests held a queue booking while waiting on a Postgres `flock` | classic hold-and-wait | fixed by `--also-queue` (all or none); the `flock` users have been moved off |
@@ -356,20 +448,30 @@ for agent holds.
 - **I3. Exclusive runs carry a time limit.** `exclusive true` requires `--max-time` (default 2 h), so
   the inversion it causes is bounded by a number on its record.
 - **I4. The projection models the starvation rule** (§3 S3), so a head behind a hold is projectable
-  and passers fill the gap safely.
+  and passers fill the gap safely, as long as the head fits the measured room beside the hold.
+- **I5. A capped run that blocks others is un-capped first.** When cores free up, a CPU-capped run
+  that holds a counted slot, runs exclusive, or is what a drainer waits on is raised toward its
+  prediction before any new admission is made. Its quota never goes down after admission.
+- **I2a. What the CI job does while its hold waits.** The runner job is already dispatched by GitHub,
+  so after the 300 s, the hook no longer re-books. It waits on, and the wait note shows the job as
+  `ci-waiting`. If it is still waiting at the job's own timeout budget less its p90, the hook fails the
+  job as `infra-failed: no-room`, and GitHub re-runs it. A CI job that the runners can never fit then
+  shows up as a failure with a cause, not as a hidden overcommit.
 
 **Invariants.**
 - `INV-I1 no-self-wait`: no waiter is the descendant, or the same work, of an admitted hold.
 - `INV-I2 ci-in-budget`: a CI hold is admitted only by `Admits` (or as a running hold of work that
   already exists, which books it in full).
 - `INV-I3 exclusive-bounded`: every admitted exclusive run has a finite `MaxTime`.
+- `INV-I4 blocker-uncapped-first`: no admission is made while a capped run that blocks a waiter is
+  below its prediction and the freed cores would raise it.
 
 **Verified by.**
 - Model: extend `hold.kdl` with "the owner starts work": the work must run without a second
   admission (`no-self-wait`). Add an exclusive run with a time limit to `admission_lane.kdl`.
-- Sim: **never-ending-hold** (§3). **ci-burst**: 20 CI holds in 2 minutes on the 12-core runner
-  beside the recorded week. Pass if no booking exceeds the budget through the CI path, and CI p90
-  ≤ 10 min with the head start alone.
+- Sim: **never-ending-hold** (§3). **ci-burst**: 20 CI holds in 2 minutes on the 32-core runner
+  beside the recorded week (repeated on the 12-core runner once that is calibrated, §13 E3). Pass if
+  no booking exceeds the budget through the CI path, and CI p90 ≤ 10 min with the head start alone.
 
 ---
 
@@ -392,44 +494,58 @@ This is the strongest guarantee tman gives, and statewalk checks it: `backfill.k
 `no-passer-keeps-the-head-out`, `nor-do-several-together`,
 `nobody-passes-a-head-without-a-projected-start`.
 
-In the classic terms: before `B`, tman does *aggressive* backfill. After `B` it does EASY backfill
-with one reservation (the head's) and a "fits beside" extension. Conservative backfill, a
-reservation for every waiter, is not used. It would hold far more capacity idle, and the line is
-short-lived.
+In the classic terms: before `B`, tman does *aggressive* backfill (no reservation). From `B` each
+drainer's projected start is protected, so among waiters older than `B` this is conservative
+backfill (a reservation for every drainer), with a "fits beside" extension. Waiters younger than `B`
+have none. The cost of conservative backfill is idle capacity, and it is bounded here because
+drainers are few (a waiter becomes one only after 15 min) and fits-beside passes remain open.
 
 **Falls short.**
-1. *The bound is per pass, not in total* (§3, falls short 1).
+1. *No cutoff: the set of runs ahead of a drainer is never closed* (§3, falls short 1).
 2. *A head with a reservation and nothing in its way still idles the machine.* A drainer whose start
    is unprojectable (behind a hold, §5) refuses every passer. One recorded case: a small run, 2 cores
    and 0.8 GB, sat at position 2 on a runner with 16.8 free cores and 6.7 GB free memory for over
    3 minutes, because the queue was "draining for" an E2E run (fleet-run trace, 2026-12-20).
 3. *Measured and booked projections can disagree.* A passer must move neither
    (`KeepsTheHeadsStart`), which is safe. But `expectedStartAt` (measured) and `predictedStartAt`
-   (booked) are both reported, and a reader cannot tell which one the line will honour.
+   (booked) are both reported, and a reader cannot tell which one the line will honour. (Admission
+   starts the drainer when *either* fits, so the line's start is the earlier one, §1.6.)
 4. *CPU-capped runs stretch.* A capped run's end is its prediction × predicted ÷ granted cores
    (capped admission branch). It is projected correctly, but a stream of capped passers is slow by
    construction, and each one spends slip.
 
 **Policy.**
-- **H1. Keep EASY plus "fits beside".** Keep the per-pass rule exactly. Add the total slip budget
-  (§3 S2). That is the whole delay bound for passes: *the sum of the delays every pass after the
-  drain moment caused the head is at most `slip-budget`, measured, not projected.*
+- **H1. Keep the per-pass rules; add the cutoff.** Keep `BackfillEndsFirst` and `KeepsTheHeadsStart`
+  exactly. Add the cutoff of §3 S2: ends-first passes are allowed only before `C`, and a passer's p90
+  end must also be ≤ `C`. This does not bound how late a passer actually ends; nothing can, short of
+  ending it. It bounds *which* runs can delay the drainer: after `C` that set is closed, and each run
+  in it is bounded by its own end, `--max-time` or `limits`. A passer with no bounded end (no
+  history, no `--max-time`) is projected at its age again from admission, which on admission is the
+  2-min floor; so it may pass ends-first only where a 2-min run would, and §13 E4 records how often
+  such passers overrun.
 - **H2. A short-run pass is a pass, not a lane.** The proposed rule, "a run predicted under N minutes
-  may pass a drainer", is admitted only as a case of H1: it spends the drainer's slip budget, and it
-  never passes a promised run whose moment it would cross (§15). Without that, 100 runs × 3 min starve
-  the head even though each one is "short".
+  may pass a drainer", is admitted only as a case of H1: it obeys the cutoff, and it never passes a
+  promised run whose moment it would cross (§15). Without that, 100 runs × 3 min starve the head even
+  though each one is "short".
 - **H3. Name which projection a drainer is waiting on.** The wait note carries `projectedStartBy:
-  booked | measured`, the earlier of the two, which is what `KeepsTheHeadsStart` protects.
+  booked | measured`: the earlier of the two, since `Admits` admits on either (§1.6). The ETA shown is
+  that projection; it is a projection, not a promise. Only §15 promises.
+- **H4. Choose the slip budget from data.** Before S2 ships, §13 E4 logs, per drain, the projected
+  start against the real one. `slip-budget` is set to the p75 of that error on the recorded week, so
+  that one ordinary projection error does not spend it, and is reviewed with the state review's
+  bounded steps. Past `C` the machine is not frozen: fits-beside passes remain.
 
-**Invariants.** `INV-S2 slip-bounded`, and the three `backfill.kdl` invariants, kept.
+**Invariants.** `INV-S2 no-pass-after-cutoff`, and the three `backfill.kdl` invariants, kept.
 
 **Verified by.**
-- Model: `backfill.kdl` plus the `Slip` machine (§3). Add an overrunning passer: with the budget
-  spent, the next passer must be refused.
-- Sim: **stream-of-shorts** (§3), **short-run-pass** (the proposed rule, at N = 3 min, with and
-  without the slip budget). Pass if, with the budget, the longest big wait stays within 0.28's figures
-  while short p90 improves. Without the budget the sim is expected to show the starvation the replay
-  notes predict.
+- Model: `backfill.kdl` plus the `Cutoff` machine (§3). Add an overrunning passer: after `C`, an
+  ends-first passer must be refused, and a fits-beside passer still admitted.
+- Sim: **stream-of-shorts** (§3); **short-run-pass** (the proposed rule, at N = 3 min, with and
+  without the cutoff). Pass if, with the cutoff, the longest big wait stays within 0.28's figures while
+  short p90 improves, and the idle-while-waiting core-hours (§12 W2's measure) do not rise more than 10%
+  against 0.28. Without the cutoff the sim is expected to show the starvation the replay notes predict.
+  **projection-error**: the same with every run's real duration drawn at its p99. Pass if every drainer
+  still starts within one pass of `max(C, T_pre)`.
 
 ---
 
@@ -464,8 +580,8 @@ short-lived.
    per surface (README "One machine, two surfaces"). Bounded and documented, but it is memory.
 3. *The CPU-capped stretch is a guess.* Stretch = predicted ÷ granted cores assumes linear speed-up.
    A test phase near 1 core (PR #77: builds peak 9 to 16 cores, the test phase about 1) runs at its
-   normal speed when capped. That errs late, which is safe (P5), but it spends slip budget it did not
-   use.
+   normal speed when capped. That errs late, which is safe (P5), but it makes a capped passer look
+   longer than it is, so fewer pass. A build phase capped hard runs much slower than its mean says.
 4. *Bookings still far exceed use where measured admission only observes.* 6,050 core-hours booked
    against 925 used (2026-12-04 to 15). The ratio has improved since, but it is not re-measured.
 
@@ -476,31 +592,66 @@ short-lived.
 - **A2. Memory: admit on prediction plus margin, never on hope.** Measured admission stays guarded by
   the floor. The margin is tuned only by the state review, within [0.05, 0.30], at most 20% a step
   (`review_subjects/fleet.py`).
-- **A3. A memory emergency has a victim policy, decided by tman** (§10). When the floor is breached
-  *and* memory stall passes the pressure threshold, tman ends one run: the youngest finite run that
-  is not a user run, not promised, not a hold, and furthest over its booking. It ends as
-  `infra-failed: memory-shed`, and fleet-run retries it once elsewhere. That beats the kernel picking
-  the largest process, which is usually the run that has done the most work.
-- **A4. Stretch by measured core use.** A capped run's stretch uses the run's own history of mean
-  cores, not its booking: stretch = max(1, p90 mean cores ÷ granted).
+- **A3. Memory shedding: a best-effort mitigation, decided by tman** (§10). It cannot prevent every
+  kernel OOM (pressure is sampled every few seconds and memory can grow faster; a killed process may
+  release memory slowly), so it is a mitigation with an escalation path, not a guarantee.
+  - *Trigger:* the floor is breached (memory in use plus a minute of growth > 95%) *and* memory stall
+    is above the pressure threshold, on two consecutive readings.
+  - *Eligible:* finite runs that are not user-origin, not promised, not holds or services, not nested
+    (their parent is the candidate), and not marked `shed: never` on their submit. A run that declares
+    `retry: unsafe` is eligible but is not retried.
+  - *Victim order,* lexicographic: (1) the greatest *expected growth* still to come, `restPeakMb` −
+    current use, plus current overshoot over the booking (the run that will make it worse); (2) the
+    youngest start; (3) the largest current use.
+  - *In flight:* the victim gets SIGTERM, then SIGKILL after 10 s. Nothing else is shed until it has
+    exited *and* one more reading has been taken (a reclaim window of 15 s).
+  - *No eligible victim:* nothing is shed. The event is recorded as `memory-emergency: no-victim`,
+    raised severe to the state review, and the kernel decides.
+  - *Outcome:* the run ends `infra-failed: memory-shed`. fleet-run retries it once elsewhere as a new
+    attempt of the same intent (§11 N3), unless `retry: unsafe`. Memory before and after the shed is
+    recorded on the event.
+  - *Ship order:* record mode first (log what would have been shed, for two weeks of fleet use), then
+    enforce on one runner.
+- **A4. Stretch by the run's own CPU curve.** tman records mean cores per tenth of a run's life, as it
+  records `restPeakMb` for memory. A capped run's stretch is the sum over tenths of
+  `max(1, cores_tenth ÷ granted)` ÷ 10, applied to the remaining tenths. Without a curve, stretch =
+  p90 *peak* cores ÷ granted (errs late, P5). (The whole-run mean would be nearly a no-op, since the
+  booking already is the p90 of mean cores.)
 - **A5. Overcommit alarms only on its effects** (§14): waits, sustained slowdown, or a severe spike.
+- **A6. One precedence table for admission.** Today the order lives in the shape of `Admits`. The doc
+  of record is this table; every row is a predicate, and the projection calls the same predicates
+  (P5). A row may be overridden only by the rows named in its last column.
 
-**Invariants.**
+  | # | Predicate | Overridden by |
+  |---|---|---|
+  | 1 | Guard open (pressure, floor, maintenance drain) | running hold |
+  | 2 | Counted slots free (`slots`, `--also-queue`, agent slots) | nothing |
+  | 3 | No admitted exclusive run (and, for an exclusive waiter, nothing admitted) | exclusive waiter past `S0` beside unfinished runs |
+  | 4 | Peer surface's work leaves room | nothing |
+  | 5 | Memory fits: booked budget, or measured room with margin | lone-run rule; starvation start (one past, none while over); running hold; CI bypass |
+  | 6 | Cores fit, or CPU-capped admission at ≥ the floor | starvation start |
+  | 7 | User reserve untouched | `start-now` by the user only |
+  | 8 | Line order: every earlier waiter is passed by a per-pass rule and its cutoff (§3 S2) | light lane; `start-now`; running hold |
+  | 9 | No promise's moment crossed (§15 `Keeps`) | running hold; `start-now` |**Invariants.**
 - `INV-A1 memory-never-capped`: a capped admission books its memory in full (cpu-cap.kdl
   `memory-in-full`, kept).
 - `INV-A2 guard-wins`: while the guard is closed nothing new is admitted, except a running hold
   (admission models, kept).
-- `INV-A3 one-shed-at-a-time`: tman ends at most one run per emergency, then waits for the next
-  pressure reading.
+- `INV-A3 one-shed-at-a-time`: tman ends at most one run until that run has exited and a reclaim
+  window has passed.
+- `INV-A4 only-eligible-shed`: a shed run is never user-origin, promised, a hold, a service or nested.
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept. Add `memory-shed.kdl`: Floor (Open, Breached),
-  Stall (Low, High), three runs with flags (user, promised, hold). Invariants: only an eligible run
-  is shed, and at most one per reading.
+  Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
+  hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
+  `no-victim-is-recorded`.
 - Sim: **peaks-together** (the recorded week with every run's peak aligned in its first minute: the
   sim's existing "over the host" index). Pass if over-host hours do not rise against measured
-  admission off. **capped-stretch**: compare the projected and real ends of capped runs in the replay.
-  Pass if the median projection error is under 25%.
+  admission off. **capped-stretch**: needs real capped runs, which FleetSim does not have, so it is
+  measured on the capped runner's record once capped admission runs there. Pass if the median error
+  of projected against real end is under 25%. Memory shedding likewise cannot be validated in
+  FleetSim (it does not model reclaim): its gate is the two weeks of record mode.
 
 ---
 
@@ -518,7 +669,7 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | Queue gates (`Arbiter.Pass`) | yes | bounded: each gate is taken with a bounded wait, and all are given back if one is not got | broken: gates are taken in one sorted order (`Arbiter.GatesOf`) | deadlock-free |
 | `--also-queue` slots | yes | broken: all or none in one record write | — | deadlock-free (README) |
 | Nested runs | no own booking | broken: a nested run books nothing; it runs on its parent's booking (`NestedAsk`) | — | deadlock-free, except the next row |
-| Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | argued absent: no slot holder ever waits for cores (README) | safe only if every slot is taken through tman; a `flock` taker breaks it |
+| Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
 | A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken by the starvation rule: a starving waiter starts beside holds, and holds drain nothing (`Admits`) | live, but the work waits up to `S0` behind its own booking |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
 | BeagleTerm leases (whole machine) | yes | a lease holder may then wait in that machine's tman queue | not modelled | **unknown**: bounded by the 2-min TTL only if the holder stops renewing |
@@ -528,9 +679,13 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 **Falls short.**
 1. P3 is a memory, not a check. The gridlock happened because a runner script held a booking while
    it waited on a lock. Nothing stops the next script from doing the same.
-2. Leases compose with queues in an unmodelled way. A lease holder that then queues in tman for that
+2. A nested run may take a slot its parent lacks. Two parents holding different slots, each with a
+   child waiting for the other's, wait for ever. Nothing in tman prevents it.
+3. Leases compose with queues in an unmodelled way. A lease holder that then queues in tman for that
    machine holds the machine while it waits. The lease model covers the lease alone.
-3. The hold-then-work wait (row 5) is live but slow. The work waits up to 5 min behind its own
+4. The hold-then-work wait (row 5) is live but slow.
+5. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
+   each repeat for ever without a cap. The work waits up to 5 min behind its own
    booking unless the labels match (§5 I1 removes it).
 
 **Policy.**
@@ -542,6 +697,13 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   holding (a lease holder waiting for admission, testwalk's first hold) carries a timeout. On timeout
   it gives back everything and re-enters at its original line time (§11), so it loses no place.
 - **D3. Holds lend to their own work** (§5 I1). The hold-then-work wait goes away.
+- **D5. A nested run uses only what its parent holds.** A nested run that needs a counted slot its
+  parent did not book is refused at once with `nested-needs-slot: <name>`, never queued. The parent
+  books it up front with `--also-queue`. (A parent may also release its whole booking and re-join with
+  the larger set; it re-joins at its original line time, D2.)
+- **D6. Every retry has a cap and backoff.** Release-and-retry (D2, G3): at most 5 attempts, with N7's
+  backoff; then the principal fails with `infra-failed: gave-up` and names what it waited for. Moves:
+  at most 3 (as today). Shed-and-retry: once. A model invariant checks that each loop terminates.
 - **D4. A detector, not just a rule.** tman's sweep flags a run that is admitted and has used no CPU
   for 10 min while one of its own descendants waits in a queue or on a lock. That is the
   `waits-for-its-own-hold` detector of fleet-sched-live, moved into tman. It lands in the wait note
@@ -551,17 +713,21 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 - `INV-D1 no-hold-and-wait`: no principal is both admitted in queue Q and waiting in queue Q′
   (or on a lease) unless the wait is bounded and releases the admission on timeout.
 - `INV-D2 gate-order`: every pass takes gates in sorted order (holds today).
-- `INV-D3 progress`: from every reachable state in which some waiter fits an empty machine, some
-  admission eventually happens (a liveness property, checked by TLC).
+- `INV-D3 progress` (liveness, TLC): assuming weak fairness of passes, every finite run eventually
+  ending, the guard eventually reopening and no maintenance drain: from every reachable state in which
+  some waiter fits an empty machine, some admission eventually happens.
+- `INV-D4 retry-terminates`: every retry loop ends within its cap.
 
 **Verified by.**
-- Models: a new `gang.kdl` with two queues, two joint runs taking A+B and B+A, a nested run with a slot
-  its parent lacks, and a lease. Invariants `no-hold-and-wait` and `progress` under TLC (statewalk's
+- Models: a new `gang.kdl` with two queues, two joint runs taking A+B and B+A, two parents holding
+  slots A and B with children asking for B and A (refused under D5), a lease holder joining a queue,
+  and simultaneous retries. Invariants `no-hold-and-wait` and `progress` under TLC (statewalk's
   `check` covers safety, TLC liveness). `also-queue.kdl` is kept.
 - Sim: **joint-runs** (AlsoQueues across two queues, the replay notes' scenario 5). Pass if no state
   persists in which a waiter fits and nothing is admitted for more than one pass interval.
-  **stuck-hold** (a hold whose owner never exits and never uses CPU). Pass if the idle-hold rule
-  frees its cores within 2 h and the detector flags it within 10 min.
+  **stuck-hold** (a hold whose owner never exits and never uses CPU). Pass if the detector flags it
+  within 10 min. (No rule frees a hold's cores: a hold books work tman did not start, so only its owner
+  or the user ends it. The flag goes to the state review, which asks the owner.)
 
 ---
 
@@ -595,7 +761,8 @@ for anything else that spans machines.
   asks each machine for its earliest start (`expectedStartAt`), picks the latest of them as the gang's
   moment T, and asks each for a promise at T (§15). It holds nothing until T. At T it commits in a
   fixed order (by machine name) with a bounded wait. If any machine misses, it releases all and
-  re-plans. This is reservation-then-commit, which breaks hold-and-wait. Build it only if the records
+  re-plans (D6's cap). Each partial commit carries a 2-min expiry, so a coordinator that dies mid-commit
+  leaves nothing held for longer. This is reservation-then-commit, which breaks hold-and-wait. Build it only if the records
   show 5 or more such jobs a week (the earlier proposal's threshold).
 - **G4. testwalk's drain is per worker.** A worker that voids 3 batches in 10 min drains its machine
   (as Phase 1 does), and its unreported tests go back to the front of the shared queue with that
@@ -644,12 +811,14 @@ runner for maintenance. The user, for everything else.
 - **R1. No preemption for scheduling.** Builds and tests have no checkpoints. Ending one to start
   another wastes all the work done, and the waits being fixed are minutes, not hours. Priority,
   promises and draining act only on what starts next.
-- **R2. One exception: memory shedding** (§7 A3). It is decided by tman, ends one eligible run per
-  emergency, and fleet-run retries the run once on another machine. It never ends a user run, a
-  promised run or a hold.
-- **R3. CPU pressure compresses, never kills.** On CPU thrash, tman may lower the CPU quota of runs
-  admitted CPU-capped, back toward their floor. Since cores are compressible this is safe, and it
-  reverses when the pressure clears. Freezing stays out until its two open problems are solved.
+- **R2. One exception: memory shedding** (§7 A3). It is decided by tman, ends one eligible run at a
+  time, and fleet-run retries the run once on another machine. It never ends a user run, a promised
+  run, a hold or a service.
+- **R3. CPU pressure: admit less, never kill.** On CPU thrash the guard closes and reopens on its
+  ramp, as today. Quotas of admitted runs are never lowered (I5): lowering one stretches a run that
+  may hold a slot. A machine whose guard closes twice within 10 min reopens at one admission per
+  reopen until it stays clean for 10 min, which damps the close-reopen oscillation. Freezing stays out
+  until its two open problems are solved.
 - **R4. `drain` for maintenance.** `tman drain [--until T]` stops admissions on the machine and
   publishes `draining: maintenance` in `tman queue --json`. fleet-run then places nothing there and
   moves its waiters away. Running runs finish. The machine reports `drained` when nothing finite is
@@ -657,7 +826,9 @@ runner for maintenance. The user, for everything else.
   marked missed with the cause `maintenance` (§15).
 
 **Invariants.**
-- `INV-R1 no-scheduling-kill`: no run ends with a tman-chosen cause other than `memory-shed`.
+- `INV-R1 no-scheduling-kill`: tman ends no run to make room for another. The causes tman may end a
+  run with are the run's own bounds (`limits`, `run-ceiling`, `--max-time`, `--stall`), its caller
+  leaving (`caller-gone`), the queue timeout, and `memory-shed`. None is chosen by line position.
 - `INV-R2 drain-admits-nothing`: while drained for maintenance, only running holds are admitted.
 
 **Verified by.**
@@ -666,14 +837,16 @@ runner for maintenance. The user, for everything else.
   `promise-moved-or-missed-with-cause`.
 - Sim: **maintenance-drain**: drain the 32-core runner for 2 h in the middle of the recorded week.
   Pass if no run is lost, its waiters start elsewhere within one reprobe interval (45 s), and every
-  promise there is either moved or reported missed with the cause.
+  promise there is either moved or reported missed with the cause. **guard-oscillation**: load held at
+  the floor's boundary for an hour. Pass if the guard closes no more than 6 times an hour with R3's
+  damping.
 
 ---
 
 ## 11. Distributed concerns
 
-**Owner:** fleet-run for placement, moves, retries and the fleet view. tman for exactly-once admission
-on its machine. The daemon for leases and durable delivery of user actions.
+**Owner:** fleet-run for placement, moves, retries, the intent ledger and the fleet view. tman for
+at-most-once admission of an attempt on its machine. The daemon for leases and durable delivery of user actions.
 
 **Now.**
 - *Placement under stale information.* fleet-run asks every runner in parallel over ssh at placement
@@ -713,53 +886,88 @@ on its machine. The daemon for leases and durable delivery of user actions.
    compensates by raising `prio`, which inflates priority (§4).
 6. *Absolute times across machines.* A placer that compares `expectedStartAt` from two runners
    compares two clocks.
+7. *A black hole attracts the fleet.* A runner that fails runs fast (a broken toolchain, a full disk)
+   empties its queue quickest, so finish-first ranks it first.
+8. *No crash recovery is designed.* A tman restart rebuilds the line from its records, but a fleet-run
+   client that crashes mid-submit leaves nothing that says what it was doing.
 
 **Policy.**
 - **N1. Placement proposes; admission disposes** (P2). Double placement is harmless by construction:
-  both runs queue, and tman orders them. What must never happen is a double *start* (N3).
-- **N2. Damp the herd.** Finish-first scores each runner with the run's own expected start *plus the
-  runs this placer has already sent there in the last reprobe interval*. It breaks ties within 60 s
-  at random, not by rank. The move check uses the target's `expectedStartAt` for this run's size,
-  never 0.
-- **N3. Exactly-once start.** A run is admitted on at most one machine. Every move is kill-then-confirm,
-  as today. A run's identity is its `frun` id plus an *intent id* that the client mints once per
-  logical submit and passes on retries. A runner refuses to start an intent it has already started
-  or finished (idempotent submit), and answers with that run's record instead.
-- **N4. A move keeps its line time.** tman accepts `--joined-at T` from fleet-run on a move, capped at
-  now − 0 and never earlier than the run's first join. The run takes its age to the new runner, and
-  `keep_place` is retired.
+  both runs queue, and tman orders them. What must never happen is a double *start* of one intent
+  (N3).
+- **N2. Damp the herd, across placers.** Each runner's probe answer adds `joinedLastMinute` (runs that
+  joined its queue in the last 60 s, from its own records). Finish-first scores a runner by the run's
+  expected start plus `joinedLastMinute` × the median duration of what joined, plus the runs this placer
+  sent there itself since that probe. Ties within 60 s are broken by a hash of the intent id, so
+  identical submits split deterministically rather than by independent coin flips. The move check
+  uses the target's expected start for this run's size, never 0. This damps herding; it cannot remove
+  it, since probes are always stale. The herd scenario measures what is left.
+- **N3. At-most-once start per intent, with a durable intent ledger.** fleet-run mints an *intent id*
+  per logical submit and writes, before any submit leaves the client, a ledger record
+  (`~/.local/state/fleet-run/intents/<id>.json`, rename-on-write) holding the intent, its attempt
+  number, the target runner, and its accumulated line age. States: `assigned` → `queued` → `started`
+  → `finished`, or `cancelled-before-start`, or `unknown`. On the runner, tman writes the intent and
+  attempt into the run record in the same record write that admits it, and refuses to admit an
+  attempt it already holds (answering with that run's record instead), across restarts.
+  - On an uncertain acknowledgement (client crash, partition), the client reconciles with the
+    *assigned* runner first. It never places the same attempt on a second runner until the assigned
+    one has confirmed the attempt absent or cancelled.
+  - If the assigned runner stays unreachable, the client chooses at-most-once: it waits (with N7's
+    backoff) and reports `unknown: <runner> unreachable`. `--at-least-once` on the submit lets it place
+    a new attempt elsewhere after 10 min; the result then names both attempts.
+  - A retry after a run *ended* (memory-shed, machine lost) is a new attempt of the same intent
+    (attempt + 1), recorded as `replaces: <attempt>`. INV-N1 is per attempt; the ledger shows all.
+- **N4. A move keeps its age, in seconds.** fleet-run passes `--waited-seconds S` on a move, where S is
+  the line age the ledger holds (pressure-excluded time is not counted, as `InLine` does not count it).
+  tman sets the new join time to its own `now − S`. S is capped by the ledger's first-submit age, and
+  tman accepts the flag only from the fleet-run caller identity (§14 O4). `keep_place` is retired. A
+  drainer's `P0` and cutoff travel the same way, as seconds from now.
 - **N5. Relative times on the wire.** `tman queue --json` adds `now` (the runner's clock) beside every
   absolute time, plus `expectedStartInSeconds`. Placers compare seconds, never two clocks. A reading
-  whose `now` differs from the placer's clock by more than 2 min is marked skewed and placed last.
-- **N6. Partitions re-place.** When the runner kills a queued run for lifeline silence, it records
-  `cancelled: caller-gone`. A client that reconnects and finds that re-places the run with the same
-  intent id and line time. A *started* run whose client is gone keeps running (offline is normal)
-  and its outcome is collected on reconnect from the run's record.
+  whose `now` differs from the placer's clock by more than 2 min is still placed on its seconds, and
+  raises a `clock-skew` finding for the state review.
+- **N6. Partitions re-place, through the ledger.** When the runner kills a queued run for lifeline
+  silence, it records `cancelled: caller-gone`. The client, on reconnect, reads that and re-places the
+  intent (same attempt, since it never started) with its ledger age. A client that never reconnects:
+  the state review lists ledger records in `assigned`/`queued`/`unknown` older than 15 min, and the
+  next fleet-run invocation on that host resumes them (`fleet-run resume`). A *started* run whose client
+  is gone keeps running (offline is normal), and its outcome is collected from the run record.
 - **N7. Backoff with jitter for everything that retries:** base 2 s, factor 2, cap 5 min, full
-  jitter. That covers probes of a silent host, cancel confirmation, and re-placement after a
-  partition.
+  jitter. That covers probes of a silent host, cancel confirmation, re-placement after a partition,
+  and the retries of D6.
 - **N8. A returning machine ramps.** After a machine was unreachable for more than 10 min, its tman
-  reopens admission gradually (1, 2, 4 per pass, the pressure gate's ramp), and fleet-run moves at
-  most a quarter of the fleet's waiters to it per reprobe interval.
+  reopens admission gradually (1, 2, 4 per pass, the pressure gate's ramp). Each placer counts the
+  returning machine's `joinedLastMinute` (N2), so the ramp is enforced by the machine itself, not by a
+  fleet-wide coordinator that does not exist.
+- **N9. A black hole is placed last.** A runner with 3 or more `infra-failed` starts in 10 min (from
+  its own records, reported in the probe) is ranked last and raised to the state review, until it has
+  10 clean minutes.
 
 **Invariants.**
-- `INV-N1 runs-once`: a run (intent id) is started on at most one machine (`move.kdl` and
-  `silent-run.kdl` `never-on-two-hosts`, kept and extended to intent ids).
-- `INV-N2 place-kept`: a moved run's line time on the new runner equals its line time on the old one.
-- `INV-N3 no-lost-wait`: every queued run either starts, is cancelled by its owner, or is re-placed.
-  None ends as an unreported `caller-gone`.
+- `INV-N1 runs-once`: an attempt of an intent is started on at most one machine (`move.kdl` and
+  `silent-run.kdl` `never-on-two-hosts`, kept and extended to attempts). Under the default
+  (at-most-once), an intent has at most one *running* attempt at any moment.
+- `INV-N2 age-kept`: a moved run's line age on the new runner equals its ledger age.
+- `INV-N3 no-silent-loss`: every intent in the ledger reaches `finished`, `cancelled-before-start`
+  by its owner, or a reported `unknown` naming the runner. None ends unreported.
+- `INV-N4 ledger-before-submit`: no submit reaches a runner without an `assigned` ledger record.
 
 **Verified by.**
-- Models: `move.kdl` with an intent id and a client crash between submit and acknowledgement
-  (`runs-once`). A new `partition.kdl`: client, runner and link (Up, Down). A queued run during
-  Down, a started run during Down. Invariants `no-lost-wait`, `runs-once`, and
+- Models: `move.kdl` with an attempt id, a client crash between submit and acknowledgement, and a
+  retry choosing a second runner (`runs-once`). A new `partition.kdl`: client, ledger, two runners and
+  links (Up, Down); a queued run during Down, a started run during Down, a client that never returns.
+  Invariants `no-silent-loss`, `runs-once`, `ledger-before-submit`, and
   `started-run-survives-partition`.
 - Sim: **burst-after-return**: take the 32-core runner offline for 2 h at a busy hour, then bring it
   back. Pass if its admissions in the first 5 min follow the ramp, no over-host spike occurs, and the
   waiters on other runners drain within 20 min. **herd**: 10 placers submit the same size at the same
-  second. Pass if, with N2, no runner receives more than its fair share +1 when two runners have
-  equal expected starts. **skew**: one runner's clock 5 min fast. Pass if its offers are compared on
-  seconds and placement does not change.
+  second, 200 seeded repetitions. Pass if, with N2, the share of repetitions where one runner gets 8
+  or more of the 10 falls below 5% (without N2 it is 11% for two equal runners by chance alone).
+  **stale-earliest**: one runner looks 3 min earliest but its probe is 60 s stale while several placers
+  submit. Pass if, with `joinedLastMinute`, it receives no more than half of them. **skew**: one
+  runner's clock 5 min fast. Pass if placement on seconds equals placement with true clocks, and a
+  `clock-skew` finding is raised. **black-hole**: one runner fails every run in 5 s. Pass if after 3
+  failures it receives no new placement for 10 min.
 
 ---
 
@@ -798,19 +1006,19 @@ on its machine. The daemon for leases and durable delivery of user actions.
 
 **Policy.**
 - **W1. Work-conserving except for named reasons.** Inside a machine, capacity may sit idle while a
-  waiter fits only for one of these reasons, and the wait note names it: the guard is closed, a
-  drainer's projected start would slip (within its slip budget), a promise's moment would be crossed,
-  an exclusive run holds the queue, or a slot cap. Anything else is a defect.
+  waiter fits only for one of the reasons in §14 O1's vocabulary other than `fits-next-pass`: the
+  guard, a maintenance drain, a drainer's projected start (before its cutoff) or its cutoff (after),
+  a promise's moment, an exclusive run, a counted slot, the peer surface, or the user reserve. The wait
+  note names it. Anything else is a defect.
 - **W2. Pack small, spread big.** For a run that fits now on several runners, fleet-run picks the
   runner where it fits with the *least* room left over (best fit), keeping large holes for big runs.
   For a run that fits nowhere now, it picks by finish-first (N2). This is the classic best-fit rule for
   fragmentation. It is chosen only if the sim shows big-run waits fall with no rise in small-run p90.
-- **W3. Promises guard late, not early.** A promise's guard applies only within the promised run's
-  `lead` (its own p90 duration, at most 20 min) before the moment, not from when the promise is made.
-  Before that the line works normally. This is how the promise rule of §15 differs from the guard
-  played in the early FleetSim runs (§15).
-
-**Invariants.**
+- **W3. The cost of promises is set by their moment, not by a late guard.** A late guard (refusing
+  only near the moment) cannot keep a promise: a long run admitted just before the guard opens
+  crosses the moment. So `Keeps` applies from the moment the promise is made (§15 PM3). Its idle cost
+  is bounded instead by the two settings that decide how much it refuses: the eligibility threshold
+  (35%), and `within`, which places the moment later and so lets more newcomers end in time.**Invariants.**
 - `INV-W1 idle-has-a-reason`: if a waiter fits the measured room and is not admitted at a pass, its
   wait note carries one of W1's reasons.
 
@@ -862,19 +1070,26 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
    there.
 
 **Policy.**
-- **E1. Errors are charged where they land.** A duration error spends the slip budget (§3). A memory
-  error is caught by the floor and the shedding rule (§7). Neither is allowed to become an unbounded
-  wait or an OOM victim nobody chose.
+- **E1. Errors are bounded where they land.** A duration error moves a drainer's `T_pre` but cannot
+  add runs ahead of it after its cutoff (§3). A memory error is caught by the floor and, as a
+  best-effort mitigation, by the shedding rule (§7).
 - **E2. Censored data raises, never lowers.** A run that hit a quota, a limit, a cap or a cut counts as
   "at least this much" for that resource. It may raise a prediction and never lower one. This
   generalises the capped-run rule and the earlier proposal's clean-run rule.
-- **E3. Calibrate the sim before trusting it for a rule.** A sim result is evidence only on machines
-  whose played-against-recorded hours are within 20%. The 32-core runner is (174 against 150). The
-  12-core runner is not, until busy cores are recorded (PR #79). Rules that act mainly on cores wait
-  for that.
+- **E3. Calibrate the sim before trusting it for a rule, and judge it on held-out weeks.** A sim
+  result is evidence only on machines whose played results match the record, per cohort (CI, big,
+  short, small), on three figures: total hours waited within 20%, p90 wait within 25%, and the longest
+  wait within 50%. Fitted settings (`holdpeak`, outside load) are fitted on one window and judged on a
+  later, disjoint one of at least a full week. Today: the 32-core runner matches on total hours (174
+  against 150, but `holdpeak` was fitted on that same 3.4-day window, so it is not yet held out). The
+  12-core runner does not match at all (it plays 38 h against 65 recorded, at every setting, since the
+  sim has no outside CPU load), until busy cores are recorded (PR #79). Rules that act mainly on cores
+  wait for that. Every pass criterion below is reported over 16 shaken plays with the spread
+  (min–max) of the plays, and a criterion passes only if it holds in at least 15 of 16.
 - **E4. Track the projection error the line uses.** Each admission logs the passer's projected end
   and each drainer's projected start, and each end logs the real time. `tman predict --errors` gains
-  `--projection`, which reports the bias of the ends that backfill relied on.
+  `--projection`, which reports the bias of the ends that backfill relied on. This ships *before* the
+  cutoff (§6 H4 sets the slip budget from it).
 
 **Invariants.**
 - `INV-E1 censored-raises`: a history entry flagged censored never lowers the prediction of its
@@ -920,13 +1135,17 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
    40-min suite.
 
 **Policy.**
-- **O1. One reason vocabulary, decided by tman.** Every waiter has exactly one primary reason, from:
-  `fits-next-pass`, `behind-line`, `draining-for <id>` (with slip spent), `promise-guard <id>`,
-  `reservation <id>`, `exclusive <id>`, `memory`, `cores`, `slots <queue>`, `outside-load`,
-  `guard <pressure|floor>`, `peer-busy`, `maintenance`. The daemon shows it as written.
-- **O2. One ETA.** `expectedStartAt` is the honoured projection: the earlier of booked and measured,
-  matching `KeepsTheHeadsStart`. `predictedStartAt` stays for one release as a deprecated alias. The
-  daemon stops making its own estimate.
+- **O1. One reason vocabulary, decided by tman.** Every waiter has one primary reason and may list
+  others. The primary is the first that holds, in A6's precedence order:
+  `guard <pressure|floor>`, `maintenance`, `slots <queue>`, `exclusive <id>`, `peer-busy`, `memory`,
+  `cores`, `user-reserve`, `outside-load`, `draining-for <id>` (with its cutoff), `cutoff-passed`,
+  `reservation <id>`, `promise <id>`, `behind-line`, `ci-waiting`, `fits-next-pass`. The daemon shows
+  it as written and never re-derives it.
+- **O2. One ETA, labelled a projection.** `expectedStartAt` is the drainer's projected start of §1.6
+  (the earlier of booked and measured, since admission accepts either), with
+  `expectedStartInSeconds`. It is what passes are judged against; it is not a promise, and it moves
+  when ends move. Only a promised run has a moment (§15). `predictedStartAt` stays for one release as a
+  deprecated alias. The daemon stops making its own estimate.
 - **O3. SLOs per class** (§3 S4's table) are the alert thresholds. One rule replaces the generic 15/45
   min: alert when a class's wait passes its alarm figure while the reason is not `guard` (a struggling
   machine alerts on its own), or when a class's p90 over the last hour passes 2× its target. This is the
@@ -937,11 +1156,17 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
   - *Severe spike:* oom-risk (under 10% memory available), or a memory shed (§7).
   - *Not alerts:* bookings over budget, a run over its booking with nobody waiting, a full queue
     with every waiter inside its SLO.
-- **O4. Overrides belong to the user.** `start-now` and positive `prio` are the user's. tman records
-  `by` on both. fleet-run passes the identity it got (BeagleTerm's window, or an agent's process
-  token). tman honours a positive `prio` or a `start-now` only from the user, and an agent's own
-  `prio ≤ 0`. Until the identity is plumbed, a non-user positive priority is logged as a finding in
-  the state review.
+- **O4. Overrides belong to the user; identity is a trust boundary.** `start-now`, positive `prio` and
+  `--waited-seconds` change the line, so tman needs to know who asked.
+  - *Mechanism:* tman takes these only through a control socket on the runner, not as plain ssh
+    arguments. Each caller presents a token tman minted for it (`tman token issue --for window|fleet-run`,
+    stored 0600 in the caller's config): the window's token is held by the BeagleTerm daemon and used
+    only on the user's click; fleet-run's token permits `--waited-seconds` and moves, never positive
+    priority. A plain ssh caller with no token may lower its own run and nothing else.
+  - *Limit, stated:* anyone with the same uid on the runner can read a token file. The threat closed is
+    an agent naming a precedence it was not given through its own tools, not a hostile user.
+  - *Until shipped:* tman records `by` (the caller's claim) on both, and the state review logs any
+    positive priority not from the window as a finding.
 - **O5. The launching agent hears first** (the over-use rule, kept). The user hears when the agent
   cannot resolve it, or for an SLO breach that no agent owns.
 
@@ -949,13 +1174,18 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
 - `INV-O1 one-reason`: every waiter in `tman queue --json` has exactly one primary reason, and it is
   consistent with the pass (a waiter whose reason is `fits-next-pass` is admitted at the next pass,
   unless a newer event changed the room).
-- `INV-O2 user-overrides`: no `start-now` or positive `prio` takes effect without `by = user`.
+- `INV-O2 user-overrides`: no `start-now` or positive `prio` takes effect without the window's token.
 
 **Verified by.**
 - Model: the admission models observe the reason. statewalk compares it with the oracle (`Arbiter`)
   at every step.
 - Sim: the sim emits the reason for every second of every wait. The recorded week's breakdown of
-  waited hours by reason is the report the maintainer reads first.
+  waited hours by reason is the report the maintainer reads first. **alert-replay**: O3's thresholds
+  played over the held-out week and 1.5× load. Pass if the alerts fired are no more than 3 a day at 1×,
+  and every severe wait (> 45 min) in the record fires one.
+- Test: an injectable clock (`TMAN_CLOCK=<file>`, read by tman's time source in test builds only) so
+  `statewalk run` can drive `S0`, `B`, the cutoff, a promise's moment and the grace against the real
+  tman. Without it the timer rules are checked only in the model.
 
 ---
 
@@ -996,87 +1226,96 @@ both limits are settings.
 1. *A promise that cannot be projected freezes the machine.* `Keeps` returns false for every newcomer
    when `Earliest(p)` is null, which happens whenever a hold or an unprojected run stands in p's way
    for ever. This is the old unprojectable-head freeze (§3), reintroduced for a whole machine.
-2. *Guarding from the moment of the promise* holds room up to 20 min early (the table above).
+2. *The guard's cost is high in the early plays* (the table above). Those plays used `within` 30 and
+   an uncalibrated hold charge, so the cost must be measured again before it decides anything.
 3. *The bypasses are unaccounted.* `start-now`, the light lane and a hold of running work can each cross
    a promise. Nothing records which one broke it.
 4. *Nothing says what a missed promise means:* who is told, whether it is made again, and how it counts.
 5. *Promises can crowd.* Several promises on one machine, each 35% or more, cannot all be kept within
-   20 min, and nothing caps how many are made.
+   20 min. Each is made beside the earlier ones, so later moments move out, but the sim has not played
+   more than one at a time.
 
 **Policy.**
-- **PR1. Eligibility.** A run is promised when it books ≥ 35% of the machine's cores or memory (by its
+- **PM1. Eligibility.** A run is promised when it books ≥ 35% of the machine's cores or memory (by its
   prediction, not a flag), or its project declares `promise true`. Runs of 20 to 35% get the front of
-  the line within their `lead` (a bounded head start, P1), not a promise. Both thresholds are settings.
-- **PR2. The moment.** On join, tman computes `Earliest` beside what stands. The promise is
-  `By = max(join + within, Earliest)` (within = 20 min). It never promises what its own projection
-  says it cannot keep. The moment is stored on the record in the machine's clock, with
+  the line (a 20-min head start, counted in INV-S4's spread), not a promise. Both thresholds are
+  settings. A CI run can be promised; its cohort for reports stays CI (§1.3).
+- **PM2. The moment, feasible across every commitment.** On join, tman computes `Earliest` beside what
+  stands *and beside every promise already made* (earlier promises stand in front, as `Keeps` orders
+  them). The promise is `By = max(join + within, Earliest)` (within = 20 min). So each new promise is
+  feasible together with all earlier ones on the projections; crowding moves later moments out rather
+  than breaking earlier ones. The moment is stored on the record in the machine's clock, with
   `promisedInSeconds` on the wire (N5).
-- **PR3. The guard starts at `By − lead`.** Before that the line runs normally, with the promised run
-  as an ordinary drainer (S2). From `By − lead` (lead = the promised run's p90, capped at 20 min),
-  `Keeps` decides every admission. This is W3.
-- **PR4. An unprojectable promise never freezes.** If `Earliest(p)` is null only because undrainable
-  work stands (holds, services), S3 applies: p is projected to start at the last finite end, beside the
-  holds, as the starvation rule would start it. If it is null for any other reason (no finite run will
-  ever free enough), the promise is withdrawn with the cause `infeasible`, the run becomes an ordinary
-  drainer, and that is reported. Nothing else is refused for it.
-- **PR5. One guard at a time, earliest moment first.** A machine guards the earliest promise. Later
-  promises keep their moments, which already account for the earlier one (`Keeps` orders by moment).
-  A project that declares promises is still subject to the fair-share shift (F2), so declaring
-  everything earns nothing beyond the declared runs' own guarantee.
-- **PR6. The bypasses, in order of precedence:** a hold of running work is always admitted (the load is
+- **PM3. `Keeps` decides every admission from the moment the promise is made.** A newcomer is
+  admitted only if, for *every* outstanding promise, its p90 end is before that promise's moment or the
+  promised run still fits at its moment beside it. That keeps every outstanding promise feasible on the
+  projections after every admission. Refusal happens only for a newcomer that would cross a moment
+  *and* take the room. There is no late-guard window: a late guard lets a long run admitted just before
+  it opens cross the moment. Its cost is managed by PM1's threshold and `within` (W3), and measured.
+- **PM4. An unprojectable promise never freezes.** If `Earliest(p)` is null only because undrainable
+  work stands (holds, services), S3 applies: p is projected to start at the last finite end, provided
+  it fits the measured room beside the holds then. If it is null for any other reason, or does not fit
+  the measured room even then, the promise is withdrawn with the cause `infeasible`, the run becomes an
+  ordinary drainer, and that is reported. Nothing else is refused for it.
+- **PM5. Declared projects get no extra precedence.** A project that declares promises is still
+  subject to the fair-share penalty (F2), so declaring everything earns nothing beyond the declared
+  runs' own feasibility check.
+- **PM6. The bypasses, in order of precedence:** a hold of running work is always admitted (the load is
   already there); the user's `start-now` is honoured; a light run passes only if its p90 (≤ 30 s) ends
-  before the moment. An agent's `start-now` never crosses a promise. Any bypass that does cross one is
-  recorded as the cause when the promise is missed.
-- **PR7. A missed promise** is a promised run that has not started by `By + grace` (grace = 2 min, one
+  before every moment. An agent's `start-now` never crosses a promise. Any bypass that does cross one
+  is recorded as the cause when the promise is missed.
+- **PM7. A missed promise** is a promised run that has not started by `By + grace` (grace = 2 min, one
   pass interval and a little more):
   - Recorded on the run: `promise {by, startedAt, lateSeconds, cause}`. The cause is one of
     `overran` (an admitted run passed its projected end), `held-running`, `user-start-now`, `guard`
     (pressure or floor), `peer-busy`, `maintenance`, `infeasible`, or `moved`.
-  - Made again once: a new moment at the next `Earliest`, ahead of every later promise. A second miss
-    is not followed by a third promise; the run stays a drainer with its slip budget spent.
+  - Made again once: a new moment at the next `Earliest` with the outstanding promises standing (PM2),
+    so the re-promise never moves an earlier one. A second miss is not followed by a third promise;
+    the run stays a drainer whose cutoff is already past.
   - Reported: the state review counts misses by cause. Alerts: a miss later than 15 min, or 2 misses
     on one machine in an hour. A single short miss is a finding, not an alert (P6).
   - Not a failure of the run. Its outcome is its own (the vocabulary rule).
-- **PR8. Placement.** fleet-run sends a promised run to the machine with the earliest promised moment
-  (PR2 from each probe). Once a machine has promised a run, fleet-run does not move it unless the
+- **PM8. Placement.** fleet-run sends a promised run to the machine with the earliest promised moment
+  (PM2 from each probe). Once a machine has promised a run, fleet-run does not move it unless the
   promise is withdrawn or missed. A move cancels the promise (cause `moved`).
 
 **How promises interact with the other concerns.**
 
-| Concern | Interaction | Rule |
-|---|---|---|
-| 1 Starvation | a promise is the strongest drain; it must not starve others | guard only within lead (PR3); slip budget for the plain drain before it |
-| 2 Fairness | declared projects could crowd the guard | fair-share shift still applies (PR5); one guard at a time |
-| 3 Inversion | a promise behind a never-ending hold | S3/PR4: projected beside holds, never freezes |
-| 4 HOL / backfill | the guard is conservative backfill for one job | `Keeps` is the pass rule inside the lead; EASY + slip outside it |
-| 5 Admission | promised claims and standing runs use predictions | capped runs stand to their stretched end; measured room may admit past bookings but never past `Keeps` |
-| 6 Deadlock | a promise holds nothing | none needed |
-| 7 Gang | a cross-machine gang is promises at one moment | G3 |
-| 8 Preemption | a promise never preempts | a maintenance drain moves or misses it (R4) |
-| 9 Distributed | a promise is local; placement reads it | PR8; moment in the machine's clock, seconds on the wire |
-| 10 Utilisation | guards idle capacity | PR3 limits the idle window to `lead` |
-| 11 Prediction | p90 ends decide every pass in the guard | an overrun is a miss with cause `overran`; feeds the projection-error report (E4) |
-| 12 Observability | the user sees the moment and misses | reason `promise-guard <id>`; `promisedAt`/`promisedInSeconds` per waiter |
+| § | Concern | Interaction | Rule |
+|---|---|---|---|
+| 3 | Starvation | a promise is a strong drain; it must not starve others | it refuses only crossing runs that take its room (PM3); a promised run that loses its promise is a drainer with a cutoff |
+| 4 | Fairness | declared projects could crowd the machine | fair-share penalty still applies (PM5); later promises move out (PM2) |
+| 5 | Inversion | a promise behind a never-ending hold | S3/PM4: projected beside holds if the memory fits, else withdrawn |
+| 6 | HOL / backfill | the promise check is conservative backfill for promised runs | `Keeps` for promises; per-pass rules and cutoffs for drainers |
+| 7 | Admission | promised claims and standing runs use predictions | capped runs stand to their stretched end; measured room may admit past bookings but never past `Keeps` |
+| 8 | Deadlock | a promise holds nothing | none needed |
+| 9 | Gang | a cross-machine gang is promises at one moment | G3 |
+| 10 | Preemption | a promise never preempts | a maintenance drain moves or misses it (R4) |
+| 11 | Distributed | a promise is local; placement reads it | PM8; moment in the machine's clock, seconds on the wire |
+| 12 | Utilisation | the check idles capacity | PM1's threshold and `within` bound it; measured in the sim |
+| 13 | Prediction | p90 ends decide every pass | an overrun is a miss with cause `overran`; feeds the projection-error report (E4) |
+| 14 | Observability | the user sees the moment and misses | reason `promise <id>`; `promisedAt`/`promisedInSeconds` per waiter |
 
 **Invariants.**
-- `INV-P1 kept-or-caused`: every promised run starts by `By + grace`, or carries a miss cause from PR7.
+- `INV-P1 kept-or-caused`: every promised run starts by `By + grace`, or carries a miss cause from PM7.
 - `INV-P2 no-freeze`: while a promise exists, a newcomer that ends before the moment, or fits beside it
   at the moment, is never refused on the promise's account. A promise with no projected start is
   withdrawn, never left to refuse everything.
-- `INV-P3 guard-late`: no admission is refused on a promise's account before `By − lead`.
+- `INV-P3 feasible-preserved`: after every admission other than a recorded bypass, every outstanding
+  promise is still projected to fit at its moment.
 - `INV-P4 agents-do-not-cross`: no admission by an agent's `start-now` crosses a promise.
 
 **Verified by.**
 - Model: a new `promise.kdl` with a promised run (Waiting, Guarded, Started, Missed), a standing
   finite run (Runs, Overran, Ended), a hold, a passer (Short, Long, Light) and the user's start-now.
-  Invariants `kept-or-caused`, `no-freeze`, `guard-late`, `agents-do-not-cross`. The admission oracle
+  Invariants `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, with two promises outstanding. The admission oracle
   (`admission.py`) gains the promise check.
-- Sim (FleetSim, calibrated as in E3): the recorded week and 1.5× load, `big = 0.35, within = 20`, with
-  PR3's late guard against the early guard. Pass if promises are kept ≥ 99%, small-run hours rise no
-  more than 15% against no promises, and idle GB-hours rise no more than 25%. **promise-behind-hold**:
+- Sim (FleetSim, calibrated as in E3): the recorded week and 1.5× load, `big = 0.35, within = 20`, `within` at 20, 30 and 45 min. Pass if promises are kept ≥ 99% and, at some `within` ≤ 45 min,
+  small-run hours rise no more than 15% against no promises and idle GB-hours no more than 25%. If no
+  `within` passes, promises ship for declared projects only. **promise-behind-hold**:
   pass if the machine keeps admitting passers that end in time. **two-promises**: two 40% runs joining
-  a minute apart: pass if both moments are honoured or the second is moved forward to its real
-  `Earliest` at join.
+  a minute apart, and a 30-min newcomer arriving between them. Pass if the second moment is set beside
+  the first, the newcomer is refused if it would cross either, and both are kept.
 
 ---
 
@@ -1085,26 +1324,31 @@ both limits are settings.
 Harm is judged by what the user loses: hours waited, work killed, or the fleet's word broken. Each gap
 has the smallest change that closes it.
 
-| # | Gap | Harm | Smallest change | Owner |
-|---|---|---|---|---|
-| 1 | No total bound once a waiter drains: passes are judged on projections, and their errors accumulate | big runs wait 61 to 137 min in replays (longest), unbounded in principle; blocks 0.29 | **Slip budget** (S2): stamp `P0` when a waiter drains, refuse passes once `now − P0` > 5 min. One field on `RunRecord`, one test in `Admits` | tman |
-| 2 | A head (or a 0.29 promise) whose start is unprojectable because a hold stands in its way refuses every passer | idle machine while runs wait; with promises, the whole machine | **Project the starvation rule** (S3/PR4): in `StartEta`, a starving head blocked only by undrainable work fits at the last finite end | tman |
-| 3 | CI holds re-booked `--running` past the budget after 300 s | uncounted overcommit (22 cores booked on 6); memory risk on a busy runner | Remove the re-book in `job-started.sh`. Rely on the CI head start, and on promises if a project declares them | fleet-run |
-| 4 | No memory victim policy | the kernel ends the biggest run, usually the one with the most work done | **Shed one** (A3): youngest eligible run furthest over its booking, `infra-failed: memory-shed`, one per pressure reading | tman |
-| 5 | Finish-first herds placers onto one runner, and the move check ignores the target's queue | the 31 of 108 hours it saves can be lost to herding; flapping | N2: add the placer's own recent sends to the target's ETA, break ties at random, use the target's `expectedStartAt` in the move check | fleet-run |
-| 6 | Queued runs lost on a partition; no idempotent submit | a run silently not done, or done twice | N3/N6: an intent id minted per submit; a runner refuses a second start of an intent; the client re-places a `caller-gone` cancel with the same intent | fleet-run, tman |
-| 7 | A lapsed reservation never drains again | a big run that asked for priority waits behind a plain one | `Drains`: a lapsed reserver past `B` drains like any other waiter (one condition) | tman |
-| 8 | Precedence is self-service: `prio 9` for anyone, and `keep_place` raises every waiter to 9 | priority stops meaning anything; aging counted twice | Retire `keep_place`; a move passes `--joined-at` (N4). Record `by` on prio and start-now (O4) | fleet-run, tman |
-| 9 | No fair share between projects | one project's flood takes a runner | F2: decayed DRF share as a ±15-min line-time shift | tman |
-| 10 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook and from the daemon's agent holds | fleet-run, daemon |
-| 11 | Three ETAs and lossy wait reasons | the user cannot tell why a run waits or when it starts | O1/O2: one reason vocabulary and one honoured ETA from tman; the daemon displays them | tman, daemon |
-| 12 | No maintenance drain | runs lost when a runner is taken down | R4: `tman drain`, read by fleet-run's probe | tman, fleet-run |
-| 13 | Absolute times compared across machines | a skewed clock misplaces runs | N5: `now` and seconds beside every time in `tman queue --json` | tman |
-| 14 | Exclusive runs without a time limit | one run can hold a queue indefinitely | I3: require `--max-time` (default 2 h) for `exclusive` | tman |
-| 15 | Leases plus queues: a lease holder that then queues is unmodelled hold-and-wait | a whole machine idle behind its own holder | D2: bound the wait with release, and model it in `gang.kdl` | daemon |
-| 16 | Placement spreads small runs, fragmenting big holes | big runs wait for holes that exist only in sum | W2 best fit for runs that fit now, after a sim shows it helps | fleet-run |
-| 17 | Projection bias is unmeasured per pass | slip is spent without anyone seeing why | E4: log projected and real ends; `tman predict --errors --projection` | tman |
-| 18 | The user-start bypass is on an unmerged branch, and the window claim is unverified | the user's terminal can still wait behind agents on main | merge `fix/user-spawns-start-at-once`; the identity plumbing of O4 covers the claim later | daemon |
+Ranks are by harm. "Quick" marks a gap closed by one change with no dependency, which ships at once
+whatever its rank (§17 explains where the order of work departs from the ranking).
+
+| # | Gap | Harm | Smallest change | Owner | Quick |
+|---|---|---|---|---|---|
+| 1 | No backfill cutoff: the set of runs that can delay a drainer is never closed | big runs wait 61 to 137 min in replays (longest), unbounded in principle; blocks 0.29 | **Cutoff** (S2): stamp `P0` and `C` when a waiter drains; ends-first passes only before `C` and ending by `C`; fits-beside passes stay. Slip budget from E4 data | tman | |
+| 2 | A head (or a 0.29 promise) unprojectable behind a hold refuses every passer | idle machine while runs wait; with promises, the whole machine | **Project the starvation rule within the measured room** (S3/PM4); withdraw an infeasible promise | tman | |
+| 3 | The user's window terminal waits behind the 5 agent slots on main | recorded: a user terminal waited 5 h 23 min | merge `fix/user-spawns-start-at-once` | daemon | yes |
+| 4 | CI holds re-booked `--running` past the budget after 300 s | uncounted overcommit (22 cores booked on 6); memory risk | remove the re-book; the job waits, then fails `no-room` at its budget (I2a) | fleet-run | yes |
+| 5 | No memory victim policy | the kernel ends the biggest run, usually the one with the most work done | A3: record mode for two weeks, then enforce on one runner | tman | |
+| 6 | No durable intent ledger: lost waits on a partition, double starts on retry, nothing to resume after a client crash | a run silently not done, or done twice | N3/N6: ledger before submit, attempt id in the admitting record write, reconcile with the assigned runner first | fleet-run, tman | |
+| 7 | Finish-first herds placers and favours a black hole; the move check ignores the target | the 31 of 108 hours it saves can be lost; flapping | N2 (`joinedLastMinute`, hashed ties, target ETA) and N9 | fleet-run | |
+| 8 | A lapsed reservation never drains again | a big run that asked for priority waits behind a plain one | S1: drop the lapse exclusion in `Drains` | tman | yes |
+| 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4) | tman, fleet-run | |
+| 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot` | tman | yes |
+| 11 | No fair share between projects | one project's flood takes a runner | F1/F2: decayed dominant-resource penalty, 0 to 15 min | tman | |
+| 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook and the daemon's agent holds | fleet-run, daemon | yes |
+| 13 | Three ETAs and lossy wait reasons | the user cannot tell why a run waits or when it may start | O1/O2 | tman, daemon | |
+| 14 | No maintenance drain | runs lost when a runner is taken down | R4 | tman, fleet-run | |
+| 15 | Absolute times compared across machines | a skewed clock misplaces runs | N5 | tman | yes |
+| 16 | Exclusive runs without a time limit; capped runs that block others stay capped | one run holds a queue indefinitely, or slowly | I3 and I5 | tman | |
+| 17 | A lease holder that then queues, and retries with no cap | a machine idle behind its own holder; livelock | D2 bounded with release; D6 caps; model in `gang.kdl` | daemon, all | |
+| 18 | Placement spreads small runs, fragmenting big holes | big runs wait for holes that exist only in sum | W2, after a sim shows it helps | fleet-run | |
+| 19 | Projection bias unmeasured; sim calibrated on aggregate hours with no held-out week | rules judged on evidence that may not hold per class | E3 per-cohort calibration with a holdout; E4 | tman | |
+| 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per agent | fleet-run | |
 
 ---
 
@@ -1114,21 +1358,37 @@ has the smallest change that closes it.
 |---|---|---|
 | **0.28** (PR #76): stem level, focused runs, unknown end = age again, CI hold ends as its job, `expectedStartAt`, sizes past use × 1.25, nested-ask warning | yes. The unknown-end rule is P5; the cold-start levels are §13; the nested warning serves P3 | **Ship**, with its rollback rule (revert the unknown-end commit if CI p90 wait rises > 25%). Add `now`/seconds to the new `expectedStartAt` (N5) before fleet-run depends on it |
 | **Change factor off cores and duration** (PR #77) | yes: a feedback fault fixed (§13, E1) | **Ship** |
-| **CPU-capped admission** (branch `feat/cpu-capped-admission`, no PR yet) | yes: compress cores (A1); judged by `Admits`; memory in full | **Ship with two changes:** stretch by measured mean cores (A4), and default it to `observe` on machines where the sim is not yet fitted (E3: its replay did not reproduce the 12-core runner, whose simulated waits were ten times the recorded). `on` where measured admission is on |
+| **CPU-capped admission** (branch `feat/cpu-capped-admission`, no PR yet) | yes: compress cores (A1); judged by `Admits`; memory in full | **Ship with three changes:** stretch by the run's CPU curve (A4), un-cap blockers first (I5), and default it to `observe` on machines the sim does not match (E3: the 12-core runner plays 38 h against 65 recorded). `on` where measured admission is on |
 | **FleetSim** (PR #78) and **busy cores** (PR #79) | yes: the verification infrastructure of §18 and the calibration of E3 | **Ship first.** Every other rule's evidence depends on them |
-| **Proposed short-run pass** (a run predicted under N min may pass a drainer) | only as a case of the slip budget (H2) | **Change, then wait** for gap 1. As a standalone per-pass rule it is the "100 × 3 min" starvation the replay notes warn about |
-| **0.29 promises** (`Promises.cs`, FleetSim settings) | yes in purpose; three defects | **Change, then ship after gaps 1 and 2:** guard from `By − lead` only (PR3), withdraw rather than freeze when unprojectable (PR4), record miss causes (PR7). Do not adopt `ciowed`: it cost everyone and broke promises in the played weeks |
-| **finish-first placement** (dev-setup, uncommitted on `feat/finish-first`) | yes: placement proposes (N1), and the replay says it saves 31 of 108 hours | **Change, then ship:** herd damping and the target's ETA in the move check (N2), seconds not clock times (N5). Keep line time on a move (N4) in the same change, which retires `keep_place` |
+| **Proposed short-run pass** (a run predicted under N min may pass a drainer) | only as a case of the cutoff (H2) | **Change, then wait** for gap 1. As a standalone per-pass rule it is the "100 × 3 min" starvation the replay notes warn about |
+| **0.29 promises** (`Promises.cs`, FleetSim settings) | yes in purpose; three defects | **Change, then ship after gaps 1 and 2 and a held-out calibration:** `Keeps` from the moment of promise across all promises (PM2/PM3; `Keeps` already checks every promise), withdraw rather than freeze when unprojectable (PM4, fixing the `Earliest == null` → false freeze), record miss causes (PM7). Choose `within` from the sim. Do not adopt `ciowed`: it cost everyone and broke promises in the played weeks |
+| **finish-first placement** (dev-setup, uncommitted on `feat/finish-first`) | yes: placement proposes (N1), and the replay says it saves 31 of 108 hours | **Change, then ship after the intent ledger:** herd damping and the target's ETA in the move check (N2), seconds not clock times (N5), black-hole demotion (N9). Keep age on a move (N4, from the ledger) in the same change, which retires `keep_place` |
 | **User spawns start at once** (BeagleTerm branch) | yes: F5 | **Ship** |
 | **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `no-partial-gang` and `voided-work-moves` as its model invariants |
 | Freezing, the cross-side gate (earlier proposal) | not yet | **Wait.** Their open problems stand (§2) |
 
-**Order of work:** (1) PR #78 and PR #79. (2) One tman PR with the slip budget, S3 and the lapsed-reserver
-fix: the 0.29 prerequisite, gaps 1, 2 and 7. (3) Ship 0.28 and PR #77. (4) CPU-capped admission, with
-its changes. (5) 0.29 promises, with PR3, PR4 and PR7. (6) finish-first, with N2, N4 and N5. (7) fleet-run
-intent ids and partition re-placement (gap 6) and removing the CI re-book (gap 3). (8) Memory shedding,
-fair share, maintenance drain, one reason vocabulary. Each step ships with its model and sim scenario
-from §18.
+**Order of work.** Each step ships with its model and sim scenario from §18, and states its rollback.
+
+0. *At once, independent* (quick gaps with recorded harm): merge the user-spawn branch (gap 3); remove
+   the CI re-book with I2a (gap 4); the lapsed-reserver fix (gap 8); the nested-slot refusal (gap 10);
+   export `TMAN_RUN_ID` from holds (gap 12); `now` and seconds on the wire (gap 15). Rollback: revert
+   the one change.
+1. *Evidence first:* PR #78 and PR #79; FleetSim's additions (§18.3); the E4 projection log; the
+   injectable clock; a held-out calibration week. Every later step's evidence depends on these.
+2. *Ship 0.28 (PR #76) and PR #77*, with 0.28's own rollback rule (revert the unknown-end commit if CI
+   p90 wait rises > 25%).
+3. *The cutoff and S3* (gaps 1, 2), with `slip-budget` from step 1's data. Rollback: setting
+   `slip-budget` to `off` restores 0.28 behaviour.
+4. *Memory shedding in record mode* starts here, in parallel (gap 5); enforce on one runner after two
+   weeks of records show the victims it would have picked are the right ones. (Ranked 5th, it ships
+   later than its rank because enforcing it without data would kill work on a guess.)
+5. *CPU-capped admission* with A4 and I5 (observe on unmatched machines).
+6. *The intent ledger* (gap 6), *then finish-first* with N2, N4, N5 and N9 (gaps 7, 9's `keep_place`
+   half). The ledger comes first because N4's age travels in it.
+7. *0.29 promises* with PM2–PM4 and PM7, after step 3 and the held-out calibration.
+8. *Then:* caller tokens (gap 9), fair share (11), one reason vocabulary and ETA (13), maintenance
+   drain (14), exclusive limits and un-capping (16), lease bounds and retry caps (17), best fit if its
+   sim passes (18), per-cohort calibration (19, begun in step 1), backpressure (20).
 
 ---
 
@@ -1138,8 +1398,8 @@ from §18.
 
 | Tool | Proves | Cannot prove |
 |---|---|---|
-| statewalk `check` + TLC | safety invariants over every interleaving of a small model; TLC adds liveness (`progress`) | anything about time or numbers beyond the model's abstraction |
-| statewalk `run` (driver) | that the real tman / fleet-run follows the model, step by step, through the CLI | timing-dependent behaviour the CLI cannot drive (no clock control) |
+| statewalk `check` + TLC | safety invariants over every interleaving of a small model; TLC adds liveness (`progress`, `every-waiter-starts`) under stated fairness assumptions | anything about time or numbers beyond the model's abstraction |
+| statewalk `run` (driver) | that the real tman / fleet-run follows the model, step by step, through the CLI | timing rules, until tman reads an injectable clock (`TMAN_CLOCK`, §14); then `S0`, `B`, the cutoff, moments and grace too |
 | `BackfillTests`, `CpuCapTests`, unit tests | the arithmetic of projections and passes | interaction over hours |
 | FleetSim (`tman-replay sim`) | waits, promises kept, idle capacity and over-host time over recorded weeks, under any setting, with shaken and scaled load | slowdown under contention; outside CPU load (until PR #79's data); partitions and clocks (it is one process) |
 | `tman-replay predict` | prediction error by source | the scheduling consequences of that error |
@@ -1147,22 +1407,23 @@ from §18.
 
 ### 18.2 Models to add or extend
 
-| Model | Repository | New invariants | Concern |
+| Model | Repository | New invariants | § |
 |---|---|---|---|
-| `backfill.kdl` + `Slip`, lapsed reserver, head behind hold | tman | `slip-bounded`, `drains-by-B`, `head-behind-hold-projectable` | 1, 4 |
-| `fairness.kdl` (new) | tman | `fair-shift-bounded`, `late-owner-served-within-a-step` | 2 |
-| `hold.kdl` + owner starts work | tman | `no-self-wait` | 3, 6 |
-| `admission_lane.kdl` + exclusive with a time limit | tman | `exclusive-bounded` | 3 |
-| `memory-shed.kdl` (new) | tman | `shed-only-eligible`, `one-shed-at-a-time` | 5, 8 |
-| `gang.kdl` (new): joint runs A+B/B+A, nested slot, lease | tman (lease half in BeagleTerm) | `no-hold-and-wait`, `progress` (TLC liveness), `no-partial-gang` | 6, 7 |
-| `drain.kdl` (new) | tman | `drain-admits-nothing`, `drained-only-when-empty`, `promise-moved-or-missed-with-cause` | 8 |
-| `move.kdl` + intent id, client crash | dev-setup | `runs-once` (by intent), `place-kept` | 9 |
-| `partition.kdl` (new) | dev-setup | `no-lost-wait`, `started-run-survives-partition` | 9 |
-| `sizes.kdl` + Censored | tman | `censored-raises` | 11 |
-| admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 10, 12 |
-| `promise.kdl` (new) | tman | `kept-or-caused`, `no-freeze`, `guard-late`, `agents-do-not-cross` | 13 |
-| `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 7 |
-| agent-slot queue (new) | BeagleTerm | `the-user-never-waits` (on the branch), `fifo-among-agents` | 2 |
+| `backfill.kdl` + `Cutoff`, overrunning passer, second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `no-pass-after-cutoff`, `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
+| `fairness.kdl` (new) | tman | `fair-shift-bounded`, `late-owner-ahead-within-15-min` | 4 |
+| `hold.kdl` + owner starts work | tman | `no-self-wait` | 5, 8 |
+| `admission_lane.kdl` + exclusive with a time limit, capped blocker | tman | `exclusive-bounded`, `blocker-uncapped-first` | 5 |
+| `memory-shed.kdl` (new) | tman | `only-eligible-shed`, `one-shed-at-a-time`, `no-victim-is-recorded` | 7, 10 |
+| `gang.kdl` (new): joint runs A+B/B+A, two parents with opposite slots, lease holder queueing, retries | tman (lease half in BeagleTerm) | `no-hold-and-wait`, `progress` (TLC), `no-partial-gang`, `retry-terminates` | 8, 9 |
+| `drain.kdl` (new) | tman | `drain-admits-nothing`, `drained-only-when-empty`, `promise-moved-or-missed-with-cause` | 10 |
+| `move.kdl` + attempt id, client crash, second-runner retry | dev-setup | `runs-once` (by attempt), `age-kept` | 11 |
+| `partition.kdl` (new): client, ledger, two runners | dev-setup | `no-silent-loss`, `ledger-before-submit`, `started-run-survives-partition` | 11 |
+| `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
+| `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
+| admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
+| `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross` | 15 |
+| `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |
+| agent-slot queue (new) | BeagleTerm | `the-user-never-waits` (on the branch), `fifo-among-agents` | 4 |
 
 Each model is checked with its protection removed as well, and must fail there, as the race models
 already are (tests/Statewalk/README "Race models"). A model that passes without its protection proves
@@ -1170,39 +1431,48 @@ nothing.
 
 ### 18.3 Sim scenarios, including adversarial ones
 
-Every scenario runs on the recorded week (2026-12-17 12:00 to 12-20 22:30) and on 12-18 to 12-20, at
-1× and 1.5×, 16 shaken plays, and reports per class: n, p50, p90, max, hours; promises kept and late;
-over-host hours; idle GB-hours and core-hours while someone waited; CI hours; unserved. Results count
-only on machines whose played-against-recorded hours are within 20% (E3).
+Every scenario runs on the recorded week (2026-12-17 12:00 to 12-20 22:30) and, once recorded, on a
+later held-out week, at 1× and 1.5×, 16 shaken plays. Each reports per cohort: n, p50, p90, max,
+hours; promises kept and late; over-host hours; idle GB-hours and core-hours while someone waited; CI
+hours; unserved. A criterion passes only if it holds in at least 15 of the 16 plays, and the spread is
+reported. Results count only on machines that match the record per E3; scenarios on the 12-core runner
+are informational until it does.
 
-| Scenario | Construction | Pass criterion | Concern |
+| Scenario | Construction | Pass criterion | § |
 |---|---|---|---|
 | **recorded** | the week as recorded | longest big ≤ 0.28's (61 / 137 min); CI p90 ≤ +25% | all |
-| **stream-of-shorts** (adversarial) | 100 runs of 3 min, one every 30 s, behind a 10 GB head on the 32-core runner | head wait ≤ `B` + D + slip budget; short p90 ≤ 2 min | 1, 4 |
-| **short-run-pass** | the proposed rule at N = 3 min, with and without the slip budget | with: longest big within 0.28's; short p90 better. Without: shows the starvation | 4 |
-| **never-ending-hold** (adversarial) | a container hold holds the head's missing memory, plus the short stream | head starts ≤ last finite end + 1 min; passers run meanwhile | 1, 3 |
-| **stuck-hold** (adversarial) | a hold whose owner never exits and never uses CPU | its cores freed within 2 h (idle-hold rule); flagged within 10 min (D4) | 6 |
-| **ci-burst** | 20 CI holds in 2 min on the 12-core runner | no booking over budget via CI; CI p90 ≤ 10 min | 3 |
-| **one-project-flood** (adversarial) | one project submits 200 short runs at once | others' p90 ≤ +20%; the flooder's wait ≤ FCFS + shift bound | 2 |
-| **mixed-dimensions** | CPU-bound and memory-bound runners together | no owner's dominant share > 2× fair for > 30 min while others wait | 2 |
-| **peaks-together** (adversarial) | every run at its peak from its first minute | over-host hours no worse than with measured admission off | 5 |
-| **capped-stretch** | replay capped admissions | median error of projected capped ends < 25% | 5, 11 |
-| **joint-runs** | AlsoQueues over two queues | no state where a waiter fits and nothing is admitted for > 1 pass | 6 |
-| **suite-across-machines** | a 40-min suite as 20-s batches, 1 to 4 workers | finish time falls with workers; other classes' p90 ≤ +10% | 7 |
-| **worker-lost** | a worker's machine goes offline mid-suite | every test reports once | 7, 9 |
-| **maintenance-drain** | drain the 32-core runner for 2 h mid-week | no run lost; waiters start elsewhere within 45 s; promises moved or missed with cause | 8 |
-| **burst-after-return** (adversarial) | the 32-core runner offline 2 h at a busy hour, then back | admissions follow the ramp; no over-host spike; others' waiters drain within 20 min | 9 |
-| **herd** (adversarial) | 10 placers submit the same size in one second | no runner gets more than its share + 1 when expected starts tie | 9 |
-| **partition** (adversarial; fleet-run tests, not FleetSim) | the link to a runner drops for 10 min with runs queued and running | queued runs re-placed with the same intent; running runs finish and report on reconnect | 9 |
-| **skew** (adversarial; fleet-run tests) | one runner's clock 5 min fast | offers compared in seconds; placement unchanged | 9 |
-| **pack-vs-spread** | W2 on and off | big waits fall; small p90 ≤ +10% | 10 |
-| **promises** | `big = 0.35, within = 20`, late guard against early guard | kept ≥ 99%; small hours ≤ +15%; idle GB-h ≤ +25% | 13 |
-| **promise-behind-hold** (adversarial) | a promise whose machine holds a never-ending hold | passers that end in time still start; the promise is projected or withdrawn, never frozen | 13 |
-| **two-promises** | two 40% runs a minute apart | both honoured, or the second set to its real `Earliest` | 13 |
+| **stream-of-shorts** (adversarial) | 100 runs of 3 min, one every 30 s, behind a 10 GB head on the 32-core runner | head starts within one pass of `max(C, T_pre)`; short p90 ≤ 2 min; shorts keep starting after `C` when they fit beside | 3, 6 |
+| **projection-error** (adversarial) | stream-of-shorts with every real duration at its p99 | every drainer still starts within one pass of `max(C, T_pre)` | 6, 13 |
+| **short-run-pass** | the proposed rule at N = 3 min, with and without the cutoff | with: longest big within 0.28's, short p90 better, idle core-hours ≤ +10%. Without: shows the starvation | 6 |
+| **never-ending-hold** (adversarial) | a container hold holds part of the head's memory, plus the short stream | head starts ≤ last finite end + 1 min when it fits the measured room then; passers run meanwhile | 3, 5 |
+| **stuck-hold** (adversarial) | a hold whose owner never exits and never uses CPU | flagged within 10 min (D4); nothing else blocked beyond its booking | 8 |
+| **ci-burst** | 20 CI holds in 2 min on the 32-core runner (12-core once matched) | no booking over budget via CI; CI p90 ≤ 10 min | 5 |
+| **one-project-flood** (adversarial) | one project submits 200 short runs at once | others' p90 ≤ +20%; the flooder's wait ≤ FCFS + 15 min per run | 4 |
+| **mixed-dimensions** | CPU-bound and memory-bound runners together (informational until matched) | no owner's dominant usage > 2× fair for > 30 min while another waits | 4 |
+| **peaks-together** (adversarial) | every run at its peak from its first minute | over-host hours no worse than with measured admission off | 7 |
+| **capped-stretch** | the capped runner's record (not FleetSim) | median error of projected capped ends < 25% | 7, 13 |
+| **joint-runs** | AlsoQueues over two queues | no state where a waiter fits and nothing is admitted for > 1 pass | 8 |
+| **suite-across-machines** | a 40-min suite as 20-s batches, 1 to 4 workers | finish time falls with workers; other cohorts' p90 ≤ +10% | 9 |
+| **worker-lost** | a worker's machine goes offline mid-suite | every test reports once | 9, 11 |
+| **maintenance-drain** | drain the 32-core runner for 2 h mid-week | no run lost; waiters start elsewhere within 45 s; promises moved or missed with cause | 10 |
+| **guard-oscillation** (adversarial) | load held at the floor's boundary for an hour | ≤ 6 guard closes an hour with R3's damping | 10 |
+| **burst-after-return** (adversarial) | the 32-core runner offline 2 h at a busy hour, then back | admissions follow the ramp; no over-host spike; others' waiters drain within 20 min | 11 |
+| **herd** (adversarial) | 10 placers submit the same size in one second, 200 seeded repetitions, two equal runners | share of repetitions with an 8:2 or worse split < 5% (11% by chance) | 11 |
+| **stale-earliest** (adversarial) | one runner looks 3 min earliest on a 60-s-stale probe; several placers | it receives ≤ half of them | 11 |
+| **black-hole** (adversarial) | one runner fails every run in 5 s | after 3 failures, no placement there for 10 min | 11 |
+| **partition** (adversarial; fleet-run tests, not FleetSim) | the link to a runner drops for 10 min with runs queued and running; a client that never returns | queued runs re-placed as the same attempt; running runs finish and report; the stranded client's intents resumed | 11 |
+| **skew** (adversarial; fleet-run tests) | one runner's clock 5 min fast | placement on seconds equals placement with true clocks; a `clock-skew` finding | 11 |
+| **pack-vs-spread** | W2 on and off | big waits fall; small p90 ≤ +10% | 12 |
+| **alert-replay** | O3's thresholds over the held-out week and 1.5× | ≤ 3 alerts a day at 1×; every recorded wait > 45 min fires one | 14 |
+| **promises** | `big = 0.35`, `within` 20 / 30 / 45 | kept ≥ 99%; at some `within`, small hours ≤ +15% and idle GB-h ≤ +25% | 15 |
+| **promise-behind-hold** (adversarial) | a promise whose machine holds a never-ending hold | passers that end in time still start; the promise is projected or withdrawn, never frozen | 15 |
+| **two-promises** (adversarial) | two 40% runs a minute apart and a 30-min newcomer between them | second moment set beside the first; the newcomer refused if it crosses either; both kept | 15 |
 
-FleetSim needs four additions for this table: a hold that never ends (and its CPU), a machine going
-offline and back, a placer count for herding, and a slip-budget setting. Partitions and clock skew stay
-in fleet-run's tests and models, because FleetSim is one process with one clock.
+FleetSim needs these additions: a hold that never ends (and its CPU), a machine going offline and
+back, several placers with probe staleness, a failing runner, owner labels, the cutoff setting, and
+per-play reason output. Partitions and clock skew stay in fleet-run's tests and models, because
+FleetSim is one process with one clock. Memory shedding and capped stretch need the real record:
+FleetSim does not model reclaim or slowdown.
 
 ### 18.4 Where they run
 
@@ -1236,12 +1506,15 @@ in fleet-run's tests and models, because FleetSim is one process with one clock.
 
 ## Appendix B. Glossary
 
-- **Drainer:** a waiter later runs may pass only by the strict rule: a reservation's holder, or a
-  waiter past `backfill-until`.
-- **Slip:** how much later a drainer starts than it was projected to when it began draining.
+- **Drainer:** a waiter past `backfill-until`, or a reservation's holder (until it is past `B` it
+  drains from joining).
+- **Cutoff (`C`):** a drainer's projected start at the moment it began draining, plus the slip budget.
+  After it, only fits-beside passes.
+- **`T_pre`:** the latest actual end of the finite runs admitted ahead of a drainer before its cutoff.
 - **Undrainable:** a hold or a service; the queue cannot wait for it to end.
 - **Projected start:** when a waiter would start if every admitted run ended at its projected end
-  (median, then p90, then its age again), holds and services standing for ever.
-- **Promise:** a moment by which a big or declared run starts, kept by refusing whatever would cross it
-  within its lead.
-- **Intent id:** the identity of one logical submission, kept across retries and moves.
+  (§1.6), holds and services standing for ever (unless S3 applies). A projection, not a promise.
+- **Promise:** a moment by which a big or declared run starts, kept by refusing, from the moment it is
+  made, whatever would cross it and take its room.
+- **Intent id / attempt:** the identity of one logical submission, kept across moves; an attempt is
+  one try at running it, numbered, and a retry after an end is a new attempt.
