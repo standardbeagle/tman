@@ -69,7 +69,7 @@ below 1.0, behavior changes land in minor releases.
   CPU quota (the scope, cgroup or Job Object that holds `max-cpu`), its memory booked in full. Never under half its predicted cores and at least one; judged by
   the same rule as any run of that size, so the line, a reservation, `backfill-until` and a starving waiter hold it as before, and a
   draining waiter ahead is passed only when its start is kept or the capped run ends first on its stretched duration. Every projected
-  end (a reservation's ETA, backfill, `predictedEndAt`, the measured memory curve) stretches a capped run by the work's uncapped CPU
+  end (a reservation's ETA, backfill, `predictedEndAt`, `expectedStartAt`, the measured memory curve) stretches a capped run by the work's uncapped CPU
   curve, now recorded per tenth of each run's life (the record's `CpuCurve`, the history's `cpuCurve`): the mean of max(1, cores ÷ grant). Without a curve the stretch is the
   p90 peak ÷ grant. A capped run that holds a slot a waiter wants, or any while a waiter drains the queue, is raised toward its
   prediction from freed cores before anything new is admitted, and its runner widens the quota; a grant never goes down. The record

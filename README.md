@@ -794,7 +794,7 @@ about 2 cores would have run it.
 - It is judged by the same rule as any run of that size (`Admission.Admits`): line order, a reservation, `backfill-until`, a
   starving waiter and an admitted exclusive run hold it as before, and a waiter ahead that drains the queue is passed only when it is
   projected to start no later beside it, or the capped run to end first on its **stretched** duration.
-- Its predicted duration is stretched wherever an end is projected: a reservation's ETA, backfill, `predictedEndAt`, the measured
+- Its predicted duration is stretched wherever an end is projected: a reservation's ETA, backfill, `predictedEndAt`, `expectedStartAt`, the measured
   room's memory curve. The stretch follows the work's CPU curve, learned from its uncapped runs (mean cores in each tenth of a run's
   life, the p90 over runs): the mean over its tenths of max(1, cores ÷ grant). A test phase near one core runs at its own speed under a
   cap of two, and a build phase at eight runs four times as long. Without a curve the stretch is the p90 peak cores ÷ grant, else
