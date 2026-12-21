@@ -420,10 +420,12 @@ queue is the only limit they all share. A machine that declares no `default` que
   the wait (see [Reservations](#reservations)); a run waiting past a bound is admitted next whatever its
   size (a `--reserve` run holds back later arrivals from the moment it joins), so nothing starves: it starts as soon as no ordinary run is
   admitted, even if `tman hold` bookings, service runs or load outside the queue leave it no room.
-  A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an
-  exclusive waiter, and past a starving one while the starvation rule would start it beside holds
-  anyway (now, or once the finite runs admitted end). A starving run that rule cannot start (the other
-  surface is busy, or the queue is over its budget) keeps its place ahead of later holds like any waiter.
+  A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an exclusive
+  or starving waiter, which starts beside holds anyway, as long as the hold leaves the queue's bookings
+  within its budget; one that would take them past it (or comes while they are past it) keeps its place
+  like any later run. A hold keeps no place behind a waiter that nothing will ever let start, and a hold
+  taken inside an admitted run (its `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in
+  line at all, since that run may be what a waiter ahead waits for.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
@@ -1537,7 +1539,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   "runs": [
     {
       "id": "0b2e5ee52c4f3a91", "name": "test", "alias": "test", "parentId": null,
-      "wrapperId": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
+      "wrapperId": null, "withinRun": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
       "killReason": null, "outcome": "passed", "outcomeCause": null, "cancelledBy": null,
@@ -1592,7 +1594,9 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
-  [Wrappers](#wrappers) — and `null` otherwise.
+  [Wrappers](#wrappers) — and `null` otherwise. `withinRun`, on a hold, is the run whose work took it
+  (the `TMAN_RUN_ID` it was taken under: a CI job's later steps carry the job's hold): such a hold keeps
+  no place in line, since that run may be what a waiter ahead waits for. `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it

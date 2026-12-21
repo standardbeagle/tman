@@ -35,13 +35,16 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
-- A hold no longer passes a starving run that the starvation rule cannot start yet. A hold kept no place behind any finite run past the
-  starvation bound, on the grounds that such a run starts beside holds whatever they book; but the rule starts it only while the peer
-  surface is idle and the queue is under its budget. When either failed, later holds passed it without end: on beagle-ab (2026-12-21) a
-  4-core build run waited 52 minutes, past the bound from its fifth, while later CI holds were admitted at once. The exemption now holds
-  only while the rule will start the run whatever holds are admitted, now or once the admitted finite runs end, and the hold keeps the
-  bookings within the budget (`Admission.StartsBesideHolds`, built from the rule's own conditions); otherwise a hold is judged against it
-  like any earlier waiter, and past `backfill-until` passes it only by ending first or fitting beside it. Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`.
+- A hold no longer passes a starving or exclusive run while it holds that run back. A hold kept no place behind any run past the starvation
+  bound, nor behind an exclusive one, on the grounds that such a run starts beside holds whatever they book; but it starts only into a
+  queue under its budget, and holds admitted on the measured room past the budget held it back without end: on beagle-ab (2026-12-21) a
+  4-core build run waited 52 minutes, past the bound from its fifth, while later CI holds were admitted at once. A hold now keeps no place
+  behind such a run only while it leaves the bookings within the budget (`Admission.StartsBesideHolds`); otherwise it is judged like any
+  later run, and past `backfill-until` passes only by ending first or fitting beside it. Two waits that could never end are excluded: a
+  waiter nothing will ever let start keeps no place against a later hold, and a hold taken by an admitted run's own work (`withinRun`,
+  from `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in line at all, since that run may be what the waiter waits for.
+  Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`, whose holds now end
+  only once their work has run, so a rule that would close a cycle fails its deadlock check.
 
 ## [0.28.2] - 2026-12-22
 
