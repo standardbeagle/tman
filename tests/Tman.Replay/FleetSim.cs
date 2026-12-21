@@ -143,7 +143,40 @@ static class FleetSim
         public int Short { get; init; }
         public double ShortP90 { get; init; }
         public double ShortWithinMinute { get; init; }
+        /// <summary>
+        /// The worst moment of summed real peaks against the host's physical memory, in percent, on any machine: each admitted run at its recorded
+        /// peak, a hold at <see cref="Settings.HoldPeak"/> of it (Full: at its whole lifetime peak, an upper bound no moment reached), plus the
+        /// baseline. FloorHours: machine-hours above the earlyoom floor (90% of physical), calibrated.
+        /// </summary>
+        public double WorstHostPct { get; init; }
+        public double WorstHostPctFull { get; init; }
+        public double FloorHours { get; init; }
+        /// <summary>Each job's wait in minutes, recorded and played, by its recorded machine and cohort (<see cref="CohortOf"/>), for E3's calibration check.</summary>
+        public Dictionary<string, List<(double Rec, double Sim)>> Waits { get; init; } = [];
     }
+
+    /// <summary>
+    /// docs/design/scheduling.md §13 E3: a sim result counts on a machine only where the played waits match the recorded ones, per cohort, on
+    /// three figures: total hours within 20%, p90 within 25%, longest within 50%. One line per machine and cohort; "match" only when all three hold.
+    /// </summary>
+    internal static IEnumerable<string> Calibration(Score s)
+    {
+        double P(IEnumerable<double> v, double p) { var l = v.OrderBy(x => x).ToList(); return l.Count == 0 ? 0 : l[Math.Clamp((int)Math.Ceiling(p * l.Count) - 1, 0, l.Count - 1)]; }
+        static bool Within(double rec, double sim, double by) => rec == 0 ? sim == 0 : Math.Abs(sim - rec) <= by * rec;
+        foreach (var (key, w) in s.Waits.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            double rh = w.Sum(x => x.Rec) / 60, sh = w.Sum(x => x.Sim) / 60;
+            double rp = P(w.Select(x => x.Rec), .9), sp = P(w.Select(x => x.Sim), .9);
+            double rm = w.Max(x => x.Rec), sm = w.Max(x => x.Sim);
+            bool h = Within(rh, sh, .20), p = Within(rp, sp, .25), m = Within(rm, sm, .50);
+            yield return $"{key,-22} n {w.Count,5}  hours {rh,6:0.0} -> {sh,6:0.0} {(h ? "ok" : "off"),-3}  p90 {rp,6:0.0} -> {sp,6:0.0} min {(p ? "ok" : "off"),-3}" +
+                $"  longest {rm,6:0} -> {sm,6:0} min {(m ? "ok" : "off"),-3}  {(h && p && m ? "match" : "NO MATCH")}";
+        }
+    }
+
+    /// <summary>The cohorts E3 calibrates: ci (holds), big (as <c>IsBig</c>), short (predicted median of 3 minutes or less), small (the rest).</summary>
+    internal static string CohortOf(bool hold, bool big, double? medianWallSeconds) =>
+        hold ? "ci" : big ? "big" : medianWallSeconds is > 0 and <= 180 ? "short" : "small";
 
     [ThreadStatic] static DateTime t_now;
 
@@ -195,7 +228,7 @@ static class FleetSim
             foreach (var g in scores.Where(s => same.Contains(s.Work)).GroupBy(s => s.Setting))
             {
                 string M(Func<Score, double> f) { var v = g.Select(f).ToList(); var m = v.Average(); return $"{m:0.0}+-{Math.Sqrt(v.Sum(x => (x - m) * (x - m)) / (v.Count - 1) / v.Count):0.0}"; }
-                Console.WriteLine($"{g.Key,-46} {M(s => s.SmallHours),13} {M(s => s.BigHours),13} {M(s => s.CiHours),13} {M(s => s.LongerHours),13} {M(s => s.SmallP90),11} {M(s => s.BigP90),11} {M(s => s.BigMax),11} {M(s => s.OverHostHours),12} {(g.Sum(s => s.Promises) is var n and > 0 ? $"{g.Sum(s => s.Kept)}/{n}" : "-"),12} {g.Max(s => s.WorstLateMin),8:0} {g.Sum(s => s.LateMinutes),8:0}   short p90 {M(s => s.ShortP90)} min, within 1 min {M(s => s.ShortWithinMinute * 100)}% (n {g.Average(s => s.Short):0})");
+                Console.WriteLine($"{g.Key,-46} {M(s => s.SmallHours),13} {M(s => s.BigHours),13} {M(s => s.CiHours),13} {M(s => s.LongerHours),13} {M(s => s.SmallP90),11} {M(s => s.BigP90),11} {M(s => s.BigMax),11} {M(s => s.OverHostHours),12} {(g.Sum(s => s.Promises) is var n and > 0 ? $"{g.Sum(s => s.Kept)}/{n}" : "-"),12} {g.Max(s => s.WorstLateMin),8:0} {g.Sum(s => s.LateMinutes),8:0}   short p90 {M(s => s.ShortP90)} min, within 1 min {M(s => s.ShortWithinMinute * 100)}% (n {g.Average(s => s.Short):0})   worst peaks {g.Max(s => s.WorstHostPct):0}% of physical (whole hold peaks {g.Max(s => s.WorstHostPctFull):0}%), over the earlyoom floor {M(s => s.FloorHours)} h");
             }
         }
         foreach (var w in works.Where(w => !shaken.Contains(w)))
@@ -206,7 +239,11 @@ static class FleetSim
                 Console.WriteLine($"{s.Setting,-46} {s.Small,5} {s.SmallP50,5:0.0} {s.SmallP90,6:0.0} {s.SmallMax,5:0} {s.SmallHours,6:0.0} | {s.Big,4} {s.BigP50,5:0.0} {s.BigP90,6:0.0} {s.BigMax,5:0} {s.BigHours,6:0.0} | {(s.Promises == 0 ? "-" : $"{s.Kept}/{s.Promises}"),9} {s.WorstLateMin,5:0} | {s.OverHostHours,6:0.00} {s.OverHostTimes,5} | {s.IdleGbHours,8:0} {s.IdleCoreHours,7:0} | {s.CiHours,5:0.0} {s.Unserved,4}");
             if (w == "recorded")
                 foreach (var s in scores.Where(s => s.Work == w))
+                {
                     Console.WriteLine($"   {s.Setting}: hours waited, recorded -> played: " + string.Join("  ", s.PerHost.Select(h => $"{h.Key} {h.Value.Rec:0.0}->{h.Value.Sim:0.0} (n {h.Value.N})")));
+                    Console.WriteLine($"   calibration (scheduling.md §13 E3; recorded -> played):");
+                    foreach (var line in Calibration(s)) Console.WriteLine("     " + line);
+                }
         }
         return 0;
     }
@@ -471,7 +508,9 @@ static class FleetSim
         if (work == "away") for (var d = from.Date; d < horizon; d = d.AddDays(1)) if (d.AddHours(18) > from) At(d.AddHours(18), Kind.Away, null, 0);
 
         var small = new List<double>(); var big = new List<double>(); var shortRuns = new List<double>(); var ci = 0.0; var perHost = machines.ToDictionary(m => m.Name, _ => (Rec: 0.0, Sim: 0.0, N: 0));
+        var waits = new Dictionary<string, List<(double Rec, double Sim)>>(StringComparer.Ordinal);
         int promises = 0, kept = 0, times = 0, unserved = 0; double longer = 0, lateSum = 0; double late = 0, over = 0, idleGb = 0, idleCores = 0;
+        double worstPct = 0, worstPctFull = 0, floorHours = 0;
         var priority = s.CiHeadStart > TimeSpan.Zero ? new QueuePriority("ci", s.CiHeadStart) : null;
         using var pass = Admission.UsePassPriority(priority);
         DateTime now = default;
@@ -486,6 +525,11 @@ static class FleetSim
                     var held = Simulator.MeasuredBaselineMb + side.Live.Where(j => j.Live!.AdmittedUtc is not null).Sum(j => j.NeedMb);
                     if (held > side.M.HostMb) { over += h; if (!side.Over) times++; }
                     side.Over = held > side.M.HostMb;
+                    var admittedNow = side.Live.Where(j => j.Live!.AdmittedUtc is not null).ToList();
+                    var real = Simulator.MeasuredBaselineMb + admittedNow.Sum(j => j.Live!.Hold ? (long)(j.NeedMb * Math.Min(1, s.HoldPeak)) : j.NeedMb);
+                    worstPct = Math.Max(worstPct, 100.0 * real / side.M.HostMb);
+                    worstPctFull = Math.Max(worstPctFull, 100.0 * held / side.M.HostMb);
+                    if (real > 0.9 * side.M.HostMb) floorHours += h;
                     if (now < to && side.Live.Any(j => j.Live!.AdmittedUtc is null)) { idleGb += h * Math.Max(0, side.FreeMem) / 1024; idleCores += h * Math.Max(0, side.FreeCores); }
                 }
             }
@@ -523,6 +567,9 @@ static class FleetSim
                         promises++;
                         if (now <= by + Simulator.PassEvery) kept++; else { late = Math.Max(late, (now - by).TotalMinutes); lateSum += (now - by).TotalMinutes; }
                     }
+                    var cohort = $"{machines[j.Home].Name} {CohortOf(j.R.Hold, !j.R.Hold && IsBig(j), j.Live!.Prediction?.MedianWallSeconds)}";
+                    if (!waits.TryGetValue(cohort, out var cw)) waits[cohort] = cw = [];
+                    cw.Add((j.Recorded.TotalMinutes, waited));
                     if (j.R.Hold) { ci += waited / 60; continue; }
                     (IsBig(j) ? big : small).Add(waited);
                     if (j.Live!.Prediction is { MedianWallSeconds: > 0 and <= 180 }) shortRuns.Add(waited);
@@ -536,7 +583,8 @@ static class FleetSim
         double P(List<double> l, double p) { if (l.Count == 0) return 0; l.Sort(); return l[Math.Clamp((int)Math.Ceiling(p * l.Count) - 1, 0, l.Count - 1)]; }
         return new Score(s.Name, work, small.Count, P(small, .5), P(small, .9), P(small, 1), small.Sum() / 60, big.Count, P(big, .5), P(big, .9), P(big, 1), big.Sum() / 60,
             promises, kept, late, over, times, idleGb, idleCores, ci, unserved, perHost) { LongerHours = longer, LateMinutes = lateSum,
-              Short = shortRuns.Count, ShortP90 = P(shortRuns, .9), ShortWithinMinute = shortRuns.Count == 0 ? 0 : shortRuns.Count(w => w <= 1) / (double)shortRuns.Count };
+              Short = shortRuns.Count, ShortP90 = P(shortRuns, .9), ShortWithinMinute = shortRuns.Count == 0 ? 0 : shortRuns.Count(w => w <= 1) / (double)shortRuns.Count,
+              WorstHostPct = worstPct, WorstHostPctFull = worstPctFull, FloorHours = floorHours, Waits = waits };
 
         // by what it was recorded to book, so that a setting that books it smaller does not move it to the other class
         static bool IsBig(Job j) => (j.R.AdmittedMemMb ?? 0) >= 5120 || (j.R.AdmittedCores ?? 0) >= 8;
