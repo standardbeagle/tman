@@ -685,8 +685,11 @@ tman also reads every `~/.tman/tman.d/*.kdl` (under `TMAN_HOME`, beside the mach
 editing the one the person at the machine edits: the CI runner's hooks keep their `class "ci"` in `tman.d/ci.kdl`. Only files
 ending in `.kdl` are read (not `.kdl~` or a dotfile), and a drop-in works with no `tman.kdl` at all.
 
-A top-level declaration made in two files (`queue "compile"`, `class "ci"`, or a block such as `scheduler` or `user-reserve`) is
-**applied from neither**: which copy won would be an accident of file names. It is a config error naming both files, said on stderr
+A top-level declaration made in two files (`queue "compile"`, or a block such as `scheduler`) is **applied from neither**: which
+copy won would be an accident of file names. A queue so declared is undeclared, and its runs refuse to start. A limit is different:
+a `class`, `user-reserve` or `run-ceiling` in two files **binds at its strictest**, since a limit applied from neither is no limit.
+Every copy of a class applies, each a ceiling of its own; the reserve takes the larger of each field and the run ceiling the lower.
+Either way it is a config error naming both files, said on stderr
 (`tman: config error: queue "compile" is declared in ~/.tman/tman.kdl and in ~/.tman/tman.d/ci.kdl; neither copy is applied until one
 of them is removed`), on the first lines of `tman queue`, and in `tman queue --json`'s `configErrors`. Everything else in both files
 still applies. Two copies in one file are refused, as they always were. A waiter re-reads the drop-ins as it re-reads `tman.kdl`, at
