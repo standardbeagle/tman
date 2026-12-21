@@ -666,8 +666,8 @@ booked over 16 GB. `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }` (
   member over its booking takes that much of the slice. A waiter needs its booking, cut to the ceiling, never its prediction: the
   ceiling is a hard limit, and the measured room's margin is the queue's, not the slice's. A member larger than the ceiling therefore
   starts alone, charged as all of it (the lone-run rule of a queue).
-- **C2. Every door.** A member that would take the class past its ceiling is not admitted by the line, the light lane, `start-now`
-  or measured admission. A hold of running work is admitted as the queue admits it (its work is there already, §5) and counts.
+- **C2. Every door.** A member that would take the class past its ceiling is not admitted by the line, the light lane, `start-now`,
+  measured admission or CPU-capped admission (C6). A hold of running work is admitted as the queue admits it (its work is there already, §5) and counts.
 - **C3. No head-of-line blocking.** A member its class holds is ahead of nobody outside the class: it is left out of the line other
   waiters are judged against, exactly as a waiter blocked only by another queue's slot is (`BlockedByAlsoQueue`). So it neither
   drains the queue past `B` nor holds the queue's reservation (`--reserve`), and keeps no place ahead of a non-member. Draining or
@@ -679,6 +679,9 @@ booked over 16 GB. `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }` (
 - **C5. One lock across queues.** Members may wait in different queues, and a pass holds only its own queues' gates, so a machine
   that declares a class takes one lock more (`classes`), after the gates, for every pass: two passes cannot each admit a member into
   the same room.
+- **C6. CPU-capped admission (§5 I5).** A member its class holds is not started capped either: the cap is one more door and C2
+  closes it. A capped member books its memory in full, so its class charge is what it would be uncapped, and raising a capped run
+  toward its prediction raises its cores only, never its charge in a class.
 
 **Invariants.** `INV-C1 class-charge-within-ceiling`: no admission takes the class's charge past its ceiling (growth after
 admission can; then nothing of the class is admitted until it is back under). `INV-C2 nonmember-not-held-by-class`: a non-member
