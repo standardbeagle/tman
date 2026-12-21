@@ -94,12 +94,14 @@ public class ListJsonTests : IDisposable
     [UnixFact("runs true through the built tman")]
     public async Task ANestedRun_IgnoresAWrapperName()
     {
+        // nesting needs a live parent that books (Nesting): a made-up id would leave the run un-nested
+        LiveParent.SaveIn(_home.Path, "outer0000000001");
         var ran = await TmanProcess.Run(_home.Path, _cwd.Path,
             new Dictionary<string, string> { ["TMAN_RUN_ID"] = "outer0000000001", ["TMAN_WRAPPER_RUN"] = "wrapper00000001" },
             "run", "--no-queue", "--name", "nested", "--", "true");
         Assert.Equal(0, ran.Exit);
 
-        var run = Assert.Single(await Runs("--all"));
+        var run = Assert.Single(await Runs("--all"), r => Str(r, "name") == "nested");
         Assert.Equal("outer0000000001", Str(run, "parentId"));
         Assert.True(IsNull(run, "wrapperId"));
     }

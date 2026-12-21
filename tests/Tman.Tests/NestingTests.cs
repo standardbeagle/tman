@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Tman;
 using Xunit;
 
@@ -22,6 +23,26 @@ static class LiveParent
         };
         Store.Save(r);
         return r;
+    }
+
+    /// <summary>
+    /// The same live booking run, written into another tman's home: for a test that drives the built tman as a
+    /// subprocess with its own TMAN_HOME, which this process's <see cref="Store"/> does not point at.
+    /// </summary>
+    public static void SaveIn(string home, string id, double cores = 1, long memMb = 1024)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Command = "/bin/sh", Args = [], State = RunState.Running, Queue = "compile",
+            AdmittedUtc = DateTime.UtcNow, AdmittedCores = cores, AdmittedMemMb = memMb,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            Pid = Environment.ProcessId, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        var runs = Path.Combine(home, "runs");
+        Directory.CreateDirectory(runs);
+        File.WriteAllText(Path.Combine(runs, id + ".json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
     }
 }
 
@@ -277,7 +298,7 @@ public class NestingRunTests : IDisposable
         Assert.True(mine.AdmittedCores > 0 || mine.AdmittedMemMb > 0, "the hold's work books its own cost");
         Assert.Null(mine.AdmittedSlots);
         Assert.Null(mine.ParentId);
-        Assert.Equal("hold0000000001", mine.HoldId);
+        Assert.Equal("hold0000000001", mine.OuterId);
     }
 
     [UnixFact("runs the true binary")]

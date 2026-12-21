@@ -105,11 +105,16 @@ public class ContainerRunTests : IDisposable
 
         Assert.Equal(0, ran.Exit);
         Assert.DoesNotContain("removed-while-the-outer-run-lived", ran.Err);
-        var outer = Records().Single(r => r.GetProperty("ParentId").ValueKind == JsonValueKind.Null);
-        var nested = Records().Single(r => r.GetProperty("ParentId").ValueKind == JsonValueKind.String);
+        // an unqueued outer run with no scope books nothing, so the inner run books as its own (Nesting) — and still
+        // names the outer run, which is what its container follows
+        static string? Above(JsonElement r) =>
+            r.GetProperty("ParentId").ValueKind == JsonValueKind.String ? r.GetProperty("ParentId").GetString()
+            : r.TryGetProperty("OuterId", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() : null;
+        var outer = Records().Single(r => Above(r) is null);
+        var nested = Records().Single(r => Above(r) is not null);
         // the nested tman handed its child its own id, not the outer run's
         Assert.Equal(nested.GetProperty("Id").GetString(), Label);
-        Assert.Equal(outer.GetProperty("Id").GetString(), nested.GetProperty("ParentId").GetString());
+        Assert.Equal(outer.GetProperty("Id").GetString(), Above(nested));
         Assert.Contains($"stays up until outer run {outer.GetProperty("Id").GetString()} ends", ran.Err);
         Assert.Contains("rm -f -v c0ffee", Calls);
     }

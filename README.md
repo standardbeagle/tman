@@ -322,8 +322,8 @@ supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no
 |---|---|
 | a live run or hold admitted with cores or memory (up a chain of nested runs, the first that is not) | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
 | a live run with no queue whose memory scope this run is in (`TMAN_MEM_SCOPE` names `tman-<its id>`) | nested: the scope holds the whole tree to that run's ceiling, and a nested run never leaves it |
-| a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded` |
-| a live hold with a slot and no cores or memory (an agent hold) | books its own cores and memory under the run-ceiling, skipping only the slot of the hold's queue; its record's `holdId` names the hold |
+| a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded`; its record's `outerId` names that run, so a container it labels still goes with the outer run |
+| a live hold with a slot and no cores or memory (an agent hold) | books its own cores and memory under the run-ceiling, skipping only the slot of the hold's queue; its record's `outerId` names the hold |
 | a parent still in its queue | books as its own, saying `parent-not-admitted` |
 | no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent` |
 | `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s; a peer that cannot be asked, or a non-hex id, is `unknown-parent` |
@@ -1452,7 +1452,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `tman status --json` (`Outcome`, `OutcomeCause`, `CancelledBy`), and `tman status <id>` shows them.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent (only a live parent that books; see [Nesting needs a live parent that books](#nesting-needs-a-live-parent-that-books)).
-  `holdId` is the slots-only hold a run's `TMAN_RUN_ID` named: the hold's work, booked by the run itself. `wrapperId` is the run that wraps this one without nesting it — see
+  `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a slots-only hold, or an unbooked run with no memory scope): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).

@@ -66,11 +66,13 @@ public sealed class RunRecord
     /// </summary>
     public string? WrapperId { get; set; }
     /// <summary>
-    /// The slots-only hold this run's TMAN_RUN_ID named (<see cref="Nesting.Kind.UnderSlotsHold"/>): the run is the
-    /// hold's work but books its own cores and memory, so it is not nested (<see cref="ParentId"/> stays null and
-    /// every reader counts its booking). Only says where it came from; changes nothing about admission.
+    /// The live run this one's TMAN_RUN_ID named that does not book it (<see cref="Nesting"/>): a slots-only hold, or an
+    /// unbooked run with no memory scope of its own. The run is that one's work but books its own cores and memory, so it is
+    /// not nested: <see cref="ParentId"/> stays null and every reader of bookings counts it. Containers follow it as they
+    /// follow <see cref="ParentId"/> (a container this run labels stays up until that outer run ends); nothing else does.
+    /// A peer surface's run is written <c>peer:&lt;id&gt;</c>.
     /// </summary>
-    public string? HoldId { get; set; }
+    public string? OuterId { get; set; }
     /// <summary>When the child started; while <see cref="RunState.Queued"/>, when the wait began.</summary>
     public DateTime StartedUtc { get; set; }
     /// <summary>Null when the child had already exited before tman could read its start.</summary>

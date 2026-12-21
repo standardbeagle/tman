@@ -419,7 +419,8 @@ public static partial class Program
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
-        if (nesting.Kind == Nesting.Kind.UnderSlotsHold) record.HoldId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + nesting.Parent?.Id;
+        if (nesting.Kind is Nesting.Kind.UnderSlotsHold or Nesting.Kind.UnboundedParent && nesting.Parent is { } outer)
+            record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
@@ -1363,7 +1364,7 @@ public static partial class Program
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);
         Row("wrapper", r.WrapperId);
-        Row("hold", r.HoldId);
+        Row("outer", r.OuterId);
         Row("pid", $"{PidLabel(r)} (runner {r.RunnerPid})");
         Row(r.State == RunState.Queued ? "waiting" : "started", $"{r.StartedUtc:u} ({Canon.Duration(now - r.StartedUtc)} ago)");
         Row("heartbeat", $"{r.HeartbeatUtc:u} ({Canon.Duration(now - r.HeartbeatUtc)} ago)");

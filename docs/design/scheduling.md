@@ -559,7 +559,7 @@ for agent holds.
     (`parent-unbounded`). Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
   - a live hold that books a slot and no cores or memory (an agent hold): the run books its own cores
     and memory and is held to the ceiling, skipping only the slot of its hold's queue, which the hold
-    already has. Its record names the hold (`holdId`), not a parent;
+    already has. Its record names the hold (`outerId`), not a parent;
   - a parent still queued (`parent-not-admitted`), or an id no live record has, made up or ended
     (`unknown-parent`): not nested, and the run books as its own;
   - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
