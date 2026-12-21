@@ -22,14 +22,18 @@ static class NestedSlot
         return held;
     }
 
-    /// <summary>The refusal for a nested run whose parent holds a slot and that needs <paramref name="missing"/>; null when it may wait.</summary>
-    internal static KnownError? Refusal(RunRecord? parent, IReadOnlyList<AlsoQueue> missing)
+    /// <summary>
+    /// The refusal for a nested run whose parent holds a slot and that needs <paramref name="missing"/>; null when it may wait. The work of a
+    /// slots-only hold (Nesting) is refused by this too. <paramref name="prefix"/> marks a parent read from another surface (Nesting.PeerPrefix):
+    /// its id and the queues it holds are that surface's, never this one's.
+    /// </summary>
+    internal static KnownError? Refusal(RunRecord? parent, IReadOnlyList<AlsoQueue> missing, string prefix = "")
     {
         if (HeldBy(parent) is not { Count: > 0 } held || missing.Count == 0) return null;
         var lacks = string.Join(", ", missing.Select(m => $"'{m.Name}'"));
-        var has = string.Join(", ", held.Select(h => $"'{h}'"));
+        var has = string.Join(", ", held.Select(h => $"'{prefix}{h}'"));
         return new KnownError(
-            $"nested-needs-slot: this run is part of run {parent.Id}, which holds a slot of {has} but none of {lacks}; a nested run may not " +
+            $"nested-needs-slot: this run is part of run {prefix}{parent.Id}, which holds a slot of {has} but none of {lacks}; a nested run may not " +
             "wait for a slot while its parent holds one, or two such parents could wait on each other for ever",
             [
                 $"Have the parent book {lacks} too (--also-queue on the parent, or its alias's also-queue), so this run inherits it.",

@@ -125,6 +125,20 @@ public class NestingDecideTests
     }
 
     [Fact]
+    public void AnUnbookedParentThatHoldsASlot_ItsChildIsRefusedASlotItLacks()
+    {
+        // a run that books no cores or memory but a slot, with no scope of its own: its child books as its own, and may not wait for 'b'
+        var parent = Rec("p", queue: "a");
+        parent.AdmittedSlots = 1;
+        var v = Nesting.Decide("p", Store(parent));
+        Assert.Equal(Nesting.Kind.UnboundedParent, v.Kind);
+        Assert.Contains("which holds a slot of 'a' but none of 'b'", Nesting.SlotRefusal(v, "b", 1, null)?.Message);
+        // its own queue's slot is the child's to book here (the parent is no hold), and the parent already has one of 'a'
+        Assert.Null(Nesting.SlotRefusal(v, "a", 1, null));
+        Assert.Null(Nesting.SlotRefusal(Nesting.Decide("p", Store(Rec("p", queue: "a"))), "b", 1, null));
+    }
+
+    [Fact]
     public void AQueuedParent_BooksNothingYet_SoItsChildBooksAsItsOwn() =>
         Assert.Equal(Nesting.Kind.ParentNotAdmitted,
             Nesting.Decide("p", Store(Rec("p", state: RunState.Queued))).Kind);
@@ -207,7 +221,10 @@ public class NestingDecideTests
         var v = Nesting.Decide("peer:abc123", Store(), loadPeer: Store(hold));
         Assert.Equal(Nesting.Kind.UnderSlotsHold, v.Kind);
         Assert.Equal(1, Nesting.SlotsFor(v, "agents", 1));
-        Assert.NotNull(Nesting.SlotRefusal(v, "agents", 1, null));
+        var refused = Nesting.SlotRefusal(v, "agents", 1, null);
+        Assert.NotNull(refused);
+        // the refusal names the hold and what it holds as the peer's, never as this surface's
+        Assert.Contains("run peer:abc123, which holds a slot of 'peer:agents' but none of 'agents'", refused.Message);
     }
 
     [Fact]

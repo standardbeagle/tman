@@ -131,7 +131,8 @@ machine "Child" {
     }
 }
 
-// Two slots-only holds and their work (D5 for a hold's work). h1 holds a slot of queue A and h2 one of queue B; k1, h1's work,
+// Two slots-only holds and their work (D5 for a hold's work; an unbooked parent that holds a slot is the same pair: its child books as its
+// own, and the parent ends only after it). h1 holds a slot of queue A and h2 one of queue B; k1, h1's work,
 // needs a slot of B and k2, h2's work, one of A. A hold ends only after its work, so a child that waits for a slot while its
 // hold keeps its own can wait for ever on the other pair. The rule refuses it (`nested-needs-slot`) instead.
 machine "HoldWork" {

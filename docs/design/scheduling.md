@@ -861,8 +861,11 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   queued, when the parent holds at least one slot. The parent books it up front with `--also-queue`.
   (A parent may also release its whole booking and re-join with the larger set; it re-joins at its
   original line time, D2.) A parent that holds no slot cannot be part of a circular wait, so its
-  children book and wait for slots as any run does: CI steps nest under `TMAN_RUN_ID=ci-<runner>`,
-  a parent with no record, and they need slots such as a database's. Model:
+  children book and wait for slots as any run does: CI steps nest under their job's hold, which books
+  cores and memory and no slot, and they need slots such as a database's. A run whose parent does not
+  book it (I1a: a slots-only hold's work, the child of an unbooked run) books its own slots, and is
+  refused the same way when that parent holds one it lacks. The parent is the run whose booking
+  covers the child, up a chain of nested runs that book nothing. Model:
   `tests/Statewalk/models/nested-slot.kdl` (`no-slot-holder-waits`, `no-circular-wait`).
 - **D6. Every retry has a cap and backoff.** Release-and-retry (D2, G3): at most 5 attempts, with N7's
   backoff; then the principal fails with `infra-failed: gave-up` and names what it waited for. Moves:

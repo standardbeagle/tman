@@ -172,34 +172,23 @@ internal static class Nesting
         v.Kind == Kind.UnderSlotsHold && !v.OnPeer && v.Parent?.Queue == queue ? 0 : asked;
 
     /// <summary>
-    /// The refusal for a slots-only hold's work that needs a slot its hold lacks (design §8 D5); null when it may wait.
-    /// It books its own cores and memory, and may wait for them: no slot holder waits for those. But a slot of another queue
-    /// would be waited for while the hold keeps its own, and two holds, each holding the slot the other's work waits for,
-    /// would wait for ever (neither ends before its work does). So, as for a nested run, that wait is refused.
+    /// The refusal for a run that books as its own under a live parent that holds a slot (a slots-only hold, or a run that books nothing
+    /// and has no scope of its own) when it needs a slot that parent lacks (design §8 D5); null when it may wait. It books its own cores
+    /// and memory, and may wait for them: no slot holder waits for those. But a slot of another queue would be waited for while the parent
+    /// keeps its own, and two parents, each holding the slot the other's child waits for, would wait for ever (neither ends before its
+    /// child does). So, as for a nested run, that wait is refused.
     /// </summary>
     public static KnownError? SlotRefusal(Verdict v, string queue, int slots, IReadOnlyList<AlsoQueue>? also)
     {
-        if (v.Kind != Kind.UnderSlotsHold || v.Parent is not { } hold) return null;
-        var held = new List<string>();
-        if ((hold.AdmittedSlots ?? 0) > 0 && hold.Queue is { } q) held.Add(q);
-        held.AddRange(hold.AlsoQueues?.Select(a => a.Name) ?? []);
-        if (held.Count == 0) return null;
+        if (v.Kind is not (Kind.UnderSlotsHold or Kind.UnboundedParent) || v.Parent is not { } hold) return null;
         // a peer hold's slots are the peer surface's queues: a queue of the same name here is another queue
-        if (v.OnPeer) held = held.Select(h => PeerPrefix + h).ToList();
+        var prefix = v.OnPeer ? PeerPrefix : "";
+        var held = NestedSlot.HeldBy(hold).Select(h => prefix + h).ToList();
+        if (held.Count == 0) return null;
         var wanted = new List<string>();
         if (SlotsFor(v, queue, slots) > 0) wanted.Add(queue);
         wanted.AddRange(also?.Where(a => a.Slots > 0).Select(a => a.Name) ?? []);
-        var missing = wanted.Where(n => !held.Contains(n)).Distinct().ToList();
-        if (missing.Count == 0) return null;
-        var lacks = string.Join(", ", missing.Select(m => $"'{m}'"));
-        var has = string.Join(", ", held.Select(h => $"'{h}'"));
-        return new KnownError(
-            $"nested-needs-slot: this run is the work of hold {(v.OnPeer ? PeerPrefix : "")}{hold.Id}, which holds a slot of {has} but none of {lacks}; it may not " +
-            "wait for a slot while its hold keeps one, or two such holds could wait on each other for ever",
-            [
-                $"Have the hold book {lacks} too (--also-queue on the hold), so this run need not wait for it.",
-                "Or run this one outside the hold's work: env -u TMAN_RUN_ID tman run ...",
-            ],
-            Runner.ExitRefused);
+        var missing = wanted.Where(n => !held.Contains(n)).Distinct().Select(n => new AlsoQueue { Name = n }).ToList();
+        return NestedSlot.Refusal(hold, missing, prefix);
     }
 }
