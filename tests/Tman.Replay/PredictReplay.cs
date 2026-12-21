@@ -22,21 +22,29 @@ static class PredictReplay
 {
     sealed record Run(History.Entry Entry, RunRecord? Record, IReadOnlyDictionary<string, string>? Labels, string? Group, DateTime StartUtc);
 
-    sealed record Variant(string Name, bool PassRun);
+    /// <param name="FactorOnCores">History.FactorOnCores while this variant predicts; <paramref name="FactorOnTime"/> likewise.</param>
+    sealed record Variant(string Name, bool PassRun, bool FactorOnCores = false, bool FactorOnTime = false);
 
-    static readonly Variant[] Variants = [new("old", false), new("new", true)];
+    /// <summary>
+    /// "old": before the run was passed in, the change factor on cores and duration; "fac": the run passed in, the factor on both (the
+    /// rule before 0.28); "time": the factor on duration only; "new": the rule now, the factor on neither.
+    /// </summary>
+    static readonly Variant[] Variants =
+        [new("old", false, true, true), new("fac", true, true, true), new("time", true, FactorOnTime: true), new("new", true)];
 
     sealed record Outcome(string Host, Run Run, Dictionary<string, History.Prediction?> By);
 
     public static int Replay(string[] args)
     {
         var since = DateTime.MinValue;
+        string? shape = null;
         var hosts = new List<(string Name, string Cpus, string History, string Runs, string? Repos)>();
         for (var i = 0; i < args.Length; i++)
         {
+            if (args[i] == "--shape") { shape = args[++i]; continue; }
             if (args[i] == "--since") { since = DateTime.Parse(args[++i], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); continue; }
             var p = args[i].Split(':');
-            if (p.Length < 4) { Console.Error.WriteLine("usage: tman-replay predict <name>:<cpus>:<history dir>:<runs dir>[:<repos.tsv>]... [--since T]"); return 2; }
+            if (p.Length < 4) { Console.Error.WriteLine("usage: tman-replay predict <name>:<cpus>:<history dir>:<runs dir>[:<repos.tsv>]... [--since T] [--shape S]"); return 2; }
             hosts.Add((p[0], p[1], p[2], p[3], p.Length > 4 ? p[4] : null));
         }
         var all = new List<Outcome>();
@@ -49,6 +57,16 @@ static class PredictReplay
         Header();
         foreach (var g in all.GroupBy(o => o.Host)) Report(g.Key, g.ToList());
         if (hosts.Count > 1) Report("all", all);
+        if (shape is not null)
+        {
+            // one shape across run names and hosts (--shape tman_gate): what such runs are booked, and how far off their duration was
+            Console.WriteLine();
+            Console.WriteLine($"runs whose key's shape is {shape}:");
+            Header();
+            Report("shape " + shape, all.Where(o => o.Run.Entry.Key.Split('|') is { Length: >= 4 } k && string.Join('|', k[2..^1]) == shape).ToList());
+            Report("  with a factor", all.Where(o => o.Run.Entry.Key.Split('|') is { Length: >= 4 } k && string.Join('|', k[2..^1]) == shape
+                                                     && o.By["fac"] is { Factor: not 1 }).ToList());
+        }
         Console.WriteLine();
         Console.WriteLine("by source of the new prediction:");
         Header();
@@ -57,6 +75,10 @@ static class PredictReplay
         Console.WriteLine("runs the old prediction left to the queue default (1 core, 1G):");
         Header();
         Report("gained", all.Where(o => o.By["old"] is null).ToList());
+        Console.WriteLine();
+        Console.WriteLine("runs whose prediction carried a change factor other than 1:");
+        Header();
+        Report("factored", all.Where(o => o.By["fac"] is { Factor: not 1 }).ToList());
         Console.WriteLine();
         Console.WriteLine("every run, one without a prediction booked at the queue default (1 core, 1G, no duration):");
         Header();
@@ -69,7 +91,7 @@ static class PredictReplay
     static readonly History.Prediction Default = new() { Source = "default", MemMb = 1024, Cores = 1 };
 
     static void Header() =>
-        Console.WriteLine($"{"set",-22} {"var",-5} {"runs",6} {"pred",6}  {"mem p50",7} {"mem p90",7} {"under",6}  {"wall p50",8} {"wall p90",8}  {"cores p50",9} {"cores p90",9}  {"memGBh pred/used",16}");
+        Console.WriteLine($"{"set",-22} {"var",-6} {"runs",6} {"pred",6}  {"mem p50",7} {"mem p90",7} {"under",6}  {"wall p50",8} {"wall p90",8} {"wall err",8}  {"cores p50",9} {"cores p90",9} {"booked c",8}  {"memGBh pred/used",16}");
 
     static void Report(string name, List<Outcome> outcomes)
     {
@@ -82,7 +104,11 @@ static class PredictReplay
             var predGbh = got.Sum(x => x.P.MemMb * x.Entry.WallSeconds) / 1024 / 3600;
             var usedGbh = got.Sum(x => x.Entry.PeakMemMb * x.Entry.WallSeconds) / 1024 / 3600;
             var under = mem.Count == 0 ? 0 : mem.Count(m => m > 1) / (double)mem.Count;
-            Console.WriteLine($"{name,-22} {v.Name,-5} {outcomes.Count,6} {got.Count,6}  {Pct(mem, .5),7:0.000} {Pct(mem, .9),7:0.000} {under,6:0.000}  {Pct(wall, .5),8:0.000} {Pct(wall, .9),8:0.000}  {Pct(cores, .5),9:0.000} {Pct(cores, .9),9:0.000}  {predGbh,8:0}/{usedGbh,-7:0}");
+            // how far off the duration was either way: the median of |ln(used / predicted)|, 0 for exact
+            var wallErr = Pct(wall.Where(w => w > 0).Select(w => Math.Abs(Math.Log(w))).ToList(), .5);
+            // the cores these predictions book: their median
+            var booked = Pct(got.Where(x => x.P.Cores > 0).Select(x => x.P.Cores).ToList(), .5);
+            Console.WriteLine($"{name,-22} {v.Name,-6} {outcomes.Count,6} {got.Count,6}  {Pct(mem, .5),7:0.000} {Pct(mem, .9),7:0.000} {under,6:0.000}  {Pct(wall, .5),8:0.000} {Pct(wall, .9),8:0.000} {wallErr,8:0.000}  {Pct(cores, .5),9:0.000} {Pct(cores, .9),9:0.000} {booked,8:0.0}  {predGbh,8:0}/{usedGbh,-7:0}");
         }
     }
 
@@ -147,7 +173,11 @@ static class PredictReplay
                 while (next < byEnd.Count && byEnd[next].Entry.EndedUtc <= run.StartUtc) Append(byEnd[next++]);
                 var by = new Dictionary<string, History.Prediction?>(StringComparer.Ordinal);
                 foreach (var v in Variants)
+                {
+                    (History.FactorOnCores, History.FactorOnTime) = (v.FactorOnCores, v.FactorOnTime);
                     by[v.Name] = History.Predict(run.Labels, run.Group, v.PassRun ? run.Record : null);
+                }
+                (History.FactorOnCores, History.FactorOnTime) = (false, false);
                 outcomes.Add(new Outcome(name, run, by));
             }
         }

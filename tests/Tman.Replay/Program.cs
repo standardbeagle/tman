@@ -18,7 +18,8 @@ DateTime from = DateTime.MinValue, to = DateTime.MaxValue;
 var caps = new List<(string Key, string Value, long MemMb)>();
 double? measured = null;
 // which of the rules of 2026-12-20 the replay has: factor (a prediction's memory without the change factor), headroom (its p90 peak x 1.25, not x 1.1), beside (a run that fits beside the
-// head may pass it), jobs (a CI job's hold at what that job has used), level (a hold level for an hour grows no more). Default: none.
+// head may pass it), jobs (a CI job's hold at what that job has used), level (a hold level for an hour grows no more), cores (a prediction's cores without the change
+// factor, 0.28), time (its duration without it, 0.28). Default: none.
 HashSet<string> rules = new(StringComparer.Ordinal);
 for (var i = 0; i < args.Length; i++)
 {
@@ -50,6 +51,11 @@ foreach (var line in lines)
 {
     if (rules.Contains("factor") || rules.Contains("headroom"))
         foreach (var r in line.Runs) Rebook(r, withoutFactor: rules.Contains("factor"), headroom: rules.Contains("headroom") ? 1.25 / 1.1 : 1);
+    if (rules.Contains("cores") || rules.Contains("time"))
+    {
+        var (rebooked, before, after) = RebookCores(line.Runs, rules.Contains("cores"), rules.Contains("time"));
+        Console.WriteLine($"  {line.Name}: {rebooked} bookings without the change factor on cores: {before:0} -> {after:0} core-hours booked");
+    }
     if (rules.Contains("jobs")) Jobs(line.Runs);
     var runs = line.Runs.Where(r => r.QueuedUtc < to).ToList();
     var waits = Simulator.Run(line with { Runs = runs }, caps.Count == 0 ? null : Sized, from, measured);
@@ -64,6 +70,31 @@ foreach (var line in lines)
 if (lines.Count > 1) ok &= Report("all", everyone, judged: true);
 Console.WriteLine(ok ? $"reproduced within {Tolerance:P0}" : $"NOT reproduced within {Tolerance:P0}");
 return ok ? 0 : 1;
+
+// a prediction's cores, its duration or both without the change factor (History.FactorOnCores/FactorOnTime off): a booking that was
+// the prediction's cores, as tman booked it or as fleet-run rounded it up, moves with it; one a floor or the caller set higher stays at
+// the higher of the two. Core-hours over the runs' walls.
+static (int Rebooked, double Before, double After) RebookCores(IReadOnlyList<RunRecord> runs, bool cores0, bool time)
+{
+    var (n, before, after) = (0, 0.0, 0.0);
+    foreach (var r in runs)
+    {
+        if (r.Hold || r.Prediction is not { Cores: > 0, Factor: > 0 and not 1 } p) continue;
+        var cores = cores0 ? Math.Round(p.Cores / p.Factor, 1) : p.Cores;
+        var wall = r.IsFinished && r.AdmittedUtc is { } admitted ? (r.HeartbeatUtc - admitted).TotalHours : 0;
+        before += (r.AdmittedCores ?? 0) * wall;
+        if (r.AdmittedCores == p.Cores) r.AdmittedCores = cores;
+        else if (r.AdmittedCores == Math.Ceiling(p.Cores)) r.AdmittedCores = Math.Ceiling(cores);
+        else if (r.AdmittedCores is { } booked) r.AdmittedCores = Math.Max(booked, cores);
+        after += (r.AdmittedCores ?? 0) * wall;
+        p.Cores = cores;
+        if (time)
+            (p.WallSeconds, p.MedianWallSeconds, p.CpuSeconds) =
+                (Math.Round(p.WallSeconds / p.Factor), Math.Round(p.MedianWallSeconds / p.Factor), Math.Round(p.CpuSeconds / p.Factor));
+        n++;
+    }
+    return (n, before, after);
+}
 
 // a booking that was the prediction shrinks with it; one the caller or a floor set higher stays
 static void Rebook(RunRecord r, bool withoutFactor, double headroom)
