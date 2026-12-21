@@ -551,24 +551,35 @@ for agent holds.
   - a live run (or hold) that books cores or memory: nested as before, with no queue, no project
     slot, no booking and no ceiling;
   - a live run tman started un-nested that books nothing (no queue): nested only while the child is
-    inside that run's own memory scope (`TMAN_MEM_SCOPE` names `tman-<its id>`). The bound is the
+    inside that run's own memory scope: `/proc/self/cgroup` has `tman-<its id>` (or `.scope`) on its
+    path (`Nesting.ProvenScope`). `TMAN_MEM_SCOPE` names the scope, but it is a string any caller can
+    set, so it is never proof on its own. The bound is the
     scope: a nested run never leaves it (its own `limit-mem` is dropped, a `max-cpu` it would need a
     new cgroup for is culled instead), so the whole tree stays under the parent's ceiling and any CPU
     quota the scope carries. Where that run has no scope (no limit or ceiling, no systemd user
     session, Windows), nothing bounds its tree, and as a rule its children book as their own
     (`parent-unbounded`). Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
-  - a live hold that books a slot and no cores or memory (an agent hold): the run books its own cores
-    and memory and is held to the ceiling, skipping only the slot of its hold's queue, which the hold
-    already has. Its record names the hold (`outerId`), not a parent;
-  - a parent still queued (`parent-not-admitted`), or an id no live record has, made up or ended
-    (`unknown-parent`): not nested, and the run books as its own;
+  - a live hold that books no cores or memory (an agent hold, which books one slot): the run books its
+    own cores and memory and is held to the ceiling. Its record names the hold (`outerId`), not a
+    parent. The same work of such a hold found by labels (I1's fallback) is treated the same way;
+  - a run that books as its own under a live parent (that hold, or an unbooked parent with no scope)
+    never books a slot the parent's tree already holds, whether its main queue or an also-queue asks
+    for it (`Nesting.SlotsFor`, `AlsoFor`), and is refused one the tree lacks (`nested-needs-slot`,
+    D5). The tree is every run it is part of: up through `parentId` and `outerId` (`Nesting.HeldAlong`),
+    so a nested run of a hold's work reaches the hold, though the work itself holds no slot;
+  - a parent whose record shows no admission (`parent-not-admitted`), or an id no live record has, made
+    up or ended (`unknown-parent`): not nested, and the run books as its own. Admission stamps
+    `AdmittedUtc` and leaves the record `Queued` until the runner has started the command and saved it
+    `Running`, so a child that starts at once reads that shape; it is admitted
+    (`Nesting.IsAdmitted`);
   - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
     the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
     steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
     from the peer's store through the channel admission already uses (`physical-host ... peer`,
     within `PeerTimeout`), and judged by the same rules. A non-hex id is never read. A peer that
     cannot be asked (no physical-host peer configured, no answer in time) shows nothing, so the step
-    books as its own (`unknown-parent`). A peer hold's slots are the peer's queues, never a queue of
+    books as its own (`unknown-parent`), and the note says why: a record of a schema this tman does not
+    read is named as such (a joint waiter's schema is read, as a parent not admitted yet). A peer hold's slots are the peer's queues, never a queue of
     the same name here. Known limit: a job the broker re-books after a restart lost its hold keeps the
     old id, so its later steps book as their own.
 
@@ -577,6 +588,26 @@ for agent holds.
   fixed `ci-<runner>` work by accident, so the hook now exports the job's real hold id. The order of
   rollout follows from that: dev-setup ships the hook change first (the real id nests under 0.27 too),
   and the tman rule follows.
+
+  **Why the model missed four faults, and what changed.** An independent review of the first version
+  found four the model had passed: a parent admitted but not yet saved `Running` read as queued; a
+  hold's work booking an also-queue slot its hold held; a hold's work's nested run waiting for a slot
+  while the hold kept another; and `TMAN_MEM_SCOPE` trusted as a string. Each was outside what
+  `nesting.kdl` could say, not a violation it overlooked:
+  - it modelled the parent's state as the runner holds it in memory, not as the child reads it from the
+    store, so the window between admission and the saved `Running` did not exist in it;
+  - the hold's work could only ask for a slot its hold lacked, so "asks for one it holds" had no state,
+    and `no-circular-wait` held because the only action was the refusal;
+  - "inside the parent's scope" was a fact of the parent's state, so a child outside the scope with
+    the variable set could not be written down;
+  - there was one level of work: nothing ran under the work, so the `outerId` link was never walked;
+  - its unprotected variants were hand copies that nothing ran, and they had already drifted.
+
+  So a model is written from what the deciding process can observe (the record, `/proc/self/cgroup`),
+  every input the code branches on gets a state in it, including the ones the rule says are harmless,
+  and each protection is shown by a variant that takes it out and fails: `nesting-unprotected.sh`
+  makes the eight variants from the model itself and runs in the races tier, the code before each
+  fix among them. A model whose invariant can only hold because no action can break it proves nothing.
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as
@@ -863,9 +894,10 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   original line time, D2.) A parent that holds no slot cannot be part of a circular wait, so its
   children book and wait for slots as any run does: CI steps nest under their job's hold, which books
   cores and memory and no slot, and they need slots such as a database's. A run whose parent does not
-  book it (I1a: a slots-only hold's work, the child of an unbooked run) books its own slots, and is
-  refused the same way when that parent holds one it lacks. The parent is the run whose booking
-  covers the child, up a chain of nested runs that book nothing. Model:
+  book it (I1a: a slots-only hold's work, the child of an unbooked run) books its own slots, except
+  those its parent's tree holds, and is refused the same way when that tree holds one and lacks the
+  one it asks for. The tree is every run the child is part of, up through `parentId` and `outerId`:
+  a nested run of a hold's work is refused while the hold keeps its slot. Model:
   `tests/Statewalk/models/nested-slot.kdl` (`no-slot-holder-waits`, `no-circular-wait`).
 - **D6. Every retry has a cap and backoff.** Release-and-retry (D2, G3): at most 5 attempts, with N7's
   backoff; then the principal fails with `infra-failed: gave-up` and names what it waited for. Moves:

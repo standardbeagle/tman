@@ -45,7 +45,12 @@ below 1.0, behavior changes land in minor releases.
   nothing. Before, any value nested, a made-up one included, and skipped every
   queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must
   export its hold's real id first. A slots-only hold's work that needs a slot its hold lacks is refused at once
-  (`nested-needs-slot`), as a nested run is.
+  (`nested-needs-slot`), as a nested run is. A run that books as its own under a live parent never books again a
+  slot the parent's tree holds (its main queue or an also-queue), and the tree is walked through `parentId` and
+  `outerId`, so a nested run of a hold's work is refused a slot while the hold keeps another. A parent the arbiter has
+  admitted but whose runner has not saved it `Running` yet is admitted. A memory scope counts only when
+  `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests. A peer record of a schema this
+  tman does not read is named in the `unknown-parent` note.
 
 ## [0.28.1] - 2026-12-21
 

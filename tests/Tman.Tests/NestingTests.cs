@@ -96,11 +96,17 @@ public class NestingDecideTests
     [Fact]
     public void ASlotsOnlyHold_DoesNotNest_ItsWorkBooksItsOwnCoresAndMemory()
     {
-        var v = Nesting.Decide("h", Store(Rec("h", hold: true, queue: "agents")));
+        var hold = Rec("h", hold: true, queue: "agents");
+        hold.AdmittedSlots = 1;
+        var v = Nesting.Decide("h", Store(hold));
         Assert.Equal(Nesting.Kind.UnderSlotsHold, v.Kind);
         Assert.False(v.Nested);
         Assert.Equal(0, Nesting.SlotsFor(v, "agents", 1));   // the hold has that slot already
         Assert.Equal(1, Nesting.SlotsFor(v, "default", 1));  // any other queue's slot is the run's to book
+        // a zero-cost hold that holds no slot (`tman hold` with neither) has none to give: its work books the slot it asks for
+        var none = Nesting.Decide("h", Store(Rec("h", hold: true, queue: "agents")));
+        Assert.Equal(Nesting.Kind.UnderSlotsHold, none.Kind);
+        Assert.Equal(1, Nesting.SlotsFor(none, "agents", 1));
     }
 
     [Fact]
@@ -231,6 +237,17 @@ public class NestingDecideTests
     public void APeersUnbookedRun_IsNeverThisSurfacesScope() =>
         Assert.Equal(Nesting.Kind.UnboundedParent,
             Nesting.Decide("peer:abc123", Store(), "tman-abc123.scope", Store(Rec("abc123"))).Kind);
+
+    [Fact]
+    public void AParentAdmittedButNotYetSavedAsRunning_IsAdmitted()
+    {
+        // the arbiter stamps AdmittedUtc and leaves State Queued; the runner saves Running only after its child has started, so a
+        // child that re-enters tman at once reads that shape
+        var p = Rec("p", cores: 2, mem: 2048, state: RunState.Queued);
+        p.AdmittedUtc = DateTime.UtcNow;
+        Assert.Equal(Nesting.Kind.UnderBooking, Nesting.Decide("p", Store(p)).Kind);
+        Assert.Equal(Nesting.Kind.ParentNotAdmitted, Nesting.Decide("p", Store(Rec("p", cores: 2, state: RunState.Queued))).Kind);
+    }
 
     [Fact]
     public void ACycle_EndsAsUnknown() =>
@@ -378,6 +395,47 @@ public class NestingRunTests : IDisposable
         Assert.Null(mine.ParentId);
     }
 
+    void PeerRecord(string peerStore, string id, int schema, RunState state)
+    {
+        var me = ProcUtil.OwnStart();
+        var hold = new RunRecord
+        {
+            Id = id, Command = "hold", Args = [], State = state, Queue = "default", Hold = true, Schema = schema,
+            AdmittedUtc = state == RunState.Queued ? null : DateTime.UtcNow, AdmittedCores = 4, AdmittedMemMb = 8192,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            Pid = 1, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks, RunnerPid = 1, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Directory.CreateDirectory(Path.Combine(peerStore, "runs"));
+        File.WriteAllText(Path.Combine(peerStore, "runs", id + ".json"),
+            System.Text.Json.JsonSerializer.Serialize(hold, RunRecordJsonContext.Default.RunRecord));
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task APeerRecordOfAnotherSchema_BooksAsItsOwn_AndTheNoteSaysWhy()
+    {
+        using var peer = new TempDir();
+        PeerConfig(peer.Path);
+        PeerRecord(peer.Path, "0123456789abcdef", schema: 99, RunState.Running);
+        var (exit, err, mine) = await Run("peer:0123456789abcdef");
+        Assert.True(exit == 0, err);
+        Assert.Contains("unknown-parent", err);
+        Assert.Contains("schema 99", err);
+        Assert.Equal("q", mine.Queue);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task APeerHoldWaitingJointly_IsReadAsAQueuedParent()
+    {
+        // a joint waiter is saved as JointWaitingSchema while it waits: a parent not admitted yet, not an unreadable record
+        using var peer = new TempDir();
+        PeerConfig(peer.Path);
+        PeerRecord(peer.Path, "0123456789abcdee", schema: RunRecord.JointWaitingSchema, RunState.Queued);
+        var (exit, err, mine) = await Run("peer:0123456789abcdee");
+        Assert.True(exit == 0, err);
+        Assert.Contains("parent-not-admitted", err);
+        Assert.Equal("q", mine.Queue);
+    }
+
     [Fact]
     public async Task AParentWhoseRecordIsSavedJustAfterItsChildStarts_IsWaitedFor()
     {
@@ -408,6 +466,90 @@ public class NestingRunTests : IDisposable
         var (exit, err, mine) = await Run("parent00000002");
         Assert.True(exit == 0, err);
         Assert.Contains("parent-not-admitted", err);
+        Assert.Equal("q", mine.Queue);
+        Assert.Null(mine.ParentId);
+    }
+
+    // queues with one slot each, for the slot tests: what a parent holds is counted from the records, as admission counts it
+    void SlotQueues() => _home.WriteFile("tman.kdl", """
+        queue "q" { cores 4; mem "4g" }
+        queue "alpha" { slots 1 }
+        queue "beta" { slots 1 }
+        """);
+
+    static NamedQueue Alpha => new("alpha", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024) { Slots = 1 };
+
+    [UnixFact("runs the true binary")]
+    public async Task AParentAdmittedButNotYetSavedAsRunning_ItsChildNests()
+    {
+        // Arbiter admits by stamping AdmittedUtc; the record says Running only once the runner has started the child and saved
+        var p = LiveParent.Save("parent00000003", queue: "q", state: RunState.Queued);
+        p.AdmittedUtc = DateTime.UtcNow;
+        p.AdmittedCores = 2;
+        p.AdmittedMemMb = 2048;
+        Store.Save(p);
+        var (exit, err, mine) = await Run("parent00000003");
+        Assert.True(exit == 0, err);
+        Assert.DoesNotContain("parent-not-admitted", err);
+        Assert.Equal("parent00000003", mine.ParentId);
+        Assert.Null(mine.Queue);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task ASlotsOnlyHoldsWork_BooksNoSlotTheHoldHolds_InAnAlsoQueueEither()
+    {
+        // the hold keeps alpha and beta (one slot each); its work asks for both: waiting on either is waiting on its own hold
+        SlotQueues();
+        var hold = LiveParent.Save("hold0000000003", cores: 0, memMb: 0, hold: true, queue: "alpha", slots: 1);
+        hold.AlsoQueues = [new AlsoQueue { Name = "beta" }];
+        Store.Save(hold);
+        var (exit, err, mine) = await Run("hold0000000003", new Program.QueueJoin(Alpha, false, Slots: 1, Also: [new AlsoQueue { Name = "beta" }]));
+        Assert.True(exit == 0, err);
+        Assert.Null(mine.AdmittedSlots);
+        Assert.True(mine.AlsoQueues is null or { Count: 0 }, "the work booked a slot of beta, which its hold holds");
+        Assert.Equal("hold0000000003", mine.OuterId);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task AnUnbookedParentsChild_BooksNoSlotTheParentHolds()
+    {
+        // a run admitted in a slots-only queue books 0 cores and 0 memory and one slot: its child books as its own, never that slot
+        SlotQueues();
+        LiveParent.Save("parent00000004", cores: 0, memMb: 0, queue: "alpha", slots: 1);
+        var (exit, err, mine) = await Run("parent00000004", new Program.QueueJoin(Alpha, false, Slots: 1));
+        Assert.True(exit == 0, err);
+        Assert.Contains("parent-unbounded", err);
+        Assert.Null(mine.AdmittedSlots);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task ANestedRunUnderAHoldsWork_IsRefusedASlotTheHoldLacks()
+    {
+        // h1 keeps alpha, h2 keeps beta; w1 is h1's work (its own cores, no slot). w1's nested run asking for beta would wait while h1
+        // keeps alpha, and h2's side the other way round: the slot check follows w1 to the hold it is the work of
+        SlotQueues();
+        LiveParent.Save("hold0000000004", cores: 0, memMb: 0, hold: true, queue: "alpha", slots: 1);
+        LiveParent.Save("hold0000000005", cores: 0, memMb: 0, hold: true, queue: "beta", slots: 1);
+        var work = LiveParent.Save("work0000000001", cores: 1, memMb: 256, queue: "q");
+        work.OuterId = "hold0000000004";
+        Store.Save(work);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "work0000000001");
+        var e = await Assert.ThrowsAsync<KnownError>(() => Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) },
+            null, null, replace: false, _home.Path, queue: new Program.QueueJoin(Q, false, Also: [new AlsoQueue { Name = "beta" }]))
+            .WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(Runner.ExitRefused, e.ExitCode);
+        Assert.Contains("which holds a slot of 'alpha' but none of 'beta'", e.Message);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task AMemoryScopeNamedOnlyInTheEnvironment_IsNotTheParentsScope()
+    {
+        // TMAN_MEM_SCOPE is a string anyone can set: this process is not in tman-<id>.scope, so the unbooked parent covers nothing
+        LiveParent.Save("parent00000005", cores: 0, memMb: 0, queue: null);
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-parent00000005.scope");
+        var (exit, err, mine) = await Run("parent00000005");
+        Assert.True(exit == 0, err);
+        Assert.Contains("parent-unbounded", err);
         Assert.Equal("q", mine.Queue);
         Assert.Null(mine.ParentId);
     }

@@ -309,7 +309,9 @@ public static partial class Program
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
         // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
         var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
-        var nesting = Nesting.Decide(parentId, Nesting.LoadLive, Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.LoadPeer);
+        // the memory scope counts only when this process is in it: the variable alone is a string any caller can set
+        var memScope = Nesting.ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.OwnCgroup());
+        var nesting = Nesting.Decide(parentId, Nesting.LoadLive, memScope, Nesting.LoadPeer);
         if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
         if (parentId is not null && !nesting.Nested)
         {
@@ -320,6 +322,13 @@ public static partial class Program
         var nested = nesting.Nested;
         // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork)
         var sameWork = !nested && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
+        if (sameWork is { } slotsOnly && nesting.Parent is null && (slotsOnly.AdmittedCores ?? 0) <= 0 && (slotsOnly.AdmittedMemMb ?? 0) <= 0)
+        {
+            // a hold that books only a slot pays for no cores or memory: its same work books its own, as it would under the hold's
+            // TMAN_RUN_ID (Nesting.Kind.UnderSlotsHold), skipping only the slots the hold holds
+            nesting = new Nesting.Verdict(Nesting.Kind.UnderSlotsHold, slotsOnly) { Held = Nesting.HeldAlong(slotsOnly.Id, Nesting.LoadLive, Nesting.LoadPeer) };
+            sameWork = null;
+        }
         var booked = nested || sameWork is not null;
         // the machine's ceiling, before anything waits: a run it lowers queues as the run it will be.
         // A nested run is inside its parent's scope already, which the ceiling bounded at the top
@@ -445,12 +454,13 @@ public static partial class Program
             // for ever. Refusing it breaks hold-and-wait for slot holders, so no circular wait can form (model nested-slot.kdl).
             if (booked && queue?.Also is { Count: > 0 } wanted)
             {
-                // the run whose booking covers this one (Nesting walks up through nested runs that book nothing); a peer's slots are its own queues
+                // the run whose booking covers this one (Nesting walks up through nested runs that book nothing), and every slot held by
+                // what this run is part of (Nesting.HeldAlong: up through parents and the holds whose work they are); a peer's are its own queues
                 var parent = sameWork ?? nesting.Parent;
                 var prefix = sameWork is null && nesting.OnPeer ? Nesting.PeerPrefix : "";
-                var held = NestedSlot.HeldBy(parent).Select(h => prefix + h).ToList();
+                var held = sameWork is not null ? Nesting.HeldAlong(sameWork.Id, Nesting.LoadLive, Nesting.LoadPeer) : nesting.Held;
                 var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
-                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing, prefix) is { } slotRefusal) throw slotRefusal;
+                if (missing.Count > 0 && NestedSlot.Refusal(parent, held, missing, prefix) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
                     var holds = parent is null ? "something" : parent.Queue is null ? "its booking"
@@ -479,7 +489,7 @@ public static partial class Program
                 // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
                 Config.KeepLastGoodMachineConfig = true;
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
-                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: queue.Also))
+                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also)))
                     return Runner.ExitCodeFor(record);
             }
 

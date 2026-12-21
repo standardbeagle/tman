@@ -320,13 +320,17 @@ supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no
 
 | what the id names | the run |
 |---|---|
-| a live run or hold admitted with cores or memory (up a chain of nested runs, the first that is not) | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
-| a live run with no queue whose memory scope this run is in (`TMAN_MEM_SCOPE` names `tman-<its id>`) | nested: the scope holds the whole tree to that run's ceiling, and a nested run never leaves it |
+| a live run or hold admitted with cores or memory (up a chain of nested runs, the first that is not), its record saved `Running` or only just admitted | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
+| a live run with no queue whose memory scope this run is in (`/proc/self/cgroup` has `tman-<its id>` on its path; `TMAN_MEM_SCOPE` alone proves nothing) | nested: the scope holds the whole tree to that run's ceiling, and a nested run never leaves it |
 | a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded`; its record's `outerId` names that run, so a container it labels still goes with the outer run |
-| a live hold with a slot and no cores or memory (an agent hold) | books its own cores and memory under the run-ceiling, skipping only the slot of the hold's queue; its record's `outerId` names the hold |
-| a parent still in its queue | books as its own, saying `parent-not-admitted` |
+| a live hold with no cores or memory (an agent hold, which books a slot) | books its own cores and memory under the run-ceiling; its record's `outerId` names the hold. Its same work found by labels is treated the same way |
+| a parent whose record shows no admission yet | books as its own, saying `parent-not-admitted` |
 | no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent`. An id this store issued whose record is not there yet is waited for up to 2 s: an unqueued parent saves its record only once its child has started |
-| `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s; a peer that cannot be asked, or a non-hex id, is `unknown-parent` |
+| `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s; a peer that cannot be asked, a record of a schema this tman does not read, or a non-hex id, is `unknown-parent`, and the note says which |
+
+A run that books as its own under a live parent never books again a slot that the parent, or any run the parent is part of
+(up through `parentId` and `outerId`), already holds, in its own queue or an also-queue; a slot none of them holds it is
+refused (`nested-needs-slot`) while any of them holds one.
 
 A CI job or an agent that wants its steps nested exports its hold's own id (the `id` of the hold's `added` line), never a
 name of its own making.

@@ -64,6 +64,27 @@ public class SameWorkHoldTests : IDisposable
     RunRecord Mine(string hold) => Store.LoadAll().Single(r => !r.Hold && r.Id != hold);
 
     [Fact]
+    public async Task The_same_work_of_a_slots_only_hold_books_its_own_cores_and_memory_but_not_the_holds_slot()
+    {
+        // a hold that books only a slot pays for no cores or memory: its work books its own, as under TMAN_RUN_ID, and skips the slot
+        var slotQueue = new NamedQueue("agents", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024) { Slots = 1 };
+        var hold = Hold(Work());
+        hold.Queue = "agents";
+        hold.AdmittedCores = 0;
+        hold.AdmittedMemMb = 0;
+        hold.AdmittedSlots = 1;
+        Store.SaveLive(hold);
+        Assert.Equal(0, await Program.GatedRun("true", [], Brief, null, null, replace: false, _scope,
+            queue: new Program.QueueJoin(slotQueue, false, Slots: 1), labels: Work()));
+        var mine = Mine(hold.Id);
+        Assert.Null(mine.ParentId);
+        Assert.Equal(hold.Id, mine.OuterId);
+        Assert.Equal("agents", mine.Queue);
+        Assert.True(mine.AdmittedCores > 0 || mine.AdmittedMemMb > 0, "the slots-only hold's work booked nothing");
+        Assert.Null(mine.AdmittedSlots);
+    }
+
+    [Fact]
     public async Task A_run_with_the_same_task_step_and_run_is_the_holds_work_and_books_nothing()
     {
         var hold = Hold(Work());

@@ -31,6 +31,12 @@ internal static class Nesting
     {
         /// <summary>True when the run books nothing of its own and keeps its parent's scope.</summary>
         public bool Nested => Kind == Kind.UnderBooking;
+
+        /// <summary>
+        /// The queues whose slots the runs this one is part of hold (<see cref="HeldAlong"/>): a peer's prefixed with
+        /// <see cref="PeerPrefix"/>. The run never books one of them again, and never waits for another while any is held.
+        /// </summary>
+        public IReadOnlyList<string> Held { get; init; } = [];
     }
 
     /// <summary>How far up a chain of nested runs the walk goes before it gives up and calls the parent unknown.</summary>
@@ -52,6 +58,20 @@ internal static class Nesting
     public static Verdict Decide(string? parentId, Func<string, RunRecord?> load, string? memScope = null,
         Func<string, RunRecord?>? loadPeer = null)
     {
+        var v = DecideKind(parentId, load, memScope, loadPeer);
+        return v.Kind is Kind.UnderBooking or Kind.UnderSlotsHold or Kind.UnboundedParent
+            ? v with { Held = HeldAlong(parentId, load, loadPeer) }
+            : v;
+    }
+
+    /// <summary>
+    /// A record the arbiter has admitted. Admission stamps <see cref="RunRecord.AdmittedUtc"/> and leaves the state Queued; the
+    /// runner saves Running only once it has started the child, so a child that re-enters tman at once reads that shape.
+    /// </summary>
+    internal static bool IsAdmitted(RunRecord r) => r.State != RunState.Queued || r.AdmittedUtc is not null;
+
+    static Verdict DecideKind(string? parentId, Func<string, RunRecord?> load, string? memScope, Func<string, RunRecord?>? loadPeer)
+    {
         if (parentId is null) return new(Kind.None, null);
         var onPeer = parentId.StartsWith(PeerPrefix, StringComparison.Ordinal);
         var id = onPeer ? parentId[PeerPrefix.Length..] : parentId;
@@ -61,7 +81,7 @@ internal static class Nesting
         {
             var r = id.Length == 0 ? null : read(id);
             if (r is null || r.IsFinished) return new(Kind.UnknownParent, null, onPeer);
-            if (r.State == RunState.Queued) return new(Kind.ParentNotAdmitted, r, onPeer);
+            if (!IsAdmitted(r)) return new(Kind.ParentNotAdmitted, r, onPeer);
             if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r, onPeer);
             if (r.Hold) return new(Kind.UnderSlotsHold, r, onPeer);
             if (r.ParentId is not { } up)
@@ -85,7 +105,20 @@ internal static class Nesting
     /// </summary>
     public static RunRecord? LoadPeer(string id)
     {
-        if (!IsRecordId(id) || Config.MachinePhysicalHost()?.Peer is not { } store) return null;
+        PeerMiss = null;
+        var r = ReadPeer(id, out var miss);
+        PeerMiss = miss;
+        return r;
+    }
+
+    /// <summary>Why the last <see cref="LoadPeer"/> showed nothing, in words for the note; null when it showed a record.</summary>
+    [ThreadStatic] internal static string? PeerMiss;
+
+    static RunRecord? ReadPeer(string id, out string? miss)
+    {
+        miss = null;
+        if (!IsRecordId(id)) { miss = "not a record id"; return null; }
+        if (Config.MachinePhysicalHost()?.Peer is not { } store) { miss = "no physical-host peer is configured"; return null; }
         var read = Task.Run(() =>
         {
             try
@@ -97,12 +130,20 @@ internal static class Nesting
         });
         try
         {
-            if (!read.Wait(Capacity.PeerTimeout) || read.Result is not { } r) return null;
-            if (r.Schema != RunRecord.CurrentSchema || r.IsFinished) return null;
-            if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) return null;
+            if (!read.Wait(Capacity.PeerTimeout)) { miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}"; return null; }
+            if (read.Result is not { } r) { miss = "the peer store has no such record"; return null; }
+            // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
+            // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
+            if (r.Schema is not (RunRecord.CurrentSchema or RunRecord.JointWaitingSchema))
+            {
+                miss = $"the peer's record is schema {r.Schema} and this tman reads {RunRecord.CurrentSchema} (run the same tman on both surfaces)";
+                return null;
+            }
+            if (r.IsFinished) { miss = "the peer's run has ended"; return null; }
+            if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) { miss = "the peer's run has not beaten its heartbeat lately"; return null; }
             return r;
         }
-        catch (AggregateException) { return null; }
+        catch (AggregateException) { miss = "the peer store could not be read"; return null; }
     }
 
     /// <summary>
@@ -116,6 +157,70 @@ internal static class Nesting
         var last = s.TrimEnd('/');
         last = last[(last.LastIndexOf('/') + 1)..];
         return last == name || last == name + ".scope";
+    }
+
+    /// <summary>
+    /// Every slot held by the runs a run started under <paramref name="parentId"/> is part of: its parent, and up from there
+    /// through <see cref="RunRecord.ParentId"/> (a nested run's booking parent, or the hold whose same work it is) and
+    /// <see cref="RunRecord.OuterId"/> (the hold or unbooked run whose work it is). Each of those ends only after this run does,
+    /// so a slot any of them holds is one this run already has, and a slot it would wait for is waited for while they keep theirs.
+    /// A peer's records are read from the peer and their queues prefixed; a record not yet admitted holds nothing.
+    /// </summary>
+    internal static List<string> HeldAlong(string? parentId, Func<string, RunRecord?> load, Func<string, RunRecord?>? loadPeer)
+    {
+        var held = new List<string>();
+        var seen = new HashSet<string>();
+        var todo = new Queue<string>();
+        if (parentId is { Length: > 0 }) todo.Enqueue(parentId);
+        while (todo.Count > 0 && seen.Count < MaxDepth)
+        {
+            var full = todo.Dequeue();
+            if (!seen.Add(full)) continue;
+            var onPeer = full.StartsWith(PeerPrefix, StringComparison.Ordinal);
+            var id = onPeer ? full[PeerPrefix.Length..] : full;
+            var read = onPeer ? loadPeer : load;
+            if (read is null || id.Length == 0 || (onPeer && !IsRecordId(id))) continue;
+            if (read(id) is not { } r || r.IsFinished || !IsAdmitted(r)) continue;
+            var prefix = onPeer ? PeerPrefix : "";
+            foreach (var h in NestedSlot.HeldBy(r))
+                if (!held.Contains(prefix + h)) held.Add(prefix + h);
+            foreach (var up in new[] { r.ParentId, r.OuterId })
+            {
+                if (up is not { Length: > 0 }) continue;
+                // a peer record's ids are the peer's own; one that names a peer of the peer leaves both surfaces, and is not followed
+                if (onPeer) { if (!up.StartsWith(PeerPrefix, StringComparison.Ordinal)) todo.Enqueue(PeerPrefix + up); }
+                else todo.Enqueue(up);
+            }
+        }
+        return held;
+    }
+
+    /// <summary>
+    /// <paramref name="memScope"/> (<see cref="Confinement.MemScopeEnvVar"/>) when this process is in fact inside that scope, by
+    /// <paramref name="ownCgroup"/> (the text of /proc/self/cgroup); else null. The variable is a string any caller can set, and
+    /// a scope named but not entered would let a run skip its queue, booking and ceiling as if its parent's scope held it.
+    /// </summary>
+    internal static string? ProvenScope(string? memScope, string? ownCgroup)
+    {
+        if (memScope is not { Length: > 0 } || ownCgroup is null) return null;
+        var name = memScope.TrimEnd('/');
+        name = name[(name.LastIndexOf('/') + 1)..];
+        if (name.Length == 0) return null;
+        foreach (var line in ownCgroup.Split('\n'))
+        {
+            // hierarchy-id:controllers:path, and a path may itself hold ':'
+            var parts = line.Split(':', 3);
+            if (parts.Length == 3 && parts[2].Split('/').Contains(name)) return memScope;
+        }
+        return null;
+    }
+
+    /// <summary>/proc/self/cgroup, or null where there is none (not Linux) or it cannot be read.</summary>
+    internal static string? OwnCgroup()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        try { return File.ReadAllText("/proc/self/cgroup"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>
@@ -152,7 +257,7 @@ internal static class Nesting
     {
         Kind.UnknownParent when v.OnPeer =>
             $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} cannot be shown live on the peer surface " +
-            "(no physical-host peer, no answer in time, or no such live run); this run books as its own",
+            $"({PeerMiss ?? "no physical-host peer, no answer in time, or no such live run"}); this run books as its own",
         Kind.UnknownParent =>
             $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} names no live run; this run books as its own",
         Kind.ParentNotAdmitted =>
@@ -165,30 +270,29 @@ internal static class Nesting
     };
 
     /// <summary>
-    /// The slots this run books in <paramref name="queue"/>: none in its slots-only hold's own queue, which
-    /// the hold already has; else what it asked for.
+    /// The slots this run books in <paramref name="queue"/>: none in a queue whose slot the runs it is part of hold
+    /// (<see cref="Verdict.Held"/>), which it already has; else what it asked for.
     /// </summary>
-    public static int SlotsFor(Verdict v, string queue, int asked) =>
-        v.Kind == Kind.UnderSlotsHold && !v.OnPeer && v.Parent?.Queue == queue ? 0 : asked;
+    public static int SlotsFor(Verdict v, string queue, int asked) => v.Held.Contains(queue) ? 0 : asked;
+
+    /// <summary>The also-queues this run books: those whose slot the runs it is part of do not hold already; null for none.</summary>
+    public static IReadOnlyList<AlsoQueue>? AlsoFor(Verdict v, IReadOnlyList<AlsoQueue>? also) =>
+        also?.Where(a => !v.Held.Contains(a.Name)).ToList() is { Count: > 0 } left ? left : null;
 
     /// <summary>
-    /// The refusal for a run that books as its own under a live parent that holds a slot (a slots-only hold, or a run that books nothing
-    /// and has no scope of its own) when it needs a slot that parent lacks (design §8 D5); null when it may wait. It books its own cores
-    /// and memory, and may wait for them: no slot holder waits for those. But a slot of another queue would be waited for while the parent
-    /// keeps its own, and two parents, each holding the slot the other's child waits for, would wait for ever (neither ends before its
-    /// child does). So, as for a nested run, that wait is refused.
+    /// The refusal for a run that books as its own under a live parent whose tree holds a slot (a slots-only hold, or a run that
+    /// books nothing and has no scope of its own, or what they are part of) when it needs a slot none of them holds (design §8 D5);
+    /// null when it may wait. It books its own cores and memory, and may wait for them: no slot holder waits for those. But a slot
+    /// of another queue would be waited for while the parent keeps its own, and two parents, each holding the slot the other's
+    /// child waits for, would wait for ever (neither ends before its child does). So, as for a nested run, that wait is refused.
     /// </summary>
     public static KnownError? SlotRefusal(Verdict v, string queue, int slots, IReadOnlyList<AlsoQueue>? also)
     {
-        if (v.Kind is not (Kind.UnderSlotsHold or Kind.UnboundedParent) || v.Parent is not { } hold) return null;
-        // a peer hold's slots are the peer surface's queues: a queue of the same name here is another queue
-        var prefix = v.OnPeer ? PeerPrefix : "";
-        var held = NestedSlot.HeldBy(hold).Select(h => prefix + h).ToList();
-        if (held.Count == 0) return null;
+        if (v.Kind is not (Kind.UnderSlotsHold or Kind.UnboundedParent) || v.Parent is not { } parent || v.Held.Count == 0) return null;
         var wanted = new List<string>();
         if (SlotsFor(v, queue, slots) > 0) wanted.Add(queue);
-        wanted.AddRange(also?.Where(a => a.Slots > 0).Select(a => a.Name) ?? []);
-        var missing = wanted.Where(n => !held.Contains(n)).Distinct().Select(n => new AlsoQueue { Name = n }).ToList();
-        return NestedSlot.Refusal(hold, missing, prefix);
+        wanted.AddRange(AlsoFor(v, also)?.Where(a => a.Slots > 0).Select(a => a.Name) ?? []);
+        var missing = wanted.Distinct().Select(n => new AlsoQueue { Name = n }).ToList();
+        return NestedSlot.Refusal(parent, v.Held, missing, v.OnPeer ? PeerPrefix : "");
     }
 }
