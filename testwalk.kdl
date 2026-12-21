@@ -1,5 +1,5 @@
 // tman's tests, run by testwalk (https://github.com/standardbeagle/testwalk). `./test` runs the unit tier;
-// the models (four tiers, models-*; `./test --tier models` runs them all), the race models (~25 min) and TLC run only when named: `./test --tier models`,
+// the models (four tiers, models-*; `./test --tier models` runs them all), the race models (three tiers, races-*) and TLC run only when named: `./test --tier models`,
 // `./test --tier races`, `./test --tier tlc` (CI runs the models and the races: .github/workflows/models.yml). See "Testing tman" in README.md.
 
 // xUnit (VSTest), listed, ordered failure-first and retried alone on a failure by the built-in driver.
@@ -78,26 +78,44 @@ tier "models-hold" {
 
 // The race models (tests/Statewalk/models/race-*.kdl, README "Race models"): several tman processes racing for one
 // record or lock, each generated interleaving forced through real processes at the pause points the seamed build
-// carries. ~25 min, so a tier of its own, run only when named (`./test --tier races`); CI runs it beside the models
-// (.github/workflows/models.yml). Its builds are the models tiers', to the same paths.
-tier "races" {
+// carries. Three tiers, one model's scenarios each, run only when named (`./test --tier races` runs all three; ./test
+// expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
+// one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
+// checks the three models that are checked only (race-lock-claim, hold-idle, backfill). Their builds are the models tiers', to the same paths.
+tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
-  build "rm" "-rf" ".statewalk/features/race-outcome" ".statewalk/features/race-admit" ".statewalk/features/race-replace"
+  build "rm" "-rf" ".statewalk/features/race-outcome-races-outcome"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
-  statewalk "gen" "tests/Statewalk/models/race-outcome.kdl" "--out" ".statewalk/features/race-outcome"
-  statewalk "gen" "tests/Statewalk/models/race-admit.kdl" "--out" ".statewalk/features/race-admit"
-  statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace"
+  statewalk "gen" "tests/Statewalk/models/race-outcome.kdl" "--out" ".statewalk/features/race-outcome-races-outcome"
   statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
-  statewalk "check" "tests/Statewalk/models/race-admit.kdl"
-  statewalk "check" "tests/Statewalk/models/race-replace.kdl"
   statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
-  statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
-  statewalk "run" "tests/Statewalk/models/race-admit.kdl" ".statewalk/features/race-admit" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
-  statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+tier "races-admit" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/race-admit-races-admit"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/race-admit.kdl" "--out" ".statewalk/features/race-admit-races-admit"
+  statewalk "check" "tests/Statewalk/models/race-admit.kdl"
+  statewalk "run" "tests/Statewalk/models/race-admit.kdl" ".statewalk/features/race-admit-races-admit" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+}
+
+tier "races-replace" {
+  named-only
+  build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
+  build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
+  build "rm" "-rf" ".statewalk/features/race-replace-races-replace"
+  env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
+  statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace-races-replace"
+  statewalk "check" "tests/Statewalk/models/race-replace.kdl"
+  statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace-races-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
 // The admission models (tests/Statewalk/models/admission.kdl and admission_lane.kdl, README "The admission models"): measured

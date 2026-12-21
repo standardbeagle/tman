@@ -51,8 +51,9 @@ The models above follow one run's lifecycle as one client sees it. The `race-*` 
 processes racing for the same record or lock: each instance is a process (a runner, a sweep, an admission
 pass, a second `--replace`), each action one atomic step of it, and the invariants the safety properties
 the protection exists for. `check` and TLC explore every interleaving; the driver then forces each generated
-one through real tman processes, by holding them at pause points. They are the `races` tier of testwalk.kdl (~25 min, named only:
-`./test --tier races`; `.github/workflows/models.yml` runs it beside the models), and their TLC runs in the
+one through real tman processes, by holding them at pause points. They are three tiers of testwalk.kdl, one model's scenarios each
+(`races-outcome`, `races-admit`, `races-replace`; named only: `./test --tier races` runs all three, and
+`.github/workflows/models.yml` runs each as its own job beside the models), and their TLC runs in the
 `tlc` tier with the others.
 
 | model | the race | the protection it holds tman to |

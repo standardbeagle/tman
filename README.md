@@ -1548,6 +1548,7 @@ fine — but it will not be the thing keeping that fleet in order.
 ./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
 ./test --tier models        # the statewalk models: the four models-* tiers (named only; CI runs each as its own job on every PR and push to main)
 ./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
+./test --tier races         # the race models: the three races-* tiers (named only; CI runs each as its own job too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers
 ./test all                  # the full suite: every tier
@@ -1563,7 +1564,7 @@ failed test again alone, labelling it a flake when it passes; the result is one 
 scenarios belong to those tiers and run only when it does, so `./test` and `--tier unit` build nothing but the
 unit tests.
 
-The `models-*` tiers (`.github/workflows/models.yml` runs each as a job on the self-hosted `fleet-linux` runners) holds tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
+The `models-*` tiers (`.github/workflows/models.yml` runs each as a job on a GitHub-hosted runner) hold tman to small models of a run's lifecycle (queued, admitted, ended, killed), holds,
 `--also-queue`, named singletons and deadlines, with the bookings each queue must show: statewalk checks each
 model and drives the Release tman built from the checkout through every transition, pair and refusal, each
 scenario on a fresh `TMAN_HOME`. See [tests/Statewalk/README.md](tests/Statewalk/README.md).
