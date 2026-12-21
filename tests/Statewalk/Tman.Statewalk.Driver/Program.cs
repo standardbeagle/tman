@@ -226,6 +226,16 @@ sealed partial class TmanDriver : IAsyncDisposable
                 return Reply.Done();
             }
 
+            case "releaseReported":
+            {
+                var id = await IdOfAsync(inst);
+                if (id == null) return Reply.Fault($"no record carries the label sw={inst}");
+                var res = await TmanAsync(["release", id, "--cpu-seconds", "60", "--peak-mem", "512m"]);
+                if (res.Code != 0) return Refusal(res);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
             case var a when a.StartsWith("kill") || a.StartsWith("release"):
             {
                 var id = await IdOfAsync(inst);
@@ -443,6 +453,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             _ when text.Contains("no live hold") || text.Contains("no matching live runs") => "not-live",
             _ when text.Contains("is a run, not a hold") => "not-a-hold",
             _ when text.Contains("no waiting run matches") => "not-waiting",
+            _ when text.Contains("is still waiting, so nothing ran behind it") => "still-waiting",
             _ => $"exit-{res.Code}",
         };
         return Reply.Refused(code, text);
@@ -559,6 +570,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         if (rec == null) return Reply.Ok(HelperState(machine, inst) ?? "Absent");
         var fields = new Dictionary<string, JsonNode?>();
         if (rec["tmanExit"] is { } exit) fields["exit"] = exit.GetValue<int>();
+        fields["reported"] = rec["usageReported"]?.GetValue<bool>() == true ? 1 : 0;
         return Reply.Ok(StateOf(machine, rec), fields);
     }
 

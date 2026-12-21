@@ -25,6 +25,7 @@ machine "Hold" {
     state "OwnerGone" terminal=#true observe="state exited, endReason exit, killReason 'owner pid N exited'"
 
     field "exit" type="int" initial=-1 observe="tmanExit (null while live)"
+    field "reported" type="int" initial=0 bound=1 observe="usageReported: 1 when the release carried the owner's figures"
 
     instance "h1" initial="Absent"
     instance "h2" initial="Absent"
@@ -50,6 +51,17 @@ machine "Hold" {
         }
         roles "caller"
         requires "self is Waiting or count(Hold, Waiting) == 0" bound=#true
+        refusal "not-live" from="Released,Killed,OwnerGone,Cancelled" reason="state" text="tman: no live hold '<id>'"
+    }
+    action "releaseReported" description="tman release <id> --cpu-seconds S --peak-mem M: ends it released with the owner's measured use on its record" {
+        move from="Held" to="Released" {
+            add "pg.booked" "-1"
+            set "exit" "0"
+            set "reported" "1"
+        }
+        roles "caller"
+        requires "count(Hold, Waiting) == 0" bound=#true
+        refusal "still-waiting" from="Waiting" reason="state" text="tman: hold <id> is still waiting, so nothing ran behind it"
         refusal "not-live" from="Released,Killed,OwnerGone,Cancelled" reason="state" text="tman: no live hold '<id>'"
     }
     // Its Waiting move is never taken; it keeps a release of the waiter from being probed as this variant.

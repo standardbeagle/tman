@@ -18,6 +18,11 @@ below 1.0, behavior changes land in minor releases.
   waiter records the start it was projected to have when it was first passed (`projectedStartUtc`). Once both have run, the
   report gives how late each was. The cutoff's slip budget is set from these figures (`docs/design/scheduling.md` §13 E4).
 
+- **`tman release --cpu-seconds S --peak-mem M`: a hold's owner reports what its work used.** A hold books for work tman does not
+  run, and the owner tman samples may not be that work: a Windows CI job held from WSL runs on Windows, and on beagle-ab 284 such
+  holds recorded 0.5 CPU-hours between them, so used-against-booked figures read high. The figures become the hold's `cpuSeconds` and
+  `peakMemMb`, marked `usageReported`, in the write that ends it; one admitted hold at a time, bounded.
+
 ## [0.28.0] - 2026-12-21
 
 ### Fixed

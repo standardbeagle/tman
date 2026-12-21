@@ -78,6 +78,7 @@ public sealed class RunSummary
     public DateTime? ReservedUtc { get; set; }
     public bool Detached { get; set; }
     public bool Released { get; set; }
+    public bool UsageReported { get; set; }
     public int? OwnerPid { get; set; }
     public DateTime? OwnerStartUtc { get; set; }
     public long? OwnerStartTicks { get; set; }
@@ -160,6 +161,7 @@ public sealed class RunSummary
             ReservedUtc = r.ReservedUtc,
             Detached = r.Detached,
             Released = r.Released,
+            UsageReported = r.UsageReported,
             OwnerPid = r.OwnerPid,
             OwnerStartUtc = r.OwnerStartUtc,
             OwnerStartTicks = r.OwnerStartTicks,
@@ -244,6 +246,7 @@ public sealed class RunSummary
         ReservedUtc = ReservedUtc,
         Detached = Detached,
         Released = Released,
+        UsageReported = UsageReported,
         OwnerPid = OwnerPid,
         OwnerStartUtc = OwnerStartUtc,
         OwnerStartTicks = OwnerStartTicks,
