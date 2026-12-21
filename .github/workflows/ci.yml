@@ -49,7 +49,8 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           # the label is read now, not from the event, so labelling the PR and re-running this job is enough
-          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qx 'changelog-edit-released'; then
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
+          if grep -qx 'changelog-edit-released' <<<"$labels"; then
             echo "labelled changelog-edit-released: not checked"; exit 0
           fi
           bash .github/scripts/changelog-unreleased.sh HEAD^1 HEAD
