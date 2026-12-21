@@ -1311,6 +1311,23 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   tman's floor and shedding have acted. Tuning one never compensates for another; the review reports
   all three together.
 
+  *The margin's rule (decided 2026-12-21).* The margin goes from 0.10 to 0.05 of the budget, and the
+  budget stays at 90% of physical memory. Its owner is tman's measured admission (`Measured.Margin`),
+  and nothing else changes to make up for it. Evidence, from the calibrated sim (holdpeak 0.4, 16
+  shaken plays, the week to 12-20 at 1x): every cohort waits less than under 0.28 (small 64 → 59 h,
+  big 47 → 40 h, CI 11.5 → 10.4 h, short p90 3.1 → 2.4 min), and the longest big wait is the best
+  of the variants played (57 min, against 61 for 0.28, 63 for a 95% budget and 71 for both). Freeing
+  both reserves admitted more small work and delayed big starts, so only the margin moves. The cost
+  is time near the floor: hours with summed peaks over 90% of physical rise from 0.4 to 0.5 a week
+  (1.8 to 1.9 at 1.5x). The sim has no OOM-kill model, so that is exposure, not kills.
+
+  *When it goes live.* With step 4, not before. Shedding runs in record mode first, and for that
+  period the would-shed check is also evaluated as if the margin were 0.05, beside the live 0.10
+  (`measured.jsonl` `would-shed` events, tagged with the margin). Go if, over at least one full week
+  on each machine where measured admission is on, the 0.05 check would have shed at most once per
+  machine-week and earlyoom fired no more often than at 0.10. Otherwise no-go: the margin stays at
+  0.10 and the figures go to the state review. Rollback after going live: back to 0.10, one setting.
+
 **Invariants.**
 - `INV-E1 censored-raises`: a history entry flagged censored never lowers the prediction of its
   resource (`sizes.kdl` `no-cut-before-the-clean-runs-at-the-asked-figure`, extended).
@@ -1632,7 +1649,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 4. *Memory shedding in record mode* starts here, in parallel (gap 5). Enforcement waits for step 6's
    ledger (its retry needs attempts) and for A3's three record-mode criteria. (Ranked 5th, it ships
    later than its rank because enforcing it without data would kill work on a guess.) Rollback:
-   back to record mode.
+   back to record mode. The measured margin's move from 0.10 to 0.05 (E6) is judged in this step's
+   record mode and goes live only on E6's go measure; rollback: margin 0.10.
 5. *CPU-capped admission* with A4 and I5 (observe on unmatched machines). Rollback: `cpu-cap "off"`.
 6. *Caller tokens (O4), the intent ledger, then finish-first* with N2, N4, N5 and N9 (gaps 6, 7, 9).
    Tokens come first because N4's `--waited-seconds` needs fleet-run's token; the ledger before
