@@ -94,6 +94,9 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/sizes.kdl"
+  // young-charge.kdl is check-only; each of its protections taken out must fail check
+  statewalk "check" "tests/Statewalk/models/young-charge.kdl"
+  build "sh" "tests/Statewalk/models/young-charge-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
