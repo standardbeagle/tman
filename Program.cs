@@ -427,12 +427,16 @@ public static partial class Program
             }
             // A nested run, or the work of a hold, books nothing of its own: it is its parent's work, and takes the slots the parent holds. A slot the
             // parent does not hold is booked by the nested run itself, and the parent keeps what it holds while this waits for it, so the warning
-            // names both. (It cannot wait for ever on the parent: every holder of such a slot was admitted in all its queues at once, so it
-            // never waits for cores or memory while it holds one.)
+            // names both. It cannot wait for ever on the parent while the parent holds no slot: every holder of such a slot was admitted in all
+            // its queues at once, so it never waits for cores or memory while it holds one. A parent that holds a slot is refused that wait
+            // (docs/design/scheduling.md §8, D5): two parents holding slots A and B, each with a nested run waiting for the other's, would wait
+            // for ever. Refusing it breaks hold-and-wait for slot holders, so no circular wait can form (model nested-slot.kdl).
             if (booked && queue?.Also is { Count: > 0 } wanted)
             {
                 var parent = sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? "");
-                var missing = wanted.Where(a => parent?.AlsoQueues?.Any(h => h.Name == a.Name) != true).ToList();
+                var held = NestedSlot.HeldBy(parent);
+                var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
+                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
                     var holds = parent is null ? "something" : parent.Queue is null ? "its booking"

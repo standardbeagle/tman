@@ -542,6 +542,62 @@ public sealed class AlsoQueueTests : IDisposable
         }
     }
 
+    // docs/design/scheduling.md §8, D5: two parents holding alpha and beta, each with a nested run waiting for the other's slot, would wait for
+    // ever. A parent that holds a slot is refused that wait at once; one that holds none may still wait (above), since slot holders wait for nothing.
+    [UnixFact("runs a real tman apphost")]
+    public async Task ANestedRunWhoseParentHoldsASlot_IsRefusedASlotItLacks_AtOnce()
+    {
+        Holder("parenta00001", "default", ["alpha"]);
+        Holder("parentb00001", "default", ["beta"]);
+        var (proc, err) = StartTman("parenta00001", "run", "--queue", "default", "--also-queue", "beta", "--", "true");
+        try
+        {
+            Assert.True(proc.WaitForExit(30_000), "the nested run waited for beta while its parent held alpha");
+            Assert.Equal(Runner.ExitRefused, proc.ExitCode);
+            var said = await err;
+            Assert.Contains("nested-needs-slot", said);
+            Assert.Contains("run parenta00001, which holds a slot of 'alpha' but none of 'beta'", said);
+            Assert.DoesNotContain(Store.LoadLive(), r => r.State == RunState.Queued && r.Queue == "beta");
+            Assert.Equal(1, Held("beta"));
+        }
+        finally
+        {
+            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+        }
+    }
+
+    [UnixFact("runs a real tman apphost")]
+    public async Task ANestedRunWhoseParentsOnlySlotIsInItsMainQueue_IsRefusedASlotItLacks_AtOnce()
+    {
+        // an agent hold books its slot in its main queue (`tman hold --queue agents --slots 1`), with no also-queue: it holds a slot all the same
+        var parent = Holder("parenta00002", "alpha", [], cores: 0, memMb: 0);
+        parent.AdmittedSlots = 1;
+        Store.Save(parent);
+        Holder("parentb00002", "default", ["beta"]);
+        var (proc, err) = StartTman("parenta00002", "run", "--queue", "default", "--also-queue", "beta", "--", "true");
+        try
+        {
+            Assert.True(proc.WaitForExit(30_000), "the nested run waited for beta while its parent held a slot of alpha");
+            Assert.Equal(Runner.ExitRefused, proc.ExitCode);
+            Assert.Contains("which holds a slot of 'alpha' but none of 'beta'", await err);
+        }
+        finally
+        {
+            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
+    public void WhatAParentHolds_IsItsMainQueuesSlot_AndEachAlsoQueue()
+    {
+        Assert.Empty(NestedSlot.HeldBy(null));
+        Assert.Empty(NestedSlot.HeldBy(new RunRecord { Id = "a", Command = "x", Args = [], Queue = "default", AdmittedCores = 2 }));
+        Assert.Equal(["agents"], NestedSlot.HeldBy(new RunRecord { Id = "b", Command = "x", Args = [], Queue = "agents", AdmittedSlots = 1 }));
+        var joint = Waiter("joint0000009", "default", ["pg", "beta"]);
+        Assert.Equal(["pg", "beta"], NestedSlot.HeldBy(joint));
+        Assert.Null(NestedSlot.Refusal(new RunRecord { Id = "c", Command = "x", Args = [], Queue = "default", AdmittedCores = 2 }, [new AlsoQueue { Name = "pg" }]));
+    }
+
     [UnixFact("runs a real tman apphost")]
     public async Task ARealJointRunIsSavedAsAnOrdinaryRunWhileItRuns_SoAnOlderTmanCountsItsCoresAndMemory()
     {
