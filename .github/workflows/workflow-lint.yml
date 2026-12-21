@@ -1,8 +1,10 @@
 name: workflow lint
 
-# actionlint over every workflow, with shellcheck over each run: block. It runs on a hosted runner and takes seconds, so a
-# broken step fails here before a job waits in a self-hosted runner's queue for it (lci-cpp #23 waited three times 45 minutes
-# for a quote error that failed in one second). shellcheck findings of warning and above fail it.
+# actionlint over every workflow, with shellcheck over each run: block, so a broken step fails here in seconds instead of
+# after its job has waited its turn on a self-hosted runner. shellcheck findings of warning and above fail it. It always
+# runs (no path filter): it is the one check every change gets, the heavy workflows skip changes to .github/ and docs.
+# Both tools are pinned and their downloads checked against the sha256 their releases publish; actionlint skips shellcheck
+# silently when it cannot find one, so the job brings its own.
 on:
   pull_request:
   push:
@@ -23,7 +25,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: actionlint
         env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          SHELLCHECK_VERSION: v0.12.0
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
           SHELLCHECK_OPTS: --severity=warning
         run: |
-          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color
+          set -euo pipefail
+          tools=$(mktemp -d)
+          curl -sSfL -o "$tools/al.tgz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL -o "$tools/sc.txz" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$tools/al.tgz" "$SHELLCHECK_SHA256" "$tools/sc.txz" | sha256sum -c --quiet
+          tar -xzf "$tools/al.tgz" -C "$tools" actionlint
+          tar -xJf "$tools/sc.txz" -C "$tools" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+          "$tools/actionlint" -color -shellcheck "$tools/shellcheck"

@@ -3,7 +3,25 @@ name: ci
 on:
   push:
     branches: [main]
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/ci.yml"
   pull_request:
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 concurrency:
