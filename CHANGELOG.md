@@ -22,7 +22,10 @@ below 1.0, behavior changes land in minor releases.
   cores at 4 test projects and 7.1 at 6 for a 3.5-core p90 mean, its test phase measured at 0.77. Replayed over two runners' 10038
   runs, the 566 with a factor other than 1 went from a p90 of 1.78 to 1.14 used over booked cores, and their duration was predicted
   better without it (median |ln(used / predicted)| 1.16 → 0.94). The factor is still reported (`predicted.factor`). A docs-only change
-  keeps its time factor.
+  keeps its time factor. In the admission replay (`--rules …,cores,time`) the runs it touched booked 21% and 16% fewer core-hours on the
+  two runners; with measured admission on, waits were unchanged on one (99 hours) and fell from 1685 to 1530 hours on the other. On
+  bookings alone one runner's waits rose from 138 to 164 hours, all of it from the duration half (backfill and reservations
+  projecting ends from the runs' own p90 rather than the scaled one): cores alone left them at 138.
 
 ## [0.27.0] - 2026-12-20
 
