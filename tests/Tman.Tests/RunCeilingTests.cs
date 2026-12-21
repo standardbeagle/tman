@@ -222,6 +222,37 @@ public class RunCeilingTests : IDisposable
     }
 
     [MemScopeFact]
+    public async Task AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt()
+    {
+        // an unqueued run books nothing, so its child nests only because the parent's scope holds the whole tree (Nesting, I1a)
+        Ceiling("mem \"96m\"");
+        var tman = Path.Combine(AppContext.BaseDirectory, "tman");
+
+        var (exit, stderr) = await Tman("run", "--", tman, "run", "--limit-mem", "1g", "--", "sh", "-c",
+            "d=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat $d/memory.max > inner");
+
+        Assert.True(exit == 0, stderr);
+        var outer = Assert.Single(Store.LoadAll(), r => r.ParentId is null);
+        var inner = Assert.Single(Store.LoadAll(), r => r.ParentId is not null);
+        Assert.Equal(outer.Id, inner.ParentId);
+        Assert.Null(inner.Queue);
+        Assert.Equal("100663296", File.ReadAllText(Path.Combine(_work.Path, "inner")).Trim());   // 96m, never the 1g it asked for
+    }
+
+    [UnixFact("drives `tman run -- tman run -- true`")]
+    public async Task AnUnqueuedParentWithNoScope_HoldsNothing_SoItsChildIsARunOfItsOwn()
+    {
+        // no ceiling and no limit: the outer run makes no scope, so nothing would bound a tree nested under it
+        var tman = Path.Combine(AppContext.BaseDirectory, "tman");
+
+        var (exit, stderr) = await Tman("run", "--", tman, "run", "--", "true");
+
+        Assert.True(exit == 0, stderr);
+        Assert.Equal(2, Store.LoadAll().Count);
+        Assert.All(Store.LoadAll(), r => Assert.Null(r.ParentId));
+    }
+
+    [MemScopeFact]
     public async Task ARunTheCeilingEnds_SaysWhichCeilingAndWhatToDoInstead()
     {
         Ceiling($"""

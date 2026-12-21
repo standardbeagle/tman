@@ -7,8 +7,12 @@ namespace Tman;
 /// (the CI hook's old <c>ci-&lt;runner&gt;</c>, or anyone's) skipped every queue, booking and the ceiling.
 /// <list type="bullet">
 /// <item><see cref="Kind.UnderBooking"/>: the parent (or the run it nests under, up the chain) is live and
-/// books cores or memory, or is a run tman started un-nested (its admission, or its lack of a queue, was
-/// tman's own decision, and it holds its project slot). Nested as before.</item>
+/// books cores or memory; or it is a run tman started un-nested with no booking (no queue) whose tree is
+/// inside its own memory scope (<see cref="Confinement.MemScopeEnvVar"/> names it), which a nested run never
+/// leaves, so the whole tree stays under that run's ceiling. Nested as before.</item>
+/// <item><see cref="Kind.UnboundedParent"/>: the parent is such an unbooked run with no scope of its own (no
+/// limit, no systemd user session, Windows): nothing bounds its tree, so the run books as its own
+/// (<c>parent-unbounded</c>).</item>
 /// <item><see cref="Kind.UnderSlotsHold"/>: the parent is a live hold that books no cores and no memory,
 /// only a slot (BeagleTerm's agent holds). The run books its own cores and memory and keeps the ceiling;
 /// it skips only the slot of its hold's queue, which the hold already has.</item>
@@ -20,7 +24,7 @@ namespace Tman;
 /// </summary>
 internal static class Nesting
 {
-    internal enum Kind { None, UnderBooking, UnderSlotsHold, ParentNotAdmitted, UnknownParent }
+    internal enum Kind { None, UnderBooking, UnderSlotsHold, ParentNotAdmitted, UnknownParent, UnboundedParent }
 
     /// <summary>The verdict, and the record it rests on: the booking parent, or the slots-only hold.</summary>
     internal sealed record Verdict(Kind Kind, RunRecord? Parent)
@@ -33,11 +37,12 @@ internal static class Nesting
     internal const int MaxDepth = 16;
 
     /// <summary>
-    /// Decides from the claimed parent id and a reader of live records (null for an id no live record has).
-    /// A nested run books nothing, so its booking is its parent's: the walk goes up through nested runs
-    /// to the first that books, or to a hold, or to a run tman started un-nested.
+    /// Decides from the claimed parent id, a reader of live records (null for an id no live record has) and
+    /// the memory scope this process is in (<see cref="Confinement.MemScopeEnvVar"/>, or null). A nested run
+    /// books nothing, so its booking is its parent's: the walk goes up through nested runs to the first that
+    /// books, or to a hold, or to a run tman started un-nested, which covers its tree only from inside its own scope.
     /// </summary>
-    public static Verdict Decide(string? parentId, Func<string, RunRecord?> load)
+    public static Verdict Decide(string? parentId, Func<string, RunRecord?> load, string? memScope = null)
     {
         if (parentId is null) return new(Kind.None, null);
         var id = parentId;
@@ -48,10 +53,24 @@ internal static class Nesting
             if (r.State == RunState.Queued) return new(Kind.ParentNotAdmitted, r);
             if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r);
             if (r.Hold) return new(Kind.UnderSlotsHold, r);
-            if (r.ParentId is not { } up) return new(Kind.UnderBooking, r);
+            if (r.ParentId is not { } up)
+                return InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r) : new(Kind.UnboundedParent, r);
             id = up;
         }
         return new(Kind.UnknownParent, null);
+    }
+
+    /// <summary>
+    /// True when <paramref name="memScope"/> is the memory scope run <paramref name="id"/> made for its tree: the systemd
+    /// unit <c>tman-&lt;id&gt;.scope</c>, or a cgroup leaf whose last segment is <c>tman-&lt;id&gt;</c> (Confinement names both).
+    /// </summary>
+    internal static bool InScopeOf(string? memScope, string id)
+    {
+        if (memScope is not { Length: > 0 } s) return false;
+        var name = $"tman-{id}";
+        var last = s.TrimEnd('/');
+        last = last[(last.LastIndexOf('/') + 1)..];
+        return last == name || last == name + ".scope";
     }
 
     /// <summary>The live record with this id, or null: an archived record is an ended run.</summary>
@@ -67,6 +86,8 @@ internal static class Nesting
             $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} names no live run; this run books as its own",
         Kind.ParentNotAdmitted =>
             $"tman: parent-not-admitted: run {parentId} still waits in '{v.Parent?.Queue}'; this run books as its own",
+        Kind.UnboundedParent =>
+            $"tman: parent-unbounded: run {parentId} books nothing and has no memory scope of its own to hold its tree; this run books as its own",
         Kind.UnderSlotsHold =>
             $"tman: hold {v.Parent?.Id} books a slot of '{v.Parent?.Queue}' and no cores or memory: this run books its own cores and memory, not that slot",
         _ => null,

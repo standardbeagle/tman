@@ -309,7 +309,7 @@ public static partial class Program
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
         // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
         var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
-        var nesting = Nesting.Decide(parentId, Nesting.LoadLive);
+        var nesting = Nesting.Decide(parentId, Nesting.LoadLive, Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar));
         if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
         if (parentId is not null && !nesting.Nested)
         {

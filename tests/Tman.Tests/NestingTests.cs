@@ -108,9 +108,28 @@ public class NestingDecideTests
         Assert.Equal(Nesting.Kind.ParentNotAdmitted,
             Nesting.Decide("p", Store(Rec("p", state: RunState.Queued))).Kind);
 
-    [Fact]
-    public void AnUnqueuedRunTmanStarted_Nests_ItHoldsItsProjectSlot() =>
-        Assert.Equal(Nesting.Kind.UnderBooking, Nesting.Decide("p", Store(Rec("p"))).Kind);
+    [Theory]
+    [InlineData("tman-p.scope")]
+    [InlineData("/sys/fs/cgroup/user.slice/tman/tman-p")]
+    public void AnUnbookedRunTmanStarted_Nests_OnlyFromInsideItsOwnScope(string scope)
+    {
+        // its tree stays in that scope (a nested run never leaves it), so the scope's ceiling bounds the whole tree
+        Assert.Equal(Nesting.Kind.UnderBooking, Nesting.Decide("p", Store(Rec("p")), scope).Kind);
+        Assert.Equal(Nesting.Kind.UnderBooking, Nesting.Decide("c", Store(Rec("c", parent: "p"), Rec("p")), scope).Kind);
+    }
+
+    [Theory]
+    [InlineData(null)]                  // no limit, no systemd user session, Windows: nothing holds its tree
+    [InlineData("")]
+    [InlineData("tman-other.scope")]    // another run's scope is no bound on this one's tree
+    [InlineData("tman-pp.scope")]
+    public void AnUnbookedRunWithNoScopeOfItsOwn_IsNoParent_ItsChildBooksAsItsOwn(string? scope)
+    {
+        var v = Nesting.Decide("p", Store(Rec("p")), scope);
+        Assert.Equal(Nesting.Kind.UnboundedParent, v.Kind);
+        Assert.False(v.Nested);
+        Assert.Contains("parent-unbounded", Nesting.Note(v, "p"));
+    }
 
     [Fact]
     public void ANestedParent_IsJudgedByWhatItNestsUnder()
