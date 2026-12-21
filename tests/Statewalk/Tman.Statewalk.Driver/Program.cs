@@ -426,6 +426,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             _ when text.Contains("no live hold") || text.Contains("no matching live runs") => "not-live",
             _ when text.Contains("is a run, not a hold") => "not-a-hold",
             _ when text.Contains("no waiting run matches") => "not-waiting",
+            _ when text.Contains("is still waiting, so nothing ran behind it") => "still-waiting",
             _ => $"exit-{res.Code}",
         };
         return Reply.Refused(code, text);
