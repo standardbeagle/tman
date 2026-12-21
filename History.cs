@@ -29,6 +29,11 @@ public static class History
     public const string RepoLabel = "repo";
     public const string FamilyLabel = "size.family";
     public const string ShapeLabel = "size.shape";
+    /// <summary>
+    /// "filtered" for a test run that names its tests (a filter: <c>--filter</c>, <c>FullyQualifiedName~</c>, <c>-k</c>, <c>--grep</c>), "full" for one
+    /// that runs them all (fleet-run sets it on test and e2e runs). Its predictions learn only from runs alike (<see cref="FocusOf"/>).
+    /// </summary>
+    public const string FocusLabel = "size.focus";
     /// <summary>Test projects (or test packages) the change touches.</summary>
     public const string ChangeTests = "chg.tests";
     /// <summary>"1" when the change touches nothing but documentation.</summary>
@@ -49,7 +54,7 @@ public static class History
     /// against 7% at the default that was booked then; two book 10% under, against 13%, with 18% less memory.
     /// </summary>
     public const int FewRuns = 2;
-    /// <summary>Headroom over the highest peak of so few runs (the user's decision, 2026-12-20).</summary>
+    /// <summary>Headroom over the highest peak of so few runs: two say little about the next one.</summary>
     public const double FewHeadroom = 1.25;
     /// <summary>
     /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. 1.25 over the highest peak until
@@ -105,7 +110,52 @@ public static class History
         public string? ArgShape { get; set; }
         /// <summary>A bucket-keyed run's repository (<see cref="WorkIdentity.RepoOf"/>); null for a labelled run, and when none was found.</summary>
         public string? Repo { get; set; }
+        /// <summary>True when it ran a filtered part of a suite, false when it ran all of it (<see cref="FocusOf"/>); null when not known (filed before 0.28).</summary>
+        public bool? Focused { get; set; }
     }
+
+    /// <summary>
+    /// Whether a run runs a filtered part of its tests: its <see cref="FocusLabel"/>, else what its command line says
+    /// (<see cref="WorkIdentity.Filtered"/>), else unknown (null). A filtered run and the full suite are one command and one
+    /// shape, and pooled into one history a 674 MB focused run was booked 5.2 GB, the p90 of the repository's full suites
+    /// (beagle-ab, 2026-12-20). So a prediction learns only from runs alike: a filtered run from filtered runs, any other from
+    /// runs not known to be filtered (<see cref="Alike"/>).
+    /// </summary>
+    public static bool? FocusOf(IReadOnlyDictionary<string, string>? labels, RunRecord? run)
+    {
+        if (labels is not null && labels.TryGetValue(FocusLabel, out var f))
+            return f switch { "filtered" => true, "full" => false, _ => null };
+        return run is null ? null : WorkIdentity.Filtered(run.Command, run.Args);
+    }
+
+    /// <summary>Off, a prediction pools filtered runs with full ones, as before 0.28. For the replay's comparison.</summary>
+    public static bool FocusRule { get; set; } = true;
+
+    /// <summary>Off, a command with too few runs of its own falls straight to its repository's runs of the same program, as before 0.28. For the replay.</summary>
+    public static bool StemRule { get; set; } = true;
+
+    /// <summary>
+    /// A key's shape cut to its program and first word ("go_vet_./internal/mocks" is "go_vet", and so is "go_vet"): the commands a new one is
+    /// most like. Null for a bucket key or a shape of one word.
+    /// </summary>
+    internal static string? StemOf(string key)
+    {
+        if (ShapeTextOf(key) is not { } shape) return null;
+        var first = shape.IndexOfAny([' ', '_']);
+        if (first <= 0) return null;
+        var second = shape.IndexOfAny([' ', '_'], first + 1);
+        return second > 0 ? shape[..second] : shape;
+    }
+
+    static string? ShapeTextOf(string key)
+    {
+        if (PoolOf(key) is null) return null;
+        var p = key.Split('|');
+        return p.Length < 4 ? null : string.Join('|', p[2..^1]);
+    }
+
+    static List<Entry> Alike(List<Entry> entries, bool? focus) =>
+        !FocusRule || focus is not { } f ? entries : entries.Where(e => f ? e.Focused == true : e.Focused != true).ToList();
 
     /// <summary>A run's predicted cost and where it came from.</summary>
     public sealed class Prediction
@@ -113,7 +163,8 @@ public static class History
         public string Key { get; set; } = "";
         /// <summary>
         /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
-        /// argument shape in the same repository, under any run name or clone), "pooled" (the repository's runs of the same program on
+        /// argument shape in the same repository, under any run name or clone), "stem" (the repository's runs of the same program and first
+        /// word, for a command of more words: "go vet" for "go vet ./internal/mocks"), "pooled" (the repository's runs of the same program on
         /// this machine class), "few" (this command's own two runs, with no pool: memory and duration only, <see cref="Cores"/> is 0), "job" (a CI job's hold, from that
         /// job's past holds: memory only).
         /// </summary>
@@ -293,10 +344,11 @@ public static class History
             PredictedSource = r.Prediction?.Source,
             ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope)),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
+            Focused = FocusOf(r.Labels, r),
         };
         try { Append(entry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
-        Sizing.Ran(key, r, DateTime.UtcNow);
+        Sizing.Ran(key, r);
     }
 
     /// <summary>Over the p90 peak of a job's past holds: their peaks are read every few seconds, not kept by the kernel.</summary>
@@ -336,7 +388,10 @@ public static class History
         var runs = KeyRuns(key);
         if (runs.Count < MinRuns) return null;
         var memMb = Math.Max((long)Math.Ceiling(P90(runs.Select(e => (double)e.PeakMemMb)) * JobHeadroom), bookedMb / 4);
-        return new Prediction { Key = key, Source = "job", Runs = runs.Count, MemMb = memMb, Why = $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
+        // how long the job has lasted, so that a run waiting behind its hold can be projected to start (Admission.ProjectedEnd)
+        var walls = runs.Where(e => e.WallSeconds > 0).Select(e => e.WallSeconds).ToList();
+        return new Prediction { Key = key, Source = "job", Runs = runs.Count, MemMb = memMb,
+            WallSeconds = walls.Count > 0 ? Math.Round(P90(walls)) : 0, MedianWallSeconds = walls.Count > 0 ? Math.Round(Median(walls)) : 0, Why = $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
     }
 
     internal static void Append(Entry entry)
@@ -402,7 +457,8 @@ public static class History
     public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run = null)
     {
         var key = KeyFor(labels, group);
-        var entries = KeyRuns(key);
+        var focus = FocusOf(labels, run);
+        var entries = Alike(KeyRuns(key), focus);
         var source = "key";
         List<Entry> own = [];
         string? program = null;
@@ -413,15 +469,23 @@ public static class History
             if (!Directory.Exists(Dir)) return null;
             if (PoolOf(key) is { } pool)
             {
-                entries = ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl");
+                entries = Alike(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"), focus);
                 source = "shape";
+                // a command new to this machine: the repository's runs of the same program and first word ("go vet" for
+                // "go vet ./internal/mocks"), before all of its runs of that program (build3/beagle-ab, 2026-12-17..20: a new run name
+                // that fell to the pool left a median 2.7 GB of its booking unused, one that found its shape 1.5 GB)
+                if (entries.Count < MinRuns && StemRule && StemOf(key) is { } stem && stem != ShapeTextOf(key))
+                {
+                    var alike = Alike(ReadGlob(Hash(pool) + "-*.jsonl", e => StemOf(e.Key) == stem), focus);
+                    if (alike.Count >= MinRuns) (own, entries, source, program) = (entries, alike, "stem", stem);
+                }
                 if (entries.Count < MinRuns)
                 {
                     // the repository's runs of the same program only: a pool across commands sized `echo hi` by
                     // the repository's test suites (7.8G on beagle-ab, 2026-12-07), and a lint by its release tier
                     own = entries;
                     program = ProgramOf(key);
-                    entries = ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program);
+                    entries = Alike(ReadGlob(Hash(pool) + "-*.jsonl", e => ProgramOf(e.Key) == program), focus);
                     source = "pooled";
                 }
             }
@@ -433,7 +497,7 @@ public static class History
                 var shape = WorkIdentity.ArgShape(run.Command, run.Args, WorkIdentity.ScopeOf(run));
                 program = WorkIdentity.ProgramOf(shape);
                 var filed = WorkIdentity.FiledShape(shape);
-                var mine = ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program);
+                var mine = Alike(ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program), focus);
                 own = entries;
                 entries = mine.Where(e => e.ArgShape == filed).ToList();
                 source = "work";
@@ -482,7 +546,8 @@ public static class History
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
         IReadOnlyList<Entry>? own = null, string? program = null)
     {
-        var pooled = source == "pooled";
+        // the stem's runs are other commands too: like a pool's, their change factor and rest of peak say nothing of this one
+        var pooled = source is "pooled" or "stem";
         // the change factor scales this work by how much of it the change touches, against the same work's
         // own runs. A pool is other commands: its median says nothing about this one, and scaling a pool's
         // peak by it doubled a 6G p90 to the 12.8G head that blocked build3's queue (2026-12-07)
@@ -518,6 +583,7 @@ public static class History
             "key" => $"{entries.Count} runs of this work",
             "shape" => $"{entries.Count} runs of this command under any run name",
             "work" => $"{entries.Count} runs of this command in this repository under any run name or clone",
+            "stem" => $"{entries.Count} runs of the repository's `{(program ?? "").Replace('_', ' ')}` commands (this command has under {MinRuns})",
             _ => $"{entries.Count} pooled runs of the repository's {program ?? ProgramOf(key)} commands (this command has under {MinRuns})",
         };
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"

@@ -524,8 +524,10 @@ scheduler {
 **Backfill by predicted duration.** When a large run waits, a smaller later run that fits the gap starts
 ahead of it only if its history says it ends before the large run could start anyway: the newcomer's
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
-duration from admission (`tman predict` shows both). Past a draining waiter — a reservation or a run past
-`backfill-until` — a run with no history, or behind admitted runs with none, waits. Past a plain
+duration from admission (`tman predict` shows both). An admitted run with no history, or past its p90, is
+expected to take its age again (at least 2 minutes), and a CI job's hold to last as long as that job has (its
+p90); other holds and services never end. Past a draining waiter — a reservation or a run past
+`backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
@@ -754,7 +756,9 @@ less what a would-start was logged as taking; the pressure watcher, the floor, s
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
-for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration).
+for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
+on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside every other
+waiter, each run taken to last its p90; null when nothing can be said.
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
@@ -1134,6 +1138,14 @@ name each run their own way, and `./test` is the same suite whoever runs it), th
 runs on this host class that run the same program (the shape's first word, up to 128 of them): a pool
 across commands sized `echo hi` by the repository's test suites.
 
+At every step a run that filters its tests learns only from runs that did, and any other run only from runs not
+known to filter theirs. A filtered run is one whose `size.focus` label says `filtered` (fleet-run sets `filtered` or
+`full` on test and e2e runs), else one whose command line carries a test filter: `--filter`, `-k`, `-g`/`--grep`,
+`--testNamePattern`, `-run`, `--tests`, or an xUnit name expression (`FullyQualifiedName~`), a `bash -c` script's text
+included. The two are one command and one shape: pooled together, a focused run that peaked at 674 MB was predicted
+5.2 GB, the repository's full suites. A history entry keeps `focused`; an entry filed before it is not known to filter,
+so a filtered run starts with no history of its own and books what it asks or the queue's default until it has some.
+
 A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
 called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
 repository's runs of the same program (`pooled`, floored by this command's own few peaks). The repository is read
@@ -1220,11 +1232,10 @@ before, under any run name. `observe` (the default) books what was asked and kee
 summary (`AskedMemMb`, `SizedMemMb`), so it can be held against what the run then needed. `on` books the size. `off`
 does neither. It needs `samples`.
 
-- Nothing changes before 5 memory-clean runs. Then the size falls by a fifth, and by another after 5 more clean runs.
-- It stops at 1.15 × the highest need among the kept runs, plus the file cache in use, at most 1 GB. Where the kernel
-  does not say how much cache is in use, it assumes 512 MB and says so.
-- One run that comes within 5% of its size takes the last cut back at once. The size then rests for 7 days, and the
-  next cut is half as deep.
+- Nothing changes before 5 memory-clean runs. From then on a run books the highest need among the kept runs × 1.25, and
+  never more than was asked.
+- One run that comes within 5% of its size gives the cut back: the next runs book what was asked, until 5 clean ones have
+  shown what the work needs when nothing holds it.
 - With `on`, `--mem` and tman's own prediction are where the size starts. A `mem` in `.tman.kdl` is never cut: it covers
   what a run uses outside its own processes, such as a database in a container, which its history does not show.
 - `sizes-kinds "test" "build"` beside `sizes "on"` books the size only for runs whose `kind` label is one of those; every

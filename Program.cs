@@ -444,6 +444,10 @@ public static partial class Program
                         return Runner.ExitCodeFor(record);
                 }
             }
+            if (booked && (expectedCores is not null || expectedMemMb is not null)
+                && NestedAsk.Warning(NestedAsk.BookedAncestor(sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? ""), Store.Load),
+                    expectedCores, expectedMemMb) is { } overAsk)
+                Console.Error.WriteLine(overAsk);
             if (!booked && queue is not null)
             {
                 record.Service = queue.Service;

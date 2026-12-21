@@ -27,6 +27,33 @@ below 1.0, behavior changes land in minor releases.
   bookings alone one runner's waits rose from 138 to 164 hours, all of it from the duration half (backfill and reservations
   projecting ends from the runs' own p90 rather than the scaled one): cores alone left them at 138.
 
+- **`sizes "on"` books past use plus 25% at once.** A command with 5 memory-clean runs books their highest need × 1.25, never
+  more than was asked. It took up to seven steps of 5 runs each before, down to × 1.15 plus a file-cache allowance. A run within 5%
+  of its size still gives the cut back, now until 5 clean runs at the asked figure have shown the need, not for 7 days.
+
+- `tman queue --json` says when a run would start here: `expectedStartAt` on `probe` (the size asked about) and on each waiter, so that a
+  scheduler over several machines can send a run where it ends first.
+
+- **A run that filters its tests is predicted from runs that did.** `dotnet test --filter X` and the full suite are one command and one
+  shape, and a prediction pooled them: a focused run that peaked at 674 MB was predicted 5.2 GB, the p90 of the repository's full suites.
+  A filtered run (label `size.focus=filtered`, else a test filter on its command line) now learns only from filtered runs, any other run
+  only from runs not known to be filtered. History entries keep `focused`.
+
+- A nested run (one started inside a tman run, or the work of a hold) that asks for more cores or memory than its parent holds is told so as
+  it starts. It books nothing of its own and runs within its parent's booking, so it got less than it asked without a word.
+
+- **A command new to a machine is predicted from its likeliest relatives first.** With too few runs of its own, a run fell from its shape
+  to every run of the same program in its repository: `go vet ./internal/mocks` was booked from the pool of all go commands. It now takes
+  the repository's runs of the same program and first word (`go vet`, `dotnet test`) when there are 3, before the whole pool (source `stem`).
+  Replayed on build3 and beagle-ab, the 129 runs it serves were booked 33 GB-h for 23 used, against 37 before.
+
+- **A run with no history no longer makes the line's start unprojectable.** A waiter whose start could not be projected was passed by
+  nobody, and an admitted run with no history, or past its p90, made any start unprojectable: on build3, 20 runs waited behind a 10 GB
+  run with 28 cores idle because a 4 GB run of no history stood in its way. Such a run is now expected to take its age again, at least
+  2 minutes, and a CI job's hold to last as long as that job has (its p90, now kept with the job's memory). Other holds and services still
+  never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
+  every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed
