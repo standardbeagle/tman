@@ -166,7 +166,7 @@ Every policy below applies one of these.
 | 8 | Deadlock, livelock, holds | D1–D6 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
-| 11 | Distributed | N1–N9 | INV-N1..N4 | `move.kdl`, `partition.kdl` | burst-after-return, herd, stale-earliest, partition, skew, black-hole | 6, 7, 15 |
+| 11 | Distributed | N1–N9 | INV-N1..N5 | `move.kdl`, `partition.kdl` | burst-after-return, herd, stale-earliest, partition, skew, black-hole | 6, 7, 15 |
 | 12 | Utilisation | W1–W3 | INV-W1 | admission models | pack-vs-spread | 18 |
 | 13 | Prediction | E1–E6 | INV-E1 | `sizes.kdl` | `tman-replay predict`, capped-stretch | 19 |
 | 14 | Observability, control | O1–O5 | INV-O1, O2 | admission models | recorded (reason breakdown), alert-replay | 3, 9, 13 |
@@ -321,7 +321,7 @@ Every policy below applies one of these.
   run can carry (the CI head start, 10 min where configured, plus up to 20 min front-of-line), so
   135 min at the configured head start (a head start set to its 2 h maximum adds 110 min). Nearly all of
   it is the user's `prio`, which only the user can set (§14 O4). Among agents' runs, which may only
-  lower their own `prio` (to −9, 45 min), it is 45 + 15 + 30 = 90 min.
+  lower their own `prio` (to −9, 45 min), which carry no CI head start, it is 45 + 15 + 20 = 80 min.
 - `INV-S5 every-waiter-starts` (liveness, TLC): assuming strong fairness of admission (a waiter
   enabled infinitely often is admitted), every finite run ending, every hold eventually released, the
   guard reopening, no maintenance drain, and no waiter needing more than the machine: every finite
@@ -415,7 +415,7 @@ see the user's precedence below.
   those away.
 
 **Invariants.**
-- `INV-F1 fair-shift-bounded`: 0 ≤ Δ(o) ≤ 15 min for every owner; Δ = 0 when n = 1 or Σ U < 0.25.
+- `INV-F1 fair-shift-bounded`: 0 ≤ Δ(o) ≤ 15 min for every owner; Δ = 0 when n = 1 or Σ D < 0.25.
 - `INV-F2 no-agent-promotes`: no waiter's priority is above 0 unless the user set it.
 - `INV-F3 backpressure-holds-nothing`: a submission held by F3 has no booking, hold or queue entry on
   any machine.
@@ -426,7 +426,7 @@ see the user's precedence below.
   is ahead of every flooder run that joined less than Δ(flooder) before it.
 - Sim: **one-project-flood** (one project submits 200 short runs at once on the recorded window). Pass if,
   with F2 and F3 together, the other projects' p90 wait rises no more than 20% against the window
-  without the flood, and the flooder's last run finishes no later than under FCFS. **mixed-dimensions** (the
+  without the flood, and the flooder's last run finishes no more than 15 min later than under FCFS. **mixed-dimensions** (the
   CPU-bound and memory-bound runners played together; informational until the 12-core runner is
   calibrated, §13 E3). Pass if no owner's dominant usage stays above 2× fair for more than 30 min while
   another owner waits. FleetSim gains a per-owner breakdown of waits for both.
@@ -520,8 +520,9 @@ This is the strongest guarantee tman gives, and statewalk checks it: `backfill.k
 `no-passer-keeps-the-head-out`, `nor-do-several-together`,
 `nobody-passes-a-head-without-a-projected-start`.
 
-In the classic terms: before `B`, tman does *aggressive* backfill (no reservation). From `B` each
-drainer's projected start is protected, so among waiters older than `B` this is conservative
+In the classic terms: before `B` no waiter has a reservation, so backfill is unrestricted (the
+starvation start at `S0` is what protects the head then). From `B` each drainer's projected start is
+protected, which is EASY's head reservation generalised to every drainer, so among waiters older than `B` this is conservative
 backfill (a reservation for every drainer), with a "fits beside" extension. Waiters younger than `B`
 have none. The cost of conservative backfill is idle capacity, and it is bounded here because
 drainers are few (a waiter becomes one only after 15 min) and fits-beside passes remain open.
@@ -624,7 +625,7 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
     is above the pressure threshold, on two consecutive readings.
   - *Eligible:* finite runs that are not user-origin, not promised, not holds or services, not nested
     (their parent is the candidate), using at least 512 MB (a smaller run frees too little to matter).
-  - *Victim order,* lexicographic: (1) expected growth still to come (`restPeakMb` − current use, plus
+  - *Victim order,* lexicographic: (1) the *largest* expected growth still to come (`restPeakMb` − current use, plus
     current overshoot over the booking), in 256 MB steps so that ties are real; (2) the youngest start;
     (3) the largest current use.
   - *In flight:* the victim gets SIGTERM, then SIGKILL after 10 s. Nothing else is shed until it has
@@ -673,7 +674,7 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
 - `INV-A2 guard-wins`: while the guard is closed nothing new is admitted, except a running hold
   (admission models, kept).
 - `INV-A3 one-shed-at-a-time`: tman ends at most one run until that run has exited and a reclaim
-  window has passed.
+  window has passed, or has been recorded `shed-stuck`.
 - `INV-A4 only-eligible-shed`: a shed run is never user-origin, promised, a hold, a service or nested.
 
 **Verified by.**
@@ -1156,20 +1157,21 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   (min–max) of the plays, and a waiting-time criterion passes only if it holds in at least 15 of 16. A safety
   criterion (no booking over budget, no run lost, no double start, every test reported once) must hold
   in all 16.
-- **E5. Bound the young-run charge.** For a run in its first three tenths, memory to come is its
-  rest-of-run p90 peak *minus* the p90 of what runs of its key had already used at the same tenth,
-  never below its current use's growth over the last minute. Each run's charge then reflects how far
-  through its curve it is. Logged with E4 (predicted to-come against what came), and gated on the
-  peaks-together scenario.
+- **E4. Track the projection error the line uses.** Each admission logs the passer's projected end
+  and each drainer's projected start, and each end logs the real time. `tman predict --errors` gains
+  `--projection`, which reports the bias of the ends that backfill relied on. This ships *before* the
+  cutoff (§6 H4 sets the slip budget from it).
+- **E5. Bound the young-run charge.** For a run in its first three tenths, memory to come is the p90,
+  over past runs of its key, of *each run's own* growth from that tenth to its peak (peak − use at that
+  tenth, computed per run before taking the quantile, since quantiles do not subtract), added to the
+  run's current use and never below its growth over the last minute. Each run's charge then reflects
+  how far through its curve it is. Logged with E4 (predicted to-come against what came), and gated on
+  the peaks-together scenario.
 - **E6. One owner per memory reserve.** The budget is the host's share for tman (set by the machine's
   setup); the measured margin is tman's allowance for prediction error (tuned only by the state
   review, A2); earlyoom is the host's last resort and is set below the floor, so it fires only after
   tman's floor and shedding have acted. Tuning one never compensates for another; the review reports
   all three together.
-- **E4. Track the projection error the line uses.** Each admission logs the passer's projected end
-  and each drainer's projected start, and each end logs the real time. `tman predict --errors` gains
-  `--projection`, which reports the bias of the ends that backfill relied on. This ships *before* the
-  cutoff (§6 H4 sets the slip budget from it).
 
 **Invariants.**
 - `INV-E1 censored-raises`: a history entry flagged censored never lowers the prediction of its
@@ -1438,7 +1440,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 17 | A lease holder that then queues, and retries with no cap | a machine idle behind its own holder; livelock | D2 bounded with release; D6 caps; model in `gang.kdl` | daemon, all | |
 | 18 | Placement spreads small runs, fragmenting big holes | big runs wait for holes that exist only in sum | W2, after a sim shows it helps | fleet-run | |
 | 19 | Projection bias unmeasured; sim calibrated on aggregate hours with no held-out week | rules judged on evidence that may not hold per class | E3 per-cohort calibration with a holdout; E4 | tman | |
-| 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per agent | fleet-run | |
+| 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per repository | fleet-run | |
 
 ---
 
@@ -1547,7 +1549,7 @@ are informational until it does.
 | **never-ending-hold** (adversarial) | a container hold holds part of the head's memory, plus the short stream | head starts ≤ last finite end + 1 min when it fits the measured room then; passers run meanwhile | 3, 5 |
 | **stuck-hold** (adversarial) | a hold whose owner never exits and never uses CPU | flagged `idle-hold` at 2 h (D4); nothing else blocked beyond its booking | 8 |
 | **ci-burst** | 20 CI holds in 2 min on the 32-core runner (12-core once matched) | no booking over budget via CI; CI p90 ≤ 10 min | 5 |
-| **one-project-flood** (adversarial) | one project submits 200 short runs at once | with F2 + F3: others' p90 ≤ +20%; the flooder's last run done no later than under FCFS | 4 |
+| **one-project-flood** (adversarial) | one project submits 200 short runs at once | with F2 + F3: others' p90 ≤ +20%; the flooder's last run done ≤ 15 min later than under FCFS | 4 |
 | **mixed-dimensions** | CPU-bound and memory-bound runners together (informational until matched) | no owner's dominant usage > 2× fair for > 30 min while another waits | 4 |
 | **peaks-together** (adversarial) | every run at its peak from its first minute | over-host hours no worse than with measured admission off | 7 |
 | **capped-stretch** | the capped runner's record (not FleetSim) | median error of projected capped ends < 25% | 7, 13 |
@@ -1557,10 +1559,10 @@ are informational until it does.
 | **maintenance-drain** | drain the 32-core runner for 2 h mid-week | no run lost; waiters start elsewhere within 45 s; promises moved or missed with cause | 10 |
 | **guard-oscillation** (adversarial) | load held at the floor's boundary for an hour | ≤ 6 guard closes an hour with R3's damping | 10 |
 | **burst-after-return** (adversarial) | the 32-core runner offline 2 h at a busy hour, then back | admissions follow the ramp; no over-host spike; others' waiters drain within 20 min | 11 |
-| **herd** (adversarial) | 10 placers submit the same size in one second, 200 seeded repetitions, two equal runners | share of repetitions with an 8:2 or worse split < 5% (11% by chance) | 11 |
-| **stale-earliest** (adversarial) | one runner looks 3 min earliest on a 60-s-stale probe; several placers | it receives ≤ half of them | 11 |
+| **herd** (adversarial) | 10 placers submit the same size in one second, 200 seeded repetitions, two equal runners | in every repetition, no runner idle while the other has a waiter that fits it for longer than one reprobe interval + 30 s (placement alone is expected to herd) | 11 |
+| **stale-earliest** (adversarial) | one runner looks 3 min earliest on a 60-s-stale probe; several placers | the waiters it cannot start move within one reprobe interval | 11 |
 | **black-hole** (adversarial) | one runner fails every run in 5 s | after 3 failures, no placement there for 10 min | 11 |
-| **partition** (adversarial; fleet-run tests, not FleetSim) | the link to a runner drops for 10 min with runs queued and running; a client that never returns | queued runs re-placed as the same attempt; running runs finish and report; the stranded client's intents resumed | 11 |
+| **partition** (adversarial; fleet-run tests, not FleetSim) | the link to a runner drops for 10 min with runs queued and running; a client that never returns | queued runs re-placed as attempt + 1 after a tombstoned cancel; running runs finish and report; the stranded client's intents listed `stranded`, never re-run automatically | 11 |
 | **skew** (adversarial; fleet-run tests) | one runner's clock 5 min fast | placement on seconds equals placement with true clocks; a `clock-skew` finding | 11 |
 | **pack-vs-spread** | W2 on and off | big waits fall; small p90 ≤ +10% | 12 |
 | **alert-replay** | O3's thresholds over the held-out week and 1.5× | ≤ 3 alerts a day at 1×; every recorded wait > 45 min fires one | 14 |
