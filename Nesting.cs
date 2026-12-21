@@ -27,7 +27,7 @@ internal static class Nesting
     internal enum Kind { None, UnderBooking, UnderSlotsHold, ParentNotAdmitted, UnknownParent, UnboundedParent }
 
     /// <summary>The verdict, and the record it rests on: the booking parent, or the slots-only hold.</summary>
-    internal sealed record Verdict(Kind Kind, RunRecord? Parent)
+    internal sealed record Verdict(Kind Kind, RunRecord? Parent, bool OnPeer = false)
     {
         /// <summary>True when the run books nothing of its own and keeps its parent's scope.</summary>
         public bool Nested => Kind == Kind.UnderBooking;
@@ -42,22 +42,67 @@ internal static class Nesting
     /// books nothing, so its booking is its parent's: the walk goes up through nested runs to the first that
     /// books, or to a hold, or to a run tman started un-nested, which covers its tree only from inside its own scope.
     /// </summary>
-    public static Verdict Decide(string? parentId, Func<string, RunRecord?> load, string? memScope = null)
+    /// <remarks>
+    /// <c>peer:&lt;id&gt;</c> names a record of the physical-host peer surface (<see cref="PhysicalHost.Peer"/>): a Windows
+    /// runner's CI hold is booked in the WSL surface's tman, while the job's steps run on the Windows surface. That
+    /// record is read through <paramref name="loadPeer"/> (the peer's store, within <see cref="Capacity.PeerTimeout"/>),
+    /// and the walk stays on the peer from there. No peer reader, or a peer that cannot be read: the parent is unknown.
+    /// A peer's unbooked run is never this surface's scope, so it covers nothing here.
+    /// </remarks>
+    public static Verdict Decide(string? parentId, Func<string, RunRecord?> load, string? memScope = null,
+        Func<string, RunRecord?>? loadPeer = null)
     {
         if (parentId is null) return new(Kind.None, null);
-        var id = parentId;
+        var onPeer = parentId.StartsWith(PeerPrefix, StringComparison.Ordinal);
+        var id = onPeer ? parentId[PeerPrefix.Length..] : parentId;
+        var read = onPeer ? loadPeer : load;
+        if (read is null || (onPeer && !IsRecordId(id))) return new(Kind.UnknownParent, null, onPeer);
         for (var depth = 0; depth < MaxDepth; depth++)
         {
-            var r = id.Length == 0 ? null : load(id);
-            if (r is null || r.IsFinished) return new(Kind.UnknownParent, null);
-            if (r.State == RunState.Queued) return new(Kind.ParentNotAdmitted, r);
-            if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r);
-            if (r.Hold) return new(Kind.UnderSlotsHold, r);
+            var r = id.Length == 0 ? null : read(id);
+            if (r is null || r.IsFinished) return new(Kind.UnknownParent, null, onPeer);
+            if (r.State == RunState.Queued) return new(Kind.ParentNotAdmitted, r, onPeer);
+            if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r, onPeer);
+            if (r.Hold) return new(Kind.UnderSlotsHold, r, onPeer);
             if (r.ParentId is not { } up)
-                return InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r) : new(Kind.UnboundedParent, r);
+                return !onPeer && InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r) : new(Kind.UnboundedParent, r, onPeer);
             id = up;
         }
-        return new(Kind.UnknownParent, null);
+        return new(Kind.UnknownParent, null, onPeer);
+    }
+
+    /// <summary>The prefix of a parent id that lives in the physical-host peer surface's tman.</summary>
+    internal const string PeerPrefix = "peer:";
+
+    /// <summary>A record id as tman mints them (hex), so a peer id can never be a path.</summary>
+    internal static bool IsRecordId(string id) => id.Length is > 0 and <= 64 && id.All(Uri.IsHexDigit);
+
+    /// <summary>
+    /// The live record <paramref name="id"/> in the physical-host peer's store, or null: no peer configured, no answer
+    /// within <see cref="Capacity.PeerTimeout"/> (a stopped distro), no such record, a finished one, or a run whose
+    /// heartbeat is older than <see cref="Capacity.PeerStale"/>. Null is never proof the parent ended, only that it
+    /// cannot be shown live, and an unproven parent covers nothing.
+    /// </summary>
+    public static RunRecord? LoadPeer(string id)
+    {
+        if (!IsRecordId(id) || Config.MachinePhysicalHost()?.Peer is not { } store) return null;
+        var read = Task.Run(() =>
+        {
+            try
+            {
+                using var reader = new StreamReader(Store.OpenForRead(Path.Combine(store, "runs", id + ".json")));
+                return System.Text.Json.JsonSerializer.Deserialize(reader.ReadToEnd(), RunRecordJsonContext.Default.RunRecord);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
+        });
+        try
+        {
+            if (!read.Wait(Capacity.PeerTimeout) || read.Result is not { } r) return null;
+            if (r.Schema != RunRecord.CurrentSchema || r.IsFinished) return null;
+            if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) return null;
+            return r;
+        }
+        catch (AggregateException) { return null; }
     }
 
     /// <summary>
@@ -82,6 +127,9 @@ internal static class Nesting
     /// </summary>
     public static string? Note(Verdict v, string? parentId) => v.Kind switch
     {
+        Kind.UnknownParent when v.OnPeer =>
+            $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} cannot be shown live on the peer surface " +
+            "(no physical-host peer, no answer in time, or no such live run); this run books as its own",
         Kind.UnknownParent =>
             $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} names no live run; this run books as its own",
         Kind.ParentNotAdmitted =>
@@ -98,7 +146,7 @@ internal static class Nesting
     /// the hold already has; else what it asked for.
     /// </summary>
     public static int SlotsFor(Verdict v, string queue, int asked) =>
-        v.Kind == Kind.UnderSlotsHold && v.Parent?.Queue == queue ? 0 : asked;
+        v.Kind == Kind.UnderSlotsHold && !v.OnPeer && v.Parent?.Queue == queue ? 0 : asked;
 
     /// <summary>
     /// The refusal for a slots-only hold's work that needs a slot its hold lacks (design §8 D5); null when it may wait.
@@ -113,6 +161,8 @@ internal static class Nesting
         if ((hold.AdmittedSlots ?? 0) > 0 && hold.Queue is { } q) held.Add(q);
         held.AddRange(hold.AlsoQueues?.Select(a => a.Name) ?? []);
         if (held.Count == 0) return null;
+        // a peer hold's slots are the peer surface's queues: a queue of the same name here is another queue
+        if (v.OnPeer) held = held.Select(h => PeerPrefix + h).ToList();
         var wanted = new List<string>();
         if (SlotsFor(v, queue, slots) > 0) wanted.Add(queue);
         wanted.AddRange(also?.Where(a => a.Slots > 0).Select(a => a.Name) ?? []);
@@ -121,7 +171,7 @@ internal static class Nesting
         var lacks = string.Join(", ", missing.Select(m => $"'{m}'"));
         var has = string.Join(", ", held.Select(h => $"'{h}'"));
         return new KnownError(
-            $"nested-needs-slot: this run is the work of hold {hold.Id}, which holds a slot of {has} but none of {lacks}; it may not " +
+            $"nested-needs-slot: this run is the work of hold {(v.OnPeer ? PeerPrefix : "")}{hold.Id}, which holds a slot of {has} but none of {lacks}; it may not " +
             "wait for a slot while its hold keeps one, or two such holds could wait on each other for ever",
             [
                 $"Have the hold book {lacks} too (--also-queue on the hold), so this run need not wait for it.",

@@ -309,7 +309,7 @@ public static partial class Program
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
         // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
         var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
-        var nesting = Nesting.Decide(parentId, Nesting.LoadLive, Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar));
+        var nesting = Nesting.Decide(parentId, Nesting.LoadLive, Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.LoadPeer);
         if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
         if (parentId is not null && !nesting.Nested)
         {
@@ -419,7 +419,7 @@ public static partial class Program
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
-        if (nesting.Kind == Nesting.Kind.UnderSlotsHold) record.HoldId = nesting.Parent?.Id;
+        if (nesting.Kind == Nesting.Kind.UnderSlotsHold) record.HoldId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + nesting.Parent?.Id;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();

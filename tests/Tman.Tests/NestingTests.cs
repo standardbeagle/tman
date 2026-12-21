@@ -142,6 +142,58 @@ public class NestingDecideTests
             Nesting.Decide("c", Store(Rec("c", parent: "h"), Rec("h", hold: true))).Kind);
     }
 
+    // ---- a parent on the physical-host peer surface (a Windows runner's CI hold, booked in the WSL surface's tman)
+
+    [Fact]
+    public void APeerParentThatBooksCost_Nests_ReadFromThePeerAlone()
+    {
+        var v = Nesting.Decide("peer:abc123", Store(), loadPeer: Store(Rec("abc123", cores: 4, mem: 8192, hold: true)));
+        Assert.Equal(Nesting.Kind.UnderBooking, v.Kind);
+        Assert.True(v.OnPeer && v.Nested);
+        // the same id here is not the peer's record, and a bare id is never asked of the peer
+        Assert.Equal(Nesting.Kind.UnknownParent,
+            Nesting.Decide("abc123", Store(), loadPeer: Store(Rec("abc123", cores: 4, hold: true))).Kind);
+    }
+
+    [Fact]
+    public void APeerParentThatCannotBeAsked_IsUnknown_AndBooksAsItsOwn()
+    {
+        var noPeer = Nesting.Decide("peer:abc123", Store(Rec("abc123", cores: 4)));
+        Assert.Equal(Nesting.Kind.UnknownParent, noPeer.Kind);
+        Assert.Contains("peer surface", Nesting.Note(noPeer, "peer:abc123"));
+        Assert.Equal(Nesting.Kind.UnknownParent, Nesting.Decide("peer:abc123", Store(), loadPeer: Store()).Kind);
+        Assert.Equal(Nesting.Kind.UnknownParent,
+            Nesting.Decide("peer:abc123", Store(), loadPeer: Store(Rec("abc123", cores: 4, state: RunState.Exited))).Kind);
+    }
+
+    [Theory]
+    [InlineData("peer:../../etc/x")]
+    [InlineData("peer:")]
+    [InlineData("peer:abc/def")]
+    public void APeerIdThatIsNotARecordId_IsNeverRead(string id)
+    {
+        var asked = false;
+        var v = Nesting.Decide(id, Store(), loadPeer: _ => { asked = true; return Rec("x", cores: 4); });
+        Assert.Equal(Nesting.Kind.UnknownParent, v.Kind);
+        Assert.False(asked);
+    }
+
+    [Fact]
+    public void APeerSlotsOnlyHold_ItsSlotIsThePeersQueue_NotOneHereOfTheSameName()
+    {
+        var hold = Rec("abc123", hold: true, queue: "agents");
+        hold.AdmittedSlots = 1;
+        var v = Nesting.Decide("peer:abc123", Store(), loadPeer: Store(hold));
+        Assert.Equal(Nesting.Kind.UnderSlotsHold, v.Kind);
+        Assert.Equal(1, Nesting.SlotsFor(v, "agents", 1));
+        Assert.NotNull(Nesting.SlotRefusal(v, "agents", 1, null));
+    }
+
+    [Fact]
+    public void APeersUnbookedRun_IsNeverThisSurfacesScope() =>
+        Assert.Equal(Nesting.Kind.UnboundedParent,
+            Nesting.Decide("peer:abc123", Store(), "tman-abc123.scope", Store(Rec("abc123"))).Kind);
+
     [Fact]
     public void ACycle_EndsAsUnknown() =>
         Assert.Equal(Nesting.Kind.UnknownParent,
@@ -239,6 +291,50 @@ public class NestingRunTests : IDisposable
         Assert.Equal(Runner.ExitRefused, e.ExitCode);
         Assert.Contains("nested-needs-slot", e.Message);
         Assert.DoesNotContain(Store.LoadAll(), r => r.Queue == "pg");
+    }
+
+    void PeerConfig(string peerStore) => _home.WriteFile("tman.kdl", $$"""
+        physical-host "box" {
+            cores 64
+            mem "64g"
+            peer "{{peerStore.Replace("\\", "/")}}"
+        }
+        """);
+
+    [UnixFact("runs the true binary")]
+    public async Task AWindowsStepUnderItsJobsHoldOnThePeerSurface_Nests()
+    {
+        using var peer = new TempDir();
+        PeerConfig(peer.Path);
+        var me = ProcUtil.OwnStart();
+        var hold = new RunRecord
+        {
+            Id = "0123456789abcdef", Command = "hold", Args = [], State = RunState.Running, Queue = "default", Hold = true,
+            AdmittedUtc = DateTime.UtcNow, AdmittedCores = 4, AdmittedMemMb = 8192,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            Pid = 1, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks, RunnerPid = 1, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Directory.CreateDirectory(Path.Combine(peer.Path, "runs"));
+        File.WriteAllText(Path.Combine(peer.Path, "runs", hold.Id + ".json"),
+            System.Text.Json.JsonSerializer.Serialize(hold, RunRecordJsonContext.Default.RunRecord));
+
+        var (exit, err, mine) = await Run("peer:0123456789abcdef");
+        Assert.True(exit == 0, err);
+        Assert.Equal("peer:0123456789abcdef", mine.ParentId);
+        Assert.Null(mine.Queue);
+        Assert.Null(mine.AdmittedUtc);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task APeerParentThatCannotBeRead_BooksAsItsOwn_AndSaysSo()
+    {
+        PeerConfig(Path.Combine(_home.Path, "no-such-peer"));
+        var (exit, err, mine) = await Run("peer:0123456789abcdef");
+        Assert.True(exit == 0, err);
+        Assert.Contains("unknown-parent", err);
+        Assert.Contains("peer surface", err);
+        Assert.Equal("q", mine.Queue);
+        Assert.Null(mine.ParentId);
     }
 
     [UnixFact("runs the true binary")]
