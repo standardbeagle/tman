@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-21
+
 ### Fixed
 
 - **Measured admission leaves the user's reserve out of the room, as the bookings do.** A queue's budget already leaves the reserve
