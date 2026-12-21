@@ -314,6 +314,20 @@ count before any of them has a record to be counted. A slot is given up when the
 which includes the runner dying and the kernel closing it. A run that is already inside a
 supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no slot of its own.
 
+#### Nesting needs a live parent that books
+
+`TMAN_RUN_ID` is checked against the live records before a run skips anything:
+
+| what the id names | the run |
+|---|---|
+| a live run or hold admitted with cores or memory, or a run tman started un-nested (up a chain of nested runs, the first that is not) | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
+| a live hold with a slot and no cores or memory (an agent hold) | books its own cores and memory under the run-ceiling, skipping only the slot of the hold's queue; its record's `holdId` names the hold |
+| a parent still in its queue | books as its own, saying `parent-not-admitted` |
+| no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent` |
+
+A CI job or an agent that wants its steps nested exports its hold's own id (the `id` of the hold's `added` line), never a
+name of its own making.
+
 #### Wrappers
 
 A wrapper that wants its real work to queue for a booking of its own starts it un-nested, with
@@ -1434,7 +1448,8 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   share to classify records an older tman wrote. The same three fields are in the record file and
   `tman status --json` (`Outcome`, `OutcomeCause`, `CancelledBy`), and `tman status <id>` shows them.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
-  booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
+  booked by the parent (only a live parent that books; see [Nesting needs a live parent that books](#nesting-needs-a-live-parent-that-books)).
+  `holdId` is the slots-only hold a run's `TMAN_RUN_ID` named: the hold's work, booked by the run itself. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).

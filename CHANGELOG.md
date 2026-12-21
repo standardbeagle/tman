@@ -17,6 +17,12 @@ below 1.0, behavior changes land in minor releases.
 
 ### Changed
 
+- `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
+  cores or memory) books its own cores and memory under the run-ceiling, skipping only the hold's slot, and its record's
+  `holdId` names the hold. A parent still queued, or an id no live record has, nests nothing: the run books as its own and
+  says `parent-not-admitted` or `unknown-parent`. Before, any value nested, a made-up one included, and skipped every
+  queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must
+  export its hold's real id first.
 - The change factor (a change's test projects over the history's median) scales nothing: no longer a prediction's cores or duration. A
   run's mean cores is CPU-seconds over wall time, and more test projects make a run longer, not wider: one runner booked a test gate 4.7
   cores at 4 test projects and 7.1 at 6 for a 3.5-core p90 mean, its test phase measured at 0.77. Replayed over two runners' 10038

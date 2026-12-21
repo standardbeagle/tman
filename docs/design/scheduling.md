@@ -546,6 +546,21 @@ for agent holds.
   starts runs on the hold's booking, the way a nested run does. The CI hook exports `TMAN_RUN_ID` of
   the hold into the job's environment. The daemon does the same for an agent hold. Label matching
   stays as the fallback.
+- **I1a. Nesting needs a real parent that pays** (`Nesting.cs`, model `nesting.kdl`). `TMAN_RUN_ID`
+  is a claim, so tman checks it against the live records before it skips anything:
+  - a live run (or hold) that books cores or memory, or a run tman started un-nested: nested as
+    before, with no queue, no project slot, no booking and no ceiling;
+  - a live hold that books a slot and no cores or memory (an agent hold): the run books its own cores
+    and memory and is held to the ceiling, skipping only the slot of its hold's queue, which the hold
+    already has. Its record names the hold (`holdId`), not a parent;
+  - a parent still queued (`parent-not-admitted`), or an id no live record has, made up or ended
+    (`unknown-parent`): not nested, and the run books as its own.
+
+  Before this, any value nested. A made-up id skipped every queue, booking and the ceiling, which is
+  gap 9's self-service precedence again, this time without even a flag. It also made the CI hook's
+  fixed `ci-<runner>` work by accident, so the hook now exports the job's real hold id. The order of
+  rollout follows from that: dev-setup ships the hook change first (the real id nests under 0.27 too),
+  and the tman rule follows.
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as
@@ -1597,10 +1612,10 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 6 | No durable intent ledger: lost waits on a partition, double starts on retry, nothing to resume after a client crash | a run silently not done, or done twice | N3/N6: ledger before submit, attempt id in the admitting record write, reconcile with the assigned runner first | fleet-run, tman | |
 | 7 | Finish-first herds placers and favours a black hole; the move check ignores the target | the 31 of 108 hours it saves can be lost; flapping | N2 (score with `lasts_on`, own sends, target ETA; moves correct herds) and N9 | fleet-run | |
 | 8 | A lapsed reservation never drains again | a big run that asked for priority waits behind a plain one | S1: drop the lapse exclusion in `Drains` | tman | yes, in progress |
-| 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4) | tman, fleet-run | |
+| 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4). Its cheapest form, any `TMAN_RUN_ID` nesting past queue, booking and ceiling, is closed by I1a | tman, fleet-run | |
 | 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot` | tman | yes, in progress |
 | 11 | No fair share between projects | one project's flood takes a runner | F1/F2: decayed dominant-resource penalty, 0 to 15 min | tman | |
-| 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook and the daemon's agent holds | fleet-run, daemon | yes, in progress |
+| 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook (the real hold id, not `ci-<runner>`) and the daemon's agent holds; I1a: tman nests only under a live parent that books cost, and a slots-only hold's work books its own cores and memory | fleet-run, daemon, tman | yes, in progress |
 | 13 | Three ETAs and lossy wait reasons | the user cannot tell why a run waits or when it may start | O1/O2 | tman, daemon | |
 | 14 | No maintenance drain | runs lost when a runner is taken down | R4 | tman, fleet-run | |
 | 15 | Absolute times compared across machines | a skewed clock misplaces runs | N5 | tman | yes, in progress |
