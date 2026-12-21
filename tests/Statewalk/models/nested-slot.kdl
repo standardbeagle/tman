@@ -1,0 +1,103 @@
+// A nested run that needs a slot its parent lacks (docs/design/scheduling.md §8, D5; NestedSlot.Refusal). Two parents, each running and
+// each holding a slot (alpha, beta) or none; each has one nested run that needs the OTHER parent's slot. A parent ends only once its nested
+// run is over (it is the parent's work). A nested run whose parent holds no slot books the slot and waits for it; one whose parent holds a
+// slot is refused at once. Without that refusal (nested-slot-unprotected.sh) the two parents hold alpha and beta while each child waits for
+// the other's: a circular wait, for ever.
+// Not modelled: cores and memory (a slot holder was admitted in all its queues at once and waits for none), a slot taken by other means.
+model "nested-slot"
+fixture "two-parents"
+actor "tman" role="tman"
+actor "work" role="work"
+
+machine "Parent1" {
+    state "Running" initial=#true observe="admitted, holding its booking"
+    state "Ended" terminal=#true observe="its booking and slot are free"
+    instance "p1"
+    action "ends1" environment=#true {
+        requires "c1 in (Idle, Refused, Done)"
+        move from="Running" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Slot1" {
+    state "Holds" initial=#true terminal=#true observe="parent 1 holds a slot of alpha"
+    state "None" terminal=#true observe="parent 1 holds no slot"
+    instance "slot1"
+    action "noSlot1" environment=#true {
+        requires "p1 is Running and c1 is Idle"
+        move from="Holds" to="None"
+        roles "work"
+    }
+}
+
+machine "Child1" {
+    state "Idle" initial=#true terminal=#true observe="not started"
+    state "Waits" observe="books beta itself and waits for it"
+    state "Refused" terminal=#true observe="refused: nested-needs-slot"
+    state "Done" terminal=#true observe="ran in beta's slot and ended"
+    instance "c1"
+    action "asks1" {
+        requires "p1 is Running and slot1 is None"
+        move from="Idle" to="Waits"
+        roles "tman"
+    }
+    action "refused1" {
+        requires "p1 is Running and slot1 is Holds"
+        move from="Idle" to="Refused"
+        roles "tman"
+    }
+    action "gets1" {
+        requires "not (p2 is Running and slot2 is Holds)"
+        move from="Waits" to="Done"
+        roles "tman"
+    }
+}
+
+machine "Parent2" {
+    state "Running" initial=#true observe="admitted, holding its booking"
+    state "Ended" terminal=#true observe="its booking and slot are free"
+    instance "p2"
+    action "ends2" environment=#true {
+        requires "c2 in (Idle, Refused, Done)"
+        move from="Running" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Slot2" {
+    state "Holds" initial=#true terminal=#true observe="parent 2 holds a slot of beta"
+    state "None" terminal=#true observe="parent 2 holds no slot"
+    instance "slot2"
+    action "noSlot2" environment=#true {
+        requires "p2 is Running and c2 is Idle"
+        move from="Holds" to="None"
+        roles "work"
+    }
+}
+
+machine "Child2" {
+    state "Idle" initial=#true terminal=#true observe="not started"
+    state "Waits" observe="books alpha itself and waits for it"
+    state "Refused" terminal=#true observe="refused: nested-needs-slot"
+    state "Done" terminal=#true observe="ran in alpha's slot and ended"
+    instance "c2"
+    action "asks2" {
+        requires "p2 is Running and slot2 is None"
+        move from="Idle" to="Waits"
+        roles "tman"
+    }
+    action "refused2" {
+        requires "p2 is Running and slot2 is Holds"
+        move from="Idle" to="Refused"
+        roles "tman"
+    }
+    action "gets2" {
+        requires "not (p1 is Running and slot1 is Holds)"
+        move from="Waits" to="Done"
+        roles "tman"
+    }
+}
+
+invariant "no-slot-holder-waits" "not (c1 is Waits and p1 is Running and slot1 is Holds) and not (c2 is Waits and p2 is Running and slot2 is Holds)"
+invariant "no-circular-wait" "not (c1 is Waits and c2 is Waits and p1 is Running and p2 is Running and slot1 is Holds and slot2 is Holds)"

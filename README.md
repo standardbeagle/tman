@@ -581,7 +581,9 @@ card. The queue is declared like any other (`queue "pg" { slots 2 }`) and must c
   named queue. A slot the parent does not hold it books itself, and says so in one line naming the parent and what it keeps while the nested
   run waits. It cannot wait for ever on the parent once every holder of such a slot was admitted in all its queues at once (a holder
   never waits for cores or memory while it holds one); that argument does not cover a holder that took the slot by another means, a lock
-  file for instance, which is why such a mix should be short.
+  file for instance, which is why such a mix should be short. A parent that itself holds a slot is the exception: its nested run is
+  refused a slot the parent lacks, at once (`nested-needs-slot`, exit 77), because two such parents holding slots A and B, each with a
+  child waiting for the other's, would wait for ever (docs/design/scheduling.md §8, D5). Have the parent book the slot too.
 - **Reports.** `tman ls` says which other queues a run books and which it waits for; `--json` carries `alsoQueues` and `waitingForQueue`;
   `tman queue pg` lists the runs that hold its slots (for their slots only, no cores) and the runs waiting for them.
 - **An older tman on the same store.** While a run waits in several queues its record is saved as a schema an older tman leaves

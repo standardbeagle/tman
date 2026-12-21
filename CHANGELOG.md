@@ -9,6 +9,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- **A nested run is refused a slot its parent lacks when the parent holds a slot itself** (`nested-needs-slot`, exit 77). It used to book
+  the slot and wait for it while the parent kept its own: two parents holding slots A and B, each with a nested run waiting for the
+  other's, would wait for ever. A parent holding no slot (a plain booking, a CI job's hold) still lets its nested run book and wait for
+  one, which is safe because slot holders wait for nothing (docs/design/scheduling.md §8, D5; gap 10; model `nested-slot.kdl`).
+
 ## [0.28.1] - 2026-12-21
 
 ### Fixed

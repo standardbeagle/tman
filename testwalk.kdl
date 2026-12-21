@@ -74,6 +74,9 @@ tier "models-hold" {
   // backfill.kdl is check-only; each of its protections taken out must fail check
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   build "sh" "tests/Statewalk/models/backfill-unprotected.sh"
+  // nested-slot.kdl is check-only; with its protection taken out it must fail check
+  statewalk "check" "tests/Statewalk/models/nested-slot.kdl"
+  build "sh" "tests/Statewalk/models/nested-slot-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
