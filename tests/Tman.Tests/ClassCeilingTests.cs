@@ -295,6 +295,42 @@ public sealed class ClassCeilingTests : IDisposable
         return JsonDocument.Parse(result.Out).RootElement.Clone();
     }
 
+    /// <summary>
+    /// CPU-capped admission is one more door (design §6.1 C6): a waiter short only of cores starts capped when nothing else holds it,
+    /// and a member its class holds does not, however the cores stand. The non-member twin proves the cap would have taken it.
+    /// </summary>
+    [LinuxFact("identifies runners through /proc, and nothing is admitted capped on macOS")]
+    public void CpuCappedAdmission_DoesNotPassTheClass() => CpuCapped("ci", startsCapped: false);
+
+    [LinuxFact("identifies runners through /proc, and nothing is admitted capped on macOS")]
+    public void CpuCappedAdmission_StartsTheNonMemberTwinCapped() => CpuCapped("other", startsCapped: true);
+
+    void CpuCapped(string kind, bool startsCapped)
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 6; mem \"20g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; cpu-capped \"on\" }\n"
+            + "class \"ci\" { match-label \"kind\" \"ci\"; mem-ceiling \"8g\" }\n");
+        Admission.MeasureHost = () => new Host.Usage(3.3, 4000);
+        var held = Rec("ci0000000001", 4096, admitted: true);
+        held.AdmittedCores = 3.5;
+        Store.Save(held);
+        var w = Rec("test00000001", 6144, admitted: false, kind: kind);
+        w.AdmittedCores = 4;
+        Store.Save(w);
+        Pass();
+        var after = Reload(w);
+        if (startsCapped)
+        {
+            Assert.NotNull(after.AdmittedUtc);
+            Assert.Equal(4, after.CappedFromCores!.Value, 2);
+        }
+        else
+        {
+            Assert.Null(after.AdmittedUtc);
+            Assert.Null(after.CappedFromCores);
+            Assert.Equal("ci", after.Waiting?.Class);
+        }
+    }
+
     static long ClassCeiling(JsonElement report) =>
         report.GetProperty("classes").EnumerateArray().Single(c => c.GetProperty("name").GetString() == "ci").GetProperty("ceilingMb").GetInt64();
 }
