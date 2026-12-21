@@ -306,8 +306,18 @@ public static partial class Program
         double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
         bool service = false)
     {
-        // a supervised process that re-enters tman is one logical run, not a second claim on a slot
-        var nested = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not null;
+        // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
+        // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
+        var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+        var nesting = Nesting.Decide(parentId, Nesting.LoadLive);
+        if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
+        if (parentId is not null && !nesting.Nested)
+        {
+            // un-nested for everything downstream (the record's ParentId, the watcher, the memory scope): this run is its own
+            Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+            Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, null);
+        }
+        var nested = nesting.Nested;
         // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork)
         var sameWork = !nested && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
         var booked = nested || sameWork is not null;
@@ -409,6 +419,7 @@ public static partial class Program
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
+        if (nesting.Kind == Nesting.Kind.UnderSlotsHold) record.HoldId = nesting.Parent?.Id;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
@@ -446,8 +457,10 @@ public static partial class Program
             }
             if (!booked && queue is not null)
             {
+                if (Nesting.SlotRefusal(nesting, queue.Queue.Name, queue.Slots, queue.Also) is { } slotRefusal) throw slotRefusal;
                 record.Service = queue.Service;
-                var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
+                var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb)
+                    with { Slots = Nesting.SlotsFor(nesting, queue.Queue.Name, queue.Slots) };
                 cost = Sizing.Apply(record, cost, projectMemMb);
                 // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
                 Config.KeepLastGoodMachineConfig = true;
@@ -1350,6 +1363,7 @@ public static partial class Program
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);
         Row("wrapper", r.WrapperId);
+        Row("hold", r.HoldId);
         Row("pid", $"{PidLabel(r)} (runner {r.RunnerPid})");
         Row(r.State == RunState.Queued ? "waiting" : "started", $"{r.StartedUtc:u} ({Canon.Duration(now - r.StartedUtc)} ago)");
         Row("heartbeat", $"{r.HeartbeatUtc:u} ({Canon.Duration(now - r.HeartbeatUtc)} ago)");

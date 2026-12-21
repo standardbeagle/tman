@@ -351,6 +351,8 @@ public class NamedQueueRunTests : IDisposable
         // the parent already holds whatever admission this work needs; the child claiming another
         // would deadlock a queue of one against itself
         Occupy("occupy000001", cores: 1, memMb: 4 * 1024);
+        // a live parent that books cost: a made-up id is no parent at all (Nesting) and would book for itself
+        Occupy("outerrun1234", cores: 1, memMb: 1024);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "outerrun1234");
         using var scope = new TempDir();
 
@@ -358,7 +360,7 @@ public class NamedQueueRunTests : IDisposable
             queue: new Program.QueueJoin(Config.Queue("compile"), false)).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(0, exit);
-        Assert.DoesNotContain(Store.LoadAll(), r => r.Id != "occupy000001" && r.Queue is not null);
+        Assert.DoesNotContain(Store.LoadAll(), r => r.Id is not ("occupy000001" or "outerrun1234") && r.Queue is not null);
     }
 
     [Fact]

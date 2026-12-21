@@ -162,6 +162,7 @@ public class RunLogTests : IDisposable
         Assert.True(File.Exists(Path.Combine(logDir, "sh" + RunLog.LogSuffix)));
         Directory.Delete(logDir, recursive: true);
 
+        LiveParent.Save("parent-run-id");   // a live parent that books cost: a made-up id is no parent at all (Nesting)
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "parent-run-id");
         Assert.Equal(1, await Gated());
 

@@ -227,6 +227,7 @@ public class SlotGateTests : IDisposable
         // the slot is held and the run may not wait: it times out in the queue, tman's stop
         Assert.Equal(Runner.ExitStoppedByTman, await Sleep("0", caps));
         // a supervised process re-entering tman would otherwise queue behind its own parent
+        LiveParent.Save("parent-run-id");   // a live parent that books cost: a made-up id is no parent at all (Nesting)
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "parent-run-id");
         Assert.Equal(0, await Sleep("0", caps));
 

@@ -65,6 +65,12 @@ public sealed class RunRecord
     /// reader counting runs counts it once. Recorded only on a run that is not nested.
     /// </summary>
     public string? WrapperId { get; set; }
+    /// <summary>
+    /// The slots-only hold this run's TMAN_RUN_ID named (<see cref="Nesting.Kind.UnderSlotsHold"/>): the run is the
+    /// hold's work but books its own cores and memory, so it is not nested (<see cref="ParentId"/> stays null and
+    /// every reader counts its booking). Only says where it came from; changes nothing about admission.
+    /// </summary>
+    public string? HoldId { get; set; }
     /// <summary>When the child started; while <see cref="RunState.Queued"/>, when the wait began.</summary>
     public DateTime StartedUtc { get; set; }
     /// <summary>Null when the child had already exited before tman could read its start.</summary>

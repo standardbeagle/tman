@@ -1,0 +1,236 @@
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>A live parent record in the test's store, owned by the test host, as a supervising tman's would be.</summary>
+static class LiveParent
+{
+    public static RunRecord Save(string id, double cores = 1, long memMb = 1024, bool hold = false, string? queue = "compile",
+        RunState state = RunState.Running, int slots = 0, string? parentId = null)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Command = hold ? "hold" : "/bin/sh", Args = [], State = state, Queue = queue, Hold = hold, ParentId = parentId,
+            AdmittedUtc = state == RunState.Queued ? null : DateTime.UtcNow,
+            AdmittedCores = state == RunState.Queued ? null : cores, AdmittedMemMb = state == RunState.Queued ? null : memMb,
+            AdmittedSlots = slots > 0 ? slots : null,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            Pid = Environment.ProcessId, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Store.Save(r);
+        return r;
+    }
+}
+
+/// <summary>
+/// TMAN_RUN_ID buys a run nothing unless it names a live run that books cost (design §8 I1, gaps 9 and 12).
+/// Any value used to nest: a made-up id skipped every queue, booking and the run-ceiling.
+/// </summary>
+public class NestingDecideTests
+{
+    static RunRecord Rec(string id, double cores = 0, long mem = 0, bool hold = false, RunState state = RunState.Running,
+        string? parent = null, string queue = "q") =>
+        new() { Id = id, Command = "x", Args = [], State = state, Hold = hold, ParentId = parent, Queue = queue,
+                AdmittedCores = cores, AdmittedMemMb = mem };
+
+    static Func<string, RunRecord?> Store(params RunRecord[] rs) => id => rs.FirstOrDefault(r => r.Id == id);
+
+    [Fact]
+    public void NoParent_IsNotNested() => Assert.Equal(Nesting.Kind.None, Nesting.Decide(null, Store()).Kind);
+
+    [Theory]
+    [InlineData("ci-wsl-linux-org")]
+    [InlineData("00000000deadbeef")]
+    [InlineData("")]
+    public void AMadeUpParent_IsUnknown_AndBooksAsItsOwn(string id)
+    {
+        var v = Nesting.Decide(id, Store(Rec("real", cores: 2)));
+        Assert.Equal(Nesting.Kind.UnknownParent, v.Kind);
+        Assert.False(v.Nested);
+        Assert.Contains("unknown-parent", Nesting.Note(v, id));
+    }
+
+    [Fact]
+    public void AnEndedParent_IsUnknown() =>
+        Assert.Equal(Nesting.Kind.UnknownParent, Nesting.Decide("p", Store(Rec("p", cores: 2, state: RunState.Exited))).Kind);
+
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(0, 512)]
+    public void ALiveParentThatBooksCost_Nests(double cores, long mem)
+    {
+        var v = Nesting.Decide("p", Store(Rec("p", cores: cores, mem: mem)));
+        Assert.Equal(Nesting.Kind.UnderBooking, v.Kind);
+        Assert.True(v.Nested);
+        Assert.Null(Nesting.Note(v, "p"));
+    }
+
+    [Fact]
+    public void ACostBookingHold_Nests() =>
+        Assert.True(Nesting.Decide("h", Store(Rec("h", cores: 4, mem: 8192, hold: true))).Nested);
+
+    [Fact]
+    public void ASlotsOnlyHold_DoesNotNest_ItsWorkBooksItsOwnCoresAndMemory()
+    {
+        var v = Nesting.Decide("h", Store(Rec("h", hold: true, queue: "agents")));
+        Assert.Equal(Nesting.Kind.UnderSlotsHold, v.Kind);
+        Assert.False(v.Nested);
+        Assert.Equal(0, Nesting.SlotsFor(v, "agents", 1));   // the hold has that slot already
+        Assert.Equal(1, Nesting.SlotsFor(v, "default", 1));  // any other queue's slot is the run's to book
+    }
+
+    [Fact]
+    public void ASlotsOnlyHoldsWork_ThatNeedsASlotItsHoldLacks_IsRefused_NeverWaitsWhileTheHoldKeepsItsOwn()
+    {
+        // D5 for a hold's work: hold h1 keeps a slot of 'a', its work waits for 'b'; hold h2 keeps 'b', its work waits for 'a'
+        var hold = Rec("h", hold: true, queue: "a");
+        hold.AdmittedSlots = 1;
+        var v = Nesting.Decide("h", Store(hold));
+        var refused = Nesting.SlotRefusal(v, "b", 1, null);
+        Assert.NotNull(refused);
+        Assert.Equal(Runner.ExitRefused, refused.ExitCode);
+        Assert.StartsWith("nested-needs-slot:", refused.Message);
+        Assert.NotNull(Nesting.SlotRefusal(v, "default", 0, [new AlsoQueue { Name = "b" }]));
+        // its own hold's slot, or no slot at all: it books its cores and memory and may wait for them
+        Assert.Null(Nesting.SlotRefusal(v, "a", 1, null));
+        Assert.Null(Nesting.SlotRefusal(v, "default", 0, null));
+        // a hold that keeps no slot cannot be half of the cycle
+        Assert.Null(Nesting.SlotRefusal(Nesting.Decide("h", Store(Rec("h", hold: true, queue: "a"))), "b", 1, null));
+        // and nothing else is this rule's to refuse
+        Assert.Null(Nesting.SlotRefusal(Nesting.Decide("x", Store()), "b", 1, null));
+    }
+
+    [Fact]
+    public void AQueuedParent_BooksNothingYet_SoItsChildBooksAsItsOwn() =>
+        Assert.Equal(Nesting.Kind.ParentNotAdmitted,
+            Nesting.Decide("p", Store(Rec("p", state: RunState.Queued))).Kind);
+
+    [Fact]
+    public void AnUnqueuedRunTmanStarted_Nests_ItHoldsItsProjectSlot() =>
+        Assert.Equal(Nesting.Kind.UnderBooking, Nesting.Decide("p", Store(Rec("p"))).Kind);
+
+    [Fact]
+    public void ANestedParent_IsJudgedByWhatItNestsUnder()
+    {
+        Assert.Equal(Nesting.Kind.UnderBooking,
+            Nesting.Decide("c", Store(Rec("c", parent: "p"), Rec("p", cores: 2))).Kind);
+        Assert.Equal(Nesting.Kind.UnknownParent,
+            Nesting.Decide("c", Store(Rec("c", parent: "gone"))).Kind);
+        Assert.Equal(Nesting.Kind.UnderSlotsHold,
+            Nesting.Decide("c", Store(Rec("c", parent: "h"), Rec("h", hold: true))).Kind);
+    }
+
+    [Fact]
+    public void ACycle_EndsAsUnknown() =>
+        Assert.Equal(Nesting.Kind.UnknownParent,
+            Nesting.Decide("a", Store(Rec("a", parent: "b"), Rec("b", parent: "a"))).Kind);
+}
+
+/// <summary>The rule, end to end through GatedRun: what each kind of parent makes a run book.</summary>
+[Collection("cwd")]
+public class NestingRunTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+    readonly string? _prevScope = Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar);
+    static readonly NamedQueue Q = new("q", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024);
+
+    public NestingRunTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, null);
+        Environment.SetEnvironmentVariable("TMAN_HOST_LOAD", "off");
+    }
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, _prevScope);
+        Environment.SetEnvironmentVariable("TMAN_HOST_LOAD", null);
+        _home.Dispose();
+    }
+
+    async Task<(int Exit, string Err, RunRecord Mine)> Run(string parentId, Program.QueueJoin? queue = null)
+    {
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, parentId);
+        var err = new StringWriter();
+        var prev = Console.Error;
+        Console.SetError(err);
+        int exit;
+        try
+        {
+            exit = await Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) }, null, null, replace: false,
+                _home.Path, queue: queue ?? new Program.QueueJoin(Q, false)).WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally { Console.SetError(prev); }
+        var mine = Store.LoadAll().Single(r => r.Command != "hold" && r.Id != parentId && r.Command != "/bin/sh");
+        return (exit, err.ToString(), mine);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task AMadeUpParent_BooksItsOwnAdmission_AndSaysUnknownParent()
+    {
+        var (exit, err, mine) = await Run("ci-wsl-linux-org");
+        Assert.True(exit == 0, err);
+        Assert.Contains("unknown-parent", err);
+        Assert.Equal("q", mine.Queue);
+        Assert.NotNull(mine.AdmittedUtc);
+        Assert.Null(mine.ParentId);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task ALiveBookingParent_StillNests_AndBooksNothing()
+    {
+        LiveParent.Save("parent00000001", cores: 2, memMb: 2048, queue: "q");
+        var (exit, err, mine) = await Run("parent00000001");
+        Assert.True(exit == 0, err);
+        Assert.Equal("parent00000001", mine.ParentId);
+        Assert.Null(mine.Queue);
+        Assert.Null(mine.AdmittedUtc);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task ASlotsOnlyHold_ItsWorkBooksItsOwnCoresAndMemory_ButNotTheHoldsSlot()
+    {
+        var agents = new NamedQueue("agents", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024) { Slots = 1 };
+        LiveParent.Save("hold0000000001", cores: 0, memMb: 0, hold: true, queue: "agents", slots: 1);
+        var (exit, err, mine) = await Run("hold0000000001", new Program.QueueJoin(agents, false, Slots: 1));
+        Assert.True(exit == 0, err);   // with the hold's one slot booked, a run that also asked for it would wait out its timeout
+        Assert.Equal("agents", mine.Queue);
+        Assert.True(mine.AdmittedCores > 0 || mine.AdmittedMemMb > 0, "the hold's work books its own cost");
+        Assert.Null(mine.AdmittedSlots);
+        Assert.Null(mine.ParentId);
+        Assert.Equal("hold0000000001", mine.HoldId);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task ASlotsOnlyHoldsWork_ThatNeedsAnotherQueuesSlot_IsRefusedAtOnce()
+    {
+        var pg = new NamedQueue("pg", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024) { Slots = 1 };
+        LiveParent.Save("hold0000000002", cores: 0, memMb: 0, hold: true, queue: "agents", slots: 1);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "hold0000000002");
+        var e = await Assert.ThrowsAsync<KnownError>(() => Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) },
+            null, null, replace: false, _home.Path, queue: new Program.QueueJoin(pg, false, Slots: 1)).WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(Runner.ExitRefused, e.ExitCode);
+        Assert.Contains("nested-needs-slot", e.Message);
+        Assert.DoesNotContain(Store.LoadAll(), r => r.Queue == "pg");
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task AQueuedParent_ItsChildBooksAsItsOwn()
+    {
+        // in another queue: a waiter ahead of it in its own would make it wait its turn, which is the queue's rule, not this one
+        LiveParent.Save("parent00000002", queue: "elsewhere", state: RunState.Queued);
+        var (exit, err, mine) = await Run("parent00000002");
+        Assert.True(exit == 0, err);
+        Assert.Contains("parent-not-admitted", err);
+        Assert.Equal("q", mine.Queue);
+        Assert.Null(mine.ParentId);
+    }
+}

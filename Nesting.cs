@@ -1,0 +1,111 @@
+namespace Tman;
+
+/// <summary>
+/// What a run's <c>TMAN_RUN_ID</c> buys it (design §8 I1, gaps 9 and 12). A nested run books nothing of
+/// its own: no queue, no project slot, no ceiling, because its parent's booking already covers it. That is
+/// only true when the parent is a live run that books cost. Before this, any value nested, so a made-up id
+/// (the CI hook's old <c>ci-&lt;runner&gt;</c>, or anyone's) skipped every queue, booking and the ceiling.
+/// <list type="bullet">
+/// <item><see cref="Kind.UnderBooking"/>: the parent (or the run it nests under, up the chain) is live and
+/// books cores or memory, or is a run tman started un-nested (its admission, or its lack of a queue, was
+/// tman's own decision, and it holds its project slot). Nested as before.</item>
+/// <item><see cref="Kind.UnderSlotsHold"/>: the parent is a live hold that books no cores and no memory,
+/// only a slot (BeagleTerm's agent holds). The run books its own cores and memory and keeps the ceiling;
+/// it skips only the slot of its hold's queue, which the hold already has.</item>
+/// <item><see cref="Kind.ParentNotAdmitted"/>: the parent still waits in its queue and books nothing yet.
+/// The run books as its own.</item>
+/// <item><see cref="Kind.UnknownParent"/>: no live record has the id (made up, ended, archived). The run
+/// books as its own, and says <c>unknown-parent</c>.</item>
+/// </list>
+/// </summary>
+internal static class Nesting
+{
+    internal enum Kind { None, UnderBooking, UnderSlotsHold, ParentNotAdmitted, UnknownParent }
+
+    /// <summary>The verdict, and the record it rests on: the booking parent, or the slots-only hold.</summary>
+    internal sealed record Verdict(Kind Kind, RunRecord? Parent)
+    {
+        /// <summary>True when the run books nothing of its own and keeps its parent's scope.</summary>
+        public bool Nested => Kind == Kind.UnderBooking;
+    }
+
+    /// <summary>How far up a chain of nested runs the walk goes before it gives up and calls the parent unknown.</summary>
+    internal const int MaxDepth = 16;
+
+    /// <summary>
+    /// Decides from the claimed parent id and a reader of live records (null for an id no live record has).
+    /// A nested run books nothing, so its booking is its parent's: the walk goes up through nested runs
+    /// to the first that books, or to a hold, or to a run tman started un-nested.
+    /// </summary>
+    public static Verdict Decide(string? parentId, Func<string, RunRecord?> load)
+    {
+        if (parentId is null) return new(Kind.None, null);
+        var id = parentId;
+        for (var depth = 0; depth < MaxDepth; depth++)
+        {
+            var r = id.Length == 0 ? null : load(id);
+            if (r is null || r.IsFinished) return new(Kind.UnknownParent, null);
+            if (r.State == RunState.Queued) return new(Kind.ParentNotAdmitted, r);
+            if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r);
+            if (r.Hold) return new(Kind.UnderSlotsHold, r);
+            if (r.ParentId is not { } up) return new(Kind.UnderBooking, r);
+            id = up;
+        }
+        return new(Kind.UnknownParent, null);
+    }
+
+    /// <summary>The live record with this id, or null: an archived record is an ended run.</summary>
+    public static RunRecord? LoadLive(string id) =>
+        Store.LoadLive().FirstOrDefault(r => r.Id == id);
+
+    /// <summary>
+    /// What tman says about a run that is not nested though it named a parent; null when there is nothing to say.
+    /// </summary>
+    public static string? Note(Verdict v, string? parentId) => v.Kind switch
+    {
+        Kind.UnknownParent =>
+            $"tman: unknown-parent: {Runner.ParentIdEnvVar}={parentId} names no live run; this run books as its own",
+        Kind.ParentNotAdmitted =>
+            $"tman: parent-not-admitted: run {parentId} still waits in '{v.Parent?.Queue}'; this run books as its own",
+        Kind.UnderSlotsHold =>
+            $"tman: hold {v.Parent?.Id} books a slot of '{v.Parent?.Queue}' and no cores or memory: this run books its own cores and memory, not that slot",
+        _ => null,
+    };
+
+    /// <summary>
+    /// The slots this run books in <paramref name="queue"/>: none in its slots-only hold's own queue, which
+    /// the hold already has; else what it asked for.
+    /// </summary>
+    public static int SlotsFor(Verdict v, string queue, int asked) =>
+        v.Kind == Kind.UnderSlotsHold && v.Parent?.Queue == queue ? 0 : asked;
+
+    /// <summary>
+    /// The refusal for a slots-only hold's work that needs a slot its hold lacks (design §8 D5); null when it may wait.
+    /// It books its own cores and memory, and may wait for them: no slot holder waits for those. But a slot of another queue
+    /// would be waited for while the hold keeps its own, and two holds, each holding the slot the other's work waits for,
+    /// would wait for ever (neither ends before its work does). So, as for a nested run, that wait is refused.
+    /// </summary>
+    public static KnownError? SlotRefusal(Verdict v, string queue, int slots, IReadOnlyList<AlsoQueue>? also)
+    {
+        if (v.Kind != Kind.UnderSlotsHold || v.Parent is not { } hold) return null;
+        var held = new List<string>();
+        if ((hold.AdmittedSlots ?? 0) > 0 && hold.Queue is { } q) held.Add(q);
+        held.AddRange(hold.AlsoQueues?.Select(a => a.Name) ?? []);
+        if (held.Count == 0) return null;
+        var wanted = new List<string>();
+        if (SlotsFor(v, queue, slots) > 0) wanted.Add(queue);
+        wanted.AddRange(also?.Where(a => a.Slots > 0).Select(a => a.Name) ?? []);
+        var missing = wanted.Where(n => !held.Contains(n)).Distinct().ToList();
+        if (missing.Count == 0) return null;
+        var lacks = string.Join(", ", missing.Select(m => $"'{m}'"));
+        var has = string.Join(", ", held.Select(h => $"'{h}'"));
+        return new KnownError(
+            $"nested-needs-slot: this run is the work of hold {hold.Id}, which holds a slot of {has} but none of {lacks}; it may not " +
+            "wait for a slot while its hold keeps one, or two such holds could wait on each other for ever",
+            [
+                $"Have the hold book {lacks} too (--also-queue on the hold), so this run need not wait for it.",
+                "Or run this one outside the hold's work: env -u TMAN_RUN_ID tman run ...",
+            ],
+            Runner.ExitRefused);
+    }
+}

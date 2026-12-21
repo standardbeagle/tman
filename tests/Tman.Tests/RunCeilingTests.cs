@@ -194,12 +194,14 @@ public class RunCeilingTests : IDisposable
     public async Task ANestedRun_IsNotLoweredAgain()
     {
         Ceiling("mem \"2g\"");
+        // a live parent that books cost: a made-up id is no parent at all (Nesting), and its run is lowered like any other
+        LiveParent.Save("outerrun");
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "outerrun");
 
         var (exit, stderr) = await Tman("run", "--", "true");
 
         Assert.True(exit == 0, stderr);
-        var record = Assert.Single(Store.LoadAll());
+        var record = Assert.Single(Store.LoadAll(), r => r.Id != "outerrun");
         Assert.Null(record.Caps.LimitMemMb);
         Assert.Null(record.Ceiling);
     }
