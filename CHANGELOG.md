@@ -9,6 +9,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Measured admission leaves the user's reserve out of the room, as the bookings do.** A queue's budget already leaves the reserve
+  out (`user-reserve`), but the measured room charged everything the host used, the user's own work included, against that budget:
+  on the hub (8 cores, 6 reserved, a default queue of 2) the agents' 2.9 busy cores read as the queue's, and the room was -1.5 cores
+  free while the queue's runs used 0.6. On a runner it understated free memory by up to the reserve (2 GB on build3, 8 GB on
+  beagle-ab). The host load the reserve covers (unattributed load up to the reserve, as `Capacity.BeyondReserve` reckons it) is now left
+  out of `inUseMb` and `busyCores`; `tman queue --json` and `measured.jsonl` carry it as `reserveMb` and `reserveCores`.
+
 ### Added
 
 - **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
