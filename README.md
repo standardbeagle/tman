@@ -719,6 +719,9 @@ use, and ten runs waited on an idle machine. `measured` judges a waiter by the r
 scheduler {
     measured "observe"     // off (the default) | observe | on
     measured-margin 0.1    // the share of the budget kept free beyond the prediction (0.02 to 0.5)
+    young-charge "on"      // on (the default) | observe | off: what a run nothing predicts may still add, below
+    young-charge-after 5m  // how long it runs before what it has shown counts (at least 1m)
+    young-charge-k 2.5     // how many times the most it has needed so far it may still reach (1 to 10)
 }
 ```
 
@@ -735,7 +738,12 @@ minute of its present growth, or the rest of its predicted peak if that is more.
 history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,
 for each tenth, the p90 of what runs of the same work still needed from there to the end (`restPeakMb`), so a build whose peak is
 behind it is not charged for it again. Without a curve it is the whole predicted peak until the run has gone 1.5 × its median
-duration; with no prediction at all, its booking. A hold of running work is in use already: after ten minutes it may grow by a
+duration; with no prediction at all, its booking until it has run `young-charge-after` (5 minutes), then `young-charge-k` (2.5)
+times the most it has needed so far, if that is less. A run whose name is new each time is never predicted: on build3 (2026-12-21)
+two such runs booked 3 GB, used 200 MB and held 5 GB of the room for their whole lives. 5 minutes and 2.5 are fitted from the
+runners' recorded need curves: of the runs still going at 5 minutes, under 1% later needed more than 2.5 times what they had by
+then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it ends (`needAtChargeMb`, `k`, `chargedMb`,
+`finalNeedMb`, `outgrown`), so how often a run outgrows it is measured; `observe` logs those lines and charges the booking. A hold of running work is in use already: after ten minutes it may grow by a
 quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). Work booked here
 that runs on the other surface (`on=peer`) is charged its whole booking: neither side measures it. A waiter is judged at its prediction where it has one, not at a
 flag or floor booked over it.

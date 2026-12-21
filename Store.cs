@@ -139,6 +139,8 @@ public sealed class RunRecord
     public long? MemNeedMb { get; set; }
     /// <summary>What it needs now, and how fast that grows, while it runs: what the memory floor reads (<see cref="Watcher"/>).</summary>
     public long? MemNeedNowMb { get; set; }
+    /// <summary>The most it had needed by the time it had run <see cref="Measured.YoungChargeSettings.After"/>, MB: what E5a's charge was k times then (<see cref="RunSampler"/>).</summary>
+    public long? MemNeedAtChargeMb { get; set; }
     public double? MemGrowthNowMbPerMin { get; set; }
     /// <summary>
     /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission

@@ -60,7 +60,8 @@ public sealed class MeasuredTests : IDisposable
     [Fact]
     public void AWarmRunWithNoPrediction_MayStillTakeItsBooking_ButOneWithAPrediction_OnlyThePredictedPeak()
     {
-        var bare = Admitted("a", 4, 6000, TimeSpan.FromMinutes(5), need: 1000, curCores: 1);
+        // before young-charge-after (E5a): it has not shown its working set yet
+        var bare = Admitted("a", 4, 6000, TimeSpan.FromMinutes(4), need: 1000, curCores: 1);
         Assert.Equal(5000, Measured.ToComeMb(bare, T0));
         var predicted = Admitted("b", 4, 6000, TimeSpan.FromMinutes(5), need: 1000, curCores: 1,
             p: new History.Prediction { MemMb = 2500, WallSeconds = 900, MedianWallSeconds = 600 });
@@ -223,6 +224,105 @@ public sealed class MeasuredTests : IDisposable
         Assert.False(past.Fits(new Admission.AdmissionCost(0.05, 219)));
         // no reserve configured: as before
         Assert.Equal(3.5, Measured.RoomOf(hub, [server], Calm(), usage, 0.1, T0, Admission.ReserveLoad([server], new Capacity.Surface(null, null, null, null, null), usage)).BusyCores, 2);
+    }
+
+    // build3, 2026-12-21: two runs nothing predicted booked 3 GB each, used 200 MB, and held 5 GB of the queue's room for their whole lives
+    [Fact]
+    public void ARunNothingPredicts_IsCharged_KTimesWhatItHasShown_OnceItHasRunFiveMinutes()
+    {
+        var young = Admitted("a", 4, 3072, TimeSpan.FromMinutes(4), need: 200);
+        young.MemNeedMb = 220;
+        Assert.Equal(3072 - 200, Measured.ToComeMb(young, T0));   // before N: its booking, as before
+        var shown = Admitted("b", 4, 3072, TimeSpan.FromMinutes(5), need: 200);
+        shown.MemNeedMb = 220;
+        Assert.Equal(550 - 200, Measured.ToComeMb(shown, T0));     // 2.5 x the most it has needed (220), less its use
+    }
+
+    [Fact]
+    public void TheShownCharge_IsNeverMoreThanTheBooking_NorLessThanAMinutesGrowth()
+    {
+        var big = Admitted("a", 4, 3072, TimeSpan.FromMinutes(6), need: 1500);
+        big.MemNeedMb = 1500;
+        Assert.Equal(3072 - 1500, Measured.ToComeMb(big, T0));     // 2.5 x 1500 is over its booking: the booking is the smaller figure
+        var growing = Admitted("b", 4, 3072, TimeSpan.FromMinutes(6), need: 400);
+        (growing.MemNeedMb, growing.MemGrowthNowMbPerMin) = (400, 800);
+        Assert.Equal(800, Measured.ToComeMb(growing, T0));         // growing 800 MB a minute: more than 2.5 x 400 - 400 = 600
+    }
+
+    [Fact]
+    public void ARunWithAPrediction_KeepsItsCurve_AndTheSwitchTurnsTheShownChargeOff()
+    {
+        var predicted = Admitted("a", 4, 6000, TimeSpan.FromMinutes(6), need: 300,
+            p: new History.Prediction { MemMb = 2500, WallSeconds = 900, MedianWallSeconds = 600 });
+        predicted.MemNeedMb = 300;
+        Assert.Equal(2200, Measured.ToComeMb(predicted, T0));
+        var bare = Admitted("b", 4, 3072, TimeSpan.FromMinutes(6), need: 200);
+        bare.MemNeedMb = 200;
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { young-charge \"off\" }\n");
+        Assert.Equal(3072 - 200, Measured.ToComeMb(bare, T0));
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { young-charge \"observe\" }\n");
+        Assert.Equal(3072 - 200, Measured.ToComeMb(bare, T0));    // observe logs, charges nothing new
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { young-charge-after 10m; young-charge-k 3 }\n");
+        Assert.Equal(3072 - 200, Measured.ToComeMb(bare, T0));    // not yet 10 minutes
+        var older = Admitted("c", 4, 3072, TimeSpan.FromMinutes(10), need: 200);
+        older.MemNeedMb = 200;
+        Assert.Equal(400, Measured.ToComeMb(older, T0));           // 3 x 200, less 200
+    }
+
+    [Theory]
+    [InlineData("young-charge-k 0.5")]
+    [InlineData("young-charge-k 11")]
+    [InlineData("young-charge-after 30s")]
+    [InlineData("young-charge \"maybe\"")]
+    public void ABadYoungChargeSetting_IsRefused(string line)
+    {
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { " + line + " }\n");
+        Assert.Throws<FormatException>(() => Config.MachineSwitches());
+    }
+
+    [Fact]
+    public void ARunTheShownChargeServed_LogsWhetherItOutgrewIt_AtItsEnd()
+    {
+        var log = Path.Combine(Store.Root, Measured.LogName);
+        string[] Lines() => File.Exists(log) ? File.ReadAllLines(log) : [];
+        var kept = Admitted("a", 4, 3072, TimeSpan.FromMinutes(20), need: 100);
+        (kept.MemNeedAtChargeMb, kept.MemNeedMb) = (200, 480);
+        Measured.LogYoungCharge(kept, T0);
+        var outgrew = Admitted("b", 4, 3072, TimeSpan.FromMinutes(20), need: 100);
+        (outgrew.MemNeedAtChargeMb, outgrew.MemNeedMb) = (200, 900);
+        Measured.LogYoungCharge(outgrew, T0);
+        // not served by it: a prediction, its booking the smaller figure, a run that ended before N, a hold
+        var predicted = Admitted("c", 4, 3072, TimeSpan.FromMinutes(20), need: 100, p: new History.Prediction { MemMb = 800 });
+        predicted.MemNeedAtChargeMb = 200;
+        var small = Admitted("d", 4, 400, TimeSpan.FromMinutes(20), need: 100);
+        small.MemNeedAtChargeMb = 200;
+        var quick = Admitted("e", 4, 3072, TimeSpan.FromMinutes(2), need: 100);
+        var hold = Admitted("f", 4, 3072, TimeSpan.FromMinutes(20), need: 100, hold: true);
+        hold.MemNeedAtChargeMb = 200;
+        foreach (var r in new[] { predicted, small, quick, hold }) Measured.LogYoungCharge(r, T0);
+
+        var lines = Lines().Select(l => System.Text.Json.Nodes.JsonNode.Parse(l)!).ToList();
+        Assert.Equal(["a", "b"], lines.Select(l => (string)l["run"]!));
+        Assert.All(lines, l => Assert.Equal("young-charge", (string?)l["event"]));
+        Assert.Equal([false, true], lines.Select(l => (bool)l["outgrown"]!));
+        Assert.Equal(500, (long)lines[1]["chargedMb"]!);
+        Assert.Equal(900, (long)lines[1]["finalNeedMb"]!);
+        Assert.Equal(2.5, (double)lines[1]["k"]!);
+    }
+
+    [Fact]
+    public void TheSampler_KeepsWhatARunHadNeeded_WhenTheShownChargeBegins()
+    {
+        long need = 100;
+        var s = new RunSampler(_ => new RunSampler.Look(need, From: "cgroup"));
+        var r = Admitted("a", 4, 3072, TimeSpan.Zero);
+        s.Tick(r, 0);
+        need = 300; s.Tick(r, 200);
+        Assert.Null(r.MemNeedAtChargeMb);
+        need = 250; s.Tick(r, 300);
+        Assert.Equal(300, r.MemNeedAtChargeMb);
+        need = 900; s.Tick(r, 400);
+        Assert.Equal(300, r.MemNeedAtChargeMb);   // kept as it was at N
     }
 
     [Fact]

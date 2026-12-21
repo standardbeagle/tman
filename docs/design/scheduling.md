@@ -1645,7 +1645,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 19 | Projection bias unmeasured; sim calibrated on aggregate hours with no held-out week | rules judged on evidence that may not hold per class | E3 per-cohort calibration with a holdout; E4 | tman | |
 | 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per repository | fleet-run | |
 | 21 | Young runs are charged their whole predicted peak as memory to come | live: measured free −0.86 GB while the kernel reported 11 GB available, 18 runs waiting (harm between gaps 4 and 5) | E5: charge the quantile of per-run growth from the same tenth | tman | |
-| 21a | A young run with no prediction is charged its whole booking as memory to come, for its whole life | live: two runs booked 3 GB each, used 200 MB, held 5 GB of room while 22 waited (2026-12-21) | E5a: after 5 min, min(booking, 2.5 × its peak so far) | tman | 0.28.1 |
+| 21a | A young run with no prediction is charged its whole booking as memory to come, for its whole life | live: two runs booked 3 GB each, used 200 MB, held 5 GB of room while 22 waited (2026-12-21) | E5a: after 5 min, min(booking, 2.5 × its peak so far) | tman | 0.28.2 |
 | 22 | A hold whose remote owner died books memory for ever | leaked bookings; `INV-D3` cannot hold | D7: owner lease plus local evidence the work is gone | tman | |
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |

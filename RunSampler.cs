@@ -60,6 +60,8 @@ internal sealed class RunSampler
         (_look, _struggling) = (look ?? new Reader().Take, struggling ?? (() => PressureState.Current(Clock.UtcNow) is { } s && (s.Memory || s.Cpu)));
 
     double _begun = double.NaN, _asked;
+    // E5a: the most a run had needed by this many seconds in is what its charge is k times (Measured.ShownCharge)
+    readonly double _chargeAfter = Measured.YoungCharge().After.TotalSeconds;
 
     /// <summary>The sampler for a new run, or null where the machine config turns samples off.</summary>
     public static RunSampler? ForRun()
@@ -101,6 +103,7 @@ internal sealed class RunSampler
             }
         }
         if (now.NeedMb is { } curveNeed) Curve(atSeconds - _begun, curveNeed);
+        if (r.MemNeedAtChargeMb is null && atSeconds - _begun >= _chargeAfter && r.MemNeedMb is { } shown) r.MemNeedAtChargeMb = shown;
         if (now.ActiveCacheMb is { } cache)
         {
             var step = cache / CacheStepMb;
