@@ -289,6 +289,56 @@ public class ReservationTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatPassesADrainer_RecordsTheProjectionItWasAdmittedOn_AndTheDrainerItsProjectedStart()
+    {
+        // scheduling.md §13, E4: the pass is judged later against what really happened
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        var lint = Small("lint", p90: TimeSpan.FromMinutes(2));
+        var before = DateTime.UtcNow;
+        Assert.True(await Claim(lint));
+        var passed = Store.Load(lint.Id)!.Passed;
+        Assert.NotNull(passed);
+        Assert.Equal("reserver0001", passed!.Drainer);
+        Assert.Equal("ends-first", passed.Rule);
+        Assert.InRange(passed.EndUtc!.Value, before.AddMinutes(2), DateTime.UtcNow.AddMinutes(2));
+        var drainer = Store.Load("reserver0001")!;
+        Assert.NotNull(drainer.ProjectedStartUtc);
+        Assert.Equal(passed.DrainerStartUtc, drainer.ProjectedStartUtc);
+        // about ten minutes off, when the admitted run is due to end
+        Assert.InRange(drainer.ProjectedStartUtc!.Value, before.AddMinutes(9), DateTime.UtcNow.AddMinutes(11));
+    }
+
+    [Fact]
+    public void TheProjectionReport_SaysHowLateThePassesEnded_AndTheDrainersStarted()
+    {
+        var t0 = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+        RunRecord Passer(int lateSeconds) => new()
+        {
+            Id = "p" + lateSeconds, Command = "x", Args = [], AdmittedUtc = t0, WallSeconds = 120 + lateSeconds,
+            Passed = new PassNote { Drainer = "d", Rule = "ends-first", EndUtc = t0.AddSeconds(120) },
+        };
+        var runs = new List<RunRecord>
+        {
+            Passer(-30), Passer(0), Passer(60), Passer(300),
+            new() { Id = "b", Command = "x", Args = [], AdmittedUtc = t0, Passed = new PassNote { Drainer = "d", Rule = "beside" } },
+            new() { Id = "d", Command = "x", Args = [], AdmittedUtc = t0.AddMinutes(12), ProjectedStartUtc = t0.AddMinutes(10) },
+            // admitted before the window: not counted
+            new() { Id = "old", Command = "x", Args = [], AdmittedUtc = t0.AddDays(-9), WallSeconds = 1000,
+                Passed = new PassNote { Drainer = "d", Rule = "ends-first", EndUtc = t0.AddDays(-9) } },
+        };
+        var r = ProjectionErrors.Of(runs, t0.AddDays(-7));
+        Assert.Equal(4, r.EndsFirst!.Runs);
+        Assert.Equal(0, r.EndsFirst.P50Seconds, 3);
+        Assert.Equal(300, r.EndsFirst.P90Seconds, 3);
+        Assert.Equal(0.5, r.EndsFirst.LateShare, 3);
+        Assert.Equal(1, r.Beside);
+        Assert.Equal(1, r.DrainerStart!.Runs);
+        Assert.Equal(120, r.DrainerStart.WorstSeconds, 3);
+        Assert.Contains(ProjectionErrors.Lines(r), l => l.StartsWith("runs that passed a drainer to end first: 4 runs"));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
     public async Task Backfill_PastAReservation_IsRefused_WhenTheRunWouldOutlastTheDrain()
     {
         Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));

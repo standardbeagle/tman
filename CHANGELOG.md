@@ -54,6 +54,11 @@ below 1.0, behavior changes land in minor releases.
   never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
   every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
 
+- **`tman predict --errors --projection` says how far the projections backfill relied on were off.** A run admitted past a
+  draining waiter now records which waiter, by which rule and the end it was projected to reach (`passed` in its record); the
+  waiter records the start it was projected to have when it was first passed (`projectedStartUtc`). Once both have run, the
+  report gives how late each was. The cutoff's slip budget is set from these figures (`docs/design/scheduling.md` §13 E4).
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed
