@@ -12,13 +12,18 @@ What protects whom:
   first on its STRETCHED duration. Judged at full cores, a run that ends first at full speed may not end first when held to fewer.
 - never at a sliver: under the floor (Admission.CapFloor) it waits;
 - only for cores: a run that fits in full is admitted in full, and memory is never cut, so memory short keeps it waiting.
+- a capped run in the head's way is raised first (design §5 I5, Admission.Uncaps): once cores free up, nothing new ("o") is admitted
+  while it is still at its grant; it takes them, toward its prediction, and ends sooner.
 
 Checked: one admitted run "a" whose end the head waits for; the head "h", which joins ahead of the waiter while it waits; the waiter "w",
 whose free cores (Sliver: under the floor; Some: the floor or more, not all it asked for; Plenty), memory (Fits / Short), place
 beside the head when the head starts (Beside / InTheWay) and length (Short: ends before the head could start even stretched;
 FullSpeed: only at full cores; Long) the environment sets while it waits. "a" ends only after a waiter predicted to end before it has.
 A run admitted in full stretches nothing, so for it FullSpeed is Short.
-Not modelled: the arithmetic (CpuCapTests.cs), the measured room (it only raises the free cores), the quota itself (Confinement).
+"o" is any other waiter that could take the cores "a" frees; "g" is the capped run's grant; "pred" whether the capped run's projection
+held (an overrun leaves it in the head's way).
+Not modelled: the arithmetic (CpuCapTests.cs), the measured room (it only raises the free cores), the quota itself (Confinement), a
+slot holder (the same rule, with a slot for the head's place).
 Each protection was checked taken out, and fails (tests/Statewalk/models/cpu-cap-unprotected.sh).
 
 ## Machines
@@ -26,7 +31,7 @@ Each protection was checked taken out, and fails (tests/Statewalk/models/cpu-cap
 stateDiagram-v2
     %% cpu-cap: machine Admitted
     [*] --> Runs
-    Runs --> Ended : ends by work [not (w is Full and h is Waits and (len is Short or len is FullSpeed)) and not (w is Capped and h is Waits and len is Short)]
+    Runs --> Ended : ends by work [(not (w is Full and h is Waits and (len is Short or len is FullSpeed)) and not (w is Capped and h is Waits and len is Short)) or pred is Wrong]
     Runs --> [*]
     Ended --> [*]
 
@@ -52,6 +57,36 @@ stateDiagram-v2
     Full --> Done : wEnds by work
     Capped --> Done : wEnds by work
     Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% cpu-cap: machine Prediction
+    [*] --> Holds
+    Holds --> Wrong : overruns by work [w is Capped and h is Waits]
+    Holds --> [*]
+    Wrong --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% cpu-cap: machine Grant
+    [*] --> Held
+    Held --> Raised : uncap by pass [w is Capped and h is Waits and fit is InTheWay and a is Ended]
+    Held --> [*]
+    Raised --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% cpu-cap: machine Other
+    [*] --> Waits
+    Waits --> Admitted : admitOther by pass [a is Ended and not (w is Capped and h is Waits and fit is InTheWay and g is Held)]
+    Waits --> [*]
+    Admitted --> [*]
 
 ```
 
@@ -121,7 +156,7 @@ machine Admitted (instances a)
   actions:
     ends (by work) [environment]: after a waiter admitted ahead of the head that is predicted to end before it
       moves: Runs -> Ended
-      requires: not (w is Full and h is Waits and (len is Short or len is FullSpeed)) and not (w is Capped and h is Waits and len is Short)
+      requires: (not (w is Full and h is Waits and (len is Short or len is FullSpeed)) and not (w is Capped and h is Waits and len is Short)) or pred is Wrong
 
 machine Head (instances h)
   observable states:
@@ -157,6 +192,37 @@ machine Waiter (instances w)
       controls: (not stated in the model)
     wEnds (by work) [environment]
       moves: Full -> Done; Capped -> Done
+
+machine Prediction (instances pred)
+  observable states:
+    Holds [terminal]: the capped run ends when it was projected to
+    Wrong [terminal]: it overran: still running, in the head's way, after a ended (what I5 is for)
+  actions:
+    overruns (by work) [environment]
+      moves: Holds -> Wrong
+      requires: w is Capped and h is Waits
+
+machine Grant (instances g)
+  observable states:
+    Held [terminal]: a capped run is at the cores it was granted
+    Raised [terminal]: raised toward its prediction from cores that freed up
+  actions:
+    uncap (by pass): Admission.Uncaps, first in the pass: the capped run is in the draining head's way and a's cores are free
+      moves: Held -> Raised
+      requires: w is Capped and h is Waits and fit is InTheWay and a is Ended
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+
+machine Other (instances o)
+  observable states:
+    Waits [terminal]: another waiter, behind; it could take the cores a frees
+    Admitted [terminal]: admitted
+  actions:
+    admitOther (by pass): fits once a has ended, beside the head
+      moves: Waits -> Admitted
+      requires: a is Ended and not (w is Capped and h is Waits and fit is InTheWay and g is Held)
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
 
 machine Cores (instances cores)
   observable states:
@@ -215,8 +281,9 @@ machine Length (instances len)
       requires: w is Waits
 
 rules:
-  no-admission-keeps-a-draining-head-out: not (h is Waits and a is Ended and (w is Full or w is Capped) and fit is InTheWay)
+  no-admission-keeps-a-draining-head-out: not (pred is Holds and h is Waits and a is Ended and (w is Full or w is Capped) and fit is InTheWay)
   never-at-a-sliver: not (w is Capped and cores is Sliver)
   capped-only-for-cores: not (w is Capped and cores is Plenty)
   memory-in-full: not ((w is Full or w is Capped) and mem is Short)
+  blocker-uncapped-first: not (o is Admitted and w is Capped and h is Waits and fit is InTheWay and g is Held)
 ```

@@ -30,4 +30,6 @@ variant not-only-cores capped-only-for-cores "$guard" \
   'requires "(cores is Some or cores is Plenty) and mem is Fits and (not (h is Waits) or (a is Runs and (fit is Beside or len is Short)))"'
 variant memory-cut memory-in-full "$guard" \
   'requires "cores is Some and (not (h is Waits) or (a is Runs and (fit is Beside or len is Short)))"'
+variant admits-past-a-capped-blocker blocker-uncapped-first \
+  'requires "a is Ended and not (w is Capped and h is Waits and fit is InTheWay and g is Held)"' 'requires "a is Ended"'
 exit $failed

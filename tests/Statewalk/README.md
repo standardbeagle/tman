@@ -46,7 +46,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 | `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |
 | `admission.kdl`, `admission_lane.kdl` | admission past the bookings, replayed from build3's own traces: see "The admission models" below |
-| `cpu-cap.kdl` | CPU-capped admission: a run that waits only on cores starts at the free cores, never under the floor, never with its memory short, never past a draining head whose start it would delay, judged on its stretched duration. check and TLC only (`CpuCapTests.cs` has the arithmetic); each protection taken out must fail check (`cpu-cap-unprotected.sh`); its page, [docs/state/cpu-cap.md](../../docs/state/cpu-cap.md), is generated (`state-docs.sh`) |
+| `cpu-cap.kdl` | CPU-capped admission: a run that waits only on cores starts at the free cores, never under the floor, never with its memory short, never past a draining head whose start it would delay, judged on its stretched duration; once its projection fails and it is in the head's way, it is raised before anything else is admitted (`blocker-uncapped-first`, design §5 I5). check and TLC only (`CpuCapTests.cs` has the arithmetic); each protection taken out must fail check (`cpu-cap-unprotected.sh`); its page, [docs/state/cpu-cap.md](../../docs/state/cpu-cap.md), is generated (`state-docs.sh`) |
 
 ### Race models
 
