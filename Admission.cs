@@ -274,6 +274,18 @@ public static class Admission
         Capacity.BeyondReserve(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
 
     /// <summary>
+    /// The part of the host's unattributed load the user's reserve covers: the user's own work, which the queue's budget already left
+    /// out (<see cref="Capacity.Effective"/>), so measured admission must not charge it again. Null where the host cannot be measured.
+    /// </summary>
+    internal static AdmissionCost? ReserveLoad(List<RunRecord> admitted, Capacity.Surface surface, Host.Usage? host) =>
+        ReserveLoad(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
+
+    internal static AdmissionCost? ReserveLoad(AdmissionCost? unattributed, Capacity.Surface surface) =>
+        unattributed is { } u && Capacity.BeyondReserve(u, surface) is { } beyond
+            ? new AdmissionCost(Math.Max(0, u.Cores - beyond.Cores), Math.Max(0, u.MemMb - beyond.MemMb))
+            : null;
+
+    /// <summary>
     /// Unattributed load less the work the peer booked to run here (<see cref="Capacity.PeerReading.Here"/>):
     /// the surface's budget already has that booking off, so its load must not be charged a second time.
     /// </summary>

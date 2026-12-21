@@ -9,6 +9,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Measured admission leaves the user's reserve out of the room, as the bookings do.** A queue's budget already leaves the reserve
+  out (`user-reserve`), but the measured room charged everything the host used, the user's own work included, against that budget:
+  on the hub (8 cores, 6 reserved, a default queue of 2) the agents' 2.9 busy cores read as the queue's, and the room was -1.5 cores
+  free while the queue's runs used 0.6. On a runner it understated free memory by up to the reserve (2 GB on build3, 8 GB on
+  beagle-ab). The host load the reserve covers (unattributed load up to the reserve, as `Capacity.BeyondReserve` reckons it) is now left
+  out of `inUseMb` and `busyCores`; `tman queue --json` and `measured.jsonl` carry it as `reserveMb` and `reserveCores`.
+
 ### Added
 
 - **The caller declares what an end means, and the outcome believes it.** A run labelled `queue-timeout=retry` is one its caller
@@ -59,6 +68,10 @@ below 1.0, behavior changes land in minor releases.
   2 minutes, and a CI job's hold to last as long as that job has (its p90, now kept with the job's memory). Other holds and services still
   never end. The queue report's `expectedStartAt` follows the same rule. Replayed over the last week, it cut the longest big-job wait in
   every case (by up to a third) at the cost, under 1.5x load, of up to 14% more CI wait.
+
+- **Times on the wire are relative too.** `tman queue --json` carries `now` (this machine's clock) and, beside each absolute time
+  (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`), its seconds from now (`expectedStartInSeconds`, ...). A placer comparing two
+  runners compared two clocks; it now compares seconds (docs/design/scheduling.md §11, N5; gap 15).
 
 ## [0.27.0] - 2026-12-20
 

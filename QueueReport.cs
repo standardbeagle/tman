@@ -81,7 +81,7 @@ public static class QueueReport
         // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
-        var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now);
+        var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
         var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);
@@ -102,6 +102,8 @@ public static class QueueReport
         Capacity.Surface? surface = null) =>
         JsonReport.Document(w =>
         {
+            // this machine's clock: every *At below is in it, and has an *InSeconds beside it relative to this (N5)
+            JsonReport.Time(w, "now", now);
             w.WriteStartObject("host");
             w.WriteNumber("cores", Host.Cores);
             w.WriteNumber("memMb", Host.MemMb);
@@ -143,7 +145,7 @@ public static class QueueReport
                 w.WriteBoolean("bookedAdmitsNow", q.BookedAdmitsProbe);
                 w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
                 // when such a run is expected to start here, the waiters counted as ahead of it (Measured.ExpectedStart): what a scheduler over several machines compares
-                JsonReport.Time(w, "expectedStartAt", q.ProbeStart);
+                JsonReport.Time(w, "expectedStartAt", q.ProbeStart, now);
                 w.WriteEndObject();
                 if (q.Room is { } room)
                 {
@@ -188,7 +190,7 @@ public static class QueueReport
                     w.WriteNull("position");
                     JsonReport.Number(w, "queuedSeconds", r.QueuedSeconds);
                     // when its history says it ends, for an ETA; and what it may still add to the memory in use (Measured)
-                    JsonReport.Time(w, "predictedEndAt", Admission.PredictedEnd(r, now));
+                    JsonReport.Time(w, "predictedEndAt", Admission.PredictedEnd(r, now), now);
                     w.WriteNumber("toComeMb", Measured.ToComeMb(r, now));
                     if (r.MemNeedCurve is not null || r.Prediction?.RestPeakMb is not null)
                         JsonReport.Number(w, "restPeakMb", Measured.RestPeak(r, now - (r.AdmittedUtc ?? now)));
@@ -223,8 +225,8 @@ public static class QueueReport
                     // it together (an estimate for an ETA, never a promise; null when nothing ahead is predictable)
                     var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
-                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _));
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, now) : null);
+                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _), now);
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, now) : null, now);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);

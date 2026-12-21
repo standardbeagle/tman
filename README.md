@@ -723,6 +723,9 @@ free memory = budget − memory in use − Σ what admitted work may still add �
 free cores  = budget − busy cores − Σ cores of runs too new to show
 ```
 
+Memory in use and busy cores are the host's, less the user's own load inside their `user-reserve`: the budget leaves the reserve out
+already, so load within it is not the queue's (`reserveMb`, `reserveCores`). Load past the reserve is charged, as the bookings charge it.
+
 What an admitted run **may still add**: a run younger than a minute, or with no sample yet, its whole booking; a warm run, a
 minute of its present growth, or the rest of its predicted peak if that is more. The rest of the peak comes from the run's
 history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,
@@ -758,7 +761,10 @@ run started with the label `prio=N` has that priority until then. `tman queue --
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
 on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside every other
-waiter, each run taken to last its p90; null when nothing can be said.
+waiter, each run taken to last its p90; null when nothing can be said. Every absolute time in `tman queue --json`
+(`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
+document carries `now`, this machine's clock: a placer comparing machines compares the seconds, never two clocks
+(docs/design/scheduling.md §11, N5).
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the

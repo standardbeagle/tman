@@ -390,6 +390,19 @@ public static class JsonReport
     }
 
     /// <summary>UTC, ISO 8601 with its Z: a record's times are UTC whatever kind they read back as.</summary>
+    /// <summary>
+    /// An absolute time, and beside it how far it is from <paramref name="now"/> in seconds (<c>expectedStartAt</c> →
+    /// <c>expectedStartInSeconds</c>, negative once past). A reader on another machine compares the seconds, never two clocks
+    /// (docs/design/scheduling.md §11, N5); the document's <c>now</c> says what this machine's clock read.
+    /// </summary>
+    internal static void Time(Utf8JsonWriter w, string name, DateTime? value, DateTime now)
+    {
+        Time(w, name, value);
+        var rel = (name.EndsWith("At", StringComparison.Ordinal) ? name[..^2] : name) + "InSeconds";
+        if (value is { } v) w.WriteNumber(rel, Math.Round((v - now).TotalSeconds, 1));
+        else w.WriteNull(rel);
+    }
+
     internal static void Time(Utf8JsonWriter w, string name, DateTime? value)
     {
         if (value is { } v) w.WriteString(name, DateTime.SpecifyKind(v, DateTimeKind.Utc));

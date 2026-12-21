@@ -123,7 +123,12 @@ public static class Measured
             : booked;
 
     /// <summary>The room a pass judges by. Never null: a room that is closed says why.</summary>
-    internal static Room RoomOf(NamedQueue budget, IEnumerable<RunRecord> admitted, PressureState? pressure, Host.Usage? host, double margin, DateTime now)
+    /// <param name="reserve">The host load the user's reserve covers (<see cref="Admission.ReserveLoad(List{RunRecord}, Capacity.Surface, Host.Usage?)"/>):
+    /// the budget already leaves the reserve out, so this load is not the queue's. Charged as in use, it counted the user's own work twice: on the
+    /// hub (2026-12-21), whose default queue is 2 of 8 cores once the user's 6 are reserved, the agents' 2.9 busy cores made the room
+    /// -1.5 cores free while the queue's own runs used 0.6.</param>
+    internal static Room RoomOf(NamedQueue budget, IEnumerable<RunRecord> admitted, PressureState? pressure, Host.Usage? host, double margin, DateTime now,
+        Admission.AdmissionCost? reserve = null)
     {
         var room = new Room { Margin = margin, BudgetCores = budget.Cores, BudgetMemMb = budget.MemMb };
         // work booked here that runs on the peer surface (Capacity.RunsOnPeer: a WSL hold for a Windows CI job or E2E run) is in neither this
@@ -135,9 +140,10 @@ public static class Measured
         room.MarginMb = (long)(margin * budget.MemMb);
         if (host is { } h)
         {
-            (room.InUseMb, room.BusyCores) = (h.MemMb, Math.Round(h.Cores, 2));
-            room.FreeMemMb = budget.MemMb - h.MemMb - room.ToComeMb - room.MarginMb;
-            room.FreeCores = Math.Round(budget.Cores - h.Cores - room.ToComeCores, 2);
+            (room.ReserveMb, room.ReserveCores) = (reserve?.MemMb ?? 0, Math.Round(reserve?.Cores ?? 0, 2));
+            (room.InUseMb, room.BusyCores) = (Math.Max(0, h.MemMb - room.ReserveMb), Math.Round(Math.Max(0, h.Cores - room.ReserveCores), 2));
+            room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
+            room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
         }
         room.Closed = host is null ? "this host's use is not measured here"
             : pressure is null ? "no fresh judgement of this machine's pressure (no watcher, or pressure and floor are off)"
@@ -218,8 +224,12 @@ public static class Measured
     {
         public double BudgetCores { get; set; }
         public long BudgetMemMb { get; set; }
+        /// <summary>What the host uses and how busy it is, less what the user's reserve covers.</summary>
         public long InUseMb { get; set; }
         public double BusyCores { get; set; }
+        /// <summary>The host load the user's reserve covers, left out of <see cref="InUseMb"/> and <see cref="BusyCores"/>.</summary>
+        public long ReserveMb { get; set; }
+        public double ReserveCores { get; set; }
         public long ToComeMb { get; set; }
         public double ToComeCores { get; set; }
         public long MarginMb { get; set; }
@@ -239,7 +249,8 @@ public static class Measured
 
         public string Describe() => Closed is { } why ? $"closed: {why}"
             : $"free {FreeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores, {Canon.Mem(FreeMemMb)} " +
-              $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy; " +
+              $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy" +
+              (ReserveMb > 0 || ReserveCores > 0 ? $", beyond the user's {Canon.Mem(ReserveMb)}, {ReserveCores.ToString("0.#", CultureInfo.InvariantCulture)} cores in their reserve" : "") + "; " +
               $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores; margin {Canon.Mem(MarginMb)})";
 
         public void Write(System.Text.Json.Utf8JsonWriter w)
@@ -248,6 +259,8 @@ public static class Measured
             w.WriteNumber("freeMemMb", FreeMemMb);
             w.WriteNumber("inUseMb", InUseMb);
             w.WriteNumber("busyCores", BusyCores);
+            w.WriteNumber("reserveMb", ReserveMb);
+            w.WriteNumber("reserveCores", ReserveCores);
             w.WriteNumber("toComeMb", ToComeMb);
             w.WriteNumber("toComeCores", ToComeCores);
             w.WriteNumber("marginMb", MarginMb);
@@ -277,6 +290,7 @@ public static class Measured
         (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
             (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
         (line["busyCores"], line["toComeCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.BudgetCores);
+        (line["reserveMb"], line["reserveCores"]) = (room.ReserveMb, room.ReserveCores);
     }
 
     /// <summary>How often a queue with waiters logs a <c>sample</c> line.</summary>

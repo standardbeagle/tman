@@ -1,0 +1,74 @@
+// What memory a young run with no prediction is charged as still to come (docs/design/scheduling.md §13, E5a; Measured.ToComeMb). A run
+// that joined with no prediction has no curve to read its growth from, so it was charged its whole booking less its use for as long as it
+// ran: on build3 (2026-12-21) two runs booked 3 GB, used 200 MB and held 5 GB of the queue's room. Now, once it has run
+// `young-charge-after` (5 min) it is charged k (`young-charge-k`, 2.5) times the most it has needed so far, never more than its booking;
+// before that, its booking as always. A run with a prediction is charged by its curve (E5); this rule never touches it.
+//
+// One young run and one waiter that fits only if the young run is charged less than its booking. The charge is not stored: every pass
+// computes it from what it reads, so the waiter's admission is where the rule acts.
+// Fit: whether k x the young run's peak so far is under its booking (Under) or not (Over).
+// Not modelled: the figures (the replay in the design fits N and k from recorded need curves); growth after the waiter was admitted (k is
+// chosen so that 99% of recorded runs stayed under it); the growth-over-the-last-minute floor every charge keeps.
+model "young-charge"
+fixture "one-young-run"
+actor "tman" role="tman"
+actor "work" role="work"
+
+machine "Prediction" {
+    state "None" initial=#true terminal=#true observe="joined with no prediction"
+    state "Has" terminal=#true observe="joined with a prediction: charged by its curve"
+    instance "pred"
+    action "predicted" environment=#true description="a prediction is given when the run joins, before anything waits on it" {
+        requires "run is Fresh and waiter is Waits"
+        move from="None" to="Has"
+        roles "work"
+    }
+}
+
+machine "Fit" {
+    state "Under" initial=#true terminal=#true observe="k x its peak so far is under its booking"
+    state "Over" terminal=#true observe="k x its peak so far is at or over its booking: the booking is the smaller figure"
+    instance "fit"
+    action "outgrows" environment=#true {
+        requires "run in (Fresh, Shown) and waiter is Waits"
+        move from="Under" to="Over"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Fresh" initial=#true observe="has run less than young-charge-after"
+    state "Shown" observe="has run young-charge-after: its working set is seen"
+    state "Ended" terminal=#true observe="ended: charged nothing"
+    instance "run"
+    action "shows" environment=#true {
+        move from="Fresh" to="Shown"
+        roles "work"
+    }
+    action "ends" environment=#true {
+        move from="Fresh" to="Ended"
+        move from="Shown" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Waiter" {
+    state "Waits" initial=#true terminal=#true observe="waits: room short while the young run is charged its booking"
+    state "OnShown" terminal=#true observe="admitted on the room the young run's shown charge leaves"
+    state "OnFreed" terminal=#true observe="admitted once the young run ended"
+    instance "waiter"
+    action "admitOnShown" description="young-charge-after has passed, nothing predicts it, and k x its peak is the smaller figure" {
+        requires "run is Shown and pred is None and fit is Under"
+        move from="Waits" to="OnShown"
+        roles "tman"
+    }
+    action "admitOnFreed" {
+        requires "run is Ended"
+        move from="Waits" to="OnFreed"
+        roles "tman"
+    }
+}
+
+invariant "fresh-charged-its-booking" "not (waiter is OnShown and run is Fresh)"
+invariant "a-prediction-is-charged-by-its-curve" "not (waiter is OnShown and pred is Has)"
+invariant "never-over-its-booking" "not (waiter is OnShown and fit is Over)"
