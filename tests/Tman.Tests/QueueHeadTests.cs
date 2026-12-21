@@ -177,17 +177,31 @@ public sealed class QueueHeadTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
-    public async Task NothingGoesPastAStarvingHead_WhenWhatHoldsItHasNoPredictedEnd_OrIsPastIt()
+    public async Task NothingGoesPastAStarvingHead_WhenWhatHoldsItIsAHoldThatNeverEnds()
     {
         var q = StarvingHeadBehind(admittedWallSeconds: null);
+        var hold = Store.Load("occupy000001")!;
+        hold.Hold = true;   // not a CI job's hold with a recorded duration: it stays
+        Store.Save(hold);
         Assert.False(await Admission.ClaimAdmission(Candidate(wallSeconds: 1), q, Small, false, null, null, default),
-            "a run went past a starving head whose blocker may end at any moment");
+            "a run went past a starving head whose blocker never ends");
+    }
 
-        // an admitted run past its predicted end may end now: the same
+    // build3, 2026-12-20: 20 runs waited behind a 10 GB head, 28 cores idle, because a run of no history stood in its way. Since 0.28 a blocker
+    // with no history, or past its p90, is expected to take its age again (at least 2 minutes): only a run that ends before then goes past.
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ABlockerWithNoHistoryOrPastItsP90_IsExpectedToTakeItsAgeAgain_AndOnlyARunThatEndsFirstGoesPast()
+    {
+        var q = StarvingHeadBehind(admittedWallSeconds: null, admittedAgo: TimeSpan.FromMinutes(5));
+        Assert.False(await Admission.ClaimAdmission(Candidate(wallSeconds: 3600), q, Small, false, null, null, default),
+            "an hour-long run went past a head projected to start in five minutes");
+        Assert.True(await Admission.ClaimAdmission(Candidate(wallSeconds: 1), q, Small, false, null, null, default),
+            "a one-second run waited behind a head whose blocker has no history");
+
         Clear("occupy000001");
-        Occupy("occupy000002", cores: 3, memMb: 3 * 1024, wallSeconds: 60, admittedAgo: TimeSpan.FromMinutes(5));
-        Assert.False(await Admission.ClaimAdmission(Candidate(wallSeconds: 1), q, Small, false, null, null, default),
-            "a run went past a starving head whose blocker is overdue");
+        Occupy("occupy000002", cores: 3, memMb: 3 * 1024, wallSeconds: 60, admittedAgo: TimeSpan.FromMinutes(5));   // overdue: the same
+        Assert.False(await Admission.ClaimAdmission(Candidate(wallSeconds: 3600), q, Small, false, null, null, default),
+            "an hour-long run went past a head whose blocker is overdue");
     }
 
     [UnixFact("writes records this process's runner owns")]

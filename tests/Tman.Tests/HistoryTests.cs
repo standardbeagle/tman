@@ -100,6 +100,43 @@ public sealed class HistoryTests : IDisposable
         Assert.Contains("latest run's peak 6.8G (over the p90 peak 2.1G of 21 runs of this work) × 1.1", grown.Why);
     }
 
+    static Dictionary<string, string> Focus(Dictionary<string, string> l, string focus) { l[History.FocusLabel] = focus; return l; }
+
+    [Fact]
+    public void AFilteredRunLearnsOnlyFromFilteredRuns_AndAFullSuiteOnlyFromRunsNotKnownToBeFiltered()
+    {
+        // beagle-ab, 2026-12-20: a focused test run that peaks at 674 MB was predicted 5.2G, the p90 of the repository's full suites
+        for (var i = 0; i < 5; i++) History.Record(Finished(Focus(Work("dotnet test"), "full"), 4700, 100, 100));
+        Assert.Null(History.Predict(Focus(Work("dotnet test x"), "filtered"), "g"));   // nothing alike yet: the flag or the default books it
+        for (var i = 0; i < 3; i++) History.Record(Finished(Focus(Work("dotnet test"), "filtered"), 600, 100, 100));
+        var focused = History.Predict(Focus(Work("dotnet test x"), "filtered"), "g")!;
+        Assert.Equal(768, focused.MemMb);   // 600 x 1.1 = 660 -> 768
+        var full = History.Predict(Focus(Work("dotnet test x"), "full"), "g")!;
+        Assert.Equal(5376, full.MemMb);     // 4700 x 1.1 = 5170 -> 5376
+        // a run that says nothing of its focus is predicted as before, from every run
+        Assert.Equal(5376, History.Predict(Work("dotnet test x"), "g")!.MemMb);
+    }
+
+    [Fact]
+    public void ARunsFocusIsItsLabel_ElseWhatItsCommandLineSays()
+    {
+        var run = Finished(Work(), 1, 1, 1);
+        run.Command = "bash";
+        run.Args = ["-c", "dotnet test tests/A.csproj --filter \"FullyQualifiedName~Inbox\" 2>&1 | tail"];
+        Assert.True(History.FocusOf(null, run));
+        run.Args = ["-c", "dotnet test tests/A.csproj"];
+        Assert.False(History.FocusOf(null, run));
+        Assert.True(History.FocusOf(Focus(Work(), "filtered"), run));
+        Assert.Null(History.FocusOf(Work(), null));
+        Assert.True(WorkIdentity.Filtered("pytest", ["-q", "-k", "lend"]));
+        Assert.True(WorkIdentity.Filtered("npx", ["playwright", "test", "--grep=inbox"]));
+        Assert.True(WorkIdentity.Filtered("tman", ["testf", "FullyQualifiedName~X"]));
+        Assert.False(WorkIdentity.Filtered("dotnet", ["build", "-c", "Release"]));
+        // what it is filed with
+        History.Record(Focus(Work(), "filtered") is var l ? Finished(l, 500, 10, 10) : null!);
+        Assert.Contains("\"focused\":true", File.ReadAllText(Directory.GetFiles(History.Dir, "*.jsonl")[0]));
+    }
+
     [Fact]
     public void AKeyWithFewRunsFallsBackOnItsRepositorysPool_AndAnotherRepoIsNotPooled()
     {
@@ -184,13 +221,43 @@ public sealed class HistoryTests : IDisposable
     }
 
     [Fact]
+    public void ANewCommandIsPredictedFromItsProgramAndFirstWord_BeforeTheWholePool()
+    {
+        // agnt, 2026-12-20: `go vet ./internal/mocks` under a new run name fell to the pool of every go command (3.8G for a 2G vet)
+        for (var i = 0; i < 4; i++) History.Record(Finished(Work("go_vet_./internal/daemon", repo: "agnt"), 1800, 100, 100));
+        History.Record(Finished(Work("go_vet", repo: "agnt"), 2000, 100, 100));
+        for (var i = 0; i < 6; i++) History.Record(Finished(Work("go_test_./...", repo: "agnt"), 7000, 100, 100));
+        var p = History.Predict(Work("go_vet_./internal/mocks", repo: "agnt"), "g")!;
+        Assert.Equal(("stem", 5), (p.Source, p.Runs));
+        Assert.Equal(2304, p.MemMb);   // the vets' 2000 x 1.1 = 2200 -> 2304, not the tests' 7000
+        Assert.Contains("5 runs of the repository's `go vet` commands", p.Why);
+        Assert.Null(p.RestPeakMb);
+
+        History.StemRule = false;
+        try { Assert.Equal("pooled", History.Predict(Work("go_vet_./internal/mocks", repo: "agnt"), "g")!.Source); }
+        finally { History.StemRule = true; }
+    }
+
+    [Fact]
+    public void ACommandOfTwoWordsHasNoStemOfItsOwn_AndAStemOfTooFewRunsFallsToThePool()
+    {
+        Assert.Equal("go_vet", History.StemOf("agnt|f|go_vet_./internal/mocks|12c"));
+        Assert.Equal("go_vet", History.StemOf("agnt|f|go_vet|12c"));
+        Assert.Null(History.StemOf("agnt|f|./test|12c"));
+        Assert.Null(History.StemOf("bucket|x@/w|12c"));
+        for (var i = 0; i < 2; i++) History.Record(Finished(Work("go_vet_./a", repo: "agnt"), 1800, 100, 100));
+        for (var i = 0; i < 6; i++) History.Record(Finished(Work("go_test_./...", repo: "agnt"), 7000, 100, 100));
+        Assert.Equal("pooled", History.Predict(Work("go_vet_./b", repo: "agnt"), "g")!.Source);
+    }
+
+    [Fact]
     public void APooledPredictionIsNeverScaledByTheChange()
     {
         // build3, 2026-12-07: a 6G pooled p90 x a change factor of 1.7 x 1.25 (the headroom then) booked the 12.8G head that 16 runs
         // waited behind. The pool is other commands; its median of test projects says nothing about this one
         for (var i = 0; i < 6; i++) History.Record(Finished(Work("dotnet_test", tests: "2"), 6000, 400, 100));
         var p = History.Predict(Work("dotnet_test_X", tests: "40"), "g")!;
-        Assert.Equal("pooled", p.Source);
+        Assert.Equal("stem", p.Source);   // the same program and first word: other commands too, so no more scaled than a pool
         Assert.Equal(1.0, p.Factor);
         Assert.Equal(6656, p.MemMb);   // 6000 x 1.1 = 6600 -> 6656, not doubled
         Assert.Equal(100, p.WallSeconds);

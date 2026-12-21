@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Tman.Tests;
 
-/// <summary>Memory booked from what the same work needed (<see cref="Sizing"/>): down in steps, back at the first sign of need.</summary>
+/// <summary>Memory booked from what the same work needed (<see cref="Sizing"/>): the highest need plus a quarter, and the asked figure again at the first sign that it is too little.</summary>
 [Collection("cwd")]
 public sealed class SizingTests : IDisposable
 {
@@ -46,14 +46,14 @@ public sealed class SizingTests : IDisposable
     }
 
     [Fact]
-    public void OnBooksAFifthLessAtATime_FiveCleanRunsApart_DownToWhatTheWorkNeeds()
+    public void OnBooksTheHighestNeedPlusAQuarter_AtOnce_AfterFiveCleanRuns()
     {
         Switch("on");
-        var booked = Enumerable.Range(0, 40).Select(i => Run(2000, family: "agent" + i).Booked).ToList();
-        Assert.Equal(Enumerable.Repeat(8192L, 6), booked.Take(6));      // five to learn from, one measured at the asked size
-        Assert.Equal(Enumerable.Repeat(6592L, 5), booked.Skip(6).Take(5));
-        Assert.Equal(Enumerable.Repeat(5248L, 5), booked.Skip(11).Take(5));
-        Assert.Equal(2304, booked[^1]);                                 // 2000 × 1.15, to 64 MB
+        var booked = Enumerable.Range(0, 12).Select(i => Run(i == 3 ? 2400 : 2000, family: "agent" + i).Booked).ToList();
+        Assert.Equal(Enumerable.Repeat(8192L, 5), booked.Take(5));
+        Assert.Equal(Enumerable.Repeat(3008L, 7), booked.Skip(5));      // 2400 × 1.25, to 64 MB
+        Run(7000);
+        Assert.Equal(8192, Run(2000).Booked);                           // never more than was asked
     }
 
     [Fact]
@@ -63,10 +63,10 @@ public sealed class SizingTests : IDisposable
         var tests = Enumerable.Range(0, 40).Select(_ => Run(2000, family: "t", kind: "test")).ToList();
         var e2e = Enumerable.Range(0, 40).Select(_ => Run(2000, family: "e", kind: "e2e")).ToList();
         var bare = Enumerable.Range(0, 40).Select(_ => Run(2000, family: "u")).ToList();
-        Assert.Equal(2304, tests[^1].Booked);                      // named: booked at its size
+        Assert.Equal(2560, tests[^1].Booked);                      // named: booked at its size
         Assert.All(e2e.Concat(bare), r => Assert.Equal(8192, r.Booked)); // not named, or no kind: what was asked
-        Assert.Equal(2304, e2e[^1].Sized);                         // ... and still observed
-        Assert.Equal(2304, bare[^1].Sized);
+        Assert.Equal(2560, e2e[^1].Sized);                         // ... and still observed
+        Assert.Equal(2560, bare[^1].Sized);
     }
 
     [Theory]
@@ -84,25 +84,32 @@ public sealed class SizingTests : IDisposable
     {
         var runs = Enumerable.Range(0, 40).Select(_ => Run(2000)).ToList();
         Assert.All(runs, r => Assert.Equal(8192, r.Booked));
-        Assert.Equal(2304, runs[^1].Sized);
+        Assert.Equal(2560, runs[^1].Sized);
         Switch("off");
         Assert.Equal((8192, null), Run(2000));
     }
 
     [Fact]
-    public void OneRunNearItsSizeGivesTheCutBack_AndTheNextTryIsAWeekLaterAndHalfAsDeep()
+    public void ARunNearItsSizeGivesTheCutBack_UntilFiveCleanRunsAtTheAskedFigure()
     {
-        var s = new Sizing.State { Runs = Sizing.CleanRuns };
-        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        Sizing.Advance(s, 8192, 8192, 2000, true, 2300, now);
-        Assert.Equal(0.8, s.At);
-        // it needs no clean run to take a cut back: a run that came this near is the evidence
-        Sizing.Advance(s, 8192, 6592, 6300, false, 7245, now);
-        Assert.Equal((1, 0.1), (s.At, s.Step));
-        for (var i = 0; i < 20; i++) Sizing.Advance(s, 8192, 8192, 2000, true, 2300, now.AddDays(6));
-        Assert.Equal(1, s.At);
-        Sizing.Advance(s, 8192, 8192, 2000, true, 2300, now.AddDays(7));
-        Assert.Equal(0.9, s.At);
+        Switch("on");
+        for (var i = 0; i < 5; i++) Run(2000);
+        Assert.Equal(2560, Run(2432, clean: false).Booked);              // 95% of 2560: it may have been held to it
+        Assert.All(Enumerable.Range(0, 2).Select(_ => Run(2000)), r => Assert.Equal(8192, r.Booked));
+        Assert.Equal(8192, Run(2000, clean: false).Booked);              // not clean: shows nothing, and counts for nothing
+        Assert.All(Enumerable.Range(0, 2).Select(_ => Run(2000)), r => Assert.Equal(8192, r.Booked));
+        Assert.Equal(8192, Run(3000).Booked);                            // the fifth, and what the work needs when nothing holds it
+        Assert.Equal(3776, Run(2000).Booked);                            // 3000 × 1.25
+    }
+
+    [Fact]
+    public void ARunStillOnACutCountsForNothingOnTheWayBack()
+    {
+        var s = new Sizing.State { Back = 2 };
+        Assert.False(Sizing.Advance(s, 8192, 2560, 2000, true));
+        Assert.True(Sizing.Advance(s, 8192, 8192, 2000, true));
+        Assert.True(Sizing.Advance(s, 8192, 2560, 2500, true));
+        Assert.Equal(Sizing.CleanRuns, s.Back);
     }
 
     [Fact]
@@ -113,16 +120,16 @@ public sealed class SizingTests : IDisposable
         foreach (var _ in Enumerable.Range(0, 5)) Run(1000);
         Run(5000, clean: false);
         for (var i = 0; i < 20; i++) Run(1000);
-        Assert.Equal(5760, Run(1000).Booked);   // 5000 × 1.15
+        Assert.Equal(6272, Run(1000).Booked);   // 5000 × 1.25
     }
 
     [Fact]
-    public void AProjectsOwnFigureIsNeverCut_AndAnUnknownCacheIsAllowedAFixedAmount()
+    public void AProjectsOwnFigureIsNeverCut()
     {
         Switch("on");
-        for (var i = 0; i < 40; i++) Run(2000, cache: null);
+        for (var i = 0; i < 10; i++) Run(2000, cache: null);
         Assert.Equal(6144, Run(2000, cache: null, project: 6144).Booked);
-        Assert.Equal(2816, Run(2000, cache: null).Booked);              // 2300 + 512
+        Assert.Equal(2560, Run(2000, cache: null).Booked);               // file cache is no need: the kernel gives it back
     }
 
     [Fact]
@@ -134,23 +141,27 @@ public sealed class SizingTests : IDisposable
         {
             var r = NewRun();
             Sizing.Apply(r, Asked, null);
-            (r.MemNeedMb, r.MemClean) = (i == 12 ? 6500 : 2000, true);   // one of them nearly fills its size
+            (r.MemNeedMb, r.MemClean) = (i == 12 ? 2500 : 2000, true);   // one of them nearly fills its size
             return r;
         }).ToList();
-        Assert.All(runs, r => Assert.Equal(6592, r.SizedMemMb));
+        Assert.All(runs, r => Assert.Equal(2560, r.SizedMemMb));
         Parallel.ForEach(runs, new ParallelOptions { MaxDegreeOfParallelism = 12 },
-            r => Sizing.Ran(History.KeyFor(r.Labels, r.Group), r, DateTime.UtcNow));
-        var state = Sizing.Load(Directory.GetFiles(History.Dir, "*.size").Single());
-        Assert.Equal(0.1, state.Step);
-        Assert.True(state.RestUntilUtc > DateTime.UtcNow.AddDays(6));
+            r => Sizing.Ran(History.KeyFor(r.Labels, r.Group), r));
+        Assert.Equal(Sizing.CleanRuns, Sizing.Load(Directory.GetFiles(History.Dir, "*.size").Single()).Back);
     }
 
     [Fact]
-    public void ALostStateBooksTheAskedFigureAgain()
+    public void ALostStateOrAnOlderTmansIsReadAsNoCutGivenBack()
     {
         Switch("on");
-        for (var i = 0; i < 20; i++) Run(2000);
-        foreach (var f in Directory.GetFiles(History.Dir, "*.size")) File.WriteAllText(f, "{");
+        for (var i = 0; i < 6; i++) Run(2000);
+        Run(2500);
+        var f = Directory.GetFiles(History.Dir, "*.size").Single();
         Assert.Equal(8192, Run(2000).Booked);
+        foreach (var text in new[] { "{", "{\"at\":0.64,\"before\":0.8,\"step\":0.2,\"runs\":3}", "{\"back\":99}" })
+        {
+            File.WriteAllText(f, text);
+            Assert.Equal(3136, Run(2000).Booked);                        // 2500 × 1.25
+        }
     }
 }

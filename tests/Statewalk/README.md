@@ -41,6 +41,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `hold-idle.kdl` | a hold whose work does nothing for two hours is charged no cores, and its booking again at the first CPU seen; work tman cannot see is never idle. check and TLC only: the CLI cannot move the clock |
 | `outcome-declared.kdl` | a queue timeout, an exit 75 and a release are fleet faults by their facts, except where the caller declared otherwise: `queue-timeout=retry` on an attempt it books again, the exit hint `busy`, the release reason `no-room:` (a fault). Never from timing: its unprotected variant (`unprotected/outcome-declared-timing.kdl`) calls every 5-minute timeout retrying and fails `the-give-up-is-a-fault`. check and TLC only: `OutcomeTests` has the rule |
 | `backfill.kdl` | a later run passes a waiter past `backfill-until` only when that one is projected to start no later for it: it ends first, or fits beside it. check and TLC only: `BackfillTests.cs` has the projection |
+| `sizes.kdl` | a run books less than was asked only after the clean runs that show what the work needs; one near its size gives the cut back, and a run still on the old cut counts for nothing. check and TLC only: `SizingTests.cs` has the figures |
 | `singleton.kdl` | `--name`: a second start is refused while the name is held; `--replace` kills the holder |
 | `deadline.kdl` | `--max-time` and `--stall` on real 4s timeouts (tman has no clock a CLI client can move) |
 | `race-*.kdl` | several tman processes racing for one record or lock: see "Race models" below |
@@ -78,7 +79,10 @@ release and the unit tests' build carry no seam, not even a check that one is of
 reads the test build's assembly for the seam names, and CI's smoke step reads the published binary for them.
 The driver gives each scenario a directory in `TMAN_SEAMS_DIR`; creating `<point>.arm` there makes the first
 process to reach the point take the arm, write `<point>.<pid>.hit` and wait for `<point>.<pid>.go` (two minutes
-at most); `<point>.off` switches a point off.
+at most); `<point>.off` switches a point off. The driver waits for the hit on the arm, never on a clock: while
+`<point>.arm` is still there the process is on its way, however slow the machine; once it is gone, the process
+holds the point or another process took it, and the step says which at once. Only a process still on its way
+after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 
 | point | where | holds |
 |---|---|---|

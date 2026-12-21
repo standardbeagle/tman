@@ -307,13 +307,23 @@ public class ReservationTests : IDisposable
     }
 
     [UnixFact("writes records this process's runner owns")]
-    public async Task Backfill_PastAReservation_IsRefused_WhenTheDrainIsNotPredictable()
+    public async Task Backfill_PastAReservation_IsRefused_WhenTheDrainIsAHold()
     {
-        // the admitted run has no history, so when the reserver could start is unknown
-        Occupy("finite000001", cores: 4, memMb: 4096);
+        // the admitted run is a hold that is not a CI job's: when the reserver could start is unknown
+        Occupy("finite000001", cores: 4, memMb: 4096, hold: true);
         Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
         Assert.False(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))),
             "a run passed a reservation whose start cannot be predicted");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task Backfill_PastAReservation_WhoseDrainHasNoHistory_IsAllowedOnlyForARunThatEndsBeforeItsAgeAgain()
+    {
+        // since 0.28 an admitted run with no history is expected to take its age again, at least 2 minutes
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of two minutes");
+        Assert.False(await Claim(Small("suite", p90: TimeSpan.FromMinutes(20))), "a twenty-minute run passed a reservation due in two");
     }
 
     [UnixFact("writes records this process's runner owns")]
@@ -331,7 +341,7 @@ public class ReservationTests : IDisposable
     [UnixTheory("writes records this process's runner owns")]
     [InlineData(9, false)]     // a median of 10 minutes: one to go
     [InlineData(12, false)]    // past it: its p90, 15 minutes, is the estimate, three to go
-    [InlineData(20, true)]     // past that too: nobody knows when it ends, so it holds nobody back
+    [InlineData(20, true)]     // past that too: it is expected to take its age again, 20 minutes, and the 5-minute run ends first
     public async Task ARunPastItsHistory_NoLongerKeepsARunThatFitsWaiting(int minutesIn, bool passes)
     {
         var running = Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
@@ -339,9 +349,9 @@ public class ReservationTests : IDisposable
         Store.Save(running);
         Wait("largewait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1));
         Assert.Equal(passes, await Claim(Small("suite", p90: TimeSpan.FromMinutes(5))));
-        // a waiter that drains the queue is passed only on a prediction, and there is none for it
+        // a waiter that drains the queue is passed only by a run that ends before its projected start: 20 minutes on, beside the first passer
         Admission.StarvationBound = TimeSpan.FromMilliseconds(100);
-        if (passes) Assert.False(await Claim(Small("later", p90: TimeSpan.FromMinutes(5))), "a run passed a starving waiter with no known start");
+        if (passes) Assert.False(await Claim(Small("later", p90: TimeSpan.FromMinutes(30))), "a run passed a starving waiter it would outlast");
     }
 
     [UnixFact("writes records this process's runner owns")]

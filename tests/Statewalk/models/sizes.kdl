@@ -1,0 +1,54 @@
+// What a run books when its caller asked for more than the work has needed (README "Sizes", Sizing). After five memory-clean runs it
+// books their highest need plus a quarter; a run that comes near that size gives the cut back, and the work books what is asked until
+// five clean runs at that figure have shown what it needs when nothing holds it. Runs of one work overlap: one that started on
+// the cut may end after the cut was given back.
+//
+// Not driven: the sizes are figures, not states the CLI shows. check and TLC only; SizingTests holds the figures.
+model "tman-sizes"
+fixture "none"
+
+actor "tman" role="process"
+
+machine "Work" {
+    state "Owes3" initial=#true observe="booked as asked: new (no sizedMemMb), or `back` over 2 in its .size file. Stands for the first three of the five"
+    state "Owes2" observe="the same, two clean runs to go"
+    state "Owes1" observe="the same, one to go"
+    state "Cut" observe="sizedMemMb under askedMemMb: the next run books its size"
+    field "owed" type="int" initial=3 bound=3 observe="not shown: the clean runs at the asked figure missing since the last sign that the size is too small, counted apart from the states to hold them to it"
+    instance "work"
+
+    action "cleanAsAsked" environment=#true description="a run that booked what was asked ends memory-clean" {
+        move from="Owes3" to="Owes2"
+        move from="Owes2" to="Owes1"
+        move from="Owes1" to="Cut"
+        roles "process"
+        add "owed" "-1"
+    }
+    action "nearItsSize" environment=#true description="the run on the cut ends within 5% of its size, which may be what held it there: the cut is given back, also when that is not the first sign" {
+        move from="Cut" to="Owes3"
+        move from="Owes1" to="Owes3"
+        move from="Owes2" to="Owes3"
+        move from="Owes3" to="Owes3"
+        requires "late is OnCut"
+        roles "process"
+        set "owed" "3"
+    }
+}
+
+machine "Run" {
+    state "None" initial=#true observe="no run on the cut"
+    state "OnCut" observe="a run admitted at its size; it may still run when another has given the cut back"
+    instance "late"
+
+    action "startOnCut" {
+        move from="None" to="OnCut"
+        requires "work is Cut"
+        roles "process"
+    }
+    action "end" environment=#true description="well under its size, or not clean: it shows nothing new and counts for nothing" {
+        move from="OnCut" to="None"
+        roles "process"
+    }
+}
+
+invariant "no-cut-before-the-clean-runs-at-the-asked-figure" "work in (Owes3, Owes2, Owes1) or work.owed == 0"
