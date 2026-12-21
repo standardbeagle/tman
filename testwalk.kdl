@@ -100,6 +100,8 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/nesting.kdl"
+  // each of nesting.kdl's protections taken out must fail check, the code before each fix among them
+  build "sh" "tests/Statewalk/models/nesting-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/sizes.kdl"
   statewalk "check" "tests/Statewalk/models/outcome-declared.kdl"
   // young-charge.kdl is check-only; each of its protections taken out must fail check

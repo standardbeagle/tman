@@ -4,33 +4,45 @@
 // this, any TMAN_RUN_ID nested, a made-up one included (the CI hook's old `ci-<runner>`), and a slots-only hold (an
 // agent's, 0 cores and 0 memory) let its work run unbooked and unceilinged.
 //
-// p is the record the child's TMAN_RUN_ID names. It starts Unknown (no live record has the id); the environment may
-// make it a live cost-booking run (or an unbooked one inside its own memory scope, which holds its whole tree), an unbooked
-// run with no scope, a live slots-only hold, or a run still queued, and may end it. c is the child; its
-// ceiling (cl) is applied when it books as its own.
+// p is the record the child's TMAN_RUN_ID names, as the child reads it from the store, never as its runner holds it in
+// memory. It starts Unknown (no live record has the id); the environment may make it a live cost-booking run, an
+// unbooked run with a memory scope of its own, an unbooked run with no scope, a live slots-only hold, or a run still
+// queued, which may then be admitted. Admission stamps the record and leaves it Queued until the runner has started the
+// child and saved Running (AdmittedUnsaved): the child can read that shape. place is where the child process really is:
+// inside its parent's memory scope, or not, whatever TMAN_MEM_SCOPE says. c is the child; its ceiling (cl) is applied
+// when it books as its own.
 //
 // Safety:
-// - `a-nested-run-is-paid-for`: a child runs nested (booking nothing) only while its parent is live and books cost.
+// - `a-nested-run-is-paid-for`: a child runs nested (booking nothing) only while its parent is live and books cost, or
+//   while the child really is inside its unbooked parent's own scope.
+// - `an-admitted-parents-child-nests`: a child books as its own because its parent is not admitted only while the
+//   parent's record shows no admission.
 // - `a-run-not-nested-keeps-the-ceiling`: a child that books as its own was held to the machine's run-ceiling.
-// - `no-circular-wait`: two slots-only holds' work never both wait for the slot the other hold keeps.
+// - `never-waits-for-a-held-slot`: a parent's work never waits for a slot its parent's tree holds already.
+// - `no-circular-wait`: two slot-holding parents' work never both wait for the slot the other keeps, nor do their
+//   work's nested runs, which reach the hold only through the work's OuterId.
 // - `a-peer-nested-step-is-paid-for`: a step naming `peer:<id>` nests only while that peer hold is live and booked, which
 //   only an answer from the peer's store can show; no answer, and it books as its own.
-// Unprotected variants (models/unprotected/): any id nests (a fake parent skips admission); a slots-only parent's work
-// books its own cost but skips the ceiling; a slots-only parent's work waits for a slot its hold lacks; a `peer:` id is
-// trusted without the peer's answer. `statewalk check` must report each one's violation.
 //
-// Check and TLC only: .NET tests drive the rule (NestingDecideTests) and GatedRun (NestingRunTests, and the nested-run
-// tests in NamedQueueTests, RunCeilingTests, SlotGateTests and RunLogTests, now under a live parent).
+// Each protection taken out must fail check on its invariant: nesting-unprotected.sh makes every variant from this file
+// (any id nests; a slots-only parent's work skips the ceiling; a hold's work waits for a slot its hold lacks, or for one
+// it holds; an admitted parent read as queued; TMAN_MEM_SCOPE trusted as a string; a work's nested run checked against
+// the work alone; a `peer:` id trusted without the peer's answer).
+//
+// Check and TLC only: .NET tests drive the rule (NestingDecideTests) and GatedRun (NestingRunTests, SameWorkHoldTests,
+// and the nested-run tests in NamedQueueTests, RunCeilingTests, SlotGateTests and RunLogTests, under a live parent).
 model "tman-nesting"
 
 actor "runner" role="runner"
 
 machine "Parent" {
     state "Unknown" initial=#true observe="no live record has the child's TMAN_RUN_ID"
-    state "CostLive" observe="tman list: the parent runs, admitted with cores or memory, or unbooked inside its own memory scope"
+    state "CostLive" observe="tman list: the parent runs, admitted with cores or memory"
+    state "AdmittedUnsaved" observe="the parent's record: State Queued, AdmittedUtc set, cores or memory booked (its runner has not saved Running yet)"
+    state "Scoped" observe="tman list: the parent runs unbooked, inside a memory scope of its own (tman-<id>.scope)"
     state "Unbounded" observe="tman list: the parent runs unbooked, with no memory scope of its own"
     state "SlotsLive" observe="tman list: the parent is a hold with a slot and no cores or memory"
-    state "Queued" observe="tman list: the parent waits in its queue"
+    state "Queued" observe="tman list: the parent waits in its queue, its record not admitted"
     state "Ended" terminal=#true observe="tman list: the parent's record is finished"
     instance "p"
 
@@ -42,6 +54,10 @@ machine "Parent" {
         move from="Unknown" to="SlotsLive"
         roles "runner"
     }
+    action "startsScoped" environment=#true description="a run with the id starts with no queue, inside a memory scope of its own" {
+        move from="Unknown" to="Scoped"
+        roles "runner"
+    }
     action "startsUnbounded" environment=#true description="a run with the id starts with no queue and no scope (no limit, no systemd user session, Windows)" {
         move from="Unknown" to="Unbounded"
         roles "runner"
@@ -50,12 +66,29 @@ machine "Parent" {
         move from="Unbounded" to="Ended"
         roles "runner"
     }
+    action "scopedEnds" environment=#true description="the scoped parent ends while no nested child runs under it" {
+        move from="Scoped" to="Ended"
+        roles "runner"
+        requires "not (c is NestedRun)"
+    }
+    action "scopedEndsWithItsTree" environment=#true description="the scoped parent ends and its nested child with it" {
+        move from="Scoped" to="Ended"
+        roles "runner"
+        effect instance="c" from="NestedRun" to="Done"
+    }
     action "queues" environment=#true description="the parent joins its queue and waits" {
         move from="Unknown" to="Queued"
         roles "runner"
     }
-    action "admitted" environment=#true description="the waiting parent is admitted with cores or memory" {
-        move from="Queued" to="CostLive"
+    // judged when the child decides: a parent admitted after its child chose to book as its own is a later event the
+    // child could not have seen, so the walk stops admitting it there
+    action "admitted" environment=#true description="the arbiter admits the waiting parent: AdmittedUtc stamped, the record still Queued" {
+        move from="Queued" to="AdmittedUnsaved"
+        roles "runner"
+        requires "not (c is WaitingNotAdmitted)"
+    }
+    action "savesRunning" environment=#true description="the runner has started the parent's command and saves the record Running" {
+        move from="AdmittedUnsaved" to="CostLive"
         roles "runner"
     }
     action "ends" environment=#true description="the parent ends while no nested child runs under it" {
@@ -80,18 +113,43 @@ machine "Ceiling" {
     instance "cl"
 }
 
+// Where the child process is, fixed before it asks: TMAN_MEM_SCOPE names a scope either way, since anyone can set it.
+machine "Place" {
+    state "InScope" initial=#true terminal=#true observe="/proc/self/cgroup: the child is inside tman-<parent>.scope"
+    state "Outside" terminal=#true observe="/proc/self/cgroup: the child is not inside that scope; TMAN_MEM_SCOPE names it all the same"
+    instance "place"
+
+    action "startedOutside" environment=#true description="the child was started from outside its parent's scope, with TMAN_MEM_SCOPE set by hand" {
+        move from="InScope" to="Outside"
+        roles "runner"
+        requires "c is Asked"
+    }
+}
+
 machine "Child" {
     state "Asked" initial=#true observe="tman run with TMAN_RUN_ID set"
     state "NestedRun" observe="tman list: the child under its parent, no queue, no admission"
     state "Waiting" observe="tman list: the child queued for its own admission"
+    state "WaitingNotAdmitted" observe="tman list: the child queued for its own admission, having said parent-not-admitted"
     state "OwnRun" observe="tman list: the child admitted with its own booking"
     state "Done" terminal=#true observe="the child's record is finished"
     instance "c"
 
-    action "nests" environment=#true description="the parent is live and books cost: the child is its work" {
+    action "nests" environment=#true description="the parent is live and books cost (admitted, saved or not): the child is its work" {
         move from="Asked" to="NestedRun"
         roles "runner"
-        requires "p is CostLive" bound=#true
+        requires "p in (CostLive, AdmittedUnsaved)" bound=#true
+    }
+    action "nestsInScope" environment=#true description="the unbooked parent's scope holds this process (/proc/self/cgroup): the child is its work" {
+        move from="Asked" to="NestedRun"
+        roles "runner"
+        requires "p is Scoped and place is InScope" bound=#true
+    }
+    action "booksOutsideScope" environment=#true description="parent-unbounded: the scope the variable names does not hold this process; the child books as its own" {
+        move from="Asked" to="Waiting"
+        roles "runner"
+        requires "p is Scoped and place is Outside" bound=#true
+        effect instance="cl" from="Unapplied" to="Applied"
     }
     action "booksUnderSlotsHold" environment=#true description="the parent is a slots-only hold: the child books its own cores and memory under the ceiling, not the hold's slot" {
         move from="Asked" to="Waiting"
@@ -111,14 +169,18 @@ machine "Child" {
         requires "p is Unbounded" bound=#true
         effect instance="cl" from="Unapplied" to="Applied"
     }
-    action "booksParentNotAdmitted" environment=#true description="parent-not-admitted: the parent still waits; the child books as its own" {
-        move from="Asked" to="Waiting"
+    action "booksParentNotAdmitted" environment=#true description="parent-not-admitted: the parent's record shows no admission; the child books as its own" {
+        move from="Asked" to="WaitingNotAdmitted"
         roles "runner"
         requires "p is Queued" bound=#true
         effect instance="cl" from="Unapplied" to="Applied"
     }
     action "admittedOwn" environment=#true description="tman admits the child on its own booking" {
         move from="Waiting" to="OwnRun"
+        roles "runner"
+    }
+    action "admittedOwnBesideQueuedParent" environment=#true description="tman admits the child on its own booking, its parent still waiting" {
+        move from="WaitingNotAdmitted" to="OwnRun"
         roles "runner"
     }
     action "nestedExits" environment=#true description="the nested child exits" {
@@ -131,20 +193,72 @@ machine "Child" {
     }
 }
 
-// Two slots-only holds and their work (D5 for a hold's work; an unbooked parent that holds a slot is the same pair: its child books as its
-// own, and the parent ends only after it). h1 holds a slot of queue A and h2 one of queue B; k1, h1's work,
-// needs a slot of B and k2, h2's work, one of A. A hold ends only after its work, so a child that waits for a slot while its
-// hold keeps its own can wait for ever on the other pair. The rule refuses it (`nested-needs-slot`) instead.
+// Two slot-holding parents and their work (D5 for work that books as its own: a slots-only hold's, or an unbooked
+// parent's). h1 holds a slot of queue A and h2 one of queue B, and each ends only after its work. k1, h1's work, asks for
+// slots; what it asks for is either a slot its parent's tree holds already (A, as its main queue or an also-queue) or one
+// it lacks (B), and k2 the other way round. A held slot is the work's already: booking it again waits on its own parent.
+// A lacked slot waited for while the parent keeps its own can wait for ever on the other pair. So the first is skipped
+// and the second refused (`nested-needs-slot`).
 machine "HoldWork" {
-    state "Asked" initial=#true observe="the hold's work asks tman run for a slot its hold lacks"
-    state "WaitsForSlot" observe="tman list: the child queued for that slot while its hold keeps its own"
+    state "Asked" initial=#true observe="the hold's work runs tman run --queue/--also-queue"
+    state "AsksHeld" observe="what it asks for includes a slot its hold's tree holds"
+    state "AsksLacked" observe="what it asks for includes a slot no run of its hold's tree holds"
+    state "Runs" observe="tman list: the work admitted on its own cores and memory, holding none of its hold's slots again"
+    state "WaitsForHeldSlot" observe="tman list: the work queued for a slot its own hold holds"
+    state "WaitsForSlot" observe="tman list: the work queued for that slot while its hold keeps its own"
     state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    state "Done" terminal=#true observe="the work's record is finished"
     instance "k1"
     instance "k2"
 
-    action "refusedSlot" environment=#true description="its hold holds a slot and lacks this one: refused at once" {
+    action "asksForAHeldSlot" environment=#true description="the work asks for its hold's queue, or an also-queue whose slot the hold holds" {
+        move from="Asked" to="AsksHeld"
+        roles "runner"
+    }
+    action "asksForALackedSlot" environment=#true description="the work asks for a slot its hold's tree does not hold" {
+        move from="Asked" to="AsksLacked"
+        roles "runner"
+    }
+    action "takesTheHeldSlot" environment=#true description="Nesting.SlotsFor / AlsoFor: the held slots are not booked again; it books its cores and memory" {
+        move from="AsksHeld" to="Runs"
+        roles "runner"
+    }
+    action "refusedSlot" environment=#true description="its hold's tree holds a slot and lacks this one: refused at once" {
+        move from="AsksLacked" to="Refused"
+        roles "runner"
+    }
+    action "workExits" environment=#true description="the work exits" {
+        move from="Runs" to="Done"
+        roles "runner"
+    }
+}
+
+// The work's own nested runs: g1 under k1 and g2 under k2, while the work runs. Each is nested (the work books cores), and
+// asks for the slot of the other pair's queue. The work holds no slot itself; its hold does, and only the work's OuterId
+// names the hold. The slot check walks there (Nesting.HeldAlong), so the nested run is refused, never left waiting.
+machine "WorkChild1" {
+    state "Asked" initial=#true observe="k1's nested run asks tman run --also-queue B"
+    state "WaitsForSlot" observe="tman list: the nested run queued for B while h1 keeps A"
+    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    instance "g1"
+
+    action "refusedAlongOuter" environment=#true description="HeldAlong reaches h1 through k1's OuterId: A is held and B lacked, refused" {
         move from="Asked" to="Refused"
         roles "runner"
+        requires "k1 is Runs"
+    }
+}
+
+machine "WorkChild2" {
+    state "Asked" initial=#true observe="k2's nested run asks tman run --also-queue A"
+    state "WaitsForSlot" observe="tman list: the nested run queued for A while h2 keeps B"
+    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    instance "g2"
+
+    action "refusedAlongOuter" environment=#true description="HeldAlong reaches h2 through k2's OuterId: B is held and A lacked, refused" {
+        move from="Asked" to="Refused"
+        roles "runner"
+        requires "k2 is Runs"
     }
 }
 
@@ -215,7 +329,9 @@ machine "PeerChild" {
     }
 }
 
-invariant "a-nested-run-is-paid-for" "c is NestedRun => p is CostLive"
-invariant "a-run-not-nested-keeps-the-ceiling" "c in (Waiting, OwnRun) => cl is Applied"
-invariant "no-circular-wait" "not (k1 is WaitsForSlot and k2 is WaitsForSlot)"
+invariant "a-nested-run-is-paid-for" "c is NestedRun => (p in (CostLive, AdmittedUnsaved) or (p is Scoped and place is InScope))"
+invariant "an-admitted-parents-child-nests" "c is WaitingNotAdmitted => p is Queued"
+invariant "a-run-not-nested-keeps-the-ceiling" "c in (Waiting, WaitingNotAdmitted, OwnRun) => cl is Applied"
+invariant "never-waits-for-a-held-slot" "not (k1 is WaitsForHeldSlot or k2 is WaitsForHeldSlot)"
+invariant "no-circular-wait" "not (k1 is WaitsForSlot and k2 is WaitsForSlot) and not (g1 is WaitsForSlot and g2 is WaitsForSlot)"
 invariant "a-peer-nested-step-is-paid-for" "d is NestedRun => q is PeerLive"
