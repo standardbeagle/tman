@@ -36,6 +36,10 @@ below 1.0, behavior changes land in minor releases.
   other's, would wait for ever. A parent holding no slot (a plain booking, a CI job's hold) still lets its nested run book and wait for
   one, which is safe because slot holders wait for nothing (docs/design/scheduling.md §8, D5; gap 10; model `nested-slot.kdl`).
 
+- **The PyPI package is `tman-runner`.** The name `tman` on PyPI belongs to another project, so no release could publish there.
+  Install with `uv tool install tman-runner` or `pipx install tman-runner`; the command is still `tman`. npm and the PowerShell
+  Gallery keep their names.
+
 ## [0.28.1] - 2026-12-21
 
 ### Fixed
