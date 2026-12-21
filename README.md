@@ -794,19 +794,30 @@ about 2 cores would have run it.
 - It is judged by the same rule as any run of that size (`Admission.Admits`): line order, a reservation, `backfill-until`, a
   starving waiter and an admitted exclusive run hold it as before, and a waiter ahead that drains the queue is passed only when it is
   projected to start no later beside it, or the capped run to end first on its **stretched** duration.
-- Its predicted duration is stretched by predicted ÷ granted cores, wherever an end is projected: a reservation's ETA, backfill,
-  `predictedEndAt`, the measured room's memory curve. Planning errs late: a run whose work never used its prediction ends sooner.
+- Its predicted duration is stretched wherever an end is projected: a reservation's ETA, backfill, `predictedEndAt`, the measured
+  room's memory curve. The stretch follows the work's CPU curve, learned from its uncapped runs (mean cores in each tenth of a run's
+  life, the p90 over runs): the mean over its tenths of max(1, cores ÷ grant). A test phase near one core runs at its own speed under a
+  cap of two, and a build phase at eight runs four times as long. Without a curve the stretch is the p90 peak cores ÷ grant, else
+  predicted ÷ granted. Planning errs late (`Admission.Stretch`).
+- A capped run that others wait behind is raised first (`Admission.Uncaps`). That is one holding a counted slot a waiter wants, or any
+  capped run while a waiter drains the queue (holds the reservation, waited past `backfill-until`, or is starving). When cores free
+  up, the pass raises it toward its prediction before admitting anything new, and its runner widens the quota within 5 seconds. A
+  grant never goes down. `admittedCores` is then the raised grant, `cappedAtCores` the one it started at, from which its end stays
+  projected. `measured.jsonl` logs `uncapped`.
 - Holds, exclusive runs, services, runs joined to another queue and light runs are never capped, nor is any run on macOS, which
   cannot hold a tree to a quota. Where a quota cannot be set at start (no systemd user session, no delegated cgroup), the run is
   started anyway and is only slower than the bookings say; tman never culls it for going over its grant.
-- The record says so: `admittedCores` is the grant and `cappedFromCores` what it was predicted at (`tman show`: "held to them;
+- The record says so: `admittedCores` is the grant, `cappedAtCores` the grant it started at and `cappedFromCores` what it was predicted at (`tman show`: "held to them;
   predicted N"); the run says "admitted at N of its predicted M cores" as it starts; `measured.jsonl` logs `capped`; the history
   reads a capped run that used its whole grant at its prediction, so capping never lowers the next prediction to the grant.
   `tman queue --json`'s probe carries `cappedAdmitsAtCores`.
 
 ```kdl
-scheduler { cpu-capped "off" }   // on (the default) | observe (logs would-cap, admits nothing) | off
+scheduler { cpu-capped "off" }   // on | observe (logs would-cap, admits nothing) | off
 ```
+
+Unset, it is `on` where `measured "on"` and `observe` elsewhere: a machine that admits on its measured room is one whose record the
+replay reproduces, and elsewhere the cap is watched before it acts.
 
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`

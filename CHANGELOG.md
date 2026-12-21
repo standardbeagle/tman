@@ -69,9 +69,13 @@ below 1.0, behavior changes land in minor releases.
   CPU quota (the scope, cgroup or Job Object that holds `max-cpu`), its memory booked in full. Never under half its predicted cores and at least one; judged by
   the same rule as any run of that size, so the line, a reservation, `backfill-until` and a starving waiter hold it as before, and a
   draining waiter ahead is passed only when its start is kept or the capped run ends first on its stretched duration. Every projected
-  end (a reservation's ETA, backfill, `predictedEndAt`, the measured memory curve) stretches a capped run by predicted ÷ granted cores.
-  The record carries `cappedFromCores`, `measured.jsonl` logs `capped`, `tman queue --json`'s probe `cappedAdmitsAtCores`;
-  `scheduler { cpu-capped "off" }` turns it off (`observe` logs `would-cap`). Never on macOS, nor for holds, exclusive runs, services,
+  end (a reservation's ETA, backfill, `predictedEndAt`, the measured memory curve) stretches a capped run by the work's uncapped CPU
+  curve, now recorded per tenth of each run's life (the record's `CpuCurve`, the history's `cpuCurve`): the mean of max(1, cores ÷ grant). Without a curve the stretch is the
+  p90 peak ÷ grant. A capped run that holds a slot a waiter wants, or any while a waiter drains the queue, is raised toward its
+  prediction from freed cores before anything new is admitted, and its runner widens the quota; a grant never goes down. The record
+  carries `cappedFromCores` and `cappedAtCores`; `measured.jsonl` logs `capped` and `uncapped`; `tman queue --json`'s probe carries
+  `cappedAdmitsAtCores`. Unset, `scheduler { cpu-capped }` is `on` where measured admission is on and `observe` elsewhere (`observe` logs
+  `would-cap`); `"off"` turns it off. Design: docs/design/scheduling.md §5 I5, §7 A4, §17. Never on macOS, nor for holds, exclusive runs, services,
   joint or light runs. On one runner a filtered test run predicted at 5.3 cores re-queued 73 times behind bookings while 2.7 cores and
   7.9 GB stood idle. Replayed over two runners' records of 2026-12-20 (bookings only): on the one the replay reproduces (31 cores), 45
   runs started capped, waits fell from 138 to 121 hours, the small runs' p90 from 107 s to 91 s, the big runs' from 504 s to 482 s, CI's
