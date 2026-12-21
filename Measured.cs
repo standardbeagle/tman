@@ -184,7 +184,7 @@ public static class Measured
 
     /// <summary>
     /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
-    /// until its p90 and each other waiter as if it started now. What a scheduler over several machines compares, an estimate and never a
+    /// until its p90 (stretched when it is capped) and each other waiter as if it started now. What a scheduler over several machines compares, an estimate and never a
     /// promise: the line's own rules decide who starts. A run past its p90, or with no history, is expected to take its age again. Null when the
     /// room is closed or a hold, a service or a waiter of unknown length stands in its way for good; a CI job's hold ends as its job has
     /// (<see cref="Admission.Projected"/>).
@@ -201,7 +201,7 @@ public static class Measured
         {
             var c = CandidateCost(w, Admission.CostOf(w));
             (cores, mem) = (cores - c.Cores, mem - c.MemMb);
-            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds), c.Cores, c.MemMb));
+            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, c.MemMb));
         }
         bool Fits() => need.MemMb <= mem && need.Cores <= cores + 1e-9;
         if (Fits()) return now;
@@ -216,7 +216,8 @@ public static class Measured
     static DateTime EndOf(RunRecord r, DateTime now)
     {
         var admitted = r.AdmittedUtc ?? now;
-        if (r.Prediction is { WallSeconds: > 0 } p && admitted.AddSeconds(p.WallSeconds) is var end && end > now) return end;
+        // a capped run is slowed by its cap: its p90 stretches as every other projected end does (Admission.Stretch)
+        if (r.Prediction is { WallSeconds: > 0 } p && admitted.AddSeconds(p.WallSeconds * Admission.Stretch(r)) is var end && end > now) return end;
         return now + TimeSpan.FromMinutes(Math.Max(2, (now - admitted).TotalMinutes));
     }
 
