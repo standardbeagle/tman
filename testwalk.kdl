@@ -158,8 +158,8 @@ tier "admission" {
   // that run back, never behind one nothing can start, and never when an admitted run's work took it; every version reviewed must
   // fail check (a deadlock, or an invariant)
   build "sh" "tests/Statewalk/models/starving-beside-holds-unprotected.sh"
-  // hold-starvation-bound.kdl (check and TLC only): past the starvation bound a waiting hold is passed by a later hold only when that one
-  // ends first; the rule before, taken back, must fail check
+  // hold-starvation-bound.kdl (check and TLC only): past backfill-until a waiting hold drains for later holds, except one it can never
+  // fit beside and one an admitted run's work took; every version reviewed must fail check (a deadlock, or an invariant)
   build "sh" "tests/Statewalk/models/hold-starvation-bound-unprotected.sh"
   build "sh" "tests/Statewalk/models/state-docs.sh" "--check"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"

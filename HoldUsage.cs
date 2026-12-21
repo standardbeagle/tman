@@ -169,7 +169,7 @@ internal static class HoldUsage
     {
         if (!r.Hold || !r.IsFinished) return;
         // a peer job's hold is filed for its wall time alone (History.RecordJob), which needs no reading of its owner here; a finished
-        // record is saved once, so it is filed once
+        // record can be saved more than once (a release that reports figures saves it again), and RecordJob files each run once
         if (File.Exists(SideFile(r.Id)) || Capacity.RunsOnPeer(r)) History.RecordJob(r);
         try { File.Delete(SideFile(r.Id)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }

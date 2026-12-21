@@ -723,15 +723,16 @@ public static class Admission
             (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(CostOf(w)) && candidateKeepsTheBudget;
         // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
         // (only services and holds no history ends left: outside load is not counted, since it ends on its own clock), or, for a run the starvation or exclusive rule starts, what is
-        // left keeps the bookings within the budget and its slots free; a hold, past the bound, starts on an empty queue. A waiter
-        // nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with room for it
-        // (design §8, INV-D3)
+        // left keeps the bookings within the budget and its slots free. A hold starts only when it fits (on an empty queue, a hold larger
+        // than the budget fits only while the peer is idle, Fits), so one whose room is kept by work nothing projects to end, or that is
+        // larger than the budget while the peer is busy, cannot. A waiter nothing can start keeps no place against a later hold: the hold
+        // would wait for the waiter's queue timeout, with room for it (design §8, INV-D3)
         bool StartReachable(RunRecord w)
         {
             var stays = admitted.Where(r => !Projected(r)).Select(ChargeOf).ToList();
             var need = CostOf(w);
             if (Fits(need, stays, queue)) return true;
-            if (w.Hold) return stays.Count == 0;
+            if (w.Hold) return false;
             return stays.Sum(c => c.Cores) <= queue.Cores && stays.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, stays.Sum(c => c.Slots), queue);
         }
         var now = Clock.UtcNow;
@@ -740,10 +741,11 @@ public static class Admission
         // backfill-until. A reserver whose reservation lapsed is the second kind: it no longer holds the queue, but it drains past
         // backfill-until as any waiter of its age does (docs/design/scheduling.md §3, S1). It used to drain nothing, ever: since a
         // reservation lapses at 30 min and backfill-until is 15, a big run that asked for priority ended below a plain waiter.
-        // A hold past the bound drains nothing: it waits for room like any hold (below), and work its
-        // admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers
-        // would wait on itself
-        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && !o.Hold);
+        // A hold past backfill-until drains for later HOLDS only, which pass it by ending first or fitting beside, as any drainer is
+        // passed: finite runs its admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers would wait
+        // on itself (design §8). Until 0.28.3 it drained nothing, and later holds passed it whenever nothing could say they would not
+        // end first: beagle-ab 2026-12-21, a 4-core CI hold waited 45 minutes and was given back unadmitted
+        bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && (!o.Hold || candidate.Hold));
         if (exclusive)
         {
             // an exclusive run starts once no finite run is admitted, whatever holds and outside
@@ -802,24 +804,6 @@ public static class Admission
                     // or if that waiter is projected to start no later with the newcomer running for ever beside it
                     // (KeepsTheHeadsStart); with no history to say either, nothing passes it. A plain waiter is passed as before
                     // unless both histories say the newcomer would still be running when it could start
-                    // a hold past the starvation bound drains nothing (Drains), but it keeps its place against later HOLDS: one
-                    // passes it only when its history says it ends before that hold could start (BackfillEndsFirst true), and null
-                    // (no wall prediction, or a start nobody can project) is no. Finite runs still pass it by the rules below, since
-                    // its admitted peers' owners may queue theirs behind it. beagle-ab 2026-12-21: a 4-core CI hold waited 45 minutes
-                    // and was given back unadmitted while a stream of later, unpredicted holds was admitted at once
-                    PassNote? boundNote = null;
-                    if (candidate.Hold)
-                        foreach (var h in earlier.Where(o => o.Hold && Starving(o)))
-                        {
-                            if (BackfillEndsFirst(candidate, h, admitted, outside, queue, now) is not true) return false;
-                            boundNote ??= new PassNote
-                            {
-                                Drainer = h.Id, Rule = "ends-first",
-                                EndUtc = candidate.Prediction is { WallSeconds: > 0 } bp ? now + TimeSpan.FromSeconds(bp.WallSeconds) : null,
-                                DrainerStartUtc = StartEta(CostOf(h), admitted, outside, queue, now, out _, out _),
-                            };
-                        }
-                    t_passNote = boundNote;
                     var drainers = earlier.Where(Drains).ToList();
                     if (drainers.Count > 0)
                     {
@@ -836,7 +820,7 @@ public static class Admission
                                 DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _),
                             };
                         }
-                        t_passNote = note ?? boundNote;
+                        t_passNote = note;
                     }
                     else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
                         return false;

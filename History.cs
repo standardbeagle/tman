@@ -75,6 +75,8 @@ public static class History
     public sealed class Entry
     {
         public string Key { get; set; } = "";
+        /// <summary>The run it was filed for, where a run can be filed more than once (a peer CI hold, <see cref="RecordJob"/>); null otherwise.</summary>
+        public string? RunId { get; set; }
         public DateTime EndedUtc { get; set; }
         public long PeakMemMb { get; set; }
         public double MeanCores { get; set; }
@@ -414,12 +416,15 @@ public static class History
         var wallOnly = Capacity.RunsOnPeer(r);
         if (!wallOnly && r.PeakMemMb <= 0) return;
         var wall = Math.Round((r.HeartbeatUtc - at).TotalSeconds, 1);
-        if (wallOnly && wall <= 0) return;
+        // a peer job's hold ends by its job-completed hook's release; one that ended any other way (its owner gone, killed) did not last
+        // its job, and each such end would pull the job's p90 down, the side that lets a hold pass a waiter it then holds back. Its record
+        // is saved again by a release that reports figures, and the store files a finished peer hold on every save: once per run
+        if (wallOnly && (wall <= 0 || !r.Released || KeyRuns(key).Any(e => e.RunId == r.Id))) return;
         try
         {
             Append(new Entry
             {
-                Key = key, EndedUtc = r.HeartbeatUtc, PeakMemMb = wallOnly ? 0 : r.PeakMemMb, PeakCores = wallOnly ? 0 : r.PeakCores,
+                Key = key, RunId = wallOnly ? r.Id : null, EndedUtc = r.HeartbeatUtc, PeakMemMb = wallOnly ? 0 : r.PeakMemMb, PeakCores = wallOnly ? 0 : r.PeakCores,
                 CpuSeconds = wallOnly ? 0 : Math.Round(r.CpuSeconds, 1), WallSeconds = wall, BookedMemMb = r.AdmittedMemMb,
             });
         }
@@ -442,7 +447,7 @@ public static class History
         {
             var peerWalls = runs.Where(e => e.WallSeconds > 0).Select(e => e.WallSeconds).ToList();
             if (peerWalls.Count < MinRuns) return null;
-            return new Prediction { Key = key, Source = "job", Runs = peerWalls.Count, WallSeconds = Math.Round(P90(peerWalls)),
+            return new Prediction { Key = key, Source = "job", Runs = peerWalls.Count, WallOnly = true, WallSeconds = Math.Round(P90(peerWalls)),
                 MedianWallSeconds = Math.Round(Median(peerWalls)),
                 Why = $"p90 wall time of {peerWalls.Count} runs of this CI job on the peer surface (its use is the peer's, not measured here)" };
         }
