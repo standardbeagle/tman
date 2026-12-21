@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-21
+
 ### Fixed
 
 - **A filtered run learns from its own command's runs filed before 0.28.** 0.28's focus rule kept a filtered run's prediction to runs
