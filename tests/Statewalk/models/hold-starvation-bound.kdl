@@ -1,0 +1,156 @@
+// A hold waits for room in its queue; later holds would fit now. May they pass it?
+// A waiting hold drains nothing (Admission.Drains): work its admitted peers' owners queue behind it must still pass it, or a hold waiting
+// on those peers would wait on itself. Until 0.28.2 that left a later HOLD free to pass it too, unless the projection said the later one
+// would still run when the waiting one could start (BackfillEndsFirst false). With no wall prediction, or a start nobody could project,
+// the answer was null and the later hold passed. A hold on the peer surface is never predicted, so beside one the answer was always null:
+// beagle-ab 2026-12-21, a 4-core, 8 GB CI hold waited 45 minutes and was given back unadmitted (`no-room`) while a stream of later holds
+// was admitted at once.
+//
+// The rule now: past the starvation bound a waiting hold keeps its place against later holds. One passes it only when its history says it
+// ends before the waiting hold could start (BackfillEndsFirst true); null is no. Finite runs pass it as before. And a CI hold on the peer
+// surface is now predicted its job's wall time (History.PredictJob, wall only), so a short one can pass safely.
+//
+// Checked: one waiting hold, young and then past the bound; the room it waits for, held by admitted holds that end only once their owners'
+// finite work has run (and that work is queued behind it); two later holds, each Short (predicted to end first), Late (predicted to end
+// after it could start) or Unknown (no wall prediction, or its start cannot be projected), that come without end; and the owners' work.
+// Not modelled: the projections' arithmetic (HoldStarvationBoundTests.cs, BackfillTests.cs).
+model "hold-starvation-bound"
+fixture "hold-past-the-bound"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Waiting" {
+    state "Young" initial=#true observe="a hold waiting for room, under the starvation bound"
+    state "Starving" observe="past the starvation bound"
+    state "Started" terminal=#true observe="admitted"
+    instance "h"
+    action "waitsPastTheBound" environment=#true {
+        move from="Young" to="Starving"
+        roles "work"
+    }
+    action "holdStarts" description="it fits" {
+        requires "room is Free"
+        move from="Young" to="Started"
+        move from="Starving" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Room" {
+    state "Held" initial=#true observe="admitted holds hold what the waiting hold needs"
+    state "Free" terminal=#true observe="they ended"
+    instance "room"
+    action "admittedHoldsEnd" environment=#true description="with their owners' work, which ran as finite runs that passed the waiting hold" {
+        requires "own is Ran"
+        move from="Held" to="Free"
+        roles "work"
+    }
+}
+
+machine "OwnersWork" {
+    state "Queued" initial=#true observe="the admitted holds' owners queued finite runs behind the waiting hold"
+    state "Ran" terminal=#true observe="they passed it and ended"
+    instance "own"
+    action "ownersWorkPasses" description="a finite run passes a waiting hold, starving or not: a hold drains nothing" {
+        requires "h is Young or h is Starving or h is Started"
+        move from="Queued" to="Ran"
+        roles "pass"
+    }
+}
+
+machine "Later1" {
+    state "Behind" initial=#true terminal=#true observe="a later hold; would fit now"
+    state "PassedEarly" observe="admitted before the waiting hold reached the bound"
+    state "Passed" observe="admitted after it reached the bound, or after it started"
+    instance "p1"
+    action "passesEarly1" {
+        requires "h is Young and not (kind1 is Late)"
+        move from="Behind" to="PassedEarly"
+        roles "pass"
+    }
+    action "passes1" {
+        requires "h is Started or (h is Starving and kind1 is Short)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends1" environment=#true description="and the next one joins the line" {
+        move from="PassedEarly" to="Behind"
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Kind1" {
+    state "Unknown" initial=#true terminal=#true observe="no wall prediction, or the waiting hold's start cannot be projected"
+    state "Short" terminal=#true observe="predicted to end before the waiting hold could start"
+    state "Late" terminal=#true observe="predicted to still run when it could start"
+    instance "kind1"
+    action "isShort1" environment=#true {
+        requires "p1 is Behind"
+        move from="Unknown" to="Short"
+        move from="Late" to="Short"
+        roles "work"
+    }
+    action "isLate1" environment=#true {
+        requires "p1 is Behind"
+        move from="Unknown" to="Late"
+        move from="Short" to="Late"
+        roles "work"
+    }
+    action "isUnknown1" environment=#true {
+        requires "p1 is Behind"
+        move from="Short" to="Unknown"
+        move from="Late" to="Unknown"
+        roles "work"
+    }
+}
+
+machine "Later2" {
+    state "Behind" initial=#true terminal=#true observe="a later hold; would fit now"
+    state "PassedEarly" observe="admitted before the waiting hold reached the bound"
+    state "Passed" observe="admitted after it reached the bound, or after it started"
+    instance "p2"
+    action "passesEarly2" {
+        requires "h is Young and not (kind2 is Late)"
+        move from="Behind" to="PassedEarly"
+        roles "pass"
+    }
+    action "passes2" {
+        requires "h is Started or (h is Starving and kind2 is Short)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends2" environment=#true description="and the next one joins the line" {
+        move from="PassedEarly" to="Behind"
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Kind2" {
+    state "Unknown" initial=#true terminal=#true observe="no wall prediction, or the waiting hold's start cannot be projected"
+    state "Short" terminal=#true observe="predicted to end before the waiting hold could start"
+    state "Late" terminal=#true observe="predicted to still run when it could start"
+    instance "kind2"
+    action "isShort2" environment=#true {
+        requires "p2 is Behind"
+        move from="Unknown" to="Short"
+        move from="Late" to="Short"
+        roles "work"
+    }
+    action "isLate2" environment=#true {
+        requires "p2 is Behind"
+        move from="Unknown" to="Late"
+        move from="Short" to="Late"
+        roles "work"
+    }
+    action "isUnknown2" environment=#true {
+        requires "p2 is Behind"
+        move from="Short" to="Unknown"
+        move from="Late" to="Unknown"
+        roles "work"
+    }
+}
+
+// the waiting hold is not passed without end: once it is past the bound, the only later holds admitted are ones predicted to end first
+invariant "no-later-hold-passes-a-starving-hold-unless-it-ends-first" "not (h is Starving) or ((not (p1 is Passed) or kind1 is Short) and (not (p2 is Passed) or kind2 is Short))"

@@ -158,6 +158,9 @@ tier "admission" {
   // that run back, never behind one nothing can start, and never when an admitted run's work took it; every version reviewed must
   // fail check (a deadlock, or an invariant)
   build "sh" "tests/Statewalk/models/starving-beside-holds-unprotected.sh"
+  // hold-starvation-bound.kdl (check and TLC only): past the starvation bound a waiting hold is passed by a later hold only when that one
+  // ends first; the rule before, taken back, must fail check
+  build "sh" "tests/Statewalk/models/hold-starvation-bound-unprotected.sh"
   build "sh" "tests/Statewalk/models/state-docs.sh" "--check"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   env "SW_ADMISSION_REPLAY" "{repo}/tests/Statewalk/replay/admission.json"
@@ -165,6 +168,7 @@ tier "admission" {
   statewalk "check" "tests/Statewalk/models/admission_lane.kdl"
   statewalk "check" "tests/Statewalk/models/cpu-cap.kdl"
   statewalk "check" "tests/Statewalk/models/starving-beside-holds.kdl"
+  statewalk "check" "tests/Statewalk/models/hold-starvation-bound.kdl"
   statewalk "run" "tests/Statewalk/models/admission.kdl" ".statewalk/features/admission/admission.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
   statewalk "run" "tests/Statewalk/models/admission_lane.kdl" ".statewalk/features/admission/admission_lane.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
 }
@@ -197,4 +201,5 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/outcome-declared.kdl"
   statewalk "tlc" "tests/Statewalk/models/cpu-cap.kdl"
   statewalk "tlc" "tests/Statewalk/models/starving-beside-holds.kdl"
+  statewalk "tlc" "tests/Statewalk/models/hold-starvation-bound.kdl"
 }

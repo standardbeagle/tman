@@ -802,6 +802,24 @@ public static class Admission
                     // or if that waiter is projected to start no later with the newcomer running for ever beside it
                     // (KeepsTheHeadsStart); with no history to say either, nothing passes it. A plain waiter is passed as before
                     // unless both histories say the newcomer would still be running when it could start
+                    // a hold past the starvation bound drains nothing (Drains), but it keeps its place against later HOLDS: one
+                    // passes it only when its history says it ends before that hold could start (BackfillEndsFirst true), and null
+                    // (no wall prediction, or a start nobody can project) is no. Finite runs still pass it by the rules below, since
+                    // its admitted peers' owners may queue theirs behind it. beagle-ab 2026-12-21: a 4-core CI hold waited 45 minutes
+                    // and was given back unadmitted while a stream of later, unpredicted holds was admitted at once
+                    PassNote? boundNote = null;
+                    if (candidate.Hold)
+                        foreach (var h in earlier.Where(o => o.Hold && Starving(o)))
+                        {
+                            if (BackfillEndsFirst(candidate, h, admitted, outside, queue, now) is not true) return false;
+                            boundNote ??= new PassNote
+                            {
+                                Drainer = h.Id, Rule = "ends-first",
+                                EndUtc = candidate.Prediction is { WallSeconds: > 0 } bp ? now + TimeSpan.FromSeconds(bp.WallSeconds) : null,
+                                DrainerStartUtc = StartEta(CostOf(h), admitted, outside, queue, now, out _, out _),
+                            };
+                        }
+                    t_passNote = boundNote;
                     var drainers = earlier.Where(Drains).ToList();
                     if (drainers.Count > 0)
                     {
@@ -818,7 +836,7 @@ public static class Admission
                                 DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _),
                             };
                         }
-                        t_passNote = note;
+                        t_passNote = note ?? boundNote;
                     }
                     else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
                         return false;
