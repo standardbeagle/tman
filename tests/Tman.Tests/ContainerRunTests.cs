@@ -104,7 +104,7 @@ public class ContainerRunTests : IDisposable
         var ran = await TmanProcess.Run(_home.Path, _cwd.Path, Env(), "run", "--no-queue", "--", "sh", "-c", script);
 
         Assert.Equal(0, ran.Exit);
-        Assert.DoesNotContain("removed-while-the-outer-run-lived", ran.Err);
+        Assert.False(ran.Err.Contains("removed-while-the-outer-run-lived"), ran.Err);
         // an unqueued outer run with no scope books nothing, so the inner run books as its own (Nesting) — and still
         // names the outer run, which is what its container follows
         static string? Above(JsonElement r) =>

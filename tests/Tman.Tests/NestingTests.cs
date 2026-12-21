@@ -229,6 +229,9 @@ public class NestingRunTests : IDisposable
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
     readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
     readonly string? _prevScope = Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar);
+    // restored, never cleared: the suite runs every tman it starts unmeasured (AssumeAnIdleHost), and a cleared value
+    // left later tests judging the CI machine's real load
+    readonly string? _prevLoad = Environment.GetEnvironmentVariable(Host.LoadEnvVar);
     static readonly NamedQueue Q = new("q", Cores: 4, MemMb: 4096, TimeSpan.FromSeconds(2), 1, 1024);
 
     public NestingRunTests()
@@ -236,7 +239,7 @@ public class NestingRunTests : IDisposable
         Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
         Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, null);
-        Environment.SetEnvironmentVariable("TMAN_HOST_LOAD", "off");
+        Environment.SetEnvironmentVariable(Host.LoadEnvVar, "off");
     }
 
     public void Dispose()
@@ -244,7 +247,7 @@ public class NestingRunTests : IDisposable
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
         Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, _prevScope);
-        Environment.SetEnvironmentVariable("TMAN_HOST_LOAD", null);
+        Environment.SetEnvironmentVariable(Host.LoadEnvVar, _prevLoad);
         _home.Dispose();
     }
 
