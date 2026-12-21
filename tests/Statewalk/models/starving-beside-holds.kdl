@@ -1,0 +1,165 @@
+// A finite run has waited past the starvation bound and past backfill-until; it does not fit beside what is admitted. Later holds would
+// fit now. May they pass it?
+// A hold keeps no place behind a waiter that starts beside holds whatever they book (Admission.StartsBesideHolds). Until 0.28.2 a starving
+// finite run was taken to be one whenever it was starving, but the starvation rule starts it only while no finite run is admitted, the
+// peer surface is idle and the queue is not over its budget (Admission.StarvationStarts, PastBudgetAllowed). When any of those failed it
+// could not start, and holds passed it without end: beagle-ab 2026-12-21, a 4-core build run waited 52 minutes, past the bound from its
+// fifth, while later CI holds were admitted at once.
+//
+// The rule now: the exemption holds only while the starvation rule will start the waiter whatever holds are admitted: now, or as soon as
+// the admitted finite runs end (a hold admitted within the budget changes neither). While the peer is busy or the queue is over its
+// budget, the rule cannot start it, and a later hold is judged against it like any earlier waiter: past backfill-until it drains, and a
+// hold passes it only when its history says it ends first (BackfillEndsFirst) or it fits beside the waiter's projected start
+// (KeepsTheHeadsStart).
+//
+// Checked: one starving finite waiter; one admitted finite run (it ends); the peer surface, busy or idle as it likes; the queue over its
+// budget until an admitted hold ends (holds end with their owners' work, which runs nested or as finite runs, never as a later hold); two
+// later holds, each Short (predicted to end first), Beside (fits beside) or Long (neither, or no history), that come without end.
+// Not modelled: the projections' arithmetic (BackfillTests.cs, StarvingBesideHoldsTests.cs), and a later hold that fits only the
+// measured room, which would take the bookings past the budget and so keeps its place too (StarvingBesideHoldsTests.cs).
+model "starving-beside-holds"
+fixture "starving-past-backfill-until"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Waiter" {
+    state "Waits" initial=#true observe="past the starvation bound and backfill-until; does not fit beside what is admitted"
+    state "Started" terminal=#true observe="admitted"
+    instance "w"
+    action "starves" description="the starvation rule: beside undrainable work, the peer idle, the queue under its budget; judged first in the pass" {
+        requires "fin is Ended and peer is Idle and budget is Under"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Finite" {
+    state "Runs" initial=#true observe="a finite run is admitted"
+    state "Ended" terminal=#true observe="no finite run is admitted; nothing finite passes the drainer"
+    instance "fin"
+    action "finiteEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Peer" {
+    state "Busy" initial=#true terminal=#true observe="the other surface has work booked"
+    state "Idle" terminal=#true observe="it has none"
+    instance "peer"
+    action "peerIdles" environment=#true {
+        move from="Busy" to="Idle"
+        roles "work"
+    }
+    action "peerBusies" environment=#true {
+        move from="Idle" to="Busy"
+        roles "work"
+    }
+}
+
+machine "Budget" {
+    state "Over" initial=#true terminal=#true observe="admitted bookings are past the budget (an earlier starvation start or a running hold)"
+    state "Under" terminal=#true observe="they are back under it"
+    instance "budget"
+    action "anAdmittedHoldEnds" environment=#true description="with its owner's work, which no later hold stands in front of" {
+        move from="Over" to="Under"
+        roles "work"
+    }
+}
+
+machine "Hold1" {
+    state "Behind" initial=#true terminal=#true observe="a later hold; would fit now"
+    state "Passed" observe="admitted after the waiter started, or while the starvation rule would start it once the finite runs end"
+    state "PassedWhileBlocked" observe="admitted while the waiter waited and the rule could not start it: the peer busy, or the queue over its budget"
+    instance "p1"
+    action "passes1" description="nothing it books can delay the waiter: the rule starts it beside holds as soon as the finite runs end" {
+        requires "w is Started or (w is Waits and peer is Idle and budget is Under)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesBlocked1" description="judged against the waiter like any earlier waiter: past backfill-until it drains" {
+        requires "w is Waits and (peer is Busy or budget is Over) and (len1 is Short or len1 is Beside)"
+        move from="Behind" to="PassedWhileBlocked"
+        roles "pass"
+    }
+    action "ends1" environment=#true description="and the next one joins the line" {
+        move from="Passed" to="Behind"
+        move from="PassedWhileBlocked" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Length1" {
+    state "Long" initial=#true terminal=#true observe="no history, or would still hold room the waiter needs when it could start"
+    state "Short" terminal=#true observe="predicted to end before the waiter could start"
+    state "Beside" terminal=#true observe="fits beside the waiter's projected start, however long it runs"
+    instance "len1"
+    action "isShort1" environment=#true {
+        requires "p1 is Behind"
+        move from="Long" to="Short"
+        move from="Beside" to="Short"
+        roles "work"
+    }
+    action "isBeside1" environment=#true {
+        requires "p1 is Behind"
+        move from="Long" to="Beside"
+        move from="Short" to="Beside"
+        roles "work"
+    }
+    action "isLong1" environment=#true {
+        requires "p1 is Behind"
+        move from="Short" to="Long"
+        move from="Beside" to="Long"
+        roles "work"
+    }
+}
+
+machine "Hold2" {
+    state "Behind" initial=#true terminal=#true observe="a later hold; would fit now"
+    state "Passed" observe="admitted after the waiter started, or while the starvation rule would start it once the finite runs end"
+    state "PassedWhileBlocked" observe="admitted while the waiter waited and the rule could not start it: the peer busy, or the queue over its budget"
+    instance "p2"
+    action "passes2" description="nothing it books can delay the waiter: the rule starts it beside holds as soon as the finite runs end" {
+        requires "w is Started or (w is Waits and peer is Idle and budget is Under)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesBlocked2" description="judged against the waiter like any earlier waiter: past backfill-until it drains" {
+        requires "w is Waits and (peer is Busy or budget is Over) and (len2 is Short or len2 is Beside)"
+        move from="Behind" to="PassedWhileBlocked"
+        roles "pass"
+    }
+    action "ends2" environment=#true description="and the next one joins the line" {
+        move from="Passed" to="Behind"
+        move from="PassedWhileBlocked" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Length2" {
+    state "Long" initial=#true terminal=#true observe="no history, or would still hold room the waiter needs when it could start"
+    state "Short" terminal=#true observe="predicted to end before the waiter could start"
+    state "Beside" terminal=#true observe="fits beside the waiter's projected start, however long it runs"
+    instance "len2"
+    action "isShort2" environment=#true {
+        requires "p2 is Behind"
+        move from="Long" to="Short"
+        move from="Beside" to="Short"
+        roles "work"
+    }
+    action "isBeside2" environment=#true {
+        requires "p2 is Behind"
+        move from="Long" to="Beside"
+        move from="Short" to="Beside"
+        roles "work"
+    }
+    action "isLong2" environment=#true {
+        requires "p2 is Behind"
+        move from="Short" to="Long"
+        move from="Beside" to="Long"
+        roles "work"
+    }
+}
+
+// the starving waiter is not passed without end: while the rule cannot start it, the only later holds admitted are ones that cannot delay it
+invariant "no-later-hold-delays-a-starving-run" "not (p1 is PassedWhileBlocked and len1 is Long) and not (p2 is PassedWhileBlocked and len2 is Long)"

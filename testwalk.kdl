@@ -154,12 +154,16 @@ tier "admission" {
   // cpu-cap.kdl (check and TLC only, like backfill.kdl): each of its protections taken out must fail check, and its state page
   // (docs/state/cpu-cap.md) must be what the model generates today
   build "sh" "tests/Statewalk/models/cpu-cap-unprotected.sh"
+  // starving-beside-holds.kdl (check and TLC only): a hold passes a starving run only while the starvation rule would start it, or
+  // when it cannot delay it; the rule before, taken back, must fail check
+  build "sh" "tests/Statewalk/models/starving-beside-holds-unprotected.sh"
   build "sh" "tests/Statewalk/models/state-docs.sh" "--check"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   env "SW_ADMISSION_REPLAY" "{repo}/tests/Statewalk/replay/admission.json"
   statewalk "check" "tests/Statewalk/models/admission.kdl"
   statewalk "check" "tests/Statewalk/models/admission_lane.kdl"
   statewalk "check" "tests/Statewalk/models/cpu-cap.kdl"
+  statewalk "check" "tests/Statewalk/models/starving-beside-holds.kdl"
   statewalk "run" "tests/Statewalk/models/admission.kdl" ".statewalk/features/admission/admission.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
   statewalk "run" "tests/Statewalk/models/admission_lane.kdl" ".statewalk/features/admission/admission_lane.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60" "--refusals"
 }
@@ -191,4 +195,5 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/admission_lane.kdl"
   statewalk "tlc" "tests/Statewalk/models/outcome-declared.kdl"
   statewalk "tlc" "tests/Statewalk/models/cpu-cap.kdl"
+  statewalk "tlc" "tests/Statewalk/models/starving-beside-holds.kdl"
 }
