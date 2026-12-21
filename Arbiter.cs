@@ -114,6 +114,8 @@ public static class Arbiter
         public string? AlsoQueue { get; set; }
         /// <summary>What CPU-capped admission would have done, observing (`cpu-capped "observe"`); null when it would not have started it.</summary>
         public string? WouldCap { get; set; }
+        /// <summary>The class of runs whose memory ceiling keeps it waiting (<see cref="RunClass"/>); its <see cref="Gate"/> says why.</summary>
+        public string? Class { get; set; }
 
         /// <summary><paramref name="queue"/> with the budget this pass judged by.</summary>
         internal NamedQueue Judged(NamedQueue queue) =>
@@ -160,8 +162,8 @@ public static class Arbiter
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { parts.Add(""); }
         }
-        var config = new FileInfo(Config.MachineConfigPath);
-        return config.Exists ? $"{string.Join(",", parts)}|{config.LastWriteTimeUtc.Ticks}:{config.Length}" : $"{string.Join(",", parts)}|-";
+        // the machine config's files, drop-ins included: an edit of any of them can raise a budget or a class's ceiling
+        return $"{string.Join(",", parts)}|{Config.MachineStamp()}";
     }
 
     /// <summary>
@@ -355,7 +357,7 @@ public static class Arbiter
                 if (Admission.ClaimGate(g, gateWait) is not { } got) return Outcome.GateBusy;
                 held.Add(got);
             }
-            return PassHeld(queueName, live, also, gate, key);
+            return PassHeld(queueName, live, also, gate, key, gateWait);
         }
         finally
         {
@@ -363,7 +365,10 @@ public static class Arbiter
         }
     }
 
-    static Outcome PassHeld(string queueName, LiveQueue? live, IReadOnlyList<string>? also, string gate, string key)
+    /// <summary>The lock a pass judges class members under, beside its queues' gates: members of one class may wait in several queues.</summary>
+    internal const string ClassesGate = "classes";
+
+    static Outcome PassHeld(string queueName, LiveQueue? live, IReadOnlyList<string>? also, string gate, string key, TimeSpan gateWait)
     {
         // read before the store: a change that lands after this read is one this pass may miss, and
         // its stamp then differs from what is marked below, so the next wake passes again
@@ -374,6 +379,12 @@ public static class Arbiter
             MarkArbitrated(key, stamp);
             return Outcome.NoDefinition;
         }
+        // A class's members may wait in several queues, and each queue's pass holds only its own gates: two passes reading the store at
+        // once could each admit a member into the same room under the ceiling. A machine that declares a class therefore passes under one
+        // lock more, taken after the gates (in the one order every pass takes them, and nothing waits on a gate while holding it), so a
+        // pass that reads the store has every admission of a member before it, in any queue. One not got in time is a busy gate.
+        using var classLock = live.Classes.Count == 0 ? null : Admission.ClaimGate(ClassesGate, gateWait);
+        if (live.Classes.Count > 0 && classLock is null) return Outcome.GateBusy;
         LiveQueue.RememberGood(queueName);
         Reaper.ReapOrphans(quiet: true);
         using var linePriority = Admission.UsePassPriority(live.Priority);
@@ -442,6 +453,11 @@ public static class Arbiter
             Measured.Log("uncapped", run, measuredMode, room, now, l =>
                 (l["fromCores"], l["toCores"], l["predictedCores"]) = (was, to, run.CappedFromCores));
         }
+        // what each class's admitted members are charged, in every queue, and taken from as this pass admits members (RunClass)
+        var classHeld = live.Classes.ToDictionary(c => c.Name, c => c.HeldMb(all), StringComparer.Ordinal);
+        // waiters this pass found held by their class: ahead of nobody outside it (no head-of-line blocking, RunClass)
+        var classBlocked = new HashSet<string>(StringComparer.Ordinal);
+        var classDrainAfter = Admission.BackfillUntil(queue);
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -455,9 +471,15 @@ public static class Arbiter
             var alsoBlock = joint && !working0 ? Admission.AlsoBlocker(w, all) : null;
             if (joint && alsoBlock is null && w.AlsoFreeUtc is null) { w.AlsoFreeUtc = now; changed.Add(w); }
             else if (joint && alsoBlock is not null && w.AlsoFreeUtc is not null) { w.AlsoFreeUtc = null; changed.Add(w); }
-            // the line as this waiter sees it: a run that waits only for another queue's slot is not ahead of it
+            // a class's ceiling holds a member whatever room the host has, and by every door (the line, the light lane, start-now, the
+            // measured room); a hold of work already running is admitted as the queue admits it, since its work is there already
+            var classBlock = live.Classes.Count == 0 || working0 ? null
+                : RunClass.Blocker(w, live.Classes, all, c => classHeld[c.Name], now, classDrainAfter);
+            if (classBlock is not null) classBlocked.Add(w.Id);
+            // the line as this waiter sees it: a run that waits only for another queue's slot is not ahead of it, nor is one its class holds
             var blockedIds = Admission.BlockedByAlsoQueue(all);
-            var seen = blockedIds.Count == 0 ? all : all.Where(o => o.Id == w.Id || !blockedIds.Contains(o.Id)).ToList();
+            var seen = blockedIds.Count == 0 && classBlocked.Count == 0 ? all
+                : all.Where(o => o.Id == w.Id || !blockedIds.Contains(o.Id) && !classBlocked.Contains(o.Id)).ToList();
             var cost = Admission.CostOf(w);
             // a hold of work already running is not new work: refusing it would only hide load that is there
             var working = w is { Hold: true, HeldRunning: true };
@@ -468,7 +490,7 @@ public static class Arbiter
             // the light lane (LightLane): tiny control work starts past the line and the bookings, a few runs at a time, booked at no
             // more than the lane's size; the guard (shut), another queue's slot and an exclusive run still hold it
             var light = false;
-            if (shut is null && alsoBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
+            if (shut is null && alsoBlock is null && classBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
             {
                 light = true;
                 cost = LightLane.Cost(cost);
@@ -492,7 +514,7 @@ public static class Arbiter
             // passing the line is all it asks for: an exclusive run still runs alone, so it waits for the finite runs admitted here
             // to end (past the starvation bound the line itself starts it beside them, and names them)
             var waitsToRunAlone = w.Exclusive && admitted.Any(r => !Admission.Undrainable(r));
-            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && !behindExclusive && !waitsToRunAlone)
+            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && classBlock is null && !behindExclusive && !waitsToRunAlone)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
@@ -507,7 +529,7 @@ public static class Arbiter
                     });
                 }
             }
-            if (!forced && !light && shut is null && alsoBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts)
+            if (!forced && !light && shut is null && alsoBlock is null && classBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts)
                 && fitsRoom is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, fitsRoom, startOf))
             {
                 // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
@@ -523,12 +545,12 @@ public static class Arbiter
                     }
                 }
             }
-            var admit = shut is null && alsoBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts));
+            var admit = shut is null && alsoBlock is null && classBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts));
             // the bookings keep it waiting, its memory fits and only cores are short: on, it starts at the cores that are free, held to
             // them; observing, it is logged once. The rule judges it at those cores, so the line and every reservation hold it as before
             string? wouldCap = null;
             double? cappedFrom = null;
-            if (!admit && shut is null && alsoBlock is null && !behindExclusive && capping != Config.Switch.Off
+            if (!admit && shut is null && alsoBlock is null && classBlock is null && !behindExclusive && capping != Config.Switch.Off
                 && Admission.CoreCapped(w, effective, cost, seen, admitted, outside,
                     measuredMode == Config.Switch.On && room is { Closed: null } open ? open.FreeCores : null,
                     measuredMode == Config.Switch.On && room is not null ? (cand, c) => room.Fits(Measured.CandidateCost(cand, c)) : null,
@@ -607,12 +629,13 @@ public static class Arbiter
                 if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
+                foreach (var c in live.Classes.Where(c => c.Member(w))) classHeld[c.Name] += c.ChargeMb(w);
                 any = true;
                 continue;
             }
 
             // said only when outside load is the whole reason: the same run would start on a quiet host
-            var blocked = admitted.Count == 0 && outside is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, null)
+            var blocked = classBlock is null && admitted.Count == 0 && outside is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, null)
                 ? outside : null;
             var reservation = Admission.ReservationOf(effective, all, admitted, outside, now);
             var note = new WaitNote
@@ -620,10 +643,12 @@ public static class Arbiter
                 Position = Admission.Position(w, seen),
                 AlsoQueue = alsoBlock,
                 WouldCap = wouldCap,
+                Class = shut is null ? classBlock?.Class.Name : null,
                 BudgetCores = effective.Cores,
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
+                    : classBlock is { } held ? held.Why
                     : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad)).Describe()}"

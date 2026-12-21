@@ -64,6 +64,8 @@ public static class JsonReport
         }
         w.WriteEndArray();
         String(w, "waitingForQueue", r.Waiting?.AlsoQueue);
+        // the class of runs whose memory ceiling keeps it waiting (RunClass); why is in the run's waiting note
+        String(w, "waitingForClass", r.Waiting?.Class);
     }
 
     internal static string Event(string evt, RunRecord r, IReadOnlyCollection<RunRecord> all, long? rev, NamedQueue? budget = null) =>

@@ -426,12 +426,23 @@ public static class History
         if (JobKey(r) is not { } key) return null;
         var runs = KeyRuns(key);
         if (runs.Count < MinRuns) return null;
-        var memMb = Math.Max((long)Math.Ceiling(P90(runs.Select(e => (double)e.PeakMemMb)) * JobHeadroom), bookedMb / 4);
+        // a hold whose caller sized it from its own history (`size.learned=1`, the CI hooks' hold-size.py) is taken at its booking: a
+        // second learner under the first would cut what the first already learned. Its job's durations still project its end
+        var learned = SizeLearned(r);
+        var memMb = learned ? bookedMb : Math.Max((long)Math.Ceiling(P90(runs.Select(e => (double)e.PeakMemMb)) * JobHeadroom), bookedMb / 4);
         // how long the job has lasted, so that a run waiting behind its hold can be projected to start (Admission.ProjectedEnd)
         var walls = runs.Where(e => e.WallSeconds > 0).Select(e => e.WallSeconds).ToList();
         return new Prediction { Key = key, Source = "job", Runs = runs.Count, MemMb = memMb,
-            WallSeconds = walls.Count > 0 ? Math.Round(P90(walls)) : 0, MedianWallSeconds = walls.Count > 0 ? Math.Round(Median(walls)) : 0, Why = $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
+            WallSeconds = walls.Count > 0 ? Math.Round(P90(walls)) : 0, MedianWallSeconds = walls.Count > 0 ? Math.Round(Median(walls)) : 0,
+            Why = learned ? $"its booking: its caller learned its size ({SizeLearnedLabel}=1); duration from {runs.Count} runs of this CI job"
+                : $"p90 peak of {runs.Count} runs of this CI job × {JobHeadroom.ToString(CultureInfo.InvariantCulture)}" };
     }
+
+    /// <summary>The label a hold's caller sets when it sized the hold from what the same work used before (the CI hooks' hold-size.py).</summary>
+    public const string SizeLearnedLabel = "size.learned";
+
+    /// <summary>True when <paramref name="r"/>'s caller says it learned its size (<see cref="SizeLearnedLabel"/>=1).</summary>
+    internal static bool SizeLearned(RunRecord r) => r.Labels is { } l && l.TryGetValue(SizeLearnedLabel, out var v) && v == "1";
 
     internal static void Append(Entry entry)
     {

@@ -889,8 +889,11 @@ public static class Admission
     internal static TimeSpan DefaultBackfillUntil => StarvationBound * 3;
 
     /// <summary>The bound in force in <paramref name="queue"/>. Never under <see cref="StarvationBound"/>, which is what it was.</summary>
-    internal static TimeSpan BackfillUntil(NamedQueue queue) =>
-        (queue.BackfillUntil ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
+    internal static TimeSpan BackfillUntil(NamedQueue queue) => BackfillUntil(queue.BackfillUntil);
+
+    /// <summary>The bound for a machine whose `scheduler { backfill-until }` says <paramref name="declared"/> (null: it does not say).</summary>
+    internal static TimeSpan BackfillUntil(TimeSpan? declared) =>
+        (declared ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
 
     /// <summary>
     /// True when <paramref name="run"/> has waited so long that no later run starts ahead of it unless it would end first. An

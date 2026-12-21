@@ -1,0 +1,108 @@
+// A class of runs with a memory ceiling of its own (`class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`, RunClass): a CI runner's
+// jobs run in a systemd slice whose MemoryMax is the slice's, and their holds were admitted against the whole host, so tman admitted more
+// than the slice could hold. Now a member is admitted only when what the class's admitted members are charged, plus its own need, stays
+// within the ceiling, whatever room the host has; and a member its class holds is ahead of nobody outside the class: a non-member behind
+// it in line is judged as if it were not there (no head-of-line blocking).
+//
+// Checked: a ceiling of two units; two small members of one unit each and a big one of two (a member larger than the ceiling is the big
+// one: charged as the whole ceiling, it starts alone); and a non-member in line behind every waiting member. The host has room for the
+// members throughout: only the class keeps them out. The non-member is told to wait only when the queue has no room for it.
+// Not modelled: the figures (ClassCeilingTests.cs), growth of an admitted member past its booking (it is charged what it uses, which can
+// take the class over its ceiling without an admission; nothing more is admitted then), the class draining for a member past
+// backfill-until, and members in two queues (one class lock orders every pass that judges a member).
+// class-ceiling-unprotected.sh takes each protection out; each variant must fail its invariant below.
+model "class-ceiling"
+fixture "ci-class-two-units"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Small1" {
+    state "Waits" initial=#true terminal=#true observe="a member needing one unit, in line"
+    state "Admitted" terminal=#true observe="admitted: charged one unit of the class"
+    instance "m1"
+    action "admitSmall1" description="fits beside what the class holds" {
+        requires "b is Waits"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsSmall1" environment=#true description="and the next member like it joins the line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Small2" {
+    state "Waits" initial=#true terminal=#true observe="a member needing one unit, in line"
+    state "Admitted" terminal=#true observe="admitted: charged one unit of the class"
+    instance "m2"
+    action "admitSmall2" description="fits beside what the class holds" {
+        requires "not (b is Admitted)"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsSmall2" environment=#true description="and the next member like it joins the line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Big" {
+    state "Waits" initial=#true terminal=#true observe="a member needing the whole ceiling (or more, charged as the whole), in line"
+    state "Admitted" terminal=#true observe="admitted: charged the whole ceiling"
+    instance "b"
+    action "admitBig" description="only while no other member is admitted" {
+        requires "m1 is Waits and m2 is Waits"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsBig" environment=#true description="and the next member like it joins the line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Queue" {
+    state "Room" initial=#true terminal=#true observe="the queue has room for the non-member"
+    state "Full" terminal=#true observe="the queue's own budget has none"
+    instance "q"
+    action "fills" environment=#true description="other work takes the queue's room" {
+        requires "not (n is Told)"
+        move from="Room" to="Full"
+        roles "work"
+    }
+    action "frees" environment=#true description="and gives it back; a waiter told to wait is asked again first" {
+        requires "not (n is Told)"
+        move from="Full" to="Room"
+        roles "work"
+    }
+}
+
+machine "Other" {
+    state "Behind" initial=#true terminal=#true observe="a non-member in line behind every waiting member"
+    state "Admitted" terminal=#true observe="admitted: charged nothing of the class"
+    state "Told" terminal=#true observe="told to wait"
+    instance "n"
+    action "admitOther" description="judged as if no member its class holds were ahead of it" {
+        requires "q is Room"
+        move from="Behind" to="Admitted"
+        roles "pass"
+    }
+    action "tellOther" description="told to wait: the queue has no room for it" {
+        requires "q is Full"
+        move from="Behind" to="Told"
+        roles "pass"
+    }
+    action "retryOther" environment=#true description="the next pass judges it again" {
+        move from="Told" to="Behind"
+        roles "work"
+    }
+    action "endsOther" environment=#true description="and the next non-member joins the line" {
+        move from="Admitted" to="Behind"
+        roles "work"
+    }
+}
+
+// two units: both small members together, or the big one alone
+invariant "class-charge-within-ceiling" "not (b is Admitted and (m1 is Admitted or m2 is Admitted))"
+// a non-member waits only for the queue's own room, never for a member its class holds
+invariant "nonmember-not-held-by-class" "not (n is Told and q is Room)"

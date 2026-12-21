@@ -191,6 +191,107 @@ public static class Config
     public static string MachineConfigPath => Path.Combine(Store.Root, "tman.kdl");
 
     /// <summary>
+    /// The machine config's drop-in directory, `tman.d` beside it: every `*.kdl` there is read after the main file, in file-name order,
+    /// as more of the same config. A tool that owns one part of the machine's setup (the CI runner's hooks and their `class "ci"`) writes
+    /// its own file there instead of editing a file the person at the machine also edits.
+    /// </summary>
+    public static string MachineDropInDir => Path.Combine(Store.Root, "tman.d");
+
+    /// <summary>The drop-in files, in the order they are read: by file name, ordinal. Only `*.kdl`; an editor's backup or a note is not config.</summary>
+    internal static List<string> MachineDropIns()
+    {
+        try
+        {
+            if (!Directory.Exists(MachineDropInDir)) return [];
+            return Directory.GetFiles(MachineDropInDir)
+                .Where(f => string.Equals(Path.GetExtension(f), ".kdl", StringComparison.Ordinal) && !Path.GetFileName(f).StartsWith('.'))
+                .OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal).ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>The first line of the text <see cref="ReadMachineText"/> gives when there are drop-ins: one text that names every file it holds.</summary>
+    const string BundleHeader = "//tman-machine-config 1";
+    /// <summary>The line before each file's text in that bundle, followed by the file's path.</summary>
+    const string BundleSource = "//tman-source ";
+
+    /// <summary>
+    /// The machine config as one text: the main file's when there are no drop-ins (exactly its text, as always), else a bundle of the main file
+    /// and every drop-in, each under a line naming its path, which <see cref="ParseMachine"/> reads back file by file. Null when there is no
+    /// main file and no drop-in. A drop-in removed between the listing and its read is left out, as if it had been removed a moment sooner.
+    /// </summary>
+    internal static string? ReadMachineText()
+    {
+        var main = MachineConfigPath;
+        var dropIns = MachineDropIns();
+        if (dropIns.Count == 0) return File.Exists(main) ? File.ReadAllText(main) : null;
+        var sb = new System.Text.StringBuilder(BundleHeader).Append('\n');
+        foreach (var file in (File.Exists(main) ? [main] : new List<string>()).Concat(dropIns))
+        {
+            string text;
+            try { text = File.ReadAllText(file); }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { continue; }
+            sb.Append(BundleSource).Append(file).Append('\n').Append(text);
+            if (!text.EndsWith('\n')) sb.Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// <see cref="ReadMachineText"/> as bytes, for a reader that compares what it read last (<see cref="LiveQueue"/>): the main file's own
+    /// bytes when there are no drop-ins, so a kept copy of them reads as it always did. Null when there is no config at all.
+    /// </summary>
+    internal static byte[]? ReadMachineBytes()
+    {
+        if (MachineDropIns().Count == 0)
+        {
+            try { return File.ReadAllBytes(MachineConfigPath); }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        }
+        return ReadMachineText() is { } text ? System.Text.Encoding.UTF8.GetBytes(text) : null;
+    }
+
+    /// <summary>What can change the machine config, as one string: each file's size and time (an arbiter's stamp, <see cref="Arbiter"/>).</summary>
+    internal static string MachineStamp()
+    {
+        var parts = new List<string>();
+        foreach (var file in new[] { MachineConfigPath }.Concat(MachineDropIns()))
+        {
+            var info = new FileInfo(file);
+            parts.Add(info.Exists ? $"{info.LastWriteTimeUtc.Ticks}:{info.Length}" : "-");
+        }
+        return string.Join(";", parts);
+    }
+
+    /// <summary>The text's files and their texts: one, the main file, unless it is a bundle (<see cref="ReadMachineText"/>).</summary>
+    static List<(string Path, string Text)> Sources(string text, string path)
+    {
+        if (!text.StartsWith(BundleHeader + "\n", StringComparison.Ordinal)) return [(path, text)];
+        var sources = new List<(string Path, string Text)>();
+        string? current = null;
+        var body = new System.Text.StringBuilder();
+        foreach (var line in text[(BundleHeader.Length + 1)..].Split('\n'))
+        {
+            if (line.StartsWith(BundleSource, StringComparison.Ordinal))
+            {
+                if (current is not null) sources.Add((current, body.ToString()));
+                current = line[BundleSource.Length..];
+                body.Clear();
+            }
+            else body.Append(line).Append('\n');
+        }
+        if (current is not null) sources.Add((current, body.ToString()));
+        return sources;
+    }
+
+    /// <summary>
+    /// What makes two top-level nodes the same declaration: a queue's or a class's name with its kind, any other block by its kind alone
+    /// (there is one `scheduler`, one `user-reserve`).
+    /// </summary>
+    static string Declaration(KdlNode n) =>
+        n.Name is "queue" or "class" && n.Arg(0) is { Length: > 0 } name ? $"{n.Name} \"{name}\"" : n.Name;
+
+    /// <summary>
     /// The named queue <paramref name="name"/>, as the machine config declares it. Read only when a
     /// run names a queue, so no other run pays for the file. A queue the file does not declare is an
     /// error: projects only join queues, and a name nobody declared is a typo or a missing setup.
@@ -226,11 +327,11 @@ public static class Config
     static MachineConfig LoadMachine()
     {
         var path = MachineConfigPath;
-        if (!File.Exists(path)) return Empty;
         // The line's order and a run's limits ask for the machine config many times a pass, and a parse each time was thousands a second with
         // twenty waiters. Kept by path and CONTENT: an edit of the same length inside one tick of the file's clock (0.5 to 0.6) must be
         // seen, and nothing would correct a stale one later. A text that does not parse is never kept: it is refused each time.
-        var text = File.ReadAllText(path);
+        // The content is the main file's and every drop-in's (ReadMachineText), so an edit of a drop-in is seen as an edit of the file.
+        if (ReadMachineText() is not { } text) return Empty;
         lock (s_machineLock)
             if (s_machine is not null && s_machineSource == (path, text)) return s_machine;
         MachineConfig parsed;
@@ -279,13 +380,14 @@ public static class Config
 
     /// <summary>
     /// The machine config <paramref name="text"/>, read whole or refused (a FormatException naming
-    /// <paramref name="path"/>). Split from the read so a run waiting for admission can re-read the
+    /// <paramref name="configPath"/>). Split from the read so a run waiting for admission can re-read the
     /// file it already holds the bytes of (see <see cref="LiveQueue"/>).
     /// </summary>
-    internal static MachineConfig ParseMachine(string text, string path)
+    internal static MachineConfig ParseMachine(string text, string configPath)
     {
         System.Threading.Interlocked.Increment(ref s_parses);
         var queues = new Dictionary<string, NamedQueue>(StringComparer.Ordinal);
+        var classes = new List<RunClass>();
         string? cgroup = null;
         UserReserve? reserve = null;
         PhysicalHost? physical = null;
@@ -293,11 +395,30 @@ public static class Config
         Switches? scheduler = null;
         BookingLimits? limits = null;
         QueuePriority? priority = null;
-        List<KdlNode> nodes;
-        try { nodes = Kdl.Parse(text); }
-        catch (FormatException e) { throw new FormatException($"{path}: {e.Message}"); }
-        foreach (var n in nodes)
+        // every file's nodes, in the order they are read: the main file's, then each drop-in's by file name
+        var nodes = new List<(KdlNode Node, string Path)>();
+        foreach (var (file, fileText) in Sources(text, configPath))
         {
+            try { nodes.AddRange(Kdl.Parse(fileText).Select(n => (n, file))); }
+            catch (FormatException e) { throw new FormatException($"{file}: {e.Message}"); }
+        }
+        // A declaration in two files is applied from neither: which one wins would be an accident of file names, and the person who wrote
+        // the other believes in it. It is an error that names both files, said on stderr and kept on the config (`tman queue` shows it), and
+        // everything else still applies: a CI hook's drop-in must not stop the machine because someone also wrote its class in tman.kdl.
+        // Twice in one file is refused as it always was (below): that file's author sees both copies.
+        var errors = new List<string>();
+        var refused = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var twice in nodes.GroupBy(e => Declaration(e.Node), StringComparer.Ordinal)
+                     .Where(g => g.Select(e => e.Path).Distinct(StringComparer.Ordinal).Count() > 1))
+        {
+            refused.Add(twice.Key);
+            errors.Add($"{twice.Key} is declared in {string.Join(" and in ", twice.Select(e => e.Path).Distinct(StringComparer.Ordinal))}; " +
+                       "neither copy is applied until one of them is removed");
+        }
+        foreach (var error in errors) SayConfigError(error);
+        foreach (var (n, path) in nodes)
+        {
+            if (refused.Contains(Declaration(n))) continue;
             switch (n.Name)
             {
                 case "queue":
@@ -360,14 +481,29 @@ public static class Config
                     if (scheduler is not null) throw new FormatException($"{path}: scheduler is declared twice");
                     scheduler = ReadSwitches(n, $"{path}, scheduler");
                     break;
+                case "class":
+                    var cls = RunClass.Read(n, path, ParseMem);
+                    if (classes.Any(c => c.Name == cls.Name)) throw new FormatException($"{path}: class \"{cls.Name}\" is declared twice");
+                    classes.Add(cls);
+                    break;
                 default:
-                    Ignore(path, n.Name, "queue, user-reserve, physical-host, run-ceiling, limits, priority, scheduler or cgroup");
+                    Ignore(path, n.Name, "queue, class, user-reserve, physical-host, run-ceiling, limits, priority, scheduler or cgroup");
                     break;
             }
         }
         if (scheduler?.BackfillUntil is { } until)
             foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { BackfillUntil = until };
-        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits, priority);
+        return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits, priority, classes, errors);
+    }
+
+    static readonly HashSet<string> s_saidErrors = new(StringComparer.Ordinal);
+
+    /// <summary>A config error that refuses one declaration and not the file: said on stderr once per process, as an ignored setting is.</summary>
+    static void SayConfigError(string error)
+    {
+        lock (s_saidErrors)
+            if (!s_saidErrors.Add(error)) return;
+        Console.Error.WriteLine($"tman: config error: {error}");
     }
 
     static readonly HashSet<string> s_ignored = new(StringComparer.Ordinal);
@@ -385,9 +521,18 @@ public static class Config
         Console.Error.WriteLine($"tman: {where}: ignoring \"{name}\", which this tman does not know (it knows {known}); a newer tman's setting, or a misspelt one");
     }
 
+    /// <param name="Classes">The classes of runs the config declares (<see cref="RunClass"/>), in the order it declares them.</param>
+    /// <param name="Errors">Declarations refused without refusing the file: one made in two files (see <see cref="ParseMachine"/>).</param>
     internal sealed record MachineConfig(
         IReadOnlyDictionary<string, NamedQueue> Queues, string? Cgroup,
-        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null, BookingLimits? Limits = null, QueuePriority? Priority = null);
+        UserReserve? Reserve = null, PhysicalHost? Physical = null, RunCeiling? Ceiling = null, Switches? Scheduler = null, BookingLimits? Limits = null, QueuePriority? Priority = null,
+        IReadOnlyList<RunClass>? Classes = null, IReadOnlyList<string>? Errors = null);
+
+    /// <summary>The classes of runs the machine config declares, each with its memory ceiling (<see cref="RunClass"/>); none when it declares none.</summary>
+    public static IReadOnlyList<RunClass> MachineClasses() => LoadMachine().Classes ?? [];
+
+    /// <summary>The declarations the machine config refused without refusing the file: each made in two of its files.</summary>
+    public static IReadOnlyList<string> MachineConfigErrors() => LoadMachine().Errors ?? [];
 
     /// <summary>How far one part of the scheduler goes on this machine.</summary>
     public enum Switch { Off, Observe, On }
