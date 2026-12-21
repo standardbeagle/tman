@@ -174,7 +174,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff, `starving-beside-holds.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -221,6 +221,18 @@ Every policy below applies one of these.
   even beside holds, services and outside load, one admission past the budget
   (`Admits`, the `starving && onlyUndrainable` branch). Time the pressure gate held the line does
   not count (`InLine`).
+- *Holds behind a starving run* (0.28.2). A hold keeps no place behind a waiter that starts beside
+  holds whatever they book: an exclusive run, or a starving finite run **while the starvation rule
+  will start it whatever holds are admitted**, now or as soon as the admitted finite runs end
+  (`StartsBesideHolds`, built from the rule's own conditions, `StarvesPastHolds` and
+  `PastBudgetAllowed`: the peer surface idle, the queue not over its budget, its slots free, and the
+  hold itself keeping the bookings within the budget). Until 0.28.2 the exemption held for every
+  starving finite run, so while the rule could not start it, holds passed it without end: beagle-ab 2026-12-21, a 4-core build run
+  waited 52 min, past the bound from its fifth minute, while the peer surface was busy and later CI
+  holds (1-2.5 cores, some `on=peer`) were admitted at once with no pass note. Now such a hold is judged
+  against the waiter like any earlier waiter: past `B` the waiter drains, and the hold passes only by
+  ending first or fitting beside. Model: `starving-beside-holds.kdl`. Why it cannot deadlock: §8,
+  *Holds behind a starving run*.
 - *Unknown ends* (0.28, PR #76). An admitted run with no history, or past its p90, is projected to
   take its age again, at least 2 min (`PredictedEnd`). A CI job's hold ends as that job has. Before
   this, one such run made every start unprojectable, and nothing passed.
@@ -980,10 +992,39 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
 | A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken by the starvation rule: a starving waiter starts beside holds, and holds drain nothing (`Admits`) | live, but the work waits up to `S0` behind its own booking |
 | A class member's own work (§6.1) | the class's ceiling | **present**: a member hold books, its job's run (inheriting its labels) or a nested run waits in a class it fills | broken: the class neither holds nor charges work an admitted run books (`RunClass.BookedBy`), nor a run of need 0. The starvation rule does NOT break it, unlike the row above: the class judges before `Admits`, and nothing passes a ceiling | live (`class-ceiling-children.kdl`, as deadlock freedom); work the hold's labels do not name (a run that drops them) still waits on its hold's room |
+| Later holds behind a starving run the rule cannot start yet (0.28.2) | yes | none added: the waiting run holds nothing | broken: nothing the waiter waits for waits on a hold behind it (below) | deadlock-free |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
 | BeagleTerm leases (whole machine) | yes | a lease holder may then wait in that machine's tman queue | not modelled | **unknown**: bounded by the 2-min TTL only if the holder stops renewing |
 | testwalk batch holds | yes | first hold waits; extras use `AdmitsNow` and a 10 s wait, so no blocking wait while holding (`SlotCapacity`) | — | safe on one machine |
 | A `flock` taken inside a booking (the five gridlock) | yes | **present** | present across queue + lock | deadlocked a 32-core runner once; removed by moving to `--also-queue` |
+
+**Holds behind a starving run (0.28.2).** A hold that would fit now keeps its place behind a starving
+finite run the starvation rule cannot start yet (§3 *Now*), and passes it only by ending first or
+fitting beside it (it still passes while the only obstacle is an admitted finite run: the rule starts
+the waiter beside any holds once that run ends). That adds a wait, so it must not close a cycle. The
+waiter starts by the starvation rule once four things hold, and each comes about without anything
+behind it in line:
+1. *No finite run is admitted.* Admitted finite runs end on their own. Finite runs queued behind the
+   waiter do not pass it once it drains (S1), so this set only shrinks.
+2. *The queue is not over its budget.* Only a starvation start, an exclusive run or a hold of running
+   work takes it past, and none of them is a later hold (one that fits only the measured room, past
+   the bookings' budget, keeps its place). What is admitted ends: finite runs on their own, holds
+   with their owners' work.
+3. *The peer surface is idle.* The peer's work ends on its own clock. Nothing on this surface's line
+   holds it.
+4. *Its slots are free.* Slot holders are admitted bookings and end as above.
+
+The one dependency that could close a cycle is an admitted hold whose end waits on something queued
+behind the waiter. A hold's work does not queue as a later hold. It runs nested on the hold's own
+booking (`NestedAsk`, I1), or as finite tman runs, which this rule does not touch. Holds still drain
+nothing, so the old reason they do not drain, *work its admitted peers' owners queue behind it must
+still pass it* (`Admits`, `Drains`), is kept. A hold of running work (a container) is admitted
+regardless and waits for nothing. So the admitted holds end, no new hold that could delay the waiter is
+admitted, and the waiter starts at the first pass where (1) to (4) hold. The cost is a later hold's
+wait: at most until that pass, unless it ends first or fits beside. A peer surface that is never idle
+starves the waiter, as it did before. That is the peer's own work, not a cycle, and the waiter's
+queue timeout bounds it. Model: `starving-beside-holds.kdl` (`no-later-hold-delays-a-starving-run`; the
+rule before, taken back, fails it).
 
 **Falls short.**
 1. P3 is a memory, not a check. The gridlock happened because a runner script held a booking while
@@ -1817,8 +1858,8 @@ both limits are settings.
 Harm is judged by what the user loses: hours waited, work killed, or the fleet's word broken. Each gap
 has the smallest change that closes it.
 
-Ranks are by harm. Rows 21–24 were found in review and are ranked by the harm noted in each row,
-not by their number. "Quick" marks a gap closed by one change with no dependency, which ships at once
+Ranks are by harm. Rows 21–24 were found in review, and rows 25–26 on beagle-ab (2026-12-21); they
+are ranked by the harm noted in each row, not by their number. "Quick" marks a gap closed by one change with no dependency, which ships at once
 whatever its rank (§17 explains where the order of work departs from the ranking).
 
 | # | Gap | Harm | Smallest change | Owner | Quick |
@@ -1849,6 +1890,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |
 | 25 | CI holds admitted against the whole host while their jobs run in a slice with a smaller `MemoryMax` | the slice's kernel ends a job tman admitted; 2.4% of CI holds book over 16 GB | a class with a memory ceiling (§6.1, C1–C9), with a `tman.d` drop-in for the CI hooks to own | tman, dev-setup | yes, closed by the class ceiling |
+| 26 | WSL VM overhead is charged to the WSL surface as Windows outside load | beagle-ab: `vmmemWSL` and `wslhost` time beyond the guest's own measured cores, about 1.6 + 1.9 cores, counts as Windows outside load against the WSL surface, which shrinks the WSL budget for the WSL surface's own work (harm between gaps 18 and 19) | **proposed:** attribute the overhead to the guest surface's runs as a factor on their measured cores, not to the peer's outside load | tman | |
+| 27 | §15 promise eligibility reads history cores that CI holds do not have | a CI hold's history has cores 0 until its hook reports usage (`tman release --cpu-seconds --peak-mem`), so a promise would be judged on no cores (0.29; harm with gap 2) | where history has no cores, fall back to the booking | tman | 0.29 |
 
 ---
 

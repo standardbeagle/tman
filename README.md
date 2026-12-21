@@ -421,7 +421,9 @@ queue is the only limit they all share. A machine that declares no `default` que
   size (a `--reserve` run holds back later arrivals from the moment it joins), so nothing starves: it starts as soon as no ordinary run is
   admitted, even if `tman hold` bookings, service runs or load outside the queue leave it no room.
   A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an
-  exclusive or a starving waiter, which starts beside holds anyway.
+  exclusive waiter, and past a starving one while the starvation rule would start it beside holds
+  anyway (now, or once the finite runs admitted end). A starving run that rule cannot start (the other
+  surface is busy, or the queue is over its budget) keeps its place ahead of later holds like any waiter.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.

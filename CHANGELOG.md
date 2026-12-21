@@ -33,6 +33,16 @@ below 1.0, behavior changes land in minor releases.
   so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history. It is
   not passed down through `TMAN_LABELS`: the runs a job starts are booked by their own history.
 
+### Fixed
+
+- A hold no longer passes a starving run that the starvation rule cannot start yet. A hold kept no place behind any finite run past the
+  starvation bound, on the grounds that such a run starts beside holds whatever they book; but the rule starts it only while the peer
+  surface is idle and the queue is under its budget. When either failed, later holds passed it without end: on beagle-ab (2026-12-21) a
+  4-core build run waited 52 minutes, past the bound from its fifth, while later CI holds were admitted at once. The exemption now holds
+  only while the rule will start the run whatever holds are admitted, now or once the admitted finite runs end, and the hold keeps the
+  bookings within the budget (`Admission.StartsBesideHolds`, built from the rule's own conditions); otherwise a hold is judged against it
+  like any earlier waiter, and past `backfill-until` passes it only by ending first or fitting beside it. Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`.
+
 ## [0.28.2] - 2026-12-22
 
 ### Added
