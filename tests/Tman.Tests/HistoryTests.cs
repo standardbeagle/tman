@@ -117,6 +117,45 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(5376, History.Predict(Work("dotnet test x"), "g")!.MemMb);
     }
 
+    static Dictionary<string, string> Named(Dictionary<string, string> l, string name) { l[History.FamilyLabel] = name; return l; }
+
+    /// <summary>Rewrites every history line without its "focused" field, as tman 0.27 filed them.</summary>
+    static void FiledBeforeFocusWasKept()
+    {
+        foreach (var file in Directory.GetFiles(History.Dir, "*.jsonl"))
+            File.WriteAllLines(file, File.ReadAllLines(file).Select(line =>
+            {
+                var node = System.Text.Json.Nodes.JsonNode.Parse(line)!.AsObject();
+                node.Remove("focused");
+                return node.ToJsonString();
+            }));
+    }
+
+    [Fact]
+    public void ARunFiledBeforeFocusWasKept_CountsForAFilteredRunOfItsShape_ButNotInThePool()
+    {
+        // beagle-ab, 2026-12-21: 16 `tman testf` runs of beagle-term, each under its own run name, filed by 0.27 with no focus. testf builds
+        // before it filters: peak 3.3G, ~5.6 cores, ~350 s. 0.28 left them out for a filtered run, so the next one booked 1 core and 1G.
+        for (var i = 0; i < 16; i++)
+            History.Record(Finished(Named(Work("tman_testf", "beagle-term"), $"branch{i}"), 3300, 5.6 * 350, 350));
+        // the pool's other python3 work: a full suite, as the one-file pytest's pool held (dev-setup, 2026-12-21)
+        for (var i = 0; i < 5; i++)
+            History.Record(Finished(Named(Work("python3_-m_pytest", "beagle-term"), $"suite{i}"), 1200, 3.6 * 2000, 2000));
+        FiledBeforeFocusWasKept();
+
+        var testf = History.Predict(Focus(Named(Work("tman_testf", "beagle-term"), "pr628-merge"), "filtered"), "g")!;
+        Assert.Equal("shape", testf.Source);
+        Assert.Equal(3840, testf.MemMb);   // 3300 x 1.1 = 3630 -> 3840
+        Assert.Equal(5.6, testf.Cores, 1);
+        // the stem and the pool stay strict: a one-file pytest is not sized by the repository's other python3 runs
+        Assert.Null(History.Predict(Focus(Named(Work("python3_-m_pytest_test_one.py", "beagle-term"), "one"), "filtered"), "g"));
+
+        // once its shape has runs known to be filtered, those alone predict it
+        for (var i = 0; i < 3; i++)
+            History.Record(Finished(Focus(Named(Work("tman_testf", "beagle-term"), $"focused{i}"), "filtered"), 600, 100, 100));
+        Assert.Equal(768, History.Predict(Focus(Named(Work("tman_testf", "beagle-term"), "pr629"), "filtered"), "g")!.MemMb);
+    }
+
     [Fact]
     public void ARunsFocusIsItsLabel_ElseWhatItsCommandLineSays()
     {
