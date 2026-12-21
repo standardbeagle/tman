@@ -20,6 +20,11 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **`tman release --cpu-seconds S --peak-mem M`: a hold's owner reports what its work used.** A hold books for work tman does not
+  run, and the owner tman samples may not be that work: a Windows CI job held from WSL runs on Windows, and on beagle-ab 284 such
+  holds recorded 0.5 CPU-hours between them, so used-against-booked figures read high. The figures become the hold's `cpuSeconds` and
+  `peakMemMb`, marked `usageReported`, in the write that ends it; one admitted hold at a time, bounded.
+
 - **`measured.jsonl` records how busy the cores were.** Its lines carry `busyCores`, `toComeCores` and `budgetCores` beside the memory
   figures, and a queue with waiters logs a `sample` line once a minute. The fleet replay could not tell how busy beagle-ab's cores were
   while its runs waited (nothing is logged between admissions), and played its waits at 38 h against 65 h recorded.

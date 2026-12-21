@@ -273,13 +273,23 @@ public static class Help
             (`tman kill`, queue timeout), 130 when cancelled or refused.
             """),
         new("release",
-            ["tman release <hold-id>... [--reason <text>]"],
+            ["tman release <hold-id>... [--reason <text>]",
+             "tman release <hold-id> [--cpu-seconds S] [--peak-mem M] [--reason <text>]"],
             "give a hold's booking back",
             """
             Ends a hold, recording it released (endReason "released", exit status 0) rather than
             killed. A hold --wait left is ended at once; one a tman process keeps is asked to end
             and does within a second (killed after 5s if not). Refuses anything that is not a hold:
             a run is ended with `tman kill`. Holds are named by id or id prefix, never by name.
+
+            A hold books for work tman does not run, and the owner tman samples may not be that work
+            (a Windows CI job held from WSL). The owner that measured the work says what it used:
+
+              --cpu-seconds S     CPU seconds the work used; recorded as the hold's cpuSeconds
+              --peak-mem M        its peak memory (2048, 2g, 512m); recorded as peakMemMb
+
+            Either marks the record usageReported, written in the same write that ends the hold. One
+            hold at a time, and only an admitted one: a hold still in line ran nothing.
 
             exit: 0, or 1 when a target is not a live hold.
             """),
