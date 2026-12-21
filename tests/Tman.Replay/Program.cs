@@ -5,6 +5,10 @@ using Tman.Replay;
 
 // tman-replay predict ...: the history's predictions replayed against what each run used (PredictReplay).
 if (args is ["predict", ..]) return PredictReplay.Replay(args[1..]);
+// tman-replay sim ...: every runner's work together, under many settings (FleetSim).
+if (args is ["sim", ..]) return FleetSim.Run(args[1..]);
+// tman-replay queue-now <store> <queue.json>: one live moment of a queue, replayed with this tree's predictions (QueueNow).
+if (args is ["queue-now", ..]) return QueueNow.Run(args[1..]);
 
 // tman-replay <name>:<cores>:<mem>:<store>/runs ... [--from T] [--to T] [--cap-mem label=value:MB]... [--measured <margin>]
 // --measured replays measured admission beside the bookings (Simulator.Run), to see what waits it would have shortened.
