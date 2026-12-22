@@ -57,9 +57,9 @@ static class WslPeer
         // -d starts a stopped distro. One that stops between this and the next call is started all the same: nothing asks wsl.exe not to
         var running = Ask("-l", "--running", "-q");
         if (running.Miss is not null) return Nothing(running, "");
-        // it exits non-zero, with a sentence, when no distro runs
-        if (running.Exit != 0 || !Lines(running.Out).Contains(distro, StringComparer.OrdinalIgnoreCase))
-            return new(null, Miss: $"distro {distro} is not running");
+        // it exits non-zero, with a sentence, when no distro runs, and also when it fails: either way nothing shows this one running
+        if (running.Exit != 0) return new(null, Miss: $"distro {distro} is not shown running (wsl.exe -l --running: exit {running.Exit})");
+        if (!Lines(running.Out).Contains(distro, StringComparer.OrdinalIgnoreCase)) return new(null, Miss: $"distro {distro} is not running");
 
         // find answers a missing record with nothing and exit 0, and a store it cannot read with a failure
         var runs = path + "/runs";
@@ -95,6 +95,7 @@ static class WslPeer
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["WSL_UTF8"] = "1";   // -l writes UTF-16 without it
+        var clock = Stopwatch.StartNew();
         Process? proc;
         try { proc = Process.Start(psi); }
         catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException or PlatformNotSupportedException)
@@ -103,30 +104,35 @@ static class WslPeer
         }
         if (proc is null) return new(-1, "", "could not be started");
         using (proc)
-        using (var late = new CancellationTokenSource(timeout))
         {
+            try { proc.StandardInput.Close(); }
+            catch (IOException) { }
+            _ = Task.Run(() =>
+            {
+                try { proc.StandardError.BaseStream.CopyTo(Stream.Null); }
+                catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
+            });
+            // Windows opens these pipes for blocking reads, which no token ends: the wait is bounded, never the read
+            var output = Task.Run(() => ReadBounded(proc.StandardOutput.BaseStream));
             try
             {
-                try { proc.StandardInput.Close(); }
-                catch (IOException) { }
-                _ = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, late.Token)
-                    .ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                var bytes = new byte[MaxBytes + 1];
-                var read = 0;
-                while (read < bytes.Length)
-                {
-                    var n = proc.StandardOutput.BaseStream.ReadAsync(bytes.AsMemory(read), late.Token).AsTask().GetAwaiter().GetResult();
-                    if (n == 0) break;
-                    read += n;
-                }
-                if (read > MaxBytes) { End(proc); return new(-1, "", $"wrote more than {MaxBytes / 1024} kB"); }
-                proc.WaitForExitAsync(late.Token).GetAwaiter().GetResult();
-                // a wsl.exe too old for WSL_UTF8 writes UTF-16, whose ASCII is this with a zero byte after each letter
-                return new(proc.ExitCode, Encoding.UTF8.GetString(bytes, 0, read).Replace("\0", ""));
+                if (!output.Wait(timeout) || !proc.WaitForExit(Left())) { End(proc); return new(-1, "", $"no answer within {Canon.Duration(timeout)}"); }
             }
-            catch (OperationCanceledException) { End(proc); return new(-1, "", $"no answer within {Canon.Duration(timeout)}"); }
-            catch (IOException e) { End(proc); return new(-1, "", e.Message); }
+            catch (AggregateException e) { End(proc); return new(-1, "", e.InnerException?.Message ?? e.Message); }
+            if (output.Result is not { } text) { End(proc); return new(-1, "", $"wrote more than {MaxBytes / 1024} kB"); }
+            return new(proc.ExitCode, text);
         }
+        TimeSpan Left() => timeout - clock.Elapsed is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
+    /// <summary>All of <paramref name="from"/> as text, or null when it holds more than <see cref="MaxBytes"/>.</summary>
+    static string? ReadBounded(Stream from)
+    {
+        var bytes = new byte[MaxBytes + 1];
+        var read = 0;
+        for (int n; read < bytes.Length && (n = from.Read(bytes, read, bytes.Length - read)) > 0;) read += n;
+        // a wsl.exe too old for WSL_UTF8 writes UTF-16, whose ASCII is this with a zero byte after each letter
+        return read > MaxBytes ? null : Encoding.UTF8.GetString(bytes, 0, read).Replace("\0", "");
     }
 
     static void End(Process proc)
