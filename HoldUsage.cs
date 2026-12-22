@@ -50,23 +50,32 @@ internal static class HoldUsage
     /// </summary>
     static string SideFile(string id) => Store.MarkerPath(SidePrefix + id + SideSuffix);
 
-    static RunRecord? ReadSide(string id)
+    static RunRecord? ReadSide(string id) => ReadSide(id, out _);
+
+    /// <param name="there">True when the side file is there and could not be read now: its record goes on, so nobody may start a new one.</param>
+    static RunRecord? ReadSide(string id, out bool there)
     {
+        there = false;
+        byte[] bytes;
+        try { bytes = File.ReadAllBytes(SideFile(id)); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { there = true; return null; }
         try
         {
-            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(SideFile(id))).RootElement;
+            var d = System.Text.Json.JsonDocument.Parse(bytes).RootElement;
             return new RunRecord
             {
                 Id = id, Command = "hold", Args = [],
                 PeakMemMb = d.GetProperty("peakMemMb").GetInt64(), PeakCores = d.GetProperty("peakCores").GetDouble(),
                 CpuSeconds = d.GetProperty("cpuSeconds").GetDouble(),
                 UsageJiffies = d.TryGetProperty("jiffies", out var j) && j.ValueKind == System.Text.Json.JsonValueKind.Number ? j.GetInt64() : null,
-                UsageAtUtc = d.TryGetProperty("at", out var at) && at.TryGetDateTime(out var t) ? t : null,
+                UsageAtUtc = d.TryGetProperty("at", out var at) && at.ValueKind == System.Text.Json.JsonValueKind.String && at.TryGetDateTime(out var t) ? t : null,
+                SampleTriedUtc = d.TryGetProperty("triedAt", out var tr) && tr.ValueKind == System.Text.Json.JsonValueKind.String && tr.TryGetDateTime(out var tt) ? tt : null,
                 UsageBusyUtc = d.TryGetProperty("busyAt", out var b) && b.ValueKind == System.Text.Json.JsonValueKind.String && b.TryGetDateTime(out var bt) ? bt : null,
                 UsagePeakUtc = d.TryGetProperty("peakAt", out var pk) && pk.ValueKind == System.Text.Json.JsonValueKind.String && pk.TryGetDateTime(out var pt) ? pt : null,
             };
         }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException) { return null; }
+        catch (Exception e) when (e is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return null; }
     }
 
     static void WriteSide(RunRecord u)
@@ -75,8 +84,9 @@ internal static class HoldUsage
         var tmp = $"{path}.{Environment.ProcessId}.tmp";
         // written by hand: tman is published native AOT, where reflection-based serialization is off
         var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string Time(DateTime? t) => t is { } x ? $"\"{x.ToString("o", inv)}\"" : "null";
         File.WriteAllText(tmp, string.Create(inv,
-            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":\"{(u.UsageAtUtc ?? DateTime.UtcNow).ToString("o", inv)}\",\"busyAt\":\"{(u.UsageBusyUtc ?? DateTime.UtcNow).ToString("o", inv)}\",\"peakAt\":\"{(u.UsagePeakUtc ?? DateTime.UtcNow).ToString("o", inv)}\"}}"));
+            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)}}}"));
         StoreRename.Replace(tmp, path);
     }
 
@@ -102,14 +112,28 @@ internal static class HoldUsage
     /// in which it used 25 CPU-seconds, while four runs waited (2026-12-22).
     /// An idle one is charged its memory and no cores (<see cref="Admission.ChargeOf"/>) until a sample shows CPU again. Work the tree
     /// does not show (a job's containers are dockerd's) is not hidden by that: the host's load that no charge covers is charged as unattributed.
-    /// Model: tests/Statewalk/models/hold-idle.kdl.
+    /// Its cores go only to work that ends (<see cref="Admission.ChargeFor"/>). Model: tests/Statewalk/models/hold-idle.kdl.
     /// </summary>
     internal static DateTime? IdleSince(RunRecord r, DateTime now)
     {
+        if (r.IdleJudged.Judged) return r.IdleJudged.Since;
         if (r.AdmittedUtc is not { } admitted || r.IsFinished || SampledPid(r) is null || Capacity.RunsOnPeer(r)) return null;
-        if (!r.Hold && now - admitted < IdleAfter) return null;   // nearly every run: answered without reading a file
+        if (!r.Hold && (now - admitted < IdleAfter || !RunsLend())) return null;   // nearly every run: answered without reading a file
         var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
         return u is { UsageAtUtc: { } at, UsageBusyUtc: { } busy } && now - at <= IdleFresh && now - busy >= IdleAfter ? busy : null;
+    }
+
+    /// <summary>
+    /// Whether a run can be idle at all here: only where tman measures the host's load, which is what charges work a run started outside its
+    /// own tree (containers, a build server). That is Linux; its trees also count the CPU of processes that ended. Elsewhere a run keeps its cores.
+    /// Replaced by a test.
+    /// </summary>
+    internal static Func<bool> RunsLend = () => OperatingSystem.IsLinux() && Host.LoadMeasured;
+
+    /// <summary>Answers <see cref="IdleSince"/> once for every one of <paramref name="read"/>, the records one pass or one report has just read.</summary>
+    internal static void JudgeOnce(IEnumerable<RunRecord> read, DateTime now)
+    {
+        foreach (var r in read) r.IdleJudged = (IdleSince(r, now), true);
     }
 
     /// <summary>The root of the tree sampled for <paramref name="r"/>: a hold's owner, a run's child. Null when there is none to sample.</summary>
@@ -118,7 +142,7 @@ internal static class HoldUsage
     /// <summary>Whether a sweep samples <paramref name="r"/>: a detached hold, or a run old enough to be asked whether it is idle.</summary>
     static bool Swept(RunRecord r, DateTime now) =>
         !r.IsFinished && SampledPid(r) is not null
-        && (r.Hold ? r.Detached : r.AdmittedUtc is { } at && now - at >= RunAge && !Capacity.RunsOnPeer(r));
+        && (r.Hold ? r.Detached : r.AdmittedUtc is { } at && now - at >= RunAge && !Capacity.RunsOnPeer(r) && RunsLend());
 
     /// <summary>
     /// True when figures measured before the first sweep read <paramref name="r"/> prove it did nothing for the last <see cref="IdleAfter"/>, so
@@ -157,26 +181,49 @@ internal static class HoldUsage
                 File.WriteAllBytes(OrphanMarker, []);
                 RemoveOrphans();
             }
-            if (File.Exists(Marker) && now - File.GetLastWriteTimeUtc(Marker) < SweepGap) return;
-            var due = live.Where(r => Swept(r, now)).Select(r => (r, side: ReadSide(r.Id)))
-                .Where(x => x.side is null || Due(x.side, now, x.r.Hold ? MinGap : RunGap)).OrderBy(x => x.side?.UsageAtUtc ?? DateTime.MinValue).Take(PerSweep).ToList();
+            if (!SweepDue(now)) return;
+            // last tried, not last read: work that cannot be read would otherwise be first in every sweep and could fill all its places
+            static DateTime? Tried(RunRecord? side) => side is null ? null : side.SampleTriedUtc > side.UsageAtUtc || side.UsageAtUtc is null ? side.SampleTriedUtc : side.UsageAtUtc;
+            var due = live.Where(r => Swept(r, now)).Select(r => (r, side: ReadSide(r.Id, out var there), there))
+                .Where(x => !x.there && (Tried(x.side) is not { } at || now - at >= (x.r.Hold ? MinGap : RunGap)))
+                .OrderBy(x => Tried(x.side) ?? DateTime.MinValue).Take(PerSweep).ToList();
             if (due.Count == 0) return;
             File.WriteAllBytes(Marker, []);
-            foreach (var (swept, side) in due)
+            foreach (var (swept, side, _) in due)
             {
                 var u = side ?? new RunRecord { Id = swept.Id, Command = "hold", Args = [] };
                 u.OwnerPid = SampledPid(swept);
-                if (side is null && MeasuredQuiet(swept, now)) u.UsageBusyUtc = now - IdleAfter;
-                if (Sample(u, now)) WriteSide(u);
+                // asked until a first reading lands, each time anew: the two hours it proves end now
+                if (u.UsageAtUtc is null) u.UsageBusyUtc = MeasuredQuiet(swept, now) ? now - IdleAfter : null;
+                if (!Sample(u, now)) u.SampleTriedUtc = now;
+                // one that cannot be stored costs its own reading, not the rest of the sweep's
+                try { WriteSide(u); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError) { }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError) { /* a reading that cannot be stored is lost, never fatal */ }
+    }
+
+    static bool SweepDue(DateTime now) => !File.Exists(Marker) || now - File.GetLastWriteTimeUtc(Marker) >= SweepGap;
+
+    /// <summary>
+    /// <see cref="SampleDetached"/> for a caller that has no records at hand and comes back for as long as it lives: a waiter's pass, `tman watch`.
+    /// Reads the store only when a sweep is due. Never throws.
+    /// </summary>
+    internal static void SampleLive()
+    {
+        try { if (SweepDue(DateTime.UtcNow)) SampleDetached(Store.LoadLive()); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError) { }
     }
 
     const string SidePrefix = "hold-usage.", SideSuffix = ".use";
 
     static void RemoveOrphans()
     {
+        // left by a tman that ended between writing a side file and renaming it into place
+        foreach (var f in Directory.EnumerateFiles(Path.GetDirectoryName(Marker)!, SidePrefix + "*" + SideSuffix + ".*.tmp"))
+            try { if (DateTime.UtcNow - File.GetLastWriteTimeUtc(f) >= OrphanGap) File.Delete(f); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         foreach (var f in Directory.EnumerateFiles(Path.GetDirectoryName(Marker)!, SidePrefix + "*" + SideSuffix))
         {
             var name = Path.GetFileName(f);
@@ -234,7 +281,9 @@ internal static class HoldUsage
                 if (cores > r.PeakCores) r.PeakCores = cores;
                 r.CpuSeconds += (s.CpuJiffies - before) / 100.0;
                 // not `cores`, which is rounded to a tenth: anything under 0.05 of a core read as nothing
-                if ((s.CpuJiffies - before) / 100.0 >= IdleCores * (now - at).TotalSeconds) r.UsageBusyUtc = now;
+                // and a gap longer than a reading is good for allows no more than that long would: averaged over five hours, minutes of
+                // work in it read as nothing
+                if ((s.CpuJiffies - before) / 100.0 >= IdleCores * Math.Min((now - at).TotalSeconds, IdleFresh.TotalSeconds)) r.UsageBusyUtc = now;
             }
             else r.UsageBusyUtc = now;   // the tree changed: something happened
         }

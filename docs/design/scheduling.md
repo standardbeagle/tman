@@ -1074,8 +1074,13 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   pressure watcher says thrash (> 2 queued threads per CPU **and** > 3× the usual switches).
   - *Idle work lends its cores, under booked admission too.* A run or a hold's work that used no CPU for 2 h (every sample under 2%
     of a core, the newest under 10 min old) is charged what it uses now, not its cores booked, until a sample shows CPU again. Waking
-    never waits and never stops anyone: cores compress, so the worst case is a slower minute for both. Memory and slots stay charged,
-    since neither compresses. What tman cannot see is never idle; quiet from before the first sample counts only where the
+    never waits and never stops anyone: cores compress, so both run slower until the borrower ends. So an idle *run's* cores go only to work that
+    ends: lent to a hold or a service, they would leave the queue over its budget with nothing in it to wait for, and it would admit nobody.
+    Two limits stay: a hold's idle cores go to anything (as since 0.27), so two holds can still do that, and a server started without
+    `--service` borrows as a run. Memory and slots stay charged,
+    since neither compresses. What tman has no sample of is never idle. Work outside a run's process tree (containers, a build server) is not in
+    its samples, so runs lend only where the host's load is measured (Linux): it is charged there as unattributed load, after the user's
+    reserve has taken what fits in it. CPU used in a gap between samples counts as if used in 10 min; quiet from before the first sample counts only where the
     kernel's count for the run's scope and its own tman's readings both prove it. Model `hold-idle.kdl`.
 - **A2. Memory: admit on prediction plus margin, never on hope.** Measured admission stays guarded by
   the floor. The margin is tuned only by the state review, within [0.05, 0.30], at most 20% a step

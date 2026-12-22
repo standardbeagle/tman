@@ -397,6 +397,14 @@ public sealed class RunRecord
     public DateTime? UsageAtUtc { get; set; }
     /// <summary>When a sample last showed a hold's work, or a run, using CPU (its first sample counts): what <see cref="HoldUsage.IdleSince"/> reads.</summary>
     public DateTime? UsageBusyUtc { get; set; }
+    /// <summary>When a sweep last failed to sample this one (<see cref="HoldUsage"/>'s side file alone).</summary>
+    [JsonIgnore]
+    public DateTime? SampleTriedUtc { get; set; }
+    /// <summary>
+    /// Set by a pass or a report on the copy it read: whether this one is idle, answered once (<see cref="HoldUsage.JudgeOnce"/>), so that every rule of the
+    /// pass charges it the same and its side file is read once. Never stored.
+    /// </summary>
+    internal (DateTime? Since, bool Judged) IdleJudged;
     /// <summary>When a sample last showed a hold's highest memory rising: what <see cref="HoldUsage.Level"/> reads.</summary>
     public DateTime? UsagePeakUtc { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>

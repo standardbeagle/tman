@@ -9,6 +9,10 @@
 // cores while four runs waited. The sweep samples it, not its own tman, and a run nothing has sampled is charged its booking. A run older
 // than the sweep that first reads it is idle at once only when the kernel's count for its scope and its own tman's readings prove the two hours.
 //
+// An idle run's cores go only to work that ends ("Borrower", Admission.ChargeFor): were a service or a hold given them, the queue would be
+// over its budget once the run works again, with nothing in it to wait for, and over its budget it admits nobody. A hold's cores still go to
+// anything, as since 0.27: work under a hold is tman's to charge only as long as its owner keeps the hold.
+//
 // hold-idle-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
 //
 // Not driven: two hours of quiet, on a clock the CLI cannot move. check and TLC only; HoldUsageTests holds the times.
@@ -19,7 +23,7 @@ actor "tman" role="process"
 
 machine "Queue" {
     state "Open" initial=#true
-    field "charged" type="int" initial=3 bound=6 observe="the holds' and the run's cores in free.cores of tman queue --json: 1 for each charged its booking"
+    field "charged" type="int" initial=3 bound=6 observe="the holds' and the server's cores in free.cores of tman queue --json: 1 for each charged its booking"
     instance "q"
 }
 
@@ -87,7 +91,8 @@ machine "Run" {
     state "Young" observe="idleSince null: no sample of it yet (younger than ten minutes, or the sweep has not come by)"
     state "Working" observe="idleSince null: a sample in the last two hours showed CPU"
     state "Idle" observe="idleSince set: every sample for two hours showed under 2% of a core, and the newest is under ten minutes old"
-    state "Unseen" observe="idleSince null: no fresh sample"
+    state "Unseen" observe="idleSince null: no fresh sample, and it worked since the last one"
+    state "UnseenQuiet" observe="idleSince null: no fresh sample, and it did nothing since the last one"
     state "Ended"
     state "YoungQuiet" observe="idleSince null: no sweep has read it yet, and its scope's cpu.stat and its record's PeakCores show it did nothing"
     field "share" type="int" initial=1 bound=1 observe="charged.cores of its line in tman queue --json: 1 its booking, 0 nothing"
@@ -130,16 +135,26 @@ machine "Run" {
     }
     action "serverReadingLost" environment=#true {
         move from="Working" to="Unseen"
-        move from="Idle" to="Unseen" {
-            set "proven" "0"
+        move from="Idle" to="UnseenQuiet" {
             set "share" "1" // protects: nothing seen is not nothing done
             add "q.charged" "1"
         }
         roles "process"
     }
-    action "serverReadingBack" environment=#true {
+    action "serverWorksUnseen" environment=#true {
+        move from="UnseenQuiet" to="Unseen"
+        roles "process"
+        set "proven" "0"
+    }
+    action "serverReadingBack" environment=#true description="the CPU used in the gap counts as if it were used in ten minutes: a long gap hides no work" {
         move from="Unseen" to="Working"
         roles "process"
+    }
+    action "serverReadingBackQuiet" environment=#true description="the gap's CPU shows it did nothing in it either" {
+        move from="UnseenQuiet" to="Idle"
+        roles "process"
+        set "share" "0"
+        add "q.charged" "-1"
     }
     action "serverEnds" {
         move from="Young" to="Ended" {
@@ -159,6 +174,11 @@ machine "Run" {
             set "share" "0"
             add "q.charged" "-1"
         }
+        move from="UnseenQuiet" to="Ended" {
+            set "proven" "0"
+            set "share" "0"
+            add "q.charged" "-1"
+        }
         move from="Idle" to="Ended" {
             set "proven" "0"
         }
@@ -166,16 +186,46 @@ machine "Run" {
     }
     action "serverStarts" environment=#true {
         move from="Ended" to="Young"
+        requires "borrower is Absent"
         roles "process"
         set "share" "1"
         add "q.charged" "1"
     }
 }
 
-invariant "an-idle-run-keeps-no-cores" "server in (Young, YoungQuiet, Working, Unseen, Ended) or server.share == 0"
-invariant "a-working-run-is-charged" "server in (Young, YoungQuiet, Idle, Unseen, Ended) or server.share == 1"
+machine "Borrower" {
+    state "Absent" observe="nothing else was started on the server's core"
+    state "RunRunning" observe="a run that ends has it"
+    state "StaysRunning" observe="a service or a hold has it"
+    field "cores" type="int" initial=0 bound=1 observe="charged.cores of its line in tman queue --json"
+    instance "borrower"
+
+    action "runStarts" {
+        move from="Absent" to="RunRunning"
+        requires "server in (Idle, Ended)"
+        roles "process"
+        set "cores" "1"
+    }
+    action "serviceOrHoldStarts" {
+        move from="Absent" to="StaysRunning"
+        requires "server is Ended" // protects: an idle run's cores go only to work that ends
+        roles "process"
+        set "cores" "1"
+    }
+    action "borrowerEnds" {
+        move from="RunRunning" to="Absent"
+        move from="StaysRunning" to="Absent"
+        roles "process"
+        set "cores" "0"
+    }
+}
+
+invariant "an-over-budget-queue-drains" "server.share + borrower.cores <= 1 or borrower is RunRunning"
+invariant "the-queue-is-charged-the-sum" "q.charged == measured.cores + peer.cores + server.share"
+invariant "an-idle-run-keeps-no-cores" "server in (Young, YoungQuiet, Working, Unseen, UnseenQuiet, Ended) or server.share == 0"
+invariant "a-working-run-is-charged" "server in (Young, YoungQuiet, Idle, Unseen, UnseenQuiet, Ended) or server.share == 1"
 invariant "an-unseen-run-is-charged" "server in (Working, Idle, Ended) or server.share == 1"
-invariant "an-idle-run-was-measured" "server in (Young, YoungQuiet, Working, Unseen, Ended) or server.proven == 1"
+invariant "an-idle-run-was-measured" "server in (Young, YoungQuiet, Working, Unseen, UnseenQuiet, Ended) or server.proven == 1"
 invariant "an-idle-hold-keeps-no-cores" "measured in (Working, Unseen, Elsewhere, Ended) or measured.cores == 0"
 invariant "a-working-hold-is-charged" "measured in (Idle, Unseen, Elsewhere, Ended) or measured.cores == 1"
 invariant "unseen-work-is-charged" "(measured in (Working, Idle, Elsewhere, Ended) or measured.cores == 1) and (peer is EndedElsewhere or peer.cores == 1)"

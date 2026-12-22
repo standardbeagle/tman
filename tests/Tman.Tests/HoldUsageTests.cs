@@ -11,14 +11,20 @@ public class HoldUsageTests : IDisposable
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
     readonly Func<int, TreeSample?> _prevSampler = HoldUsage.Sampler;
     readonly Func<int, string, double?> _prevScope = HoldUsage.ScopeCpuSeconds;
+    readonly Func<bool> _prevLend = HoldUsage.RunsLend;
     static readonly DateTime T0 = new(2027, 1, 15, 7, 0, 0, DateTimeKind.Utc);
 
-    public HoldUsageTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+    public HoldUsageTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        HoldUsage.RunsLend = () => true;                               // the rule itself, on every system the tests run on
+    }
 
     public void Dispose()
     {
         HoldUsage.Sampler = _prevSampler;
         HoldUsage.ScopeCpuSeconds = _prevScope;
+        HoldUsage.RunsLend = _prevLend;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _home.Dispose();
     }
@@ -342,6 +348,191 @@ public class HoldUsageTests : IDisposable
         HoldUsage.SampleOwn(r);                                        // under the minimum gap: not read again
         Assert.Equal(1, calls);
         Assert.Equal(100, r.PeakMemMb);
+    }
+
+    static void SweepAgain(params RunRecord[] live)
+    {
+        File.Delete(Store.MarkerPath("hold-usage.swept"));
+        HoldUsage.SampleDetached(live);
+    }
+
+    /// <summary>A sample five hours after the last one: 60 CPU-seconds in between are 0.3% of a core over the gap, and a minute of work.</summary>
+    [Fact]
+    public void ALongGapBetweenSamples_HidesNoWork()
+    {
+        DateTime? IdleAfterAGap(long jiffies)
+        {
+            var r = Hold();
+            var now = SampleFor(r, 125, _ => 1_000);
+            Assert.NotNull(HoldUsage.IdleSince(r, now));
+            HoldUsage.Sampler = _ => Tree(1_000 + jiffies, 300);
+            HoldUsage.Sample(r, now.AddHours(5));
+            return HoldUsage.IdleSince(r, now.AddHours(5));
+        }
+        Assert.Null(IdleAfterAGap(6_000));
+        Assert.NotNull(IdleAfterAGap(1_100));                          // 11 seconds: what ten minutes under 2% allow
+    }
+
+    [Fact]
+    public void AnIdleRunsCores_GoToARunThatEnds_AndToNoServiceOrHold()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var server = Server();
+        Store.Save(server);
+        SweptQuietFor(server, 3);
+        var queue = new NamedQueue("default", 1, 8192, TimeSpan.FromHours(8), 1, 1024);
+        RunRecord Asks(string id, Action<RunRecord>? change = null)
+        {
+            var w = Server(id);
+            (w.State, w.AdmittedUtc, w.Pid, w.CurrentCores, w.CurrentMemMb) = (RunState.Queued, null, 0, null, null);
+            w.QueuedUtc = DateTime.UtcNow;
+            change?.Invoke(w);
+            return w;
+        }
+        bool Starts(RunRecord w) => Admission.Admits(w, queue, Admission.CostOf(w), false, [server, w], [server], null);
+        DateTime? Eta(RunRecord w) => Admission.StartEta(Admission.CostOf(w), [server], null, queue, DateTime.UtcNow, out _, out _, waiter: w);
+        var run = Asks("run");
+        var service = Asks("service", r => r.Service = true);
+        Assert.True(Starts(run));
+        // the server wakes: a run beside it ends and gives the room back; a service would keep the queue over its budget for good
+        Assert.False(Starts(service));
+        Assert.False(Starts(Asks("hold", r => r.Hold = true)));
+        Assert.True(Eta(run) <= DateTime.UtcNow);                      // and the estimate a waiter is given says the same
+        Assert.False(Eta(service) <= DateTime.UtcNow);
+        // an idle hold lends to anything, as before
+        var idle = Hold("idle");
+        Store.Save(idle);
+        SweptQuietFor(idle, 3);
+        Assert.Equal(0, Admission.ChargeFor(service, idle).Cores);
+        Assert.Equal(1, Admission.ChargeFor(service, server).Cores);
+        Assert.Equal(0, Admission.ChargeFor(run, server).Cores);
+    }
+
+    [Fact]
+    public void WhereTheHostsLoadIsNotMeasured_NoRunIsIdle_AndNoneIsSampled()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var r = Server();
+        Store.Save(r);
+        SweptQuietFor(r, 3);
+        Assert.NotNull(HoldUsage.IdleSince(r, DateTime.UtcNow));
+        HoldUsage.RunsLend = () => false;
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow));
+        File.Delete(Side(r));
+        SweepAgain(r);
+        Assert.False(File.Exists(Side(r)));
+        if (!OperatingSystem.IsLinux()) Assert.False(_prevLend());
+    }
+
+    [Fact]
+    public void WorkThatCannotBeRead_GivesItsPlaceInTheNextSweep()
+    {
+        var dead = Enumerable.Range(0, 8).Select(i => Hold($"dead{i}")).ToList();
+        for (var i = 0; i < dead.Count; i++) dead[i].OwnerPid = 900_000 + i;
+        var alive = Hold("alive");
+        RunRecord[] all = [.. dead, alive];
+        foreach (var r in all) Store.Save(r);
+        HoldUsage.Sampler = pid => pid == Environment.ProcessId ? Tree(100, 250) : null;
+        HoldUsage.SampleDetached(all);
+        Assert.False(File.Exists(Side(alive)));                        // eight tried, all of them unreadable
+        SweepAgain(all);
+        Assert.True(File.Exists(Side(alive)));
+        Assert.Null(HoldUsage.IdleSince(dead[0], DateTime.UtcNow));    // tried is not read
+    }
+
+    [Fact]
+    public void AProofFromBeforeTheFirstReading_IsAskedAgainWhenThatReadingLands()
+    {
+        var r = Server();
+        Store.Save(r);
+        HoldUsage.ScopeCpuSeconds = (_, _) => 25;
+        HoldUsage.Sampler = _ => null;
+        HoldUsage.SampleDetached([r]);                                 // measured quiet, and its tree could not be read
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow));
+        File.WriteAllText(Side(r), System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(Side(r)), "\"triedAt\":\"[^\"]*\"", $"\"triedAt\":\"{DateTime.UtcNow.AddMinutes(-5):o}\""));
+        HoldUsage.ScopeCpuSeconds = (_, _) => 300;                     // it worked since
+        HoldUsage.Sampler = _ => Tree(30_000, 20);
+        SweepAgain(r);
+        Assert.Contains("\"jiffies\":30000", File.ReadAllText(Side(r)));
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow));
+    }
+
+    [Fact]
+    public void ASideFileThatCannotBeWrittenOrRead_CostsItsOwnReadingOnly_AndStartsNoNewRecord()
+    {
+        HoldUsage.Sampler = _ => Tree(100, 250);
+        var unwritable = Hold("a-unwritable");
+        var unreadable = Hold("b-unreadable");
+        var fine = Hold("c-fine");
+        foreach (var r in new[] { unwritable, unreadable, fine }) Store.Save(r);
+        Directory.CreateDirectory($"{Side(unwritable)}.{Environment.ProcessId}.tmp");
+        Directory.CreateDirectory(Side(unreadable));                   // there, and no bytes to be had from it
+        HoldUsage.SampleDetached([unwritable, unreadable, fine]);
+        Assert.False(File.Exists(Side(unwritable)));
+        Assert.True(Directory.Exists(Side(unreadable)));
+        Assert.True(File.Exists(Side(fine)));
+    }
+
+    [Fact]
+    public void ASideFileHalfWrittenByATmanThatEnded_IsRemovedByASweep()
+    {
+        HoldUsage.Sampler = _ => Tree(100, 250);
+        var h = Hold();
+        Store.Save(h);
+        var old = $"{Side(h)}.4242.tmp";
+        var fresh = $"{Side(h)}.4243.tmp";
+        File.WriteAllText(old, "{");
+        File.WriteAllText(fresh, "{");
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddHours(-1));
+        HoldUsage.SampleDetached([h]);
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(fresh));                               // somebody may be writing it now
+        Assert.True(File.Exists(Side(h)));
+    }
+
+    [Fact]
+    public void AWaitersPassSamples_WithNobodyRunningATmanCommand()
+    {
+        _home.WriteFile("tman.kdl", """queue "default" { cores 2; mem "4g" }""");
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var server = Server();
+        Store.Save(server);
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("default", null, TimeSpan.FromSeconds(5)));
+        Assert.True(File.Exists(Side(server)));
+    }
+
+    [Fact]
+    public void APassJudgesIdleOnce_SoEveryRuleOfItChargesTheSame()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var r = Server();
+        Store.Save(r);
+        SweptQuietFor(r, 3);
+        HoldUsage.JudgeOnce([r], DateTime.UtcNow);
+        File.Delete(Side(r));                                          // another tman's sweep, in the middle of the pass
+        Assert.Equal(0, Admission.ChargeOf(r).Cores);
+        Store.Save(r);
+        Assert.Equal(1, Admission.ChargeOf(Store.Load(r.Id)!).Cores);  // and it is never stored
+    }
+
+    [Fact]
+    public void TheQueueReport_SaysWhoMayHaveAnIdleRunsCores_AndNeverThatItUsesLessThanNothing()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var r = Server();
+        r.CurrentMemMb = 2000;                                         // over its memory, idle on its core
+        Store.Save(r);
+        SweptQuietFor(r, 3);
+        Assert.Equal(new Admission.AdmissionCost(0, 1488), Admission.OverBooking(r));
+        string Text()
+        {
+            var snap = QueueReport.Take(new NamedQueue("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024), [r], null, null, DateTime.UtcNow);
+            return QueueReport.Text([snap], new Dictionary<string, string>(), DateTime.UtcNow);
+        }
+        Assert.Contains("free for runs that end (not for holds or services)", Text());
+        r.Exclusive = true;                                            // nothing starts beside it
+        Assert.Contains("idle for", Text());
+        Assert.DoesNotContain("are free for", Text());
     }
 
     static RunRecord JobHold(string id, string runner, long peak, DateTime at, string kind = "ci") => new()

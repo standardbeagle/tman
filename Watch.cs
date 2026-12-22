@@ -196,6 +196,7 @@ public static class Watch
                         // a reap saves the records it ends, which the next pass reports as changes
                         try { Reaper.ReapOrphans(quiet: true); }
                         catch (KnownError) { }
+                        HoldUsage.SampleLive();
                     }
                     lastBudget = Stopwatch.GetTimestamp();
                     foreach (var line in BudgetLines(queueFilter, all, budgets, () => ++rev)) Emit(line);

@@ -10,7 +10,7 @@ failed=0
 # <name> <invariant it must break> <old text> <new text> [an invariant to leave out]
 variant() {
   name=$1; invariant=$2; old=$3; new=$4; drop=${5:-}
-  grep -qF "$old" "$model" || { echo "hold-idle-unprotected: $name: text not found in $model: $old" >&2; failed=1; return; }
+  python3 -c 'import sys; sys.exit(sys.argv[2] not in open(sys.argv[1]).read())' "$model" "$old" || { echo "hold-idle-unprotected: $name: text not found in $model: $old" >&2; failed=1; return; }
   python3 -c '
 import sys
 m, o, n, out, drop = sys.argv[1:]
@@ -33,4 +33,17 @@ variant unseen-is-idle an-unseen-run-is-charged 'set "share" "1" // protects: no
 variant idle-when-young an-unseen-run-is-charged 'move from="Young" to="Working"' 'move from="Young" to="Young" { set "share" "0"; }'
 # idle at the first reading, with nothing that measured its two hours: a guess
 variant idle-unmeasured an-idle-run-was-measured 'move from="Young" to="Working"' 'move from="Young" to="Idle" { set "share" "0"; add "q.charged" "-1"; }'
+# what a gap in the samples hid taken for quiet: averaged over hours, minutes of work read as nothing
+variant gap-averaged an-idle-run-was-measured 'move from="Unseen" to="Working"
+        roles "process"
+    }
+    action "serverReadingBackQuiet"' 'move from="Unseen" to="Idle" { set "share" "0"; add "q.charged" "-1"; }
+        roles "process"
+    }
+    action "serverReadingBackQuiet"'
+# the cores given to work that stays: the run wakes, the queue is over its budget for good, and nobody is admitted
+variant service-borrows an-over-budget-queue-drains 'requires "server is Ended" // protects: an idle run'"'"'s cores go only to work that ends' 'requires "server in (Idle, Ended)"'
+# a run that wakes is charged in its own line and not in the queue's sum
+variant wakes-unsummed the-queue-is-charged-the-sum 'set "share" "1" // protects: a run that works is charged
+        add "q.charged" "1"' 'set "share" "1"'
 exit $failed

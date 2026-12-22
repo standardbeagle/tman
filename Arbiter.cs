@@ -343,6 +343,9 @@ public static class Arbiter
     internal static Outcome Pass(string queueName, LiveQueue? live, TimeSpan gateWait, IReadOnlyList<string>? also = null)
     {
         Interlocked.Increment(ref Admission.AttemptsForTest);
+        // before the gate, since it reads process trees: a waiter blocked beside idle work must not need somebody to run a tman command for
+        // that work to be seen idle, or to stay so (a reading is good for ten minutes)
+        HoldUsage.SampleLive();
         var gate = Admission.QueueKey(queueName);
         var key = PassKey(queueName, also);
         // The gates of every queue this pass is for, in one fixed order, each with a bounded wait; one not got in time gives back every
@@ -405,6 +408,7 @@ public static class Arbiter
         // user's reserve and the peer surface's bookings come off the machine (see Capacity)
         var surface = live.Surface();
         var now = Clock.UtcNow;
+        HoldUsage.JudgeOnce(all, now);
         // a surface that shares its machine says what its host is doing, for the peer that cannot see it
         if (surface.Physical is not null) HostLoad.Publish(all, now, surface.Peer?.Reachable ?? false);
         var effective = Capacity.Effective(queue, surface);

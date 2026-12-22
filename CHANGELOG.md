@@ -16,9 +16,17 @@ below 1.0, behavior changes land in minor releases.
   again. On the hub an idle web server held one of the `default` queue's two cores for 69 hours, in which it used 25 CPU-seconds, while four runs waited
   (2026-12-22). The sweep samples the runs, so one started by an older tman is covered too. `tman queue` says which runs are idle, and
   `idleSince` in `--json` now covers runs. A server that already ran when tman was upgraded needs no two more hours where its past is measured: the
-  kernel's CPU count for its scope and its own tman's readings must both show it did nothing (Linux, a run with its own scope). Model: `tests/Statewalk/models/hold-idle.kdl`.
+  kernel's CPU count for its scope and its own tman's readings must both show it did nothing (Linux, a run with its own scope). An idle run's cores go
+  only to runs that end: a hold or a service started on them would leave the queue over its budget for good once the run works again. Linux only, since
+  only there does the host's measured load charge what a run started outside its own process tree. Model: `tests/Statewalk/models/hold-idle.kdl`.
 - **Idle means under 2% of a core, as written.** A sample's cores were rounded to a tenth before they were compared, so a hold whose work used up to 5%
   counted as idle and lost its cores.
+- **A long gap between two samples hides no work.** CPU used in it was averaged over the whole gap, so a minute of work in five hours read as idle. It now
+  counts as if it had been used in ten minutes, as long as a sample is good for.
+- **A waiting run and `tman watch` take the samples too.** Only tman commands did, so on a machine where nobody ran one, a waiter could sit beside idle work.
+- **One hold that cannot be read, or whose reading cannot be stored, no longer costs others theirs.** Such holds came first in every sweep and could fill all
+  its eight places; a failed write ended the sweep. A side file that cannot be read for a moment no longer starts its record again, and one left half
+  written is removed.
 
 ## [0.28.5] - 2026-12-22
 
