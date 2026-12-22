@@ -722,8 +722,10 @@ public class NestingRunTests : IDisposable
     /// <summary>A pid no process holds any more: a child started and reaped.</summary>
     static (int Pid, DateTime Utc, long? Ticks) GonePid()
     {
-        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("true") { UseShellExecute = false })!;
+        // a process that lives until its start is read, then is ended: `true` could exit before StartStamp, which then threw
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sleep", "30") { UseShellExecute = false })!;
         var start = ProcUtil.StartStamp(p);
+        p.Kill();
         p.WaitForExit();
         return (p.Id, start.Utc, start.Ticks);
     }
@@ -782,7 +784,7 @@ public class NestingRunTests : IDisposable
     public async Task ARunAboutToNestUnderAHoldBeingReleased_StopsAsAnInfrastructureFault()
     {
         LiveParent.Save("hold00000000a1", cores: 2, memMb: 2048, hold: true, queue: "q");
-        File.WriteAllText(Path.Combine(_home.Path, "runs", "hold00000000a1.releasing"), "");
+        Store.MarkReleasing("hold00000000a1");
         var e = await Assert.ThrowsAsync<KnownError>(() => Run("hold00000000a1"));
         Assert.Equal(Runner.ExitStoppedByTman, e.ExitCode);
         Assert.Contains("parent-released", e.Message);
@@ -829,7 +831,7 @@ public class NestingRunTests : IDisposable
         using var peer = new TempDir();
         PeerConfig(peer.Path);
         PeerHold(peer.Path, "0123456789abcdef");
-        File.WriteAllText(Path.Combine(peer.Path, "runs", "0123456789abcdef.releasing"), "");
+        File.WriteAllText(Path.Combine(peer.Path, "runs", "0123456789abcdef.0a1b2c.releasing"), "");
         var e = await Assert.ThrowsAsync<KnownError>(() => Run("peer:0123456789abcdef"));
         Assert.Equal(Runner.ExitStoppedByTman, e.ExitCode);
         Assert.Contains("parent-released", e.Message);
@@ -841,7 +843,7 @@ public class NestingRunTests : IDisposable
     {
         LiveParent.Save("00000000000000a2", cores: 2, memMb: 2048, hold: true, queue: "q");
         var (pid, utc, ticks) = GonePid();
-        var mark = Path.Combine(_home.Path, "runs", "00000000000000a2.releasing");
+        var mark = Path.Combine(_home.Path, "runs", "00000000000000a2.0a1b2c.releasing");
         File.WriteAllText(mark, $"pid={pid}\nstart={utc.Ticks}\nticks={ticks}\n");
         var (exit, err, mine) = await Run("00000000000000a2");
         Assert.True(exit == 0, err);
@@ -892,5 +894,73 @@ public class NestingRunTests : IDisposable
         stop.Cancel();
         await writer.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(0, missed);
+    }
+
+    // review of #97 (6): every release wrote one name, `runs/<hold>.releasing`. The sweep reads a mark, finds its releaser dead,
+    // then deletes it: a release that renamed its own mark over that one in between lost it, and a run about to nest saw no
+    // release and ran unbooked under a hold being released. Played here step by step, as the sweep and the release interleave
+    [UnixFact("runs the sleep binary")]
+    public void AReleaseMarkIsNeverWrittenOverAnother_SoASweepDeletesOnlyTheDeadOne()
+    {
+        const string hold = "00000000000000a5";
+        var runs = Path.Combine(_home.Path, "runs");
+        Directory.CreateDirectory(runs);
+        // release 1 marks the hold, and is killed mid-scan: its mark names a process that is gone
+        Store.MarkReleasing(hold);
+        var (pid, utc, ticks) = GonePid();
+        var dead = Directory.GetFiles(runs, hold + "*releasing");
+        foreach (var path in dead) File.WriteAllText(path, $"pid={pid}\nstart={utc.Ticks}\nticks={ticks}\n");
+        Assert.False(Store.IsReleasing(hold));
+        // the sweep has read those marks and found their releaser dead; release 2 marks the hold before the sweep deletes
+        Store.MarkReleasing(hold);
+        foreach (var path in dead) File.Delete(path);
+        Assert.True(Store.IsReleasing(hold));
+        Store.SweepReleasingMarks();
+        Assert.True(Store.IsReleasing(hold));
+    }
+
+    // review of #97 (6): `required: true` is what refuses a nested run whose starting mark cannot be written; dropped, the mark
+    // fails silently, the release of its hold cannot see it, and only the record's save fails later, after the command started
+    [UnixFact("unix file modes")]
+    public async Task ANestedRunWhoseStartingMarkCannotBeWritten_IsRefusedBeforeItStarts()
+    {
+        LiveParent.Save("00000000000000a6", cores: 2, memMb: 2048, hold: true, queue: "q");
+        var runs = Path.Combine(_home.Path, "runs");
+        File.SetUnixFileMode(runs, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            // a test user who can write it anyway (root) would pass without reaching the refusal
+            Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(runs, "probe"), ""));
+            Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "00000000000000a6");
+            var err = new StringWriter();
+            var prev = Console.Error;
+            Console.SetError(err);
+            string said;
+            try
+            {
+                var exit = await Program.GatedRun("true", [], new Caps { QueueTimeout = TimeSpan.FromSeconds(2) }, null, null, replace: false,
+                    _home.Path, queue: new Program.QueueJoin(Q, false)).WaitAsync(TimeSpan.FromSeconds(20));
+                said = $"exit {exit}: {err}";
+            }
+            catch (KnownError e) { said = e.Message; }
+            finally { Console.SetError(prev); }
+            Assert.Contains("cannot write its run store", said);
+            // the refusal named is the starting mark's, so the mark, not the record's later save, is what refused the run
+            Assert.Contains(".starting", said);
+        }
+        finally { File.SetUnixFileMode(runs, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    // review of #97 (6): the runner rewrote its mark with File.Move, which Windows refuses while anyone has the mark open, and a
+    // sweep or a run looking at its parent reads it; the rewrite is a POSIX rename now, as a record's save is
+    [WindowsFact("the refusal is Windows's")]
+    public void AStartingMarkRewrittenWhileItIsBeingRead_IsReplaced()
+    {
+        var id = RunRecord.NewId();
+        Directory.CreateDirectory(Path.Combine(_home.Path, "runs"));
+        Store.MarkStarting(id, "00000000000000a7");
+        using (Store.OpenForRead(MarkPath(_home.Path, id)))
+            Store.MarkStarting(id, "00000000000000a8");
+        Assert.Equal("00000000000000a8", Store.ReadStarting(id)?.ParentId);
     }
 }

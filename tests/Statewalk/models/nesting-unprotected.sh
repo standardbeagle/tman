@@ -97,11 +97,20 @@ variant peer-run-looks-once a-peer-run-of-a-released-hold-is-not-running \
   "PeerParentGoing): the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead)\" bound=#true" \
   "PeerParentGoing): the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\""
 # review of #97 (5): a release mark named no releaser, so one a killed release left stopped every run under the hold for its life
-variant releasing-mark-outlives-releaser a-dead-releaser-stops-no-run \
+variant releasing-mark-outlives-releaser a-dead-releaser-stops-no-local-run \
   "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead)\" bound=#true" \
   "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh is Live\" bound=#true" \
-  "or is gone: parent-released, the mark taken back\" {${nl}        move from=\"Marked\" to=\"Stopped\"${nl}        roles \"runner\"${nl}        requires \"rh in (Releasing, Released)\" bound=#true" \
-  "or is gone: parent-released, the mark taken back\" {${nl}        move from=\"Marked\" to=\"Stopped\"${nl}        roles \"runner\"${nl}        requires \"rh in (Releasing, Released, ReleaserDead)\" bound=#true"
+  "or is gone: parent-released, the mark taken back\" {${nl}        move from=\"Marked\" to=\"Stopped\"${nl}        roles \"runner\"${nl}        requires \"rh in (Releasing, Scanned, Released)\" bound=#true" \
+  "or is gone: parent-released, the mark taken back\" {${nl}        move from=\"Marked\" to=\"Stopped\"${nl}        roles \"runner\"${nl}        requires \"rh in (Releasing, Scanned, Released, ReleaserDead)\" bound=#true"
+# review of #97 (6): every release wrote one name, `runs/<hold>.releasing`, so a sweep that had read a dead releaser's mark there
+# deleted the mark a later release had renamed over it, and a run about to nest saw no release and ran under a released hold
+variant release-marks-share-a-name a-released-hold-pays-for-nothing-running \
+  '    state "Scanned" observe=' \
+  "    state \"ScannedUnmarked\" observe=\"the release scanned and goes on, but a sweep deleted its mark\"${nl}    state \"Scanned\" observe=" \
+  '    action "releaseEnds" environment=#true' \
+  "    action \"sweepDeletesALaterMark\" environment=#true description=\"the sweep deletes the one name, now this release's mark\" {${nl}        move from=\"Scanned\" to=\"ScannedUnmarked\"${nl}        roles \"runner\"${nl}        requires \"sw is ReadDead\"${nl}    }${nl}    action \"unmarkedReleaseEnds\" environment=#true description=\"the release ends the hold\" {${nl}        move from=\"ScannedUnmarked\" to=\"Released\"${nl}        roles \"runner\"${nl}    }${nl}    action \"releaseEnds\" environment=#true" \
+  "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead)\" bound=#true" \
+  "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead, ScannedUnmarked)\" bound=#true"
 model=$here/nesting.kdl
 # review of #97 (4): the release asked State != Queued, and read a hold admitted but not saved Running as one still in line
 variant release-admitted-unsaved a-nested-run-is-paid-for \

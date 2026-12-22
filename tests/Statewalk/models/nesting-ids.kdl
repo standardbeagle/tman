@@ -11,7 +11,8 @@
 // - `the-named-hold-decides`: a run is the booked work of a hold its labels match only when TMAN_RUN_ID names no live hold.
 // - `a-released-hold-pays-for-nothing-running`, `a-peer-run-of-a-released-hold-is-not-running`: no run is the hold's nested
 //   work once the hold is released, the run whose record was not saved yet included, on this surface or the peer's.
-// - `a-dead-releaser-stops-no-run`: a release mark whose releaser was killed mid-scan stops no run.
+// - `a-dead-releaser-stops-no-local-run`: a release mark whose releaser was killed mid-scan stops no run on its surface; on
+//   the peer's it stops runs for up to 60 s from its write, which the model, having no clock, lets it do or not.
 //
 // Each protection taken out must fail check on its invariant (nesting-unprotected.sh).
 model "tman-nesting-ids"
@@ -178,7 +179,8 @@ machine "LabelledWork" {
 // before it reads, so of two that cross at least one sees the other: the release is refused, or the run stops (exit 75).
 machine "ReleasedHold" {
     state "Live" initial=#true observe="tman list: the hold runs, admitted with cores or memory"
-    state "Releasing" observe="runs/<hold>.releasing: tman release is looking for work under the hold"
+    state "Releasing" observe="runs/<hold>.<nonce>.releasing: tman release is looking for work under the hold"
+    state "Scanned" observe="(in tman release) the scan found no work; its mark is still there until the hold has ended"
     state "Released" terminal=#true observe="tman list: the hold's record is finished, released"
     state "ReleaserDead" observe="runs/<hold>.releasing names a process that no longer runs (the release was killed mid-scan); the hold lives"
     instance "rh"
@@ -196,12 +198,21 @@ machine "ReleasedHold" {
     action "releaserDies" environment=#true description="the release is killed mid-scan, leaving its mark" {
         move from="Releasing" to="ReleaserDead"
         roles "runner"
-        requires "not (rk is Stopped) and not (rp is Stopped)"
+        requires "not (rk is Stopped)"
     }
-    action "releaseFindsNoWork" environment=#true description="no run and no starting mark names the hold: it is released" {
-        move from="Releasing" to="Released"
+    action "releaseFindsNoWork" environment=#true description="no run and no starting mark names the hold: the scan is done" {
+        move from="Releasing" to="Scanned"
         roles "runner"
         requires "rk in (Asked, Decided, Stopped, Done) and rp in (Asked, Decided, Stopped, Done)"
+    }
+    action "releaseEnds" environment=#true description="the release ends the hold it scanned" {
+        move from="Scanned" to="Released"
+        roles "runner"
+    }
+    action "releaserDiesAfterScan" environment=#true description="the release is killed after its scan, before it ends the hold" {
+        move from="Scanned" to="ReleaserDead"
+        roles "runner"
+        requires "not (rk is Stopped)"
     }
     action "releaseRefused" environment=#true description="a run or a starting mark names the hold: the release is refused, its mark taken back" {
         move from="Releasing" to="Live"
@@ -241,7 +252,7 @@ machine "RunUnderHold" {
     action "holdGoing" environment=#true description="the hold is being released, or is gone: parent-released, the mark taken back" {
         move from="Marked" to="Stopped"
         roles "runner"
-        requires "rh in (Releasing, Released)" bound=#true
+        requires "rh in (Releasing, Scanned, Released)" bound=#true
     }
     action "nestedWorkExits" environment=#true description="the run exits" {
         move from="NestedRun" to="Done"
@@ -251,6 +262,25 @@ machine "RunUnderHold" {
         move from="Asked" to="Done"
         roles "runner"
         requires "rh is Released" bound=#true
+    }
+}
+
+// sw is the sweep (Reaper.Sweep): it reads a release mark, finds its releaser dead, and deletes it, two steps apart. Each
+// release writes a mark of its own (Store.MarkReleasing), so the file it deletes is the dead one it read, never a later
+// release's: deleting it changes nothing a run sees.
+machine "MarkSweep" {
+    state "Idle" initial=#true terminal=#true observe="no sweep is between its read of a release mark and its delete"
+    state "ReadDead" observe="(in a sweep) a release mark read, its releaser found dead; the delete is next"
+    instance "sw"
+
+    action "sweepReadsADeadMark" environment=#true description="a sweep reads a release mark whose releaser is gone" {
+        move from="Idle" to="ReadDead"
+        roles "runner"
+        requires "rh is ReleaserDead"
+    }
+    action "sweepDeletesWhatItRead" environment=#true description="the sweep deletes that mark, the dead releaser's own file" {
+        move from="ReadDead" to="Idle"
+        roles "runner"
     }
 }
 
@@ -287,7 +317,8 @@ machine "PeerRunUnderHold" {
     action "peerHoldGoing" environment=#true description="the peer store shows the hold being released, or gone: parent-released, the mark taken back" {
         move from="Marked" to="Stopped"
         roles "runner"
-        requires "rh in (Releasing, Released)" bound=#true
+        // a dead releaser's mark counts there for 60 s from its write (no clock here: it may, or may not, stop the run)
+        requires "rh in (Releasing, Scanned, Released, ReleaserDead)" bound=#true
     }
     action "peerNestedWorkExits" environment=#true description="the run exits" {
         move from="NestedRun" to="Done"
@@ -305,4 +336,5 @@ invariant "a-dead-runners-mark-stops-no-child" "sc is Stopped => not (sp is Died
 invariant "the-named-hold-decides" "lw is UnderLabelHold => nh is Absent"
 invariant "a-released-hold-pays-for-nothing-running" "rk in (Verified, NestedRun) => not (rh is Released)"
 invariant "a-peer-run-of-a-released-hold-is-not-running" "rp in (Verified, NestedRun) => not (rh is Released)"
-invariant "a-dead-releaser-stops-no-run" "rk is Stopped or rp is Stopped => not (rh is ReleaserDead)"
+// on this surface only: across the surfaces a dead releaser's mark stops runs for up to 60 s from its write (Nesting.PeerParentGoing)
+invariant "a-dead-releaser-stops-no-local-run" "rk is Stopped => not (rh is ReleaserDead)"
