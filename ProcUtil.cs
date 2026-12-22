@@ -11,9 +11,9 @@ public enum ProcessIdentity
     /// <summary>No process holds the pid any more.</summary>
     Gone,
     /// <summary>
-    /// Another process holds the pid: the OS handed it out again, or it names a process this user
-    /// may not open. tman records only processes it spawned as this user, so one it may not open is
-    /// someone else's.
+    /// Another process holds the pid: the OS handed it out again, or (Linux, macOS) it names a process whose start
+    /// this user may not read. On Windows a process this user may not open can still be tman's: an elevated run, seen by
+    /// a tman that is not elevated. It is told by its start, which is read without opening it (<see cref="WithoutOpening"/>).
     /// </summary>
     NotMine,
 }
@@ -60,7 +60,11 @@ public static class ProcUtil
             if (OperatingSystem.IsLinux())
                 return VerdictFromStat(ReadStat(pid), startTicks) ?? ProcessIdentity.Mine;
             using var p = Process.GetProcessById(pid);
-            if (OperatingSystem.IsWindows() && !Pin(p)) return ProcessIdentity.Gone;
+            if (OperatingSystem.IsWindows())
+            {
+                try { if (!Pin(p)) return ProcessIdentity.Gone; }
+                catch (Win32Exception) { return WithoutOpening(pid, null); }
+            }
             return p.HasExited ? ProcessIdentity.Gone : ProcessIdentity.Mine;
         }
         catch (Exception e) when (VerdictFor(e) is { } verdict) { return verdict; }
@@ -83,7 +87,11 @@ public static class ProcUtil
             var byStat = OperatingSystem.IsLinux() ? VerdictFromStat(ReadStat(pid), recordedStartTicks) : null;
             if (byStat is { } settled && settled != ProcessIdentity.Mine) { identity = settled; return null; }
             p = Process.GetProcessById(pid);
-            if (OperatingSystem.IsWindows() && !Pin(p)) return null;
+            if (OperatingSystem.IsWindows())
+            {
+                try { if (!Pin(p)) return null; }
+                catch (Win32Exception) { identity = WithoutOpening(pid, recordedStartUtc.Value); return null; }
+            }
             identity = byStat ?? ByWallClock(p, recordedStartUtc.Value);
             if (identity != ProcessIdentity.Mine) return null;
             var mine = p;
@@ -95,9 +103,24 @@ public static class ProcUtil
     }
 
     /// <summary>
+    /// Whose a live pid is that Windows refuses to open for this user (an elevated process, to a tman that is not): judged by its creation
+    /// time in the system's own process table, which anyone may read. Refused used to mean "not ours", so a sweep by a tman that was not
+    /// elevated ended elevated runs that were alive, and took a waiting one out of its queue (bt-e2e's backend on beagle-ab2, 2026-12-22).
+    /// A table that cannot be read proves nothing, and a process nothing is known of is never called dead.
+    /// </summary>
+    /// <param name="recordedStartUtc">Null when the caller has no start to compare: the pid is then taken to be its own.</param>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static ProcessIdentity WithoutOpening(int pid, DateTime? recordedStartUtc)
+    {
+        if (!TreeStats.TryWindowsStart(pid, out var started)) return ProcessIdentity.Mine;
+        if (started is not { } at) return ProcessIdentity.Gone;
+        return recordedStartUtc is not { } recorded || MatchesWallClock(at, recorded) ? ProcessIdentity.Mine : ProcessIdentity.NotMine;
+    }
+
+    /// <summary>
     /// Makes the object hold its own handle, which every later call on it then goes through. False
     /// when the process has exited: OpenProcess found it gone, or found its exit code already set.
-    /// A handle this user may not have throws <see cref="Win32Exception"/>, which is not ours.
+    /// A handle this user may not have throws <see cref="Win32Exception"/>: <see cref="WithoutOpening"/> then says whose it is.
     /// </summary>
     static bool Pin(Process p)
     {
@@ -128,6 +151,11 @@ public static class ProcUtil
     {
         using var mine = OpenIfMine(pid, recordedStartUtc, recordedStartTicks, out var identity);
         if (mine is not null) return KillTree(mine);
+        if (identity == ProcessIdentity.Mine)
+        {
+            Console.Error.WriteLine($"tman: pid {pid} is the recorded run, and Windows does not let this user end it (it runs elevated); end it from an elevated shell");
+            return false;
+        }
         if (identity == ProcessIdentity.NotMine)
             Console.Error.WriteLine($"tman: pid {pid} no longer names the recorded run; not killing it");
         return true;
@@ -180,8 +208,8 @@ public static class ProcUtil
     {
         // GetProcessById: no process holds the pid
         ArgumentException => ProcessIdentity.Gone,
-        // Windows: OpenProcess refused (access denied). Linux/macOS: the start time is unreadable —
-        // another user's process, hidepid, or another pid namespace
+        // Linux/macOS: the start time is unreadable — another user's process, hidepid, or another pid namespace. (Windows, a
+        // process this user may not open: WithoutOpening has answered before this)
         Win32Exception => ProcessIdentity.NotMine,
         // /proc/<pid>: the entry is gone, or went while it was read
         FileNotFoundException or DirectoryNotFoundException => ProcessIdentity.Gone,

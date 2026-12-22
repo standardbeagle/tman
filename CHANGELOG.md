@@ -9,6 +9,20 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A step inside a run that joined no queue joins none either, as before 0.28.4.** 0.28.4 queued it for itself where the outer run had
+  no memory scope, which is every run on Windows. bt-e2e's run there joins no queue, because its room is reserved by a hold on the
+  other surface, and its own frontend and backend waited behind that room until the run gave up (2026-12-22). `--no-queue` on the step
+  would have avoided the wait, so queueing it protected nothing. The step keeps its own limits and the machine's run-ceiling, which it
+  skipped before 0.28.4. A made-up or ended parent's id still nests nothing. Model: `tests/Statewalk/models/nesting.kdl`.
+- **On Windows, a tman that is not elevated no longer takes an elevated run for dead.** Windows refuses to open such a process, and tman
+  read the refusal as "someone else's process": any sweep (`tman ls` is one) marked the live run "child exit status unknown", and a waiting
+  one "runner died while queued", which lost its place in line. The process is told by its creation time in the system's process table,
+  which needs no handle. `tman kill` of an elevated run from a shell that is not now says it cannot, and fails, where it said it had.
+- **A physical-host peer that does not answer is asked again** (3 times, a second apart) before a step naming `peer:<id>` books as its own,
+  or stops with `parent-released`. Why a run that named a parent is not nested is kept in its record (`notNested` in `--json`).
+
 ## [0.28.4] - 2026-12-22
 
 ### Changed

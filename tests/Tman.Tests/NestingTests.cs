@@ -53,7 +53,7 @@ static class LiveParent
 public class NestingDecideTests
 {
     static RunRecord Rec(string id, double cores = 0, long mem = 0, bool hold = false, RunState state = RunState.Running,
-        string? parent = null, string queue = "q") =>
+        string? parent = null, string? queue = "q") =>
         new() { Id = id, Command = "x", Args = [], State = state, Hold = hold, ParentId = parent, Queue = queue,
                 AdmittedCores = cores, AdmittedMemMb = mem };
 
@@ -168,10 +168,10 @@ public class NestingDecideTests
     {
         // 0.28.4 queued the child, which `--no-queue` on the child would have avoided: refusing it protected nothing, and bt-e2e's servers
         // waited behind the room its own reservation held
-        var v = Nesting.Decide("p", Store(Rec("p")), scope);
+        var v = Nesting.Decide("p", Store(Rec("p", queue: null)), scope);
         Assert.True(v.Nested);
         Assert.Null(Nesting.Note(v, "p"));
-        Assert.True(Nesting.Decide("c", Store(Rec("c", parent: "p"), Rec("p")), scope).Nested);
+        Assert.True(Nesting.Decide("c", Store(Rec("c", parent: "p", queue: null), Rec("p", queue: null)), scope).Nested);
     }
 
     [Fact]
@@ -478,6 +478,8 @@ public class NestingRunTests : IDisposable
         Assert.Contains("unknown-parent", err);
         Assert.Contains("peer surface", err);
         Assert.Equal("q", mine.Queue);
+        Assert.Contains("asked 3 times", err);
+        Assert.Contains("asked 3 times", mine.NotNested);   // and where a run in a hidden window can still be asked
         Assert.Null(mine.ParentId);
     }
 

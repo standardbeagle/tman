@@ -595,15 +595,22 @@ for agent holds.
     its own. The bound is the
     scope: a nested run never leaves it (its own `limit-mem` is dropped, a `max-cpu` it would need a
     new cgroup for is culled instead), so the whole tree stays under the parent's ceiling and any CPU
-    quota the scope carries. Where that run has no scope (no limit or ceiling, no systemd user
-    session, Windows), nothing bounds its tree, and as a rule its children book as their own
-    (`parent-unbounded`). Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
+    quota the scope carries. Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
+  - a live run on this surface that joined no queue, and whose scope does not hold the child (no limit or
+    ceiling, no systemd user session, Windows): nested, joining no queue and booking nothing, but under its
+    own limits and the machine's ceiling, which no parent's scope holds for it. This is no way past the
+    queue that `--no-queue` on the child is not, so queueing it protects nothing (P1), and it can wait on
+    its own parent: 0.28.4 queued it, and bt-e2e's servers on Windows waited behind the room their run
+    had reserved by a hold on the other surface, until the run gave up (2026-12-22). A run that did join
+    a queue and books no cores or memory there (a slot alone) is no such parent: its children book as
+    their own (`parent-unbounded`), as those of an unbooked run on the peer do. Such work should still
+    name its reservation (`TMAN_RUN_ID=peer:<hold id>`), so that it is linked to what pays for it;
   - a live hold that books no cores or memory (an agent hold, which books one slot): the run books its
     own cores and memory and is held to the ceiling. Its record names the hold (`outerId`), not a
     parent. The same work of such a hold found by labels (I1's fallback) is treated the same way.
     Labels are only the fallback: when `TMAN_RUN_ID` names a live hold, that hold decides, and a
     label match with another hold is not read;
-  - a run that books as its own under a live parent (that hold, or an unbooked parent with no scope)
+  - a run that books as its own under a live parent (that hold, or a run that books a slot alone)
     never books a slot the parent's tree already holds, whether its main queue or an also-queue asks
     for it (`Nesting.SlotsFor`, `AlsoFor`), and is refused one the tree lacks (`nested-needs-slot`,
     D5). The tree is every run it is part of: up through `parentId` and `outerId` (`Nesting.HeldAlong`),
@@ -624,6 +631,9 @@ for agent holds.
     tman wrote, which names no runner, counts for 60 s. Without the mark the wait is the short
     `ParentSaveWait`, and the short waits of one slot walk end together, so ancestors that ended and
     were compacted cost it once, not once each;
+  - a peer that does not answer has said nothing of the hold: it is asked 3 times, a second apart, before its
+    step books as its own, and the step's record keeps why (`notNested`), since a server started in a hidden
+    window shows its stderr to nobody;
   - a parent ends its tree before it is released: `tman release` refuses a hold (admitted, by
     `Nesting.IsAdmitted`, not by a `Running` state) while a run is its work: a live record naming it as
     `parentId` or `outerId`, a starting mark naming it (a run whose record is not saved yet), or a run

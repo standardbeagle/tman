@@ -66,6 +66,16 @@ public class ProcUtilTests
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
     static extern bool SetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeProcessHandle handle, int info, byte[] descriptor);
 
+    [WindowsFact("reads Windows' process table")]
+    public void WindowsStart_IsTheStartTheProcessSays_AndNullForNoProcess()
+    {
+        using var self = Process.GetCurrentProcess();
+        Assert.True(TreeStats.TryWindowsStart(self.Id, out var start));
+        Assert.Equal(self.StartTime.ToUniversalTime(), start);
+        Assert.True(TreeStats.TryWindowsStart(UnusedPid, out var none));
+        Assert.Null(none);
+    }
+
     [WindowsFact("only Windows refuses to open a process of the same user")]
     public void ALiveProcessThatMayNotBeOpened_IsToldByItsStart()
     {

@@ -252,11 +252,11 @@ public class RunCeilingTests : IDisposable
         Assert.Equal(outer.Id, Assert.Single(Store.LoadAll(), r => r.Id != outer.Id).ParentId);
     }
 
-    [UnixFact("drives a run whose parent joined no queue")]
+    [MemScopeFact]
     public async Task AChildOfARunThatJoinedNoQueue_AndHasNoScope_KeepsTheCeiling()
     {
         // the parent's scope does not hold it (here there is none), so the machine's ceiling is its own to keep
-        Ceiling("cores 2");
+        Ceiling("mem \"96m\"");
         LiveParent.Save("outer00000000a1", cores: 0, memMb: 0, queue: null);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "outer00000000a1");
         var (exit, stderr) = await Tman("run", "--", "true");

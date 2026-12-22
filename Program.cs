@@ -313,6 +313,9 @@ public static partial class Program
         var memScope = Nesting.ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.OwnCgroup(), out Nesting.ScopeMiss);
         var nesting = Nesting.Decide(parentId, Nesting.LoadLive, memScope, Nesting.LoadPeer);
         if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
+        var notNested = Nesting.WhyNotNested(nesting, parentId);
+        // the parent joined no queue, and no scope of its holds this run: it stays that run's work (TMAN_RUN_ID), under its own limits
+        if (nesting.Nested && !nesting.Bounded) Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, null);
         if (!nesting.Nested)
         {
             // un-nested for everything downstream (the record's ParentId, the watcher, the memory scope): this run is its own. The
@@ -335,9 +338,9 @@ public static partial class Program
         }
         var booked = nested || sameWork is not null;
         // the machine's ceiling, before anything waits: a run it lowers queues as the run it will be.
-        // A nested run is inside its parent's scope already, which the ceiling bounded at the top
+        // A run nested under a booking or in its parent's scope is bounded already, at the top; one whose parent joined no queue is not
         string? ceilingApplied = null, ceilingAdvice = null;
-        if (!nested && Config.MachineRunCeiling() is { } ceiling)
+        if (!nesting.Bounded && Config.MachineRunCeiling() is { } ceiling)
         {
             if (ceiling.Overridden())
             {
@@ -437,6 +440,7 @@ public static partial class Program
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
         if (nesting.Kind is Nesting.Kind.UnderSlotsHold or Nesting.Kind.UnboundedParent && nesting.Parent is { } outer)
             record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
+        record.NotNested = notNested;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
