@@ -28,11 +28,14 @@ variant() {
 # the hold an admitted job's step took kept in line like any later hold with no prediction: the waiting hold waits for the admitted CI
 # hold, which waits for its job's step, which waits for the waiting hold (review of #115, finding 1: tman hold never nested)
 variant owners-work-in-line 'deadlock|NoDeadlock' \
-  'requires "cw is Queued"' 'requires "cw is Queued and (h is Young or h is Started or h is GivenBack or fit is Never)"'
+  'requires "cw is Queued"' 'requires "cw is Queued and (h is Young or h is Started or h is GivenBack or fit is Never or outside is Heavy)"'
 # a waiting hold that can never fit kept its place: later holds that fit waited for its queue timeout (finding 2, INV-D3)
 variant never-fits-keeps-its-place 'no-hold-waits-where-passing-delays-nothing' \
-  'h is GivenBack or fit is Never or kind1' 'h is GivenBack or kind1' \
-  'h is GivenBack or fit is Never or kind2' 'h is GivenBack or kind2'
+  'h is GivenBack or fit is Never or' 'h is GivenBack or'
+# outside load not counted against it (#115 at 921b94b): a hold only outside load keeps out kept its place, and later holds that fit
+# waited behind it (final review, finding 1)
+variant outside-not-counted 'no-hold-waits-where-passing-delays-nothing' \
+  'h is GivenBack or fit is Never or outside is Heavy or' 'h is GivenBack or fit is Never or'
 # only ending first passed it: a hold that fits beside its projected start was kept (finding 3)
 variant beside-lost 'no-hold-waits-where-passing-delays-nothing' \
   'kind1 is Short or kind1 is Beside or' 'kind1 is Short or' \
@@ -44,6 +47,6 @@ variant null-passes 'no-later-hold-delays-the-waiting-hold' \
 # #115 as reviewed (54667e1): the step's hold in line, no exclusion for a hold that never fits, ends-first only
 variant pr115-as-reviewed 'deadlock|NoDeadlock|no-hold-waits-where-passing-delays-nothing' \
   'requires "cw is Queued"' 'requires "cw is Queued and (h is Young or h is Started or h is GivenBack)"' \
-  'h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or' 'h is GivenBack or kind1 is Short or' \
-  'h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or' 'h is GivenBack or kind2 is Short or'
+  'h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or' 'h is GivenBack or kind1 is Short or' \
+  'h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or' 'h is GivenBack or kind2 is Short or'
 exit $failed

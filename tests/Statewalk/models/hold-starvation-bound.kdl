@@ -8,9 +8,13 @@
 // The rule now, the one every waiter has (docs/design/scheduling.md §8). Before backfill-until the waiting hold is a plain waiter: a
 // later hold passes unless both histories say it would still run when the waiting one could start. From backfill-until it drains for
 // later holds: one passes only by ending first (BackfillEndsFirst) or by fitting beside its projected start (KeepsTheHeadsStart). Two
-// waits that could never end are excluded: a waiting hold that nothing projected will let fit (its room kept by holds no history ends, or
-// larger than the budget while the peer is busy) keeps no place, and a hold taken by an admitted run's own work (RunRecord.WithinRun,
-// TMAN_RUN_ID) keeps none in line.
+// waits that could never end are excluded: a waiting hold that nothing projected will let fit (its room kept by holds no history ends or by
+// outside load, or larger than the budget while the peer is busy) keeps no place, and a hold taken by an admitted run's own work
+// (RunRecord.WithinRun, TMAN_RUN_ID) keeps none in line.
+//
+// Outside load (work on the host that nothing booked) is counted because no rule starts a hold past it beside other bookings, and nothing
+// says when it ends. It may end (Heavy to Light, once), and the waiting hold then has its place again. Heavy means it keeps the hold out:
+// on a queue otherwise empty, with the peer idle, the starvation rule starts the hold whatever the load, which is Light here.
 //
 // Every environment move waits on what it really waits on: the admitted CI hold ends once its job's work has run, the finite runs its
 // owners queued (which pass a waiting hold) and a hold its job's step took here. So a rule that keeps that step's hold in line behind
@@ -18,7 +22,8 @@
 // only when nothing can start it; a hold kept waiting where passing could delay nothing is shown by a witness step (keptNeedlessly)
 // that only such a rule enables. Kinds are set once: a free toggle would let the environment dodge every wait.
 //
-// Checked: one waiting hold, before and past backfill-until, that fits once the admitted hold ends or never will; one admitted CI hold
+// Checked: one waiting hold, before and past backfill-until, that fits once the admitted hold ends or never will, with and without outside
+// load that keeps it out; one admitted CI hold
 // and the two kinds of work it ends on; two later holds, each Short, Beside, Late or Unknown.
 // Not modelled: the projections' arithmetic (HoldStarvationBoundTests.cs, BackfillTests.cs).
 model "hold-starvation-bound"
@@ -37,13 +42,13 @@ machine "Waiting" {
         roles "work"
     }
     action "holdStarts" description="it fits" {
-        requires "room is Free and fit is Fits"
+        requires "room is Free and fit is Fits and outside is Light"
         move from="Young" to="Started"
         move from="Draining" to="Started"
         roles "pass"
     }
     action "givenBack" environment=#true description="only when nothing can start it: a timeout of a hold that could start would hide a cycle" {
-        requires "fit is Never"
+        requires "fit is Never or outside is Heavy"
         move from="Young" to="GivenBack"
         move from="Draining" to="GivenBack"
         roles "work"
@@ -61,6 +66,25 @@ machine "Fit" {
     }
     action "neverFits" environment=#true {
         move from="Unset" to="Never"
+        roles "work"
+    }
+}
+
+machine "Outside" {
+    state "Unset" initial=#true
+    state "Light" terminal=#true observe="outside load keeps the waiting hold out of nothing"
+    state "Heavy" observe="load nothing booked keeps the waiting hold out, beside what stays; nothing says when it ends"
+    instance "outside"
+    action "loadIsLight" environment=#true {
+        move from="Unset" to="Light"
+        roles "work"
+    }
+    action "loadIsHeavy" environment=#true {
+        move from="Unset" to="Heavy"
+        roles "work"
+    }
+    action "loadEnds" environment=#true description="once: a load that came and went for ever would dodge every wait" {
+        move from="Heavy" to="Light"
         roles "work"
     }
 }
@@ -110,17 +134,17 @@ machine "Later1" {
     state "Done" terminal=#true
     instance "p1"
     action "passes1" {
-        requires "not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and (kind1 is Late or kind1 is Unknown))"
+        requires "not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))"
         move from="Behind" to="Passed"
         roles "pass"
     }
     action "passesHarmfully1" {
-        requires "not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and (kind1 is Late or kind1 is Unknown))"
+        requires "not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))"
         move from="Behind" to="Harmful"
         roles "pass"
     }
     action "keptNeedlessly1" environment=#true description="witness: only a rule that keeps it waiting enables this" {
-        requires "(h is Young or h is Draining) and (fit is Never or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))"
+        requires "(h is Young or h is Draining) and (fit is Never or outside is Heavy or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))"
         move from="Behind" to="Needless"
         roles "work"
     }
@@ -164,17 +188,17 @@ machine "Later2" {
     state "Done" terminal=#true
     instance "p2"
     action "passes2" {
-        requires "not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and (kind2 is Late or kind2 is Unknown))"
+        requires "not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))"
         move from="Behind" to="Passed"
         roles "pass"
     }
     action "passesHarmfully2" {
-        requires "not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and (kind2 is Late or kind2 is Unknown))"
+        requires "not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))"
         move from="Behind" to="Harmful"
         roles "pass"
     }
     action "keptNeedlessly2" environment=#true description="witness: only a rule that keeps it waiting enables this" {
-        requires "(h is Young or h is Draining) and (fit is Never or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))"
+        requires "(h is Young or h is Draining) and (fit is Never or outside is Heavy or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))"
         move from="Behind" to="Needless"
         roles "work"
     }
@@ -212,5 +236,5 @@ machine "Kind2" {
 
 // past backfill-until no later hold that could still delay a waiting hold that can start is admitted
 invariant "no-later-hold-delays-the-waiting-hold" "not (p1 is Harmful) and not (p2 is Harmful)"
-// nor is one kept waiting where passing could delay nothing: behind a hold that can never start, or one it fits beside
+// nor is one kept waiting where passing could delay nothing: behind a hold nothing can start now, or one it fits beside
 invariant "no-hold-waits-where-passing-delays-nothing" "not (p1 is Needless) and not (p2 is Needless)"
