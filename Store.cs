@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -932,20 +933,128 @@ public static class Store
     /// <summary>
     /// Says that run <paramref name="id"/> is starting its command before its record says so: an unqueued run saves its record
     /// only once its child has started (the record carries the child's pid and start), and a child that re-enters tman at once
-    /// looks first. Nesting.LoadLive waits for the record while this marker is there. Best effort: a store that cannot take it
-    /// leaves the child to the short wait it had before.
+    /// looks first. Nesting.LoadLive waits for the record while this marker is there. The mark names the runner that wrote it
+    /// (pid and start), so a mark whose runner died before it could take it back is no start under way; and the parent and
+    /// outer run the starting run is the work of, so a release of that hold sees work whose record is not saved yet
+    /// (<see cref="StartingUnder"/>). Best effort: a store that cannot take it leaves the child to the short wait it had before.
     /// </summary>
-    internal static void MarkStarting(string id)
+    internal static void MarkStarting(string id, string? parentId = null, string? outerId = null)
     {
-        try { File.WriteAllText(StartingPathFor(id), ""); }
+        var me = ProcUtil.OwnStart();
+        var text = $"pid={Environment.ProcessId}\nstart={me.Utc.Ticks}\nticks={me.Ticks?.ToString(CultureInfo.InvariantCulture) ?? ""}\n" +
+                   $"parent={parentId ?? ""}\nouter={outerId ?? ""}\n";
+        try { File.WriteAllText(StartingPathFor(id), text); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>Takes back <see cref="MarkStarting"/> once the record is saved, or the start failed.</summary>
     internal static void ClearStarting(string id) => Delete(StartingPathFor(id));
 
-    /// <summary>True while run <paramref name="id"/> has said it is starting and has not saved its record yet.</summary>
-    internal static bool IsStarting(string id) => File.Exists(StartingPathFor(id));
+    /// <summary>
+    /// How long a mark that does not name its runner (an older tman wrote it, empty) is taken as a start under way. Past it the
+    /// mark is a leftover: a start takes milliseconds, and a stall long enough to pass this is what Nesting.ParentStartDeadline
+    /// already stops a waiting child for.
+    /// </summary>
+    internal static TimeSpan UnnamedMarkLife = TimeSpan.FromSeconds(60);
+
+    /// <summary>What a starting mark says: its runner, and the runs the starting run is the work of.</summary>
+    internal sealed record StartingMark(string Id, int Pid, DateTime? RunnerStartUtc, long? RunnerStartTicks, string? ParentId, string? OuterId,
+        DateTime WrittenUtc);
+
+    /// <summary>The starting mark of run <paramref name="id"/>, or null when there is none (or it cannot be read).</summary>
+    internal static StartingMark? ReadStarting(string id) => ReadStartingAt(StartingPathFor(id), id);
+
+    static StartingMark? ReadStartingAt(string path, string id)
+    {
+        try
+        {
+            var written = File.GetLastWriteTimeUtc(path);
+            var text = File.ReadAllText(path);
+            int pid = 0;
+            DateTime? start = null;
+            long? ticks = null;
+            string? parent = null, outer = null;
+            foreach (var line in text.Split('\n'))
+            {
+                var eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                var (key, value) = (line[..eq], line[(eq + 1)..].TrimEnd('\r'));
+                switch (key)
+                {
+                    case "pid": int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out pid); break;
+                    case "start" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var t)
+                                      && t is >= 0 && t <= DateTime.MaxValue.Ticks:
+                        start = new DateTime(t, DateTimeKind.Utc); break;
+                    case "ticks" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var k): ticks = k; break;
+                    case "parent" when value.Length > 0: parent = value; break;
+                    case "outer" when value.Length > 0: outer = value; break;
+                }
+            }
+            return new StartingMark(id, pid, start, ticks, parent, outer, written);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// True while the runner that wrote <paramref name="mark"/> lives: a mark it could not take back (killed, or crashed between
+    /// the mark and the save) is no start under way. A mark that names no runner counts for <see cref="UnnamedMarkLife"/>.
+    /// </summary>
+    internal static bool StartUnderWay(StartingMark mark) =>
+        mark.Pid > 0
+            ? mark.Pid == Environment.ProcessId
+              || ProcUtil.Identify(mark.Pid, mark.RunnerStartUtc, mark.RunnerStartTicks) == ProcessIdentity.Mine
+            : DateTime.UtcNow - mark.WrittenUtc < UnnamedMarkLife;
+
+    /// <summary>True while run <paramref name="id"/> has said it is starting, has not saved its record yet, and its runner lives.</summary>
+    internal static bool IsStarting(string id) => ReadStarting(id) is { } m && StartUnderWay(m);
+
+    /// <summary>The starting marks under way whose run is the work of <paramref name="holdId"/> (its parent or outer run).</summary>
+    internal static List<string> StartingUnder(string holdId)
+    {
+        var found = new List<string>();
+        foreach (var path in StartingMarkPaths())
+        {
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (ReadStartingAt(path, id) is { } m && (m.ParentId == holdId || m.OuterId == holdId) && StartUnderWay(m)) found.Add(id);
+        }
+        return found;
+    }
+
+    static string[] StartingMarkPaths()
+    {
+        try { return Directory.Exists(RunsDir) ? Directory.GetFiles(RunsDir, "*.starting") : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>
+    /// Removes the starting marks no start is behind any more: the runner died before it could take its mark back, so nothing
+    /// will. A run whose record is saved never needed its mark, and loses it too. Returns how many went.
+    /// </summary>
+    internal static int SweepStartingMarks()
+    {
+        var removed = 0;
+        foreach (var path in StartingMarkPaths())
+        {
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (ReadStartingAt(path, id) is not { } m) continue;
+            if (StartUnderWay(m) && !File.Exists(Path.Combine(RunsDir, id + ".json"))) continue;
+            if (Delete(path)) removed++;
+        }
+        return removed;
+    }
+
+    /// <summary>
+    /// Says that hold <paramref name="id"/> is being released, before the release looks for work under it: a run about to nest
+    /// under the hold writes its starting mark first and then looks for this, so one of the two always sees the other
+    /// (<see cref="Nesting.VerifyParentStillHolds"/>). Taken back when the release is refused; a finished hold's goes with it.
+    /// </summary>
+    internal static void MarkReleasing(string id) => Writing(() => File.WriteAllText(ReleasingPathFor(id), ""));
+
+    internal static void ClearReleasing(string id) => Delete(ReleasingPathFor(id));
+
+    internal static bool IsReleasing(string id) => File.Exists(ReleasingPathFor(id));
+
+    static string ReleasingPathFor(string id) => Path.Combine(RunsDir, id + ".releasing");
 
     /// <summary>Where a run's program may leave its exit hint (<see cref="RunRecord.ExitHint"/>); its runner reads and removes it.</summary>
     internal static string ExitHintPathFor(string id) => Path.Combine(RunsDir, id + ".exit-hint");
@@ -1281,6 +1390,7 @@ public static class Store
             Delete(KillRequestPathFor(id));
             Delete(ExitHintPathFor(id));
             Delete(StartingPathFor(id));
+            Delete(ReleasingPathFor(id));
             return true;
         }
         if (!alreadyArchived) AppendToIndex(r);
@@ -1298,6 +1408,8 @@ public static class Store
         // a kill request (or an exit hint) for a run that has ended is moot
         Delete(KillRequestPathFor(id));
         Delete(ExitHintPathFor(id));
+        Delete(StartingPathFor(id));
+        Delete(ReleasingPathFor(id));
         if (r.HeartbeatUtc > DateTime.UnixEpoch && r.HeartbeatUtc <= DateTime.UtcNow)
         {
             try { File.SetLastWriteTimeUtc(archived, r.HeartbeatUtc); }

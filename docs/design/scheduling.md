@@ -551,9 +551,11 @@ for agent holds.
   - a live run (or hold) that books cores or memory: nested as before, with no queue, no project
     slot, no booking and no ceiling;
   - a live run tman started un-nested that books nothing (no queue): nested only while the child is
-    inside that run's own memory scope: `/proc/self/cgroup` has `tman-<its id>` (or `.scope`) on its
-    path (`Nesting.ProvenScope`). `TMAN_MEM_SCOPE` names the scope, but it is a string any caller can
-    set, so it is never proof on its own. The bound is the
+    inside that run's own memory scope, matched whole (`Nesting.ProvenScope`): a cgroup leaf by its
+    full path, and a `tman-<its id>.scope` unit only where systemd puts one (below the user manager,
+    in slices), never a directory of that name made inside another unit's delegated cgroup.
+    `TMAN_MEM_SCOPE` names the scope, but it is a string any caller can set, so it is never proof on
+    its own. The bound is the
     scope: a nested run never leaves it (its own `limit-mem` is dropped, a `max-cpu` it would need a
     new cgroup for is culled instead), so the whole tree stays under the parent's ceiling and any CPU
     quota the scope carries. Where that run has no scope (no limit or ceiling, no systemd user
@@ -579,10 +581,25 @@ for agent holds.
     started (the record carries the child's pid), so it marks itself starting first
     (`runs/<id>.starting`, `Store.MarkStarting`): a child that finds the mark waits for the record, and
     stops after 60 s with `parent-unsaved` (exit 75, an infrastructure stop) rather than book beside a
-    parent that may hold what it asks for. Without the mark the wait is the short `ParentSaveWait`;
-  - a parent ends its tree before it is released: `tman release` refuses a hold while a live run names
-    it as `parentId` or `outerId`, since that work books nothing (or skips the hold's slot) because the
-    hold pays. A broker restart that loses its holds is the known gap: its jobs re-book (below);
+    parent that may hold what it asks for. The mark names the runner that wrote it (pid and start), so
+    a mark whose runner died before it could take it back (killed, or a throw between the start and the
+    save, which now takes it back too) is no start under way, and the sweep removes it; a mark an older
+    tman wrote, which names no runner, counts for 60 s. Without the mark the wait is the short
+    `ParentSaveWait`, and the short waits of one slot walk end together, so ancestors that ended and
+    were compacted cost it once, not once each;
+  - a parent ends its tree before it is released: `tman release` refuses a hold (admitted, by
+    `Nesting.IsAdmitted`, not by a `Running` state) while a run is its work: a live record naming it as
+    `parentId` or `outerId`, a starting mark naming it (a run whose record is not saved yet), or a run
+    on the physical-host peer naming `peer:<hold>`; and it refuses when the peer's store does not
+    answer, since that work cannot be shown absent. The release and a run about to nest each write
+    before they read: the release marks the hold releasing (`runs/<id>.releasing`) and then looks; the
+    run writes its starting mark and then looks at the hold again (`Nesting.VerifyParentStillHolds`),
+    stopping with `parent-released` (exit 75) if it is going. Of two that cross, one sees the other
+    (model `nesting-ids.kdl`). `--force` releases anyway and names the runs left under it, which run on
+    with nothing booking them. A hold is still ended under its work in two ways: `--force`, and the
+    sweep ending a detached hold whose owner process is gone (`Reaper.EndIfOwnerGone`), whose tree is
+    then the owner's leftover. A peer with no physical-host peer configured here cannot be read, and is
+    not looked at; and a broker restart that loses its holds is the known gap: its jobs re-book (below);
   - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
     the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
     steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
@@ -627,6 +644,20 @@ for agent holds.
   holds no slot), and a variant takes the guard away. The same review added four cases the model
   could not say: the walk crossing to the peer at a later hop, a named hold against a label match, a
   parent whose record is not saved yet, and a release under running work (twelve variants).
+
+  A fourth review found two guards in the model that the code did not have. `nesting.kdl` let a
+  peer's hold end only while no step nested under it, and let a hold be released only from `Running`
+  with the work's record saved, so the invariants held; the code read neither the peer's store nor a
+  run whose record was not saved, and asked `State != Queued` where admission is `IsAdmitted`. A
+  guard on an environment action is a claim about code, and nothing checked the claim: the variants
+  only take out guards someone already knew were protections. So each guard on a release, an end or
+  a wait now names the code that enforces it, and has a variant (the code without it) and a .NET
+  test that fails on the code before the fix; a guard nobody can point to code for is a fault in the
+  model. The same review found a third kind of state the models lacked, the process that dies
+  between two writes: a runner killed between its starting mark and its save, which the `.starting`
+  model had no state for (`DiedStarting`), and a run that decided, then marked, then started, which
+  the release model had collapsed into one step (`Decided`, `Marked`, `Verified`). Seventeen
+  variants.
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as

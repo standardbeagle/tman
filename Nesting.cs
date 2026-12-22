@@ -186,32 +186,38 @@ internal static class Nesting
     /// <param name="complete">False when the walk stopped at <see cref="MaxDepth"/> records with more above: the list may lack slots.</param>
     internal static List<string> HeldAlong(string? parentId, Func<string, RunRecord?> load, Func<string, RunRecord?>? loadPeer, out bool complete)
     {
-        var held = new List<string>();
-        var seen = new HashSet<string>();
-        var todo = new Queue<string>();
-        if (parentId is { Length: > 0 }) todo.Enqueue(parentId);
-        while (todo.Count > 0 && seen.Count < MaxDepth)
+        var outer = s_shortWaitsEnd;
+        s_shortWaitsEnd ??= DateTime.UtcNow + ParentSaveWait;
+        try
         {
-            var full = todo.Dequeue();
-            if (!seen.Add(full)) continue;
-            var onPeer = full.StartsWith(PeerPrefix, StringComparison.Ordinal);
-            var id = onPeer ? full[PeerPrefix.Length..] : full;
-            var read = onPeer ? loadPeer : load;
-            if (read is null || id.Length == 0 || (onPeer && !IsRecordId(id))) continue;
-            if (read(id) is not { } r || r.IsFinished || !IsAdmitted(r)) continue;
-            var prefix = onPeer ? PeerPrefix : "";
-            foreach (var h in NestedSlot.HeldBy(r))
-                if (!held.Contains(prefix + h)) held.Add(prefix + h);
-            foreach (var up in new[] { r.ParentId, r.OuterId })
+            var held = new List<string>();
+            var seen = new HashSet<string>();
+            var todo = new Queue<string>();
+            if (parentId is { Length: > 0 }) todo.Enqueue(parentId);
+            while (todo.Count > 0 && seen.Count < MaxDepth)
             {
-                if (up is not { Length: > 0 }) continue;
-                // a peer record's ids are the peer's own; one that names a peer of the peer leaves both surfaces, and is not followed
-                if (onPeer) { if (!up.StartsWith(PeerPrefix, StringComparison.Ordinal)) todo.Enqueue(PeerPrefix + up); }
-                else todo.Enqueue(up);
+                var full = todo.Dequeue();
+                if (!seen.Add(full)) continue;
+                var onPeer = full.StartsWith(PeerPrefix, StringComparison.Ordinal);
+                var id = onPeer ? full[PeerPrefix.Length..] : full;
+                var read = onPeer ? loadPeer : load;
+                if (read is null || id.Length == 0 || (onPeer && !IsRecordId(id))) continue;
+                if (read(id) is not { } r || r.IsFinished || !IsAdmitted(r)) continue;
+                var prefix = onPeer ? PeerPrefix : "";
+                foreach (var h in NestedSlot.HeldBy(r))
+                    if (!held.Contains(prefix + h)) held.Add(prefix + h);
+                foreach (var up in new[] { r.ParentId, r.OuterId })
+                {
+                    if (up is not { Length: > 0 }) continue;
+                    // a peer record's ids are the peer's own; one that names a peer of the peer leaves both surfaces, and is not followed
+                    if (onPeer) { if (!up.StartsWith(PeerPrefix, StringComparison.Ordinal)) todo.Enqueue(PeerPrefix + up); }
+                    else todo.Enqueue(up);
+                }
             }
+            complete = todo.All(seen.Contains);
+            return held;
         }
-        complete = todo.All(seen.Contains);
-        return held;
+        finally { s_shortWaitsEnd = outer; }
     }
 
     /// <summary>
@@ -221,28 +227,51 @@ internal static class Nesting
     /// Only the hierarchy that holds memory is read: the unified one (<c>0::</c>), or a v1 line whose controllers include
     /// <c>memory</c>, never a named one such as <c>name=systemd</c>, which any process can be moved in. Inside a cgroup namespace
     /// the path is the namespace's own (<c>/</c> at its root), which cannot show an outer scope: <paramref name="why"/> says so.
+    /// The scope is matched whole: a leaf by its full path, a unit only where systemd puts one (below the user manager, in
+    /// slices). A last segment alone matched any directory of that name this user could make, in another unit's delegated cgroup.
     /// </summary>
     internal static string? ProvenScope(string? memScope, string? ownCgroup, out string? why)
     {
         why = null;
         if (memScope is not { Length: > 0 } || ownCgroup is null) return null;
-        var name = memScope.TrimEnd('/');
-        name = name[(name.LastIndexOf('/') + 1)..];
-        if (name.Length == 0) return null;
+        var scope = memScope.TrimEnd('/');
+        if (scope.Length == 0) return null;
         string? path = null;
+        var v1 = false;
         foreach (var line in ownCgroup.Split('\n'))
         {
             // hierarchy-id:controllers:path, and a path may itself hold ':'
             var parts = line.TrimEnd('\r').Split(':', 3);
             if (parts.Length != 3) continue;
             if (parts[0] == "0" && parts[1].Length == 0) path ??= parts[2];
-            else if (parts[1].Split(',').Contains("memory")) path = parts[2];
+            else if (parts[1].Split(',').Contains("memory")) (path, v1) = (parts[2], true);
         }
         if (path is null) { why = "this process's memory cgroup could not be read"; return null; }
-        if (path.Split('/').Contains(name)) return memScope;
+        var segments = path.TrimEnd('/').Split('/');
+        if (scope.Contains('/'))
+        {
+            // a cgroup leaf (Confinement.WrapInMemLeaf): its whole path, never its last segment, which a directory made
+            // anywhere this user may write could share
+            var mount = v1 ? "/sys/fs/cgroup/memory" : "/sys/fs/cgroup";
+            if (!scope.StartsWith(mount + "/", StringComparison.Ordinal)) return null;
+            var rel = scope[mount.Length..];
+            if (path == rel || path.StartsWith(rel + "/", StringComparison.Ordinal)) return memScope;
+        }
+        else
+        {
+            // a systemd scope unit (tman-<id>.scope): systemd places a scope in slices, under the user manager, so only slices and
+            // that manager are above it. A directory of the same name made inside some other unit's delegated cgroup is not it
+            var at = Array.IndexOf(segments, scope);
+            if (at > 0 && segments[1..at].All(s => s.EndsWith(".slice", StringComparison.Ordinal) || IsUserManager(s))) return memScope;
+        }
         if (path is "/" or "") why = "this process's cgroup path is '/', as inside a cgroup namespace, which cannot show the parent's scope";
         return null;
     }
+
+    /// <summary>The cgroup of a systemd user manager, <c>user@&lt;uid&gt;.service</c>, where every scope it starts lives below.</summary>
+    static bool IsUserManager(string segment) =>
+        segment.StartsWith("user@", StringComparison.Ordinal) && segment.EndsWith(".service", StringComparison.Ordinal)
+        && segment.Length > "user@.service".Length && segment[5..^8].All(char.IsAsciiDigit);
 
     /// <inheritdoc cref="ProvenScope(string?, string?, out string?)"/>
     internal static string? ProvenScope(string? memScope, string? ownCgroup) => ProvenScope(memScope, ownCgroup, out _);
@@ -270,7 +299,18 @@ internal static class Nesting
     /// store issued with no record yet is waited for, up to <see cref="ParentSaveWait"/>: its run exists and is about to
     /// save. Any other id is answered at once, so a made-up or foreign one costs nothing.
     /// </summary>
-    public static RunRecord? LoadLive(string id) => LoadLive(id, ParentSaveWait);
+    /// <remarks>
+    /// Inside <see cref="HeldAlong"/> the short waits of a whole walk end together, <see cref="ParentSaveWait"/> after it began: an
+    /// ancestor that ended and was compacted leaves an issued id with no record, and each one paid the full wait. A start under way
+    /// says so with its mark (<see cref="Store.IsStarting"/>), which is still waited for.
+    /// </remarks>
+    public static RunRecord? LoadLive(string id) =>
+        LoadLive(id, s_shortWaitsEnd is { } end ? Max(TimeSpan.Zero, end - DateTime.UtcNow) : ParentSaveWait);
+
+    static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    /// <summary>When the short waits of the walk in progress on this thread end; null outside a walk.</summary>
+    [ThreadStatic] static DateTime? s_shortWaitsEnd;
 
     internal static RunRecord? LoadLive(string id, TimeSpan wait) => LoadLive(id, wait, ParentStartDeadline);
 
@@ -300,6 +340,80 @@ internal static class Nesting
                     ["Run it again once the parent's record is there (tman ls), or as a run of its own: env -u TMAN_RUN_ID tman run ..."],
                     Runner.ExitStoppedByTman);
             Thread.Sleep(20);
+        }
+    }
+
+    /// <summary>
+    /// Closes the race between a release and a run about to nest under the hold (design §8 I1a): the run has written its starting
+    /// mark naming <paramref name="parentId"/> (<see cref="Store.MarkStarting"/>), and now looks for a release under way. The
+    /// release marks itself first and then looks for marks (<c>tman release</c>), so of two that cross, at least one sees the
+    /// other: a release that sees the mark is refused, and a run that sees the release stops here as an infrastructure fault
+    /// (exit 75), never running unpaid under a hold that has gone. A parent that has ended since the walk read it is the same.
+    /// A peer parent's release is the peer's: it looks at this store's records (<see cref="PeerWorkUnder"/>).
+    /// </summary>
+    internal static void VerifyParentStillHolds(string? parentId)
+    {
+        if (parentId is not { Length: > 0 } || parentId.StartsWith(PeerPrefix, StringComparison.Ordinal)) return;
+        // never a path component unless it is an id, or the name of a live record's own file
+        var live = IsRecordId(parentId) ? Store.Load(parentId) : Store.LoadLive().FirstOrDefault(r => r.Id == parentId);
+        var ended = live is not { IsFinished: false };
+        if (!ended && !Store.IsReleasing(live!.Id)) return;
+        throw new KnownError(
+            $"parent-released: run {parentId}, which this run would nest under, {(ended ? "has ended" : "is being released")}; " +
+            "this run will not run as its work with nothing paying for it",
+            ["Run it again: under a live parent it nests, and with none it books as its own"],
+            Runner.ExitStoppedByTman);
+    }
+
+    /// <summary>
+    /// The runs in the physical-host peer's store that are the work of hold <paramref name="holdId"/> here (their parent or outer
+    /// run is <c>peer:&lt;holdId&gt;</c>): live records, and starting marks. Null, with <paramref name="miss"/> saying why, when
+    /// the peer is configured and cannot be read within <see cref="Capacity.PeerTimeout"/>; empty when no peer is configured,
+    /// which is a surface no peer nests from.
+    /// </summary>
+    internal static List<string>? PeerWorkUnder(string holdId, out string? miss)
+    {
+        miss = null;
+        if (Config.MachinePhysicalHost()?.Peer is not { } store) return [];
+        var name = PeerPrefix + holdId;
+        var read = Task.Run(() =>
+        {
+            var found = new List<string>();
+            var runs = Path.Combine(store, "runs");
+            if (!Directory.Exists(runs)) return null;
+            foreach (var path in Directory.EnumerateFiles(runs))
+            {
+                var file = Path.GetFileName(path);
+                if (file.EndsWith(".json", StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        using var reader = new StreamReader(Store.OpenForRead(path));
+                        var r = System.Text.Json.JsonSerializer.Deserialize(reader.ReadToEnd(), RunRecordJsonContext.Default.RunRecord);
+                        if (r is { IsFinished: false } && (r.ParentId == name || r.OuterId == name)
+                            && (r.Hold || Clock.UtcNow - r.HeartbeatUtc <= Capacity.PeerStale))
+                            found.Add(PeerPrefix + r.Id);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+                }
+                // the peer's runner cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here
+                else if (file.EndsWith(".starting", StringComparison.Ordinal)
+                         && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < Store.UnnamedMarkLife
+                         && File.ReadAllText(path).Split('\n').Any(l => l.TrimEnd('\r') is var t && (t == "parent=" + name || t == "outer=" + name)))
+                    found.Add(PeerPrefix + Path.GetFileNameWithoutExtension(file));
+            }
+            return found;
+        });
+        try
+        {
+            if (!read.Wait(Capacity.PeerTimeout)) { miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}"; return null; }
+            if (read.Result is not { } found) { miss = "the peer store cannot be read"; return null; }
+            return found;
+        }
+        catch (AggregateException e) when (e.InnerException is IOException or UnauthorizedAccessException)
+        {
+            miss = $"the peer store cannot be read ({e.InnerException.Message})";
+            return null;
         }
     }
 

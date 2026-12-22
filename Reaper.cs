@@ -23,6 +23,9 @@ public static class Reaper
         // before the archive, and after it whatever an older tman left finished in the live directory
         Store.ArchiveFinished();
         var reaped = ReapOrphans(quiet);
+        // a runner that died between marking its start and saving its record left a mark nothing takes back: a child naming
+        // it would wait out ParentStartDeadline for a record that is not coming, and a release of its hold would see it for good
+        Store.SweepStartingMarks();
         History.Sweep();
         // the temp dirs of runs whose tman died before it could remove them
         PrivateTmp.Sweep();

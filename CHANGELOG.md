@@ -31,8 +31,12 @@ below 1.0, behavior changes land in minor releases.
   `unknown-parent` note. The walk reads each hop where its id lives, so a run under a peer-nested step nests too. A hold that
   `TMAN_RUN_ID` names decides over work labels that match another hold. An unqueued parent marks itself starting before its
   record exists (`runs/<id>.starting`), and its child waits for the record rather than book beside it; past 60 s it stops
-  with `parent-unsaved` (exit 75). `tman release` refuses a hold while runs nested under it, or its work, still run. A tree
-  deeper than the walk's 16 records refuses a slot wait rather than guess what the rest holds.
+  with `parent-unsaved` (exit 75), unless the mark's runner has died, whose mark the sweep removes. `tman release` refuses
+  an admitted hold while runs nested under it, or its work, still run, start (a starting mark naming it), or run on the
+  physical-host peer, and while that peer's store does not answer; a run about to nest under a hold being released stops
+  with `parent-released` (exit 75). `tman release --force` releases anyway and names the work it leaves unbooked. A memory
+  scope is matched by its whole path, not its last segment. A tree deeper than the walk's 16 records refuses a slot wait
+  rather than guess what the rest holds, and the walk's short waits for ended ancestors end together.
 
 ## [0.28.2] - 2026-12-22
 

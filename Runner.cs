@@ -258,7 +258,7 @@ public static class Runner
         if (privateTmp is { } pt) PrivateTmp.Apply(psi.Environment, pt.Tmp);
 
         // a child that re-enters tman before this record is saved waits for it while this says the run is starting (Nesting.LoadLive)
-        Store.MarkStarting(record.Id);
+        Store.MarkStarting(record.Id, record.ParentId, record.OuterId);
         Process proc;
         try
         {
@@ -275,23 +275,40 @@ public static class Runner
         var startedAt = clock.GetTimestamp();
         // a Windows job that could not take the child with its CPU rate cap gave the cap up at start
         if (!confinement.HoldsCpu) (record.CpuLimitCores, record.CpuLimitedBy) = (null, null);
-        // read now, while both ends are certainly open: after the root exits these are how the
-        // processes still holding its output are told apart from every other process
-        var outputPipes = OperatingSystem.IsLinux()
-            ? ProcUtil.PipeIds(proc.StandardOutput.BaseStream, proc.StandardError.BaseStream)
-            : [];
-
+        string[] outputPipes;
         (DateTime Utc, long? Ticks)? childStart;
-        try { childStart = ProcUtil.StartStamp(proc); }
-        // the child exited before its start could be read: the record says so rather than inventing a
-        // start, and a record with no start never identifies as a live run. Once the runtime has seen
-        // the exit, StartTime refuses outright; before that, /proc is already gone (Linux) or
-        // proc_pidinfo refuses the unreaped zombie (macOS) while HasExited, which only asks
-        // kill(pid, 0), still calls it alive. It is this user's own child, so the read cannot have
-        // been refused for privilege: the exit is confirmed by reaping it, which returns at once for
-        // a zombie. A child that is still running after that re-throws.
-        catch (Exception e) when ((e is InvalidOperationException || ProcUtil.VerdictFor(e) is not null)
-                                  && proc.WaitForExit(ExitConfirmMs)) { childStart = null; }
+        try
+        {
+            // read now, while both ends are certainly open: after the root exits these are how the
+            // processes still holding its output are told apart from every other process
+            outputPipes = OperatingSystem.IsLinux()
+                ? ProcUtil.PipeIds(proc.StandardOutput.BaseStream, proc.StandardError.BaseStream)
+                : [];
+            try { childStart = ProcUtil.StartStamp(proc); }
+            // the child exited before its start could be read: the record says so rather than inventing a
+            // start, and a record with no start never identifies as a live run. Once the runtime has seen
+            // the exit, StartTime refuses outright; before that, /proc is already gone (Linux) or
+            // proc_pidinfo refuses the unreaped zombie (macOS) while HasExited, which only asks
+            // kill(pid, 0), still calls it alive. It is this user's own child, so the read cannot have
+            // been refused for privilege: the exit is confirmed by reaping it, which returns at once for
+            // a zombie. A child that is still running after that re-throws.
+            catch (Exception e) when ((e is InvalidOperationException || ProcUtil.VerdictFor(e) is not null)
+                                      && proc.WaitForExit(ExitConfirmMs)) { childStart = null; }
+        }
+        // a start that cannot be read is a run that can never be recorded: it goes as a save failure does, its mark with it,
+        // or a child re-entering tman would wait on a start nobody finishes, and the release of its hold would see it for good
+        catch
+        {
+            Store.ClearStarting(record.Id);
+            Interrupt.Unlisten(onCancel);
+            ProcUtil.KillTree(proc);
+            proc.WaitForExit();
+            proc.Dispose();
+            confinement.Dispose();
+            if (privateTmp is { } unread) PrivateTmp.Remove(unread.Dir);
+            log?.Dispose();
+            throw;
+        }
         record.Pid = proc.Id;
         record.ChildStartUtc = childStart?.Utc;
         record.ChildStartTicks = childStart?.Ticks;

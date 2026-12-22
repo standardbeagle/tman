@@ -441,8 +441,17 @@ public static partial class Program
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
+        // the work of a run that is live now, whose record is saved only once its command starts (or it queues): marked first, then
+        // the parent looked at again, so a release of that hold either sees this run or is seen by it (Nesting.VerifyParentStillHolds)
+        var marked = !string.IsNullOrEmpty(record.ParentId) || !string.IsNullOrEmpty(record.OuterId);
+        if (marked) Store.MarkStarting(record.Id, record.ParentId, record.OuterId);
         try
         {
+            if (marked)
+            {
+                Nesting.VerifyParentStillHolds(record.ParentId);
+                Nesting.VerifyParentStillHolds(record.OuterId);
+            }
             // bucket first, then queue: a run held up in its own project must not sit on a slot of
             // a queue other projects are waiting for. A light run (LightLane) claims none: its lane has its own limit
             if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0 && !LightLane.SkipsBucket(record, queue))
@@ -507,6 +516,8 @@ public static partial class Program
         finally
         {
             Interrupt.Unlisten(onCancel, onStop);
+            // the runner takes it back once the record is saved; a run that never got there (refused, timed out) does it here
+            if (marked) Store.ClearStarting(record.Id);
             if (slotFile is not null) Store.ReleaseLock(slotFile);
             if (lockFile is not null) Store.ReleaseLock(lockFile);
         }
@@ -861,9 +872,11 @@ public static partial class Program
         string? why = null;
         double? cpuSeconds = null;
         long? peakMemMb = null;
+        var force = false;
         var targets = new List<string>();
         for (var i = 0; i < argv.Length; i++)
         {
+            if (argv[i] == "--force") { force = true; continue; }
             if (argv[i] == "--reason")
             {
                 if (i + 1 >= argv.Length || string.IsNullOrWhiteSpace(argv[i + 1]))
@@ -912,7 +925,7 @@ public static partial class Program
             }
             foreach (var r in matches)
             {
-                if (reported && r.State == RunState.Queued)
+                if (reported && !Nesting.IsAdmitted(r))
                 {
                     // nothing ran behind a hold still in line: figures for it would be some other work's
                     Console.Error.WriteLine($"tman: hold {r.Id} is still waiting, so nothing ran behind it; release it without --cpu-seconds/--peak-mem");
@@ -920,15 +933,36 @@ public static partial class Program
                     continue;
                 }
                 // a nested run books nothing because this hold pays for it, and a hold's work skips the slots it holds: released under
-                // them, the hold would leave work running that nothing books (design §8 I1a). The work ends first, or the hold stays
-                if (r.State != RunState.Queued
-                    && Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id).ToList() is { Count: > 0 } work)
+                // them, the hold would leave work running that nothing books (design §8 I1a). The work ends first, or the hold stays.
+                // Admitted is what counts (Nesting.IsAdmitted), not Running: admission stamps the record before its state moves.
+                // The release marks itself before it looks, and a run about to nest marks itself before it looks again
+                // (Nesting.VerifyParentStillHolds): of two that cross, one sees the other. The peer's runs under it are looked for in
+                // the peer's store, and a peer that cannot be read refuses the release, since its work cannot be shown absent
+                if (Nesting.IsAdmitted(r) && !force)
+                {
+                    Store.MarkReleasing(r.Id);
+                    var work = Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id)
+                        .Concat(Store.StartingUnder(r.Id)).Distinct().ToList();
+                    var peerWork = Nesting.PeerWorkUnder(r.Id, out var peerMiss);
+                    if (peerWork is not null) work.AddRange(peerWork);
+                    if (work.Count > 0 || peerWork is null)
+                    {
+                        Store.ClearReleasing(r.Id);
+                        Console.Error.WriteLine(work.Count > 0
+                            ? $"tman: hold {r.Id} still pays for {string.Join(", ", work)}, which run under it; it is not released while they run. " +
+                              "End them first (tman kill <id>), release it once they finish, or release it now with --force and leave them unbooked"
+                            : $"tman: hold {r.Id} cannot be shown to have no work on the physical-host peer ({peerMiss}); it is not released. " +
+                              "Release it once the peer answers, or now with --force");
+                        failed++;
+                        continue;
+                    }
+                }
+                else if (force && Nesting.IsAdmitted(r)
+                         && Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id)
+                             .Concat(Store.StartingUnder(r.Id)).Concat(Nesting.PeerWorkUnder(r.Id, out _) ?? []).Distinct().ToList() is { Count: > 0 } left)
                 {
                     Console.Error.WriteLine(
-                        $"tman: hold {r.Id} still pays for {string.Join(", ", work)}, which run under it; it is not released while they run. " +
-                        $"End them first (tman kill <id>), or release it once they finish");
-                    failed++;
-                    continue;
+                        $"tman: --force: releasing hold {r.Id} with {string.Join(", ", left)} still under it; they keep running, and nothing books them");
                 }
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
                 if (r.Detached)
@@ -944,7 +978,12 @@ public static partial class Program
                 var since = Stopwatch.GetTimestamp();
                 while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
                     await Task.Delay(100);
-                if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason)) failed++;
+                if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason))
+                {
+                    // the hold lives on: work may nest under it again
+                    Store.ClearReleasing(r.Id);
+                    failed++;
+                }
                 // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
                 else if (reported && Store.Load(r.Id) is { IsFinished: true } done)
                 {
