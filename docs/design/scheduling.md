@@ -693,13 +693,16 @@ booked over 16 GB. `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }` (
   toward its prediction raises its cores only, never its charge in a class.
 - **C7. Wakes.** A member's end wakes every queue (`RunClass.WakeOnMemberEnd`), not just its own: the room it leaves may be what a
   member in another queue waits for, and that queue otherwise passed only on its backstop.
-- **C8. Work a member books.** A run another admitted member books (`RunClass.BookedBy`) is never held, by the ceiling or by the
+- **C8. Work a member books.** A run a member, or work one books, books (`RunClass.BookedBy`) is never held, by the ceiling or by the
   drain: its booker waits on it, so holding it held the booker, and with it the room everyone waits for, for ever. Its booker is its
-  parent (`TMAN_RUN_ID`), admitted or running, when the parent's tree is charged to the class (a member, or work a member books), the hold of the same work (`task`/`step`/`run`), or an admitted member hold whose every label it carries
+  parent (`TMAN_RUN_ID`), admitted or running, when the parent's tree is charged to the class (it or a live ancestor is a member, or
+  work a member's labels book; the chain is walked to its top, so a member nested at any depth is booked), the admitted hold of the same work (`task`/`step`/`run`), or an admitted member hold whose every label it carries
   when the hold's labels name more than the class does. That last is how a CI job's own `tman run` arrives: it inherits its hold's
   labels through `TMAN_LABELS`, has no run id, and queues as an ordinary member. A nested run booking only another queue's slot
   arrives as the first, at need 0. Booked work is charged with its booker (`RunClass.HeldMb`). A nested run is in its parent's
-  tree, so the parent's measured use counts it; a hold's work is not in the hold's tree, so a hold is charged the larger of its
+  tree, so the parent's measured use counts it; but a measure lags (a run not sampled yet, a tree sampler that failed) and work started
+  on a booking has no booking of its own, so a tree is charged the larger of its parent's charge and the sum of its nested runs'
+  charges. A parent cycle (a corrupt store) is charged once, where the walk finds it repeat. A hold's work is not in the hold's tree, so a hold is charged the larger of its
   booking and what its work charges, admitted or merely running: a run of the hold's task, step and run, and a nested run, start on
   their booker's booking with no pass (`Program.GatedRun`: `booked`), so they are never admitted, and counting only admitted work
   charged them to nobody (found checking the fourth review). A hold is never booked: an admitted hold is the hold of its own work, and a retry of a job books
@@ -741,16 +744,18 @@ ceiling check and the no-head-of-line rule, and each must fail its invariant). F
 reachable state enables, then puts back each rule the reviews of #113 found broken; each variant must fail: `cross-queue-drain`,
 `joint-unjudged`, `held-reserver`, `job-run-drained`, `zero-need-held`, `limit-dropped`, and against `class-ceiling-charge.kdl`
 `self-booked`, `overage-dropped`, `direct-work-uncharged`, `need-zero-exempt`, `need-zero-at-ceiling`, `booked-lockless`, and against
-`class-ceiling-tree.kdl` `tree-counted-twice`.
+`class-ceiling-tree.kdl` `tree-counted-twice` (`full-means-full`) and `unsampled-parent` (`room-means-room`).
 `ClassCeilingTests` covers:
 - the charge, the lone member, and a member over its booking;
 - the drain past `B` in one queue and across two, and the wake;
 - the joint member and the reservation;
 - a job's own run and a nested slot run, both started through the real `tman` binary;
-- a nested run's charge (under admitted and under running work, and a member's grandchild), a hold's grown work and work started on its booking, holds of one job and their retries, and a member
+- a nested run's charge (under admitted and under running work, a member's grandchild, under a parent not sampled yet or measured
+  below it), a member nested 20 deep, a hold's grown work and work started on its booking, holds of one job and their retries, and a member
   booking no memory under a class past and exactly at its ceiling;
 - a limit in two files, two copies of a class in the report, a drop-in line like the bundle's file marker, and a drop-in named
-  with a line break beside one named with a backslash and an n;
+  with a line break beside one named with a backslash and an n, a backslash in a drop-in's name, and a bundle's Windows path read
+  back as it is on disk;
 - the class lock, busy and not, for a line with a member and one with booked work only;
 - not tested: the per-admission re-read of the charge (`HeldMb`, O(n²) in the live records per class), cheap at a machine's tens to
   hundreds of records;
@@ -772,6 +777,8 @@ The pages under `docs/state/` are generated from the seven models.
 - A drop-in rewritten in place (truncate, then write) can be read empty for a moment, which reads as the class removed. Write a
   drop-in by rename, as the CI hooks do. A drop-in that fails to parse keeps the last good config for the arbiter (`LiveQueue.ForArbiter`).
 - A member's end wakes every queue again each time its finished record is saved again: a spurious pass, harmless.
+- A parent cycle in the store (a parent id naming a run that names it back) is charged once and books nothing past where the walk finds
+  it repeat. Tman never writes one; only a corrupt store holds it.
 - A pass takes the class lock only when its line holds a member or booked work as it reads the store. A waiter that becomes booked
   after that read (its hold admitted by another queue's pass a moment later) is skipped by this pass and judged by the next one,
   which its queue's own events or the 10 s backstop bring. Nothing wakes its queue on the admission that books it.
@@ -821,6 +828,14 @@ its invariants bounded only under-charging, so an over-charge could not fail any
 side: a pass that tells a member the class is full is right (`full-means-full`). **When a quantity can be wrong both ways, bound both
 ways**, and **when a fix widens what a predicate admits (admitted, now also running), re-check every rule that reads the narrower
 one**.
+
+The sixth version (62c4c18) charged such a tree only its parent's measure, so a nested run measured at its full size under a parent
+not sampled yet was charged nothing, and the bundle escaped a backslash it never decoded. That model's tell-full guard was the exact
+negation of its one invariant, so it passed by construction and bound only one side. The lesson was written down without being
+applied. `class-ceiling-tree.kdl` now gives the parent its own measure (unsampled, small, big) and states each side as its own
+invariant over what is measured: `room-means-room` (admitted means everything measured fits) and `full-means-full`. **An invariant
+written as the negation of a guard checks nothing: state it over the quantities the guard is meant to stand for**, and **a value
+that is written encoded is read through its decoder, tested by round-trip**.
 
 ---
 
