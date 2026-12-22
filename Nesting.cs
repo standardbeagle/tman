@@ -381,9 +381,10 @@ internal static class Nesting
         var runs = Path.Combine(store, "runs");
         var read = Task.Run(() =>
         {
-            // the peer's releaser cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here
-            var releasing = Path.Combine(runs, id + ".releasing");
-            if (File.Exists(releasing) && DateTime.UtcNow - File.GetLastWriteTimeUtc(releasing) < Store.UnnamedMarkLife)
+            // the peer's releaser cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here, so a release
+            // killed there mid-scan stops runs here for up to that long (each release writes a mark of its own: Store.MarkReleasing)
+            if (Directory.Exists(runs)
+                && Directory.EnumerateFiles(runs, id + ".*.releasing").Any(m => DateTime.UtcNow - File.GetLastWriteTimeUtc(m) < Store.UnnamedMarkLife))
                 return "was being released when this run looked (that release may yet be refused)";
             return ReadPeer(id, out var miss) is null ? $"cannot be shown live on the peer ({miss})" : null;
         });
@@ -434,7 +435,7 @@ internal static class Nesting
                     // the peer's runner cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here
                     else if (file.EndsWith(".starting", StringComparison.Ordinal)
                              && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < Store.UnnamedMarkLife
-                             && File.ReadAllText(path).Split('\n').Any(l => l.TrimEnd('\r') is var t && (t == "parent=" + name || t == "outer=" + name)))
+                             && Store.ReadShared(path).Split('\n').Any(l => l.TrimEnd('\r') is var t && (t == "parent=" + name || t == "outer=" + name)))
                         found.Add(PeerPrefix + Path.GetFileNameWithoutExtension(file));
                 }
                 catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or System.Text.Json.JsonException) { }

@@ -966,7 +966,8 @@ public static class Store
             // a store a run has not saved into yet may have no runs directory
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(tmp, text);
-            File.Move(tmp, path, overwrite: true);
+            // as a record's save: on Windows File.Move is refused while anyone reads the mark (a sweep, a run looking at its parent)
+            StoreRename.Replace(tmp, path);
         }
         catch
         {
@@ -997,7 +998,8 @@ public static class Store
         try
         {
             var written = File.GetLastWriteTimeUtc(path);
-            var text = File.ReadAllText(path);
+            // shared as every store reader is, so a runner renaming its mark over this one is never refused by the read
+            var text = ReadShared(path);
             int pid = 0;
             DateTime? start = null;
             long? ticks = null;
@@ -1078,29 +1080,46 @@ public static class Store
     /// left when it was killed mid-scan stops no run once that process is gone, and the sweep removes it. Taken back when the
     /// release is refused or fails; a finished hold's goes with it.
     /// </summary>
-    internal static void MarkReleasing(string id) => Writing(() => WriteMark(ReleasingPathFor(id), RunnerLines()));
+    /// <remarks>
+    /// Each release writes a mark of its own (<c>runs/&lt;hold&gt;.&lt;nonce&gt;.releasing</c>), never over another's: the sweep
+    /// reads a mark, finds its releaser dead and deletes it, and a release that had renamed its own mark over that one between
+    /// the read and the delete lost it, so a run about to nest saw no release and ran unbooked under a hold being released.
+    /// A file only its writer ever writes is one the sweep's verdict on it stays true for. Returns the mark, which the caller
+    /// takes back with <see cref="ClearReleasing"/>.
+    /// </remarks>
+    internal static string MarkReleasing(string id)
+    {
+        var path = Path.Combine(RunsDir, $"{id}.{Guid.NewGuid():N}.releasing");
+        Writing(() => WriteMark(path, RunnerLines()));
+        return path;
+    }
 
-    internal static void ClearReleasing(string id) => Delete(ReleasingPathFor(id));
+    /// <summary>Takes back the mark <see cref="MarkReleasing"/> wrote, and only that one.</summary>
+    internal static void ClearReleasing(string mark) => Delete(mark);
 
-    /// <summary>True while a release of hold <paramref name="id"/> is under way: its mark is there and the process that wrote it lives.</summary>
-    internal static bool IsReleasing(string id) => ReadStartingAt(ReleasingPathFor(id), id) is { } m && StartUnderWay(m);
+    /// <summary>True while a release of hold <paramref name="id"/> is under way: a mark of it is there and the process that wrote it lives.</summary>
+    internal static bool IsReleasing(string id) =>
+        ReleasingMarkPaths(id).Any(path => ReadStartingAt(path, id) is { } m && StartUnderWay(m));
+
+    /// <summary>The release marks of hold <paramref name="id"/>, or of every hold; none when the store cannot be listed.</summary>
+    static string[] ReleasingMarkPaths(string? id = null)
+    {
+        try { return Directory.Exists(RunsDir) ? Directory.GetFiles(RunsDir, (id is null ? "*" : id + ".*") + ".releasing") : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>The hold a release mark's file name names: the part before its first dot.</summary>
+    static string ReleasingHoldOf(string path) => Path.GetFileName(path).Split('.')[0];
 
     /// <summary>Removes release marks whose releaser is gone (killed mid-scan): nothing else would, while the hold lives on.</summary>
     internal static int SweepReleasingMarks()
     {
         var removed = 0;
-        string[] paths;
-        try { paths = Directory.Exists(RunsDir) ? Directory.GetFiles(RunsDir, "*.releasing") : []; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
-        foreach (var path in paths)
-        {
-            var id = Path.GetFileNameWithoutExtension(path);
-            if (ReadStartingAt(path, id) is { } m && !StartUnderWay(m) && Delete(path)) removed++;
-        }
+        // a mark is written by its releaser alone, never over: one read dead stays dead, so the delete takes no one else's
+        foreach (var path in ReleasingMarkPaths())
+            if (ReadStartingAt(path, ReleasingHoldOf(path)) is { } m && !StartUnderWay(m) && Delete(path)) removed++;
         return removed;
     }
-
-    static string ReleasingPathFor(string id) => Path.Combine(RunsDir, id + ".releasing");
 
     /// <summary>Where a run's program may leave its exit hint (<see cref="RunRecord.ExitHint"/>); its runner reads and removes it.</summary>
     internal static string ExitHintPathFor(string id) => Path.Combine(RunsDir, id + ".exit-hint");
@@ -1172,7 +1191,7 @@ public static class Store
     /// "can no longer record". Sharing delete lets that rename through; the reader keeps the version
     /// it opened.
     /// </summary>
-    static string ReadShared(string path)
+    internal static string ReadShared(string path)
     {
         using var reader = new StreamReader(OpenForRead(path));
         return reader.ReadToEnd();
@@ -1436,7 +1455,7 @@ public static class Store
             Delete(KillRequestPathFor(id));
             Delete(ExitHintPathFor(id));
             Delete(StartingPathFor(id));
-            Delete(ReleasingPathFor(id));
+            foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
             return true;
         }
         if (!alreadyArchived) AppendToIndex(r);
@@ -1455,7 +1474,7 @@ public static class Store
         Delete(KillRequestPathFor(id));
         Delete(ExitHintPathFor(id));
         Delete(StartingPathFor(id));
-        Delete(ReleasingPathFor(id));
+        foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
         if (r.HeartbeatUtc > DateTime.UnixEpoch && r.HeartbeatUtc <= DateTime.UtcNow)
         {
             try { File.SetLastWriteTimeUtc(archived, r.HeartbeatUtc); }

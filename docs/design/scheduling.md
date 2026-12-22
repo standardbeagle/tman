@@ -601,7 +601,11 @@ for agent holds.
     `nesting-ids.kdl`). Both marks are written whole (a temporary file renamed over the mark), so a
     rewrite never shows a reader an empty one, and a run that cannot write its mark does not run. Each
     names the process that wrote it: a release killed mid-scan, like a runner killed mid-start, leaves
-    a mark that stops nothing once that process is gone, and the sweep removes it. Across the
+    a mark that stops nothing once that process is gone, and the sweep removes it. Each release writes
+    a mark of its own (`runs/<hold>.<nonce>.releasing`), never over another's: the sweep reads a mark,
+    finds its writer dead and deletes it, two steps apart, and a shared name let a release that wrote
+    between them lose its mark to that delete. On Windows both marks are replaced as a record is
+    (`StoreRename.Replace`) and read sharing delete, so a reader never refuses the rewrite. Across the
     surfaces a writer cannot be asked whether it lives, so a mark there counts for 60 s from its
     write. `--force` marks the hold releasing too, releases it whatever runs under it, and names the
     runs left, which run on with nothing booking them. A hold is still ended under its work in two
@@ -677,6 +681,14 @@ for agent holds.
   every surface that acts on the rule needs its own machine, and a protection argued for "the run"
   holds only for the runs the model names. The models now have a peer run (`rp`) and a releaser that
   dies mid-scan (`ReleaserDead`), and two more variants.
+
+  A sixth review found the cleanup of that fix modelled as atomic: the sweep that removes a dead
+  releaser's mark reads it and deletes it in two steps, and the model had no sweep at all, so a later
+  release writing the same name between them went unseen. The rule, a fourth time: a cleaner is a
+  writer too, with its own steps, and a file two writers can write is one whose reader's verdict
+  can be stale by the time it acts. The model now has the sweep (`sw`) and the release's scan apart
+  from its end (`Scanned`), and the variant with one shared name fails. The claim about a dead
+  releaser is scoped to its own surface: across the peer its mark counts for 60 s.
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as

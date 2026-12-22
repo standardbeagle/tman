@@ -444,11 +444,12 @@ public static partial class Program
         // the work of a run that is live now, whose record is saved only once its command starts (or it queues): marked first, then
         // the parent looked at again, so a release of that hold either sees this run or is seen by it (Nesting.VerifyParentStillHolds)
         var marked = !string.IsNullOrEmpty(record.ParentId) || !string.IsNullOrEmpty(record.OuterId);
-        if (marked) Store.MarkStarting(record.Id, record.ParentId, record.OuterId, required: true);
         try
         {
             if (marked)
             {
+                // inside the try: a write that half-happens (the temp file made, the rename refused) is taken back by the finally
+                Store.MarkStarting(record.Id, record.ParentId, record.OuterId, required: true);
                 Nesting.VerifyParentStillHolds(record.ParentId);
                 Nesting.VerifyParentStillHolds(record.OuterId);
             }
@@ -928,6 +929,7 @@ public static partial class Program
             }
             foreach (var r in matches)
             {
+                string? releasing = null;   // this release's own mark of r, taken back when the release does not go ahead
                 if (reported && !Nesting.IsAdmitted(r))
                 {
                     // nothing ran behind a hold still in line: figures for it would be some other work's
@@ -944,7 +946,7 @@ public static partial class Program
                 if (Nesting.IsAdmitted(r))
                 {
                     // --force marks it too: a run arriving during a forced release sees it going and does not nest under it
-                    Store.MarkReleasing(r.Id);
+                    releasing = Store.MarkReleasing(r.Id);
                     List<string> work;
                     List<string>? peerWork;
                     string? peerMiss;
@@ -958,7 +960,7 @@ public static partial class Program
                     catch
                     {
                         // a scan that failed decided nothing: the hold lives on, and work may nest under it again
-                        Store.ClearReleasing(r.Id);
+                        Store.ClearReleasing(releasing!);
                         throw;
                     }
                     if (force && work.Count > 0)
@@ -968,13 +970,18 @@ public static partial class Program
                         Console.Error.WriteLine($"tman: --force: releasing hold {r.Id} though the physical-host peer could not be read ({peerMiss})");
                     else if (work.Count > 0 || peerWork is null)
                     {
-                        Store.ClearReleasing(r.Id);
-                        Console.Error.WriteLine(work.Count > 0
-                            ? $"tman: hold {r.Id} still pays for {string.Join(", ", work)}, which run under it; it is not released while they run. " +
-                              "End them first (tman kill <id>), release it once they finish, or release it now with --force and leave them unbooked"
-                            : $"tman: hold {r.Id} cannot be shown to have no work on the physical-host peer ({peerMiss}); it is not released. " +
-                              "Release it once the peer answers; if the peer is down for good (its VM stopped, its store gone), " +
-                              "`tman release --force` releases it now, and any work there runs on unbooked");
+                        Store.ClearReleasing(releasing!);
+                        // every cause is named: work here that ends still leaves a peer that does not answer, and the reverse
+                        var causes = new List<string>();
+                        if (work.Count > 0) causes.Add($"it still pays for {string.Join(", ", work)}, which run under it");
+                        if (peerWork is null) causes.Add($"it cannot be shown to have no work on the physical-host peer ({peerMiss})");
+                        var ways = new List<string>();
+                        if (work.Count > 0) ways.Add("end that work first (tman kill <id>) or release it once it finishes");
+                        if (peerWork is null) ways.Add("release it once the peer answers (if the peer is down for good, its VM stopped or its store gone, nothing there can answer)");
+                        Console.Error.WriteLine(
+                            $"tman: hold {r.Id} is not released: {string.Join("; and ", causes)}. " +
+                            $"{char.ToUpperInvariant(ways[0][0])}{string.Join("; ", ways)[1..]}; " +
+                            "or `tman release --force` releases it now, and the work under it runs on unbooked");
                         failed++;
                         continue;
                     }
@@ -996,7 +1003,7 @@ public static partial class Program
                 if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason))
                 {
                     // the hold lives on: work may nest under it again
-                    Store.ClearReleasing(r.Id);
+                    Store.ClearReleasing(releasing!);
                     failed++;
                 }
                 // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
