@@ -10,9 +10,12 @@ namespace Tman;
 /// books cores or memory; or it is a run tman started un-nested with no booking (no queue) whose tree is
 /// inside its own memory scope (<see cref="Confinement.MemScopeEnvVar"/> names it), which a nested run never
 /// leaves, so the whole tree stays under that run's ceiling. Nested as before.</item>
-/// <item><see cref="Kind.UnboundedParent"/>: the parent is such an unbooked run with no scope of its own (no
-/// limit, no systemd user session, Windows): nothing bounds its tree, so the run books as its own
-/// (<c>parent-unbounded</c>).</item>
+/// <item><see cref="Kind.UnderUnqueued"/>: the parent is a live run that joined no queue and has no scope this run is in (no limit,
+/// no systemd user session, Windows). The run joins no queue either and books nothing, which <c>--no-queue</c> would give it too, and
+/// keeps its own limits and the ceiling. In 0.28.4 it queued for itself: bt-e2e's run on Windows joins no queue because its room is
+/// reserved by a hold on the other surface, and its own servers then waited behind that reservation until the run gave up.</item>
+/// <item><see cref="Kind.UnboundedParent"/>: the parent joined a queue but books no cores or memory there (a slot alone), or is
+/// such an unbooked run on the peer: the run books as its own (<c>parent-unbounded</c>).</item>
 /// <item><see cref="Kind.UnderSlotsHold"/>: the parent is a live hold that books no cores and no memory,
 /// only a slot (BeagleTerm's agent holds). The run books its own cores and memory and keeps the ceiling;
 /// it skips only the slot of its hold's queue, which the hold already has.</item>
@@ -24,13 +27,16 @@ namespace Tman;
 /// </summary>
 internal static class Nesting
 {
-    internal enum Kind { None, UnderBooking, UnderSlotsHold, ParentNotAdmitted, UnknownParent, UnboundedParent }
+    internal enum Kind { None, UnderBooking, UnderUnqueued, UnderSlotsHold, ParentNotAdmitted, UnknownParent, UnboundedParent }
 
     /// <summary>The verdict, and the record it rests on: the booking parent, or the slots-only hold.</summary>
     internal sealed record Verdict(Kind Kind, RunRecord? Parent, bool OnPeer = false)
     {
-        /// <summary>True when the run books nothing of its own and keeps its parent's scope.</summary>
-        public bool Nested => Kind == Kind.UnderBooking;
+        /// <summary>True when the run joins no queue and books nothing of its own: it is its parent's work.</summary>
+        public bool Nested => Kind is Kind.UnderBooking or Kind.UnderUnqueued;
+
+        /// <summary>True when what its parent books, or its parent's scope, bounds the run too, so the machine's run-ceiling is not applied again.</summary>
+        public bool Bounded => Kind == Kind.UnderBooking;
 
         /// <summary>
         /// The queues whose slots the runs this one is part of hold (<see cref="HeldAlong"/>): a peer's prefixed with
@@ -62,7 +68,7 @@ internal static class Nesting
         Func<string, RunRecord?>? loadPeer = null)
     {
         var v = DecideKind(parentId, load, memScope, loadPeer);
-        if (v.Kind is not (Kind.UnderBooking or Kind.UnderSlotsHold or Kind.UnboundedParent)) return v;
+        if (v.Kind is not (Kind.UnderBooking or Kind.UnderUnqueued or Kind.UnderSlotsHold or Kind.UnboundedParent)) return v;
         var held = HeldAlong(parentId, load, loadPeer, out var complete);
         return v with { Held = held, HeldComplete = complete };
     }
@@ -80,6 +86,7 @@ internal static class Nesting
         // child's walk crosses to the peer at that hop. On the peer, ids are the peer's own; one naming a peer of the peer is not followed
         var onPeer = false;
         var next = parentId;
+        RunRecord? unqueued = null;   // the nearest run on the walk, live on this surface, that joined no queue
         for (var depth = 0; depth < MaxDepth; depth++)
         {
             var crosses = next.StartsWith(PeerPrefix, StringComparison.Ordinal);
@@ -89,13 +96,31 @@ internal static class Nesting
             var read = onPeer ? loadPeer : load;
             if (read is null || id.Length == 0 || (onPeer && !IsRecordId(id))) return new(Kind.UnknownParent, null, onPeer);
             PeerMissId = onPeer ? PeerPrefix + id : null;
+            PeerUnanswered = false;
             var r = read(id);
+            // a peer that did not answer has said nothing: asked again before its run is read as no parent, which would queue this one
+            for (var asked = 1; r is null && onPeer && PeerUnanswered && asked < PeerAsks; asked++)
+            {
+                Thread.Sleep(PeerAskAgainAfter);
+                PeerUnanswered = false;
+                r = read(id);
+            }
+            if (r is null && PeerUnanswered)
+            {
+                // a run here that joined no queue nests its steps whatever stands above it: one that named its reservation on the peer
+                // must not be worse off, while the peer is silent, than one that named nothing (bt-e2e's servers)
+                if (unqueued is not null) return new(Kind.UnderUnqueued, unqueued);
+                PeerMiss = $"{PeerMiss}, asked {PeerAsks} times";
+            }
             if (r is null || r.IsFinished) return new(Kind.UnknownParent, null, onPeer);
             if (!IsAdmitted(r)) return new(Kind.ParentNotAdmitted, r, onPeer);
             if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r, onPeer);
             if (r.Hold) return new(Kind.UnderSlotsHold, r, onPeer);
+            if (!onPeer && r.Queue is null) unqueued ??= r;
             if (r.ParentId is not { } up)
-                return !onPeer && InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r) : new(Kind.UnboundedParent, r, onPeer);
+                return onPeer ? new(Kind.UnboundedParent, r, true)
+                    : InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r)
+                    : r.Queue is null ? new(Kind.UnderUnqueued, r) : new(Kind.UnboundedParent, r);
             next = up;
         }
         return new(Kind.UnknownParent, null, onPeer);
@@ -124,6 +149,13 @@ internal static class Nesting
     /// <summary>Why the last <see cref="LoadPeer"/> showed nothing, in words for the note; null when it showed a record.</summary>
     [ThreadStatic] internal static string? PeerMiss;
 
+    /// <summary>True when the last <see cref="LoadPeer"/> got no answer (too slow, unreadable), which says nothing of the record; false when it did.</summary>
+    [ThreadStatic] internal static bool PeerUnanswered;
+
+    /// <summary>How often a peer that does not answer is asked in all, and the pause between: a busy or waking distro answers within seconds.</summary>
+    internal const int PeerAsks = 3;
+    internal static TimeSpan PeerAskAgainAfter = TimeSpan.FromSeconds(1);
+
     /// <summary>The peer id the walk last asked for, so the note names the record that could not be shown, an ancestor's included.</summary>
     [ThreadStatic] internal static string? PeerMissId;
 
@@ -137,14 +169,22 @@ internal static class Nesting
             try
             {
                 using var reader = new StreamReader(Store.OpenForRead(Path.Combine(store, "runs", id + ".json")));
-                return System.Text.Json.JsonSerializer.Deserialize(reader.ReadToEnd(), RunRecordJsonContext.Default.RunRecord);
+                return (Record: System.Text.Json.JsonSerializer.Deserialize(reader.ReadToEnd(), RunRecordJsonContext.Default.RunRecord), Answered: true);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
+            catch (FileNotFoundException) { return (Record: null, Answered: true); }
+            // a store that is not there (a stopped distro), a share that failed, or a record read while it was replaced: no answer
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return (Record: null, Answered: false); }
         });
         try
         {
-            if (!read.Wait(Capacity.PeerTimeout)) { miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}"; return null; }
-            if (read.Result is not { } r) { miss = "the peer store has no such record"; return null; }
+            if (!read.Wait(Capacity.PeerTimeout))
+            {
+                PeerUnanswered = true;
+                miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}";
+                return null;
+            }
+            if (!read.Result.Answered) { PeerUnanswered = true; miss = "the peer store could not be read"; return null; }
+            if (read.Result.Record is not { } r) { miss = "the peer store has no such record"; return null; }
             // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
             // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
             if (r.Schema is not (RunRecord.CurrentSchema or RunRecord.JointWaitingSchema))
@@ -156,7 +196,7 @@ internal static class Nesting
             if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) { miss = "the peer's run has not beaten its heartbeat lately"; return null; }
             return r;
         }
-        catch (AggregateException) { miss = "the peer store could not be read"; return null; }
+        catch (AggregateException) { PeerUnanswered = true; miss = "the peer store could not be read"; return null; }
     }
 
     /// <summary>
@@ -373,9 +413,20 @@ internal static class Nesting
             Runner.ExitStoppedByTman);
     }
 
-    /// <summary>Why the peer's hold <paramref name="id"/> cannot be shown to still hold, or null when it does.</summary>
+    /// <summary>Why the peer's hold <paramref name="id"/> cannot be shown to still hold, or null when it does. A peer that does not answer is asked again.</summary>
     static string? PeerParentGoing(string id)
     {
+        for (var asked = 1; ; asked++)
+        {
+            var going = PeerParentGoing(id, out var answered);
+            if (answered || asked >= PeerAsks) return going;
+            Thread.Sleep(PeerAskAgainAfter);
+        }
+    }
+
+    static string? PeerParentGoing(string id, out bool answered)
+    {
+        answered = true;
         if (!IsRecordId(id)) return "is not a record id the peer can be asked about";
         if (Config.MachinePhysicalHost()?.Peer is not { } store) return "cannot be asked about: no physical-host peer is configured";
         var runs = Path.Combine(store, "runs");
@@ -385,12 +436,19 @@ internal static class Nesting
             // killed there mid-scan stops runs here for up to that long (each release writes a mark of its own: Store.MarkReleasing)
             if (Directory.Exists(runs)
                 && Directory.EnumerateFiles(runs, id + ".*.releasing").Any(m => DateTime.UtcNow - File.GetLastWriteTimeUtc(m) < Store.UnnamedMarkLife))
-                return "was being released when this run looked (that release may yet be refused)";
-            return ReadPeer(id, out var miss) is null ? $"cannot be shown live on the peer ({miss})" : null;
+                return (Going: "was being released when this run looked (that release may yet be refused)", Answered: true);
+            PeerUnanswered = false;   // this thread's own (ReadPeer sets it)
+            return ReadPeer(id, out var miss) is null ? (Going: $"cannot be shown live on the peer ({miss})", Answered: !PeerUnanswered) : (Going: (string?)null, Answered: true);
         });
-        try { return read.Wait(Capacity.PeerTimeout * 2) ? read.Result : $"cannot be shown live: the peer store did not answer in time"; }
+        try
+        {
+            if (read.Wait(Capacity.PeerTimeout * 2)) { answered = read.Result.Answered; return read.Result.Going; }
+            answered = false;
+            return "cannot be shown live: the peer store did not answer in time";
+        }
         catch (AggregateException e) when (e.InnerException is IOException or UnauthorizedAccessException)
         {
+            answered = false;
             return $"cannot be shown live: the peer store cannot be read ({e.InnerException.Message})";
         }
     }
@@ -455,6 +513,11 @@ internal static class Nesting
         }
     }
 
+    /// <summary><see cref="Note"/> as the run's record keeps it (<see cref="RunRecord.NotNested"/>), for a run whose stderr nobody sees; null for a
+    /// run that nests, names no parent, or is the work of a hold that books a slot alone, as every run of an agent's session is.</summary>
+    internal static string? WhyNotNested(Verdict v, string? parentId) =>
+        v.Kind is Kind.UnknownParent or Kind.ParentNotAdmitted or Kind.UnboundedParent ? Note(v, parentId)?["tman: ".Length..] : null;
+
     /// <summary>
     /// What tman says about a run that is not nested though it named a parent; null when there is nothing to say.
     /// </summary>
@@ -469,7 +532,7 @@ internal static class Nesting
         Kind.ParentNotAdmitted =>
             $"tman: parent-not-admitted: run {Named(v)} still waits in {Queue(v, v.Parent?.Queue)}; this run books as its own",
         Kind.UnboundedParent =>
-            $"tman: parent-unbounded: run {Named(v)} books nothing and has no memory scope of its own to hold its tree" +
+            $"tman: parent-unbounded: run {Named(v)} books no cores or memory" +
             $"{(ScopeMiss is { } why ? $" ({why})" : "")}; this run books as its own",
         Kind.UnderSlotsHold =>
             $"tman: hold {Named(v)} books no cores or memory: this run books its own" +

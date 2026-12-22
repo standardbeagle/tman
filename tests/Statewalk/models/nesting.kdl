@@ -15,6 +15,10 @@
 // Safety:
 // - `a-nested-run-is-paid-for`: a child runs nested (booking nothing) only while its parent is live and books cost, or
 //   while the child really is inside its unbooked parent's own scope.
+// - `a-run-that-joined-no-queue-queues-no-step`: the child of a live run that joined no queue never waits in one. 0.28.4 queued it, where
+//   `--no-queue` on the child would not have: nothing was protected, and bt-e2e's servers on Windows waited behind the room their own
+//   run had reserved on the other surface until the run gave up (2026-12-22). It keeps the ceiling, which the parent does not hold for it.
+// - `a-silent-peer-is-asked-again`: a step naming `peer:<id>` books as its own for want of an answer only once the peer was asked again.
 // - `an-admitted-parents-child-nests`: a child books as its own because its parent is not admitted only while the
 //   parent's record shows no admission.
 // - `a-run-not-nested-keeps-the-ceiling`: a child that books as its own was held to the machine's run-ceiling.
@@ -112,7 +116,7 @@ machine "Parent" {
     action "releasedWhileNoWorkRuns" environment=#true description="tman release on the booked hold: refused while a nested run is under it (CmdRelease)" {
         move from="CostLive" to="Ended"
         roles "runner"
-        requires "c in (Asked, Waiting, WaitingNotAdmitted, OwnRun, Done)"
+        requires "not (c is NestedRun)"
     }
     // admission stamps AdmittedUtc before the runner saves Running: the release reads that record as admitted (Nesting.IsAdmitted)
     action "releasedAdmittedUnsaved" environment=#true description="tman release on the admitted hold not yet saved Running: refused while a nested run is under it" {
@@ -148,6 +152,8 @@ machine "Place" {
 machine "Child" {
     state "Asked" initial=#true observe="tman run with TMAN_RUN_ID set"
     state "NestedRun" observe="tman list: the child under its parent, no queue, no admission"
+    state "NestedNoQueue" observe="tman list: the child under a parent that joined no queue: no queue, no admission, its own ceiling"
+    state "WaitingUnderNoQueue" observe="tman list: the child of a live run that joined no queue, queued for its own admission (0.28.4)"
     state "Waiting" observe="tman list: the child queued for its own admission"
     state "WaitingNotAdmitted" observe="tman list: the child queued for its own admission, having said parent-not-admitted"
     state "OwnRun" observe="tman list: the child admitted with its own booking"
@@ -164,8 +170,8 @@ machine "Child" {
         roles "runner"
         requires "p is Scoped and place is InScope" bound=#true
     }
-    action "booksOutsideScope" environment=#true description="parent-unbounded: the scope the variable names does not hold this process; the child books as its own" {
-        move from="Asked" to="Waiting"
+    action "nestsOutsideScope" environment=#true description="the scope the variable names does not hold this process: the parent joined no queue, so the child joins none, under its own ceiling" {
+        move from="Asked" to="NestedNoQueue"
         roles "runner"
         requires "p is Scoped and place is Outside" bound=#true
         effect instance="cl" from="Unapplied" to="Applied"
@@ -182,11 +188,26 @@ machine "Child" {
         requires "p in (Unknown, Ended)" bound=#true
         effect instance="cl" from="Unapplied" to="Applied"
     }
-    action "booksUnboundedParent" environment=#true description="parent-unbounded: the parent books nothing and has no scope; the child books as its own" {
-        move from="Asked" to="Waiting"
+    action "nestsUnderNoQueue" environment=#true description="the parent joined no queue and has no scope: the child joins none either, under its own ceiling" {
+        move from="Asked" to="NestedNoQueue"
         roles "runner"
         requires "p is Unbounded" bound=#true
         effect instance="cl" from="Unapplied" to="Applied"
+    }
+    // witness: only a rule that queues such a child enables this (nesting-unprotected.sh)
+    action "queuesUnderNoQueue" environment=#true description="the child of a live run that joined no queue waits in one" {
+        move from="Asked" to="WaitingUnderNoQueue"
+        roles "runner"
+        requires "p is Unbounded and p is Ended"
+        effect instance="cl" from="Unapplied" to="Applied"
+    }
+    action "queuedUnderNoQueueAdmitted" environment=#true description="tman admits it on its own booking" {
+        move from="WaitingUnderNoQueue" to="OwnRun"
+        roles "runner"
+    }
+    action "noQueueChildExits" environment=#true description="the child that joined no queue exits" {
+        move from="NestedNoQueue" to="Done"
+        roles "runner"
     }
     action "booksParentNotAdmitted" environment=#true description="parent-not-admitted: the parent's record shows no admission; the child books as its own" {
         move from="Asked" to="WaitingNotAdmitted"
@@ -251,6 +272,8 @@ machine "PeerLink" {
 
 machine "PeerChild" {
     state "Asked" initial=#true observe="tman run with TMAN_RUN_ID=peer:<id> on this surface"
+    state "AskingAgain" observe="the peer store did not answer; asked again a second later, 3 times in all"
+    state "WaitingAskedOnce" observe="tman list: the step queued for its own admission after one look at a silent peer (0.28.4)"
     state "NestedRun" observe="tman list: the step under peer:<id>, no queue, no admission"
     state "Waiting" observe="tman list: the step queued for its own admission"
     state "OwnRun" observe="tman list: the step admitted with its own booking"
@@ -262,10 +285,35 @@ machine "PeerChild" {
         roles "runner"
         requires "q is PeerLive and link is Reachable" bound=#true
     }
-    action "booksPeerUnproven" environment=#true description="unknown-parent: the peer store does not answer, or has no live hold; the step books as its own" {
-        move from="Asked" to="Waiting"
+    action "peerSilent" environment=#true description="the peer store does not answer: that says nothing of the hold" {
+        move from="Asked" to="AskingAgain"
+        roles "runner"
+        requires "link is Unreachable" bound=#true
+    }
+    action "nestsOnALaterAnswer" environment=#true description="asked again, the peer store shows the hold live and booked" {
+        move from="AskingAgain" to="NestedRun"
+        roles "runner"
+        requires "q is PeerLive and link is Reachable" bound=#true
+    }
+    action "booksPeerUnproven" environment=#true description="unknown-parent: the peer store still does not answer, or has no live hold; the step books as its own and its record says why" {
+        move from="AskingAgain" to="Waiting"
         roles "runner"
         requires "link is Unreachable or q is PeerEnded" bound=#true
+    }
+    action "booksPeerEnded" environment=#true description="unknown-parent: the peer store answers that the hold has ended" {
+        move from="Asked" to="Waiting"
+        roles "runner"
+        requires "link is Reachable and q is PeerEnded" bound=#true
+    }
+    // witness: only a rule that takes one missed answer for no parent enables this (nesting-unprotected.sh)
+    action "booksOnOneSilence" environment=#true description="one look at a silent peer, and the step books as its own" {
+        move from="Asked" to="WaitingAskedOnce"
+        roles "runner"
+        requires "link is Unreachable and link is Reachable"
+    }
+    action "askedOnceAdmitted" environment=#true description="tman admits it on its own booking" {
+        move from="WaitingAskedOnce" to="OwnRun"
+        roles "runner"
     }
     action "peerStepAdmitted" environment=#true description="tman admits the step on its own booking" {
         move from="Waiting" to="OwnRun"
@@ -283,8 +331,8 @@ machine "PeerChild" {
 
 // e is a run that the peer-nested step d starts: its TMAN_RUN_ID is d's id, and d's ParentId is `peer:<hold>`. Its walk reads
 // d here and crosses to the peer at that hop, so it nests while the peer answers, as d did. It books as its own with
-// unknown-parent only once d itself is not nested (d's own booking, if any, then pays, or d has ended), or as unproven when the
-// peer does not answer.
+// unknown-parent only once d itself is not nested (d's own booking, if any, then pays, or d has ended). When the peer does not
+// answer, e nests under d alone, which is live here and joined no queue.
 machine "PeerGrandchild" {
     state "Asked" initial=#true observe="tman run with TMAN_RUN_ID naming the peer-nested step"
     state "NestedRun" observe="tman list: the run under the step, no queue, no admission"
@@ -298,15 +346,21 @@ machine "PeerGrandchild" {
         roles "runner"
         requires "d is NestedRun and q is PeerLive and link is Reachable" bound=#true
     }
-    action "booksPeerUnanswered" environment=#true description="the peer store does not answer at the step's parent's hop" {
-        move from="Asked" to="WaitingUnproven"
+    action "nestsOnTheStepAlone" environment=#true description="the peer store does not answer at the step's parent's hop: the step, live here, joined no queue, so its run joins none" {
+        move from="Asked" to="NestedRun"
         roles "runner"
         requires "d is NestedRun and link is Unreachable" bound=#true
+    }
+    // witness: only a rule that queues it for the peer's silence enables this (nesting-unprotected.sh)
+    action "booksPeerUnanswered" environment=#true description="the peer store does not answer at the step's parent's hop, and the run books as its own" {
+        move from="Asked" to="WaitingUnproven"
+        roles "runner"
+        requires "d is NestedRun and d is Done"
     }
     action "booksUnknownStep" environment=#true description="the step is not nested (it booked, or has ended): unknown-parent or its own booking" {
         move from="Asked" to="WaitingUnknown"
         roles "runner"
-        requires "not (d is NestedRun) and not (d is Asked)" bound=#true
+        requires "not (d is NestedRun) and not (d is Asked) and not (d is AskingAgain)" bound=#true
     }
     action "grandchildExits" environment=#true description="the nested run exits" {
         move from="NestedRun" to="Done"
@@ -316,6 +370,9 @@ machine "PeerGrandchild" {
 
 invariant "a-nested-run-is-paid-for" "c is NestedRun => (p in (CostLive, AdmittedUnsaved) or (p is Scoped and place is InScope))"
 invariant "an-admitted-parents-child-nests" "c is WaitingNotAdmitted => p is Queued"
-invariant "a-run-not-nested-keeps-the-ceiling" "c in (Waiting, WaitingNotAdmitted, OwnRun) => cl is Applied"
+invariant "a-run-not-nested-keeps-the-ceiling" "c in (Waiting, WaitingNotAdmitted, OwnRun, NestedNoQueue) => cl is Applied"
+invariant "a-run-that-joined-no-queue-queues-no-step" "not (c is WaitingUnderNoQueue)"
+invariant "a-silent-peer-is-asked-again" "not (d is WaitingAskedOnce)"
 invariant "a-peer-nested-step-is-paid-for" "d is NestedRun => q is PeerLive"
 invariant "a-peer-nested-steps-run-nests-too" "e is WaitingUnknown => not (d is NestedRun)"
+invariant "a-silent-peer-queues-no-step-of-a-live-run" "not (e is WaitingUnproven)"

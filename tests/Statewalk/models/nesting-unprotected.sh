@@ -61,11 +61,24 @@ variant outer-unfollowed no-circular-wait \
   'requires "k1 is Runs and sa is Free"' 'requires "k1 is Runs"' \
   'requires "k2 is Runs and sb is Free"' 'requires "k2 is Runs"'
 model=$here/nesting.kdl
+# 0.28.4: the child of a run that joined no queue queued for itself (bt-e2e's servers on Windows, 2026-12-22)
+variant no-queue-parent-queues a-run-that-joined-no-queue-queues-no-step 'requires "p is Unbounded and p is Ended"' 'requires "p is Unbounded"'
+# 0.28.3: such a child nested, and skipped the machine's ceiling with the queue
+variant no-queue-parent-ceiling a-run-not-nested-keeps-the-ceiling \
+  "requires \"p is Unbounded\" bound=#true${nl}        effect instance=\"cl\" from=\"Unapplied\" to=\"Applied\"" \
+  "requires \"p is Unbounded\" bound=#true"
+# review of #121: a step of a run that named its reservation queued for itself while the peer was silent
+variant silent-peer-queues-step a-silent-peer-queues-no-step-of-a-live-run 'requires "d is NestedRun and d is Done"' 'requires "d is NestedRun and link is Unreachable"'
+# 0.28.4: a peer that did not answer once was taken for no parent
+variant peer-asked-once a-silent-peer-is-asked-again 'requires "link is Unreachable and link is Reachable"' 'requires "link is Unreachable"'
 # a `peer:` id trusted when the peer's store does not answer
-variant peer-trusted a-peer-nested-step-is-paid-for 'requires "q is PeerLive and link is Reachable"' 'requires "q is PeerLive or link is Unreachable"'
+variant peer-trusted a-peer-nested-step-is-paid-for \
+  "move from=\"AskingAgain\" to=\"NestedRun\"${nl}        roles \"runner\"${nl}        requires \"q is PeerLive and link is Reachable\"" \
+  "move from=\"AskingAgain\" to=\"NestedRun\"${nl}        roles \"runner\"${nl}        requires \"q is PeerLive or link is Unreachable\""
 # review of #97 (3): tman release ended a hold whatever ran under it, leaving its nested work unpaid for
 variant release-under-work a-nested-run-is-paid-for \
-  "${nl}        requires \"c in (Asked, Waiting, WaitingNotAdmitted, OwnRun, Done)\"" ""
+  "refused while a nested run is under it (CmdRelease)\" {${nl}        move from=\"CostLive\" to=\"Ended\"${nl}        roles \"runner\"${nl}        requires \"not (c is NestedRun)\"" \
+  "refused while a nested run is under it (CmdRelease)\" {${nl}        move from=\"CostLive\" to=\"Ended\"${nl}        roles \"runner\""
 model=$here/nesting-ids.kdl
 # review of #97 (3): a parent that saved its record late (past ParentSaveWait) read as unknown, and its child booked beside it
 variant parent-saved-late a-starting-parents-child-never-books-beside-it \
@@ -73,7 +86,7 @@ variant parent-saved-late a-starting-parents-child-never-books-beside-it \
 model=$here/nesting.kdl
 # review of #97 (3): the walk read every hop where the first one lived, so a run under a peer-nested step found no parent
 variant peer-hop a-peer-nested-steps-run-nests-too \
-  'requires "not (d is NestedRun) and not (d is Asked)"' 'requires "not (d is Asked)"'
+  'requires "not (d is NestedRun) and not (d is Asked) and not (d is AskingAgain)"' 'requires "not (d is Asked)"'
 model=$here/nesting-ids.kdl
 # review of #97 (3): work labels that matched a hold overrode the hold TMAN_RUN_ID named
 variant labels-override the-named-hold-decides \

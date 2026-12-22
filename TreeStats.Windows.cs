@@ -91,6 +91,49 @@ public static partial class TreeStats
         return null;
     }
 
+    /// <summary>
+    /// When <paramref name="pid"/> was created, by the system's process table, which needs no handle to the process and so answers for one this
+    /// user may not open. Null in <paramref name="startedUtc"/> when no process has the pid; false when the table could not be read.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static bool TryWindowsStart(int pid, out DateTime? startedUtc)
+    {
+        startedUtc = null;
+        // the table grows while it is asked for: the size it names, and room for more
+        for (var size = 1 << 20; size <= 1 << 28; size *= 2)
+        {
+            var buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                var status = NtQuerySystemInformation(SystemProcessInformation, buffer, size, out _);
+                if (status == StatusInfoLengthMismatch) continue;
+                if (status != 0) return false;
+                // SYSTEM_PROCESS_INFORMATION, 64-bit: NextEntryOffset at 0, NumberOfThreads at 4, CreateTime at 32, UniqueProcessId at 80
+                for (var at = 0; ;)
+                {
+                    if (Marshal.ReadInt64(buffer, at + 80) == pid)
+                    {
+                        // no threads: it has exited, and only a handle somebody holds keeps its entry
+                        if (Marshal.ReadInt32(buffer, at + 4) == 0) return true;
+                        startedUtc = DateTime.FromFileTimeUtc(Marshal.ReadInt64(buffer, at + 32));
+                        return true;
+                    }
+                    var next = Marshal.ReadInt32(buffer, at);
+                    if (next == 0) return true;
+                    at += next;
+                }
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        return false;
+    }
+
+    const int SystemProcessInformation = 5;
+    const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
+
+    [DllImport("ntdll.dll")]
+    static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int needed);
+
     /// <summary>Every process's pid and the parent pid it was created under, from one snapshot.</summary>
     [SupportedOSPlatform("windows")]
     static List<(int Pid, int Ppid)> WindowsProcessTable()

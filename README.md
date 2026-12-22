@@ -325,11 +325,12 @@ supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no
 |---|---|
 | a live run or hold admitted with cores or memory (up a chain of nested runs, the first that is not), its record saved `Running` or only just admitted | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
 | a live run with no queue whose memory scope this run is in (`/proc/self/cgroup` has `tman-<its id>` on its path; `TMAN_MEM_SCOPE` alone proves nothing) | nested: the scope holds the whole tree to that run's ceiling, and a nested run never leaves it |
-| a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded`; its record's `outerId` names that run, so a container it labels still goes with the outer run |
+| a live run with no queue whose memory scope this run is not in (no limit or ceiling, no systemd user session, Windows) | nested: no queue, no slot, no booking, as `--no-queue` would give it; its own limits and the run-ceiling still hold it |
+| a live run in a queue that books no cores or memory there (a slot alone) | books as its own, saying `parent-unbounded`; its record's `outerId` names that run, so a container it labels still goes with the outer run |
 | a live hold with no cores or memory (an agent hold, which books a slot) | books its own cores and memory under the run-ceiling; its record's `outerId` names the hold. Its same work found by labels is treated the same way |
 | a parent whose record shows no admission yet | books as its own, saying `parent-not-admitted` |
 | no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent`. An id this store issued whose record is not there yet is waited for up to 2 s: an unqueued parent saves its record only once its child has started |
-| `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s; a peer that cannot be asked, a record of a schema this tman does not read, or a non-hex id, is `unknown-parent`, and the note says which |
+| `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s and asked 3 times when it does not answer; a peer that still cannot be asked, a record of a schema this tman does not read, or a non-hex id, is `unknown-parent`, and the note says which |
 
 A run that books as its own under a live parent never books again a slot that the parent, or any run the parent is part of
 (up through `parentId` and `outerId`), already holds, in its own queue or an also-queue; a slot none of them holds it is
@@ -1632,7 +1633,8 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent (only a live parent that books; see [Nesting needs a live parent that books](#nesting-needs-a-live-parent-that-books)).
-  `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a slots-only hold, or an unbooked run with no memory scope): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see
+  `notNested` is why a run that named a parent is not nested (what tman also said on stderr), else `null`.
+  `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a hold or run that books a slot alone): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise. `withinRun`, on a hold, is the run whose work took it
   (the `TMAN_RUN_ID` it was taken under: a CI job's later steps carry the job's hold): while that run is
   admitted (or is the peer's, `peer:<id>`) such a hold keeps no place in line, since that run may be what

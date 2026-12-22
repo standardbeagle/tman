@@ -196,6 +196,53 @@ public class ReaperTests : IDisposable
         Assert.Equal(RunState.Running, Store.Load("liverunner01")!.State);
     }
 
+    [WindowsFact("only Windows refuses to open a process of the same user")]
+    public void ReapOrphans_LeavesARunnerItMayNotOpen_InItsPlaceInTheQueue()
+    {
+        // bt-e2e runs elevated, and any `tman ls` beside it that is not took its waiting backend for dead: "runner died while queued", with
+        // the runner alive four minutes later (beagle-ab2, 2026-12-22)
+        using var elevated = ProcUtilTests.StartUnopenable();
+        try
+        {
+            var r = DeadChildOfADeadRunner("elevatedrun1");
+            r.State = RunState.Queued;
+            r.Pid = 0;
+            r.ChildStartUtc = null;
+            r.QueuedUtc = DateTime.UtcNow;
+            r.RunnerPid = elevated.Id;
+            r.RunnerStartUtc = elevated.StartTime.ToUniversalTime();
+            Store.Save(r);
+
+            Reaper.ReapOrphans(quiet: true);
+            Assert.Equal(RunState.Queued, Store.Load("elevatedrun1")!.State);
+        }
+        finally { elevated.Kill(); elevated.WaitForExit(10_000); }
+        // and once it has really gone, the record ends
+        Reaper.ReapOrphans(quiet: true);
+        Assert.True(Store.Load("elevatedrun1")!.IsFinished);
+    }
+
+    [WindowsFact("only Windows refuses to open a process of the same user")]
+    public void KillRun_OfARunItMayNotOpen_LeavesItToTheRunsOwnRunner()
+    {
+        using var elevated = ProcUtilTests.StartUnopenable();
+        try
+        {
+            var r = DeadChildOfADeadRunner("elevatedrun2");
+            r.Pid = elevated.Id;
+            r.ChildStartUtc = elevated.StartTime.ToUniversalTime();
+            r.RunnerPid = Environment.ProcessId;   // its runner lives, and reads the request
+            Store.Save(r);
+            Assert.True(Reaper.KillRun(r, "replaced by newer run"));
+            Assert.Equal("replaced by newer run", Store.ReadKillRequest(r.Id));
+            // with no runner left to ask, nothing ends it, and that is said
+            r.RunnerPid = 2147483645;
+            Store.Save(r);
+            Assert.False(Reaper.KillRun(r, "killed via tman kill"));
+        }
+        finally { elevated.Kill(); elevated.WaitForExit(10_000); }
+    }
+
     /// <summary>
     /// Linux derives a process's wall-clock start from boot time, recomputed on every read, so an
     /// NTP step or a WSL clock resync after sleep moves it. A run recorded before such a step is the

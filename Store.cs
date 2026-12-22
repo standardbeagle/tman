@@ -74,6 +74,9 @@ public sealed class RunRecord
     /// A peer surface's run is written <c>peer:&lt;id&gt;</c>.
     /// </summary>
     public string? OuterId { get; set; }
+    /// <summary>Why the run is not the work of the run its TMAN_RUN_ID named, though it named one (<see cref="Nesting.WhyNotNested"/>): what tman also
+    /// said on stderr, which a run started in a hidden window shows to nobody. Null when it nests or named none.</summary>
+    public string? NotNested { get; set; }
     /// <summary>When the child started; while <see cref="RunState.Queued"/>, when the wait began.</summary>
     public DateTime StartedUtc { get; set; }
     /// <summary>Null when the child had already exited before tman could read its start.</summary>

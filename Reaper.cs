@@ -171,6 +171,12 @@ public static class Reaper
         // through here.
         if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
         foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
+        // an elevated run this tman may not end: its own runner, elevated too, reads the request on its next tick and ends it
+        if (RunnerAlive(r) && ProcUtil.IsMineButClosed(r.Pid, r.ChildStartUtc, r.ChildStartTicks))
+        {
+            Console.Error.WriteLine($"tman: run {r.Id} runs elevated, so its own tman was asked to end it");
+            return true;
+        }
         if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) return false;
         if (RunnerAlive(r)) return true;
         // r was read before the kill: its runner may have ended it since (a child that exited 0 just before the
