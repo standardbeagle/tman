@@ -386,8 +386,10 @@ public static class Arbiter
         // with no member in its line admits none, so it cannot change what a class holds and does not wait for the lock: taken for every
         // pass, it made every queue on a machine that declares a class wait on every other's pass. A member that joins after this look
         // is left to the pass its joining wakes (see the loop)
-        var classLockNeeded = live.Classes.Count > 0 && Store.LoadLive().Any(r =>
-            r is { State: RunState.Queued, AdmittedUtc: null } && r.Queue == queueName && live.Classes.Any(c => c.Member(r)));
+        // (a member, or work a member books: a run its hold or parent books is admitted into the booker's charge, member or not)
+        var lockRecords = live.Classes.Count > 0 ? Store.LoadLive() : [];
+        var classLockNeeded = lockRecords.Any(r =>
+            r is { State: RunState.Queued, AdmittedUtc: null } && r.Queue == queueName && live.Classes.Any(c => c.Concerns(r, lockRecords)));
         using var classLock = classLockNeeded ? Admission.ClaimGate(ClassesGate, gateWait) : null;
         if (classLockNeeded && classLock is null) return Outcome.GateBusy;
         LiveQueue.RememberGood(queueName);
@@ -478,7 +480,7 @@ public static class Arbiter
             var joint = w.AlsoQueues is { Count: > 0 };
             if (joint && !w.AlsoQueues!.All(a => also?.Contains(a.Name) == true)) continue;
             // a member that joined after this pass looked for one, so it holds no class lock: the pass its joining woke judges it
-            if (classLock is null && live.Classes.Any(c => c.Member(w))) continue;
+            if (classLock is null && live.Classes.Any(c => c.Concerns(w, all))) continue;
             // when its other queues last became free for it starts this queue's clocks for it (RunRecord.AlsoFreeUtc), cleared when they close again
             var working0 = w is { Hold: true, HeldRunning: true };
             var alsoBlock = joint && !working0 ? Admission.AlsoBlocker(w, all) : null;
@@ -642,7 +644,8 @@ public static class Arbiter
                 if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
-                // re-read whole: a booked run's admission can raise its booker's charge (RunClass.HeldMb), and it may belong to no class itself
+                // re-read whole: a booked run's admission can raise its booker's charge (RunClass.HeldMb), and it may belong to no class itself.
+                // O(n²) in the live records per class (HeldMb asks BookedBy of each); fine at the tens to hundreds a machine holds
                 foreach (var c in live.Classes) classHeld[c] = c.HeldMb(all);
                 any = true;
                 continue;
