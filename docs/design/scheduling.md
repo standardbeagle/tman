@@ -66,7 +66,7 @@ measured room. Each is bounded, and each is watched by the floor (which stops ne
 | The lone-run rule: a run larger than the whole budget starts alone | one run, on an otherwise empty queue |
 | The starvation start: a waiter past `S0` starts beside holds and services | one admission past the budget; none while the queue is over budget (`Admits`) |
 | A hold of running work | the work is already running; booking it only makes it visible |
-| Two surfaces admitting at the same instant | one admission per surface, until the next pass |
+| Two surfaces admitting at the same instant | none where the machine keeps one memory account (§7 A7, `machine-memory "on"`); elsewhere one admission per surface, until the next pass |
 | An exclusive waiter past `S0` starts beside unfinished *finite* runs, with no cores or memory check (`Admits`, exclusive branch: "past the starvation bound it stops waiting for finite runs too") | not while the queue is over budget; slots still bind. This design adds the measured-room check to it as to the starvation start (§3 S3) |
 
 ### 1.3 Job attributes and reporting cohorts
@@ -105,7 +105,9 @@ cites this table.
 | Light lane | 4 seats per queue, each at most 256 MB / 0.25 cores | `LightLane` |
 | Unknown end | "its age again", at least 2 min | `Admission.PredictedEnd`, `Again` |
 | Cap floor (CPU-capped admission) | half the predicted cores, and at least 1 | `Admission.CapFloor` (capped branch) |
+| Kept room in `machine.gate` (§7 A7) | written again every 30 s, void after 2 min | `MachineGate.RenewKeepEvery`, `HostLoad.Fresh` |
 | Measured margin | 0.10 of the budget (0.02 to 0.5) | `Measured.DefaultMargin` |
+| Age of the other surface's memory reading | 2 min; older, and work that needs the machine's account waits (§7 A7) | `HostLoad.Fresh` |
 | Pressure reopen | 1, then 2, then 4 jobs, 30 s apart | README "A struggling machine" |
 | CI bypass (today; removed by §5 I2) | 300 s, then a running hold | dev-setup `job-started.sh` (`FLEET_CI_ADMIT_WAIT`) |
 | Promise threshold / window | 35% of a machine (the early plays used 20%) / moment no earlier than join + 20 min and no later than join + 60 min (the early plays used a 30-min window) | FleetSim `Setting.Big`, `Within` (0.29) |
@@ -179,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A6 | INV-A1..A4 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7 | INV-A1..A5 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -194,7 +196,8 @@ Every policy below applies one of these.
 
 - dev-setup `docs/fleet-scheduler.md` ("One scheduler for the fleet", a proposal) was scored by four
   reviewers over four versions. Its median rose from 6.0 to 6.7, short of the target. Kept from it:
-  the owner table, the fixed Windows/WSL memory split, "no lock across a call between sides", and its
+  the owner table, the fixed Windows/WSL memory split (kept where the machine has no shared account, §7 A7), "no lock across a call
+  between sides" (A7's lock is a file held open during one pass, which its holder's death releases; no call is made to the other side under it), and its
   firm-job delay allowance, which becomes the slip budget inside §3's cutoff. Dropped: the Monte Carlo
   line simulation (50 to 200 draws for every admission). Its purpose, tolerating projection error, is
   served by a cutoff after which no new run may delay a drainer, with the budget set from the measured
@@ -1072,8 +1075,10 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
    only stops *new* admissions. What happens next is decided by the kernel's OOM killer or by
    `limits`, not by tman. FleetSim reports 1.6 to 3.0 over-host hours per played week. That index is
    too high (it counts every run at its peak from its first minute), but it is not zero.
-2. *Two surfaces on one machine can each admit in the same instant* and oversubscribe by one admission
-   per surface (README "One machine, two surfaces"). Bounded and documented, but it is memory.
+2. *Two surfaces on one machine kept two memory accounts.* A Windows CI job books in WSL and was judged by the VM's memory. On build4
+   (32 GB, a 4 GB VM) one 2.8 GB job left 0.7 GB, so a second waited beside 20 GB free (2026-12-22). On a machine with a large VM the two
+   could be promised more than the machine has, and each could admit in the same instant. A7 replaces this; until it is `on` on a machine, the
+   old account decides there.
 3. *The CPU-capped stretch is a guess.* Stretch = predicted ÷ granted cores assumes linear speed-up.
    A test phase near 1 core (PR #77: builds peak 9 to 16 cores, the test phase about 1) runs at its
    normal speed when capped. That errs late, which is safe (P5), but it makes a capped passer look
@@ -1137,6 +1142,35 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   p90 *peak* cores ÷ granted (errs late, P5). (The whole-run mean would be nearly a no-op, since the
   booking already is the p90 of mean cores.)
 - **A5. Overcommit alarms only on its effects** (§14): waits, sustained slowdown, or a severe spike.
+- **A7. One account of a machine's memory and cores for both surfaces** (concern: admission / overcommit). `machine-memory "off|observe|on"`
+  in `scheduler`; observe is the default where there is a `physical-host` with a peer, and only records where it would decide otherwise.
+  - *Who is judged by it.* Work whose memory is Windows': everything Windows' tman runs, and what WSL books for Windows (`on=peer`). It is
+    not judged by the VM's memory at all. Work inside the VM is judged by its queue, as before, and by the account too where the VM is counted by use.
+  - *The account:* the machine less the user's reserve, less what the other surface has admitted, less the VM. The VM counts at its full
+    configured size (`machine-memory-vm "size"`), since its Windows side cannot refuse it that memory; or, where that would leave nothing, at the
+    larger of its bookings and what it holds (`"use"`), in one sum with the Windows work.
+  - *What is free now decides last.* A job starts only if Windows' free physical memory covers its booking, the user's reserve and what
+    admitted work may still add (its booking less what it was seen to hold), whatever the account says. What the pass itself has started comes off first.
+  - *A run past its booking* counts with what it holds plus the growth its own history predicts, never with its booking.
+  - *Cores* are one sum too: both surfaces' bookings stay within the machine's cores less the reserve, whatever the VM was given. A run
+    alone in its queue is not alone while this surface's other queues have work: past the budget it waits for them, as for the other surface. A
+    service there does not count for that, since it never ends.
+  - *One step.* A pass that may admit holds one lock both surfaces take: `machine.gate` in the Windows store, held open. Reading the bookings,
+    judging and saving the admission happen under it. A pass that cannot get it starts nothing and stays owed. Before it saves an admission it writes the time
+    into the locked file, so a surface that knows the other's bookings only from a sent reading can tell that the reading is older than them.
+  - *Not known is not free.* With no fresh Windows figure, no reachable store or no lock, work judged by the account waits and says so. There is no fallback
+    to the VM's figure or to "unlimited". Work inside the VM goes on by its queue. A hold of work that already runs is recorded, never refused; it
+    is not announced in the lock, so a surface with a lost reading sees it one reading late. A figure carried over from an earlier pass keeps the time it
+    was measured at. A fault in the account ends no pass: observe goes on without it, on treats it as not known, and `measured.jsonl` has a `fault` line.
+  - *INV-S2 holds over both sides.* The first waiter this account keeps out, and that ending work of ours will let start, writes the room it waits
+    for into the locked file: its place in line, cores, memory. Later work on the other surface, and in this surface's other queues, leaves that
+    room. Place in line is one order over both surfaces and an earlier waiter ignores a later one's room, so two of them never wait for each other. Work that
+    admitted work waits for passes (§8): a hold taken by a job's step, and the step of a slots-only hold. A hold that is not its queue's reserver keeps its room from
+    later holds only. It is written again every 30 s and lapses after 2 min, so a pass that died keeps nothing.
+    A waiter held by nothing but such a room does not hold the line behind it: smaller work that leaves the room passes it as it passes any
+    waiter that does not fit. Not one that drains its queue: nothing says when the room comes back, so nothing can show the pass would not delay it.
+  - *A waiter that only the user's own programs keep out keeps no room* (INV-D3): nobody knows when they end.
+  Model `machine-memory.kdl`.
 - **A6. One precedence table for admission.** Today the order lives in the shape of `Admits`. The doc
   of record is this table; every row is a predicate, and the projection calls the same predicates
   (P5). A row may be overridden only by the rows named in its last column.
@@ -1146,7 +1180,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   | 1 | Guard open (pressure, floor, maintenance drain) | running hold |
   | 2 | Counted slots free (`slots`, `--also-queue`, agent slots) | nothing |
   | 3 | No admitted exclusive run (and, for an exclusive waiter, nothing admitted) | a non-strict exclusive waiter past `S0` beside unfinished finite runs; never an `exclusive strict` one |
-  | 4 | Peer surface's work leaves room | nothing |
+  | 4 | Peer surface's work leaves room; where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation or exclusive start, measured room, or `start-now` |
   | 5 | Memory fits: booked budget, or measured room with margin | lone-run rule; starvation start (past the booked budget only, one past and none while over; never past measured room, margin waived; with no fresh measured reading, today's rule, S3a); running hold |
   | 6 | Cores fit, or CPU-capped admission at ≥ the floor | starvation start |
   | 7 | User reserve untouched | `start-now` by the user only |
@@ -1165,9 +1199,14 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   window has passed, or has been recorded `shed-stuck`.
 - `INV-A4 only-eligible-shed`: a shed run is never user-origin, promised, a hold, a service, or nested
   under a finite run (work nested under a hold is eligible).
+- `INV-A5 one-machine-account`: no admission takes the memory of both surfaces' work together past the machine less the user's reserve, however
+  the two admit in time; and none starts while less than its booking and the reserve is free (`machine-memory.kdl`
+  `the-machine-is-never-overbooked`, `a-start-fits-what-is-free`). Later work on either surface leaves the room an earlier waiter is
+  kept (`later-work-leaves-the-room-kept-for-an-earlier-waiter`). Work that outgrows its booking can still pass it, and then nothing more starts.
 
 **Verified by.**
-- Models: `admission.kdl` and `cpu-cap.kdl`, kept. Add `memory-shed.kdl`: Floor (Open, Breached),
+- Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
+  the written time, real use, the live figure or the kept room each fail. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
   `no-victim-is-recorded`.

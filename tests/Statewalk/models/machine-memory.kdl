@@ -1,0 +1,211 @@
+// One memory account for a machine with two surfaces (docs/design/scheduling.md, §7 A7; MachineMemory, Arbiter.Pass). A Windows CI job books in
+// WSL but its memory is Windows'. Judged by the VM's memory it waited beside 20 GB free (build4, 2026-12-22), and on a machine with a large VM both
+// surfaces could be promised more than there is.
+//
+// The rule. A pass that may admit holds one lock both surfaces take (machine.gate, a file held open). Under it, it adds up what both surfaces have
+// admitted, a run past its booking at what it holds plus its growth, and what the user's own programs hold; it saves its admission before
+// it lets go. Windows' bookings are read from the store; WSL's reach Windows in a sent reading, so an admission leaves its time in the lock file and
+// a reading older than that admits nothing. A waiter that ending work will let start writes the room it waits for into the same file, and later work on
+// either surface leaves that room. It keeps nothing while the user's own programs keep it out: nobody knows when they end. Later work never
+// holds up an earlier waiter, whichever surface each is on, so two waiters never wait for each other.
+//
+// The machine has 4 units after the user's reserve. `first` is admitted inside the VM, booked 2, and may grow to 3. `a` is a Windows run
+// of 2, `big` a Windows run of 4 behind it, `b` a run of 1 inside the VM, always behind `big` when both wait. The user's programs take 1.
+// Cores are the same sum with the same guards. A guard reads states only, so each sum is written out over them: first 2 (Runs) or 3 (Grown),
+// a 2, big 4, b 1 (Windows sees it in Runs and RunsBeside), the user 1.
+//
+// No bad state is a witness: every one is reached by the passes' own actions once a guard is wrong. What must go on and does not is a deadlock.
+// So the user's programs may stay for good, and big gives up (its queue timeout) only once nobody waits behind it.
+//
+// Not modelled: growth, or a program of the user's, that arrives when the machine is already full, or during a pass. It can take the machine past the
+// account; the next pass then admits nothing, by the same guards. Nor a pass that dies: the system lets go of its lock and a kept room
+// lapses after two minutes (MachineMemoryTests). Nor a room that two runs could share: big needs the whole machine.
+//
+// machine-memory-unprotected.sh takes each protection out; every variant must fail.
+model "tman-machine-memory"
+fixture "none"
+
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "First" {
+    state "Runs" initial=#true observe="admitted inside the VM, within its booking"
+    state "Grown" observe="holds, with its likely growth, more than it booked"
+    state "Ended" terminal=#true
+    field "charged" type="int" initial=2 bound=3 observe="what the account counts for it"
+    instance "first"
+    action "grows" environment=#true {
+        requires "not (b is Judged or big is Judged or a is Judged) and not (a is Runs) and not (big is Runs) and not (b in (RunsUnread, Runs, BesideUnread, RunsBeside) and user in (Holds, Stays))"
+        move from="Runs" to="Grown" {
+            set "charged" "3"
+        }
+        roles "work"
+    }
+    action "firstEnds" environment=#true {
+        move from="Runs" to="Ended"
+        move from="Grown" to="Ended"
+        set "charged" "0"
+        roles "work"
+    }
+}
+
+machine "User" {
+    state "Away" initial=#true observe="the user's own programs hold nothing beyond the reserve"
+    state "Holds" observe="they hold one unit; nobody knows for how long"
+    state "Stays" terminal=#true observe="the same, for good"
+    state "Gone" terminal=#true
+    field "held" type="int" initial=0 bound=1 observe="hostMemory less free, less what tman's work holds"
+    instance "user"
+    action "userComes" environment=#true {
+        requires "not (b is Judged or big is Judged or a is Judged) and not (big is Runs) and not (a is Runs and first in (Runs, Grown)) and not (first is Grown and b in (RunsUnread, Runs, BesideUnread, RunsBeside))"
+        move from="Away" to="Holds"
+        set "held" "1"
+        roles "work"
+    }
+    action "userNeverComes" environment=#true {
+        move from="Away" to="Gone"
+        roles "work"
+    }
+    action "userStays" environment=#true {
+        move from="Holds" to="Stays"
+        roles "work"
+    }
+    action "userGoes" environment=#true {
+        requires "not (b is Judged or big is Judged or a is Judged)"
+        move from="Holds" to="Gone"
+        set "held" "0"
+        roles "work"
+    }
+}
+
+machine "WindowsRun" {
+    state "Unset" initial=#true
+    state "Never" terminal=#true
+    state "Waits" observe="needs 2 of the 4"
+    state "Judged" observe="a pass has decided to admit it and has not saved it"
+    state "Runs"
+    state "Ended" terminal=#true
+    field "charged" type="int" initial=0 bound=2 observe="its booking once admitted"
+    instance "a"
+    action "aNever" environment=#true {
+        move from="Unset" to="Never"
+        roles "work"
+    }
+    action "aArrives" environment=#true description="before big: an earlier waiter of the same line" {
+        requires "big in (Unset, Never)"
+        move from="Unset" to="Waits"
+        roles "work"
+    }
+    action "aJudged" {
+        requires "not (a is Judged or big is Judged or b is Judged) and not (b in (RunsUnread, BesideUnread)) and not (big is Runs) and (first is Ended or (first is Runs and not (b in (Runs, RunsBeside)) and not (user in (Holds, Stays))))"
+        move from="Waits" to="Judged"
+        roles "pass"
+    }
+    action "aSaved" {
+        move from="Judged" to="Runs"
+        set "charged" "2"
+        roles "pass"
+    }
+    action "aEnds" environment=#true {
+        move from="Runs" to="Ended"
+        set "charged" "0"
+        roles "work"
+    }
+}
+
+machine "BigWindowsRun" {
+    state "Unset" initial=#true
+    state "Never" terminal=#true
+    state "Waits" observe="needs all 4; its room is written in machine.gate while tman's own work keeps it out"
+    state "Judged" observe="a pass has decided to admit it and has not saved it"
+    state "Runs"
+    state "Ended" terminal=#true
+    state "GivenUp" terminal=#true observe="its queue timeout ended it"
+    field "charged" type="int" initial=0 bound=4 observe="its booking once admitted"
+    instance "big"
+    action "bigNever" environment=#true {
+        move from="Unset" to="Never"
+        roles "work"
+    }
+    action "bigArrives" environment=#true description="b is not in line yet, so b comes after it" {
+        requires "b in (Unset, Never, Ended)"
+        move from="Unset" to="Waits"
+        roles "work"
+    }
+    action "bigJudged" {
+        requires "not (a is Judged or big is Judged or b is Judged) and not (b in (RunsUnread, BesideUnread)) and not (a is Waits) and not (a is Runs) and first is Ended and not (b in (Runs, RunsBeside)) and not (user in (Holds, Stays))"
+        move from="Waits" to="Judged"
+        roles "pass"
+    }
+    action "bigSaved" {
+        move from="Judged" to="Runs"
+        set "charged" "4"
+        roles "pass"
+    }
+    action "bigEnds" environment=#true {
+        move from="Runs" to="Ended"
+        set "charged" "0"
+        roles "work"
+    }
+    action "bigGivesUp" environment=#true {
+        requires "user is Stays and first is Ended and not (b is Waits)"
+        move from="Waits" to="GivenUp"
+        roles "work"
+    }
+}
+
+machine "VmRun" {
+    state "Unset" initial=#true
+    state "Never" terminal=#true
+    state "Waits" observe="needs 1 of the 4, behind big when big waits"
+    state "Judged" observe="a pass has decided to admit it and has not saved it"
+    state "RunsUnread" observe="admitted; its time is in the lock file, and Windows' reading of WSL's bookings is older"
+    state "Runs" observe="admitted; Windows has a reading that counts it"
+    state "BesideUnread" observe="admitted while the user's own programs kept big out; not yet in Windows' reading"
+    state "RunsBeside" observe="the same, in Windows' reading"
+    state "Ended" terminal=#true
+    field "charged" type="int" initial=0 bound=1 observe="its booking once admitted"
+    instance "b"
+    action "bNever" environment=#true {
+        move from="Unset" to="Never"
+        roles "work"
+    }
+    action "bArrives" environment=#true {
+        move from="Unset" to="Waits"
+        roles "work"
+    }
+    action "bJudged" {
+        requires "not (a is Judged or big is Judged or b is Judged) and not (a is Waits) and (not (big is Waits) or user in (Holds, Stays)) and not (big is Runs) and not (a is Runs and first in (Runs, Grown)) and not (first is Grown and user in (Holds, Stays))"
+        move from="Waits" to="Judged"
+        roles "pass"
+    }
+    action "bSaved" {
+        requires "not (big is Waits and user in (Holds, Stays))"
+        move from="Judged" to="RunsUnread"
+        set "charged" "1"
+        roles "pass"
+    }
+    action "bSavedBeside" {
+        requires "big is Waits and user in (Holds, Stays)"
+        move from="Judged" to="BesideUnread"
+        set "charged" "1"
+        roles "pass"
+    }
+    action "readingSent" description="WSL's next reading reaches Windows' store" {
+        move from="RunsUnread" to="Runs"
+        move from="BesideUnread" to="RunsBeside"
+        roles "pass"
+    }
+    action "bEnds" environment=#true {
+        move from="RunsUnread" to="Ended"
+        move from="Runs" to="Ended"
+        move from="BesideUnread" to="Ended"
+        move from="RunsBeside" to="Ended"
+        set "charged" "0"
+        roles "work"
+    }
+}
+
+invariant "the-machine-is-never-overbooked" "a.charged + big.charged + first.charged + b.charged <= 4"
+invariant "a-start-fits-what-is-free" "a.charged + big.charged + first.charged + b.charged + user.held <= 4"
+invariant "later-work-leaves-the-room-kept-for-an-earlier-waiter" "not (big is Waits and b in (RunsUnread, Runs))"
