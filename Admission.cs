@@ -373,7 +373,7 @@ public static class Admission
             var here = new RunRecord
             {
                 Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc, Labels = run.Labels,
-                AdmittedSlots = a.Slots, Hold = run.Hold, HeldRunning = run.HeldRunning,
+                AdmittedSlots = a.Slots, Hold = run.Hold, HeldRunning = run.HeldRunning, WithinRun = run.WithinRun,
             };
             var admittedHere = AdmittedRuns(a.Name, records).Where(r => r.Id != run.Id).ToList();
             if (!Admits(here, queue, new AdmissionCost(0, 0, a.Slots), false, records, admittedHere, null)) return a.Name;
@@ -722,17 +722,25 @@ public static class Admission
         bool StartsBesideHolds(RunRecord w) =>
             (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(CostOf(w)) && candidateKeepsTheBudget;
         // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
-        // (only services and holds no history ends left: outside load is not counted, since it ends on its own clock), or, for a run the starvation or exclusive rule starts, what is
-        // left keeps the bookings within the budget and its slots free. A hold starts only when it fits (on an empty queue, a hold larger
-        // than the budget fits only while the peer is idle, Fits), so one whose room is kept by work nothing projects to end, or that is
-        // larger than the budget while the peer is busy, cannot. A waiter nothing can start keeps no place against a later hold: the hold
-        // would wait for the waiter's queue timeout, with room for it (design §8, INV-D3)
+        // (only services and holds no history ends left), or, for a run the starvation or exclusive rule starts, what is left keeps the
+        // bookings within the budget and its slots free. Outside load is not counted against a run: that rule starts it beside outside load.
+        // It is counted against a hold, which starts only when it fits beside that load too, except on an empty queue with the peer idle,
+        // where the starvation rule starts it whatever the load and its size: nothing says when outside load ends. So a hold whose room is
+        // kept by work nothing projects to end or by outside load, or that is larger than the budget while the peer is busy, cannot start
+        // now. A waiter nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with
+        // room for it (design §8, INV-D3). Judged on every pass: once the load drops, the waiting hold has its place again
         bool StartReachable(RunRecord w)
         {
             var stays = admitted.Where(r => !Projected(r)).Select(ChargeOf).ToList();
             var need = CostOf(w);
+            if (w.Hold)
+            {
+                if (outside is not { } o) return Fits(need, stays, queue);
+                // as Admits judges it with nothing admitted: the starvation rule with the peer idle, else FitsBesideOutside
+                if (stays.Count == 0) return queue.PeerBusy ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue);
+                return Fits(need, [.. stays, o], queue);
+            }
             if (Fits(need, stays, queue)) return true;
-            if (w.Hold) return false;
             return stays.Sum(c => c.Cores) <= queue.Cores && stays.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, stays.Sum(c => c.Slots), queue);
         }
         var now = Clock.UtcNow;

@@ -44,7 +44,7 @@ below 1.0, behavior changes land in minor releases.
   waiter nothing will ever let start keeps no place against a later hold, and a hold taken by an admitted run's own work (`withinRun`,
   from `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in line at all, since that run may be what the waiter waits for;
   only when that run is admitted or running here, or is the peer's (`peer:<id>`): a `TMAN_RUN_ID` that names no admitted run (a stale
-  environment) keeps its place like any hold.
+  environment) keeps its place like any hold. The same holds in the other queues of a joint (`--also-queue`) hold.
   Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`, whose holds now end
   only once their work has run, so a rule that would close a cycle fails its deadlock check.
 - A waiting hold is no longer passed without end by later holds. A waiting hold drains nothing for finite runs, since its admitted
@@ -52,13 +52,13 @@ below 1.0, behavior changes land in minor releases.
   when the waiting one could start, and with no wall prediction, or beside admitted holds nobody predicts, that was always: on
   beagle-ab (2026-12-21) a 4-core, 8 GB CI hold waited 45 minutes and was given back `no-room` while later holds were admitted at once.
   Past `backfill-until` a waiting hold now drains for later holds, as any waiter does: one passes it only by ending first or by fitting
-  beside its projected start. It keeps no place where it can never fit (its room kept by holds no history ends, or larger than the
-  budget while the peer is busy), and a hold an admitted run's work took keeps none in line. Model:
+  beside its projected start. It keeps no place where nothing can start it (its room kept by holds no history ends or by outside
+  load, or larger than the budget while the peer is busy), and a hold an admitted run's work took keeps none in line. Model:
   `tests/Statewalk/models/hold-starvation-bound.kdl`.
 - A CI job's hold on the other surface (`on=peer`) is predicted its job's wall time, so a short one can pass a waiting hold safely and a
   waiter behind it has a projected start. Its use is measured on the peer, so only its wall time is filed, under a key of its own
-  (`bucket|ci:<job>|<class>|peer`), once per hold, and only for a hold its job's hook released (one whose owner died or that was killed
-  did not last its job). Its prediction says so: `wallOnly: true` with `cores` and `memMb` null in `--json`, and its wall time in
+  (`bucket|ci:<job>|<class>|peer`), once per hold, and only for a hold that was released (one whose owner died or that was killed did not
+  last its job). Its prediction says so: `wallOnly: true` with `cores` and `memMb` null in `--json`, and its wall time in
   `tman queue`, which showed "predicted 0 cores, 0 B"; before, it was never predicted at all.
 
 ## [0.28.2] - 2026-12-22
