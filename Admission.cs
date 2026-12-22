@@ -63,19 +63,30 @@ public static class Admission
     /// cores and memory each. A run over its booking takes the room it really holds, and the overage is
     /// counted against it rather than as unattributed load, which the user's reserve absorbed first: on
     /// build3 (2026-12-06) one run booked 8G and held 12.9G, and 17 runs queued behind the room it hid.
-    /// A run with no sample yet is charged its booking. Slots are never measured. A hold whose work has used no CPU for two hours is
-    /// charged no cores (<see cref="HoldUsage.IdleSince"/>); its memory and slots stay.
+    /// A run with no sample yet is charged its booking. Slots are never measured. A run, or a hold's work, that has used no CPU for two
+    /// hours is charged what it uses now, not its cores booked (<see cref="HoldUsage.IdleSince"/>); its memory and slots stay.
     /// </summary>
     internal static AdmissionCost ChargeOf(RunRecord r) => new(
-        r.AdmittedCores > 0 && HoldUsage.IdleSince(r, Clock.UtcNow) is not null ? 0 : Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
+        r.AdmittedCores > 0 && HoldUsage.IdleSince(r, Clock.UtcNow) is not null ? r.CurrentCores ?? 0 : Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
         Math.Max(r.AdmittedMemMb ?? 0, r.CurrentMemMb ?? 0),
         r.AdmittedSlots ?? 0);
+
+    /// <summary>
+    /// What <paramref name="r"/> is charged when <paramref name="waiter"/> is judged. An idle run's cores go only to work that ends: a hold or a
+    /// service is judged beside the run's booking. Otherwise, once the run works again, the queue would be over its budget with nothing in it
+    /// that a waiter could wait for, and it admits nobody until a hold's owner ends (<see cref="Admits"/>, the over-budget rule).
+    /// </summary>
+    internal static AdmissionCost ChargeFor(RunRecord? waiter, RunRecord r)
+    {
+        var charge = ChargeOf(r);
+        return waiter is not null && Undrainable(waiter) && !r.Hold ? charge with { Cores = Math.Max(charge.Cores, r.AdmittedCores ?? 0) } : charge;
+    }
 
     /// <summary>How far an admitted run is over its booking now; null when it is within it.</summary>
     internal static AdmissionCost? OverBooking(RunRecord r)
     {
         var charge = ChargeOf(r);
-        var cores = charge.Cores - (r.AdmittedCores ?? 0);
+        var cores = Math.Max(0, charge.Cores - (r.AdmittedCores ?? 0));   // an idle run is charged less than it booked: not over it
         var mem = charge.MemMb - (r.AdmittedMemMb ?? 0);
         return cores >= 0.5 || mem >= 256 ? new AdmissionCost(Math.Round(cores, 1), mem) : null;
     }
@@ -352,6 +363,8 @@ public static class Admission
         copy.PeakCores = 0;
         copy.Exclusive = false;
         copy.Reserve = false;
+        // asked of the run itself: the copy books no cores, so nothing would sample it, and it would pass for work that may end soon
+        copy.IdleJudged = (HoldUsage.IdleSince(r, Clock.UtcNow), true);
         return copy;
     }
 
@@ -678,7 +691,9 @@ public static class Admission
         Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
         t_passNote = null;
-        var costs = admitted.Select(ChargeOf).ToList();
+        // one list per kind of waiter: an idle run's cores are free for work that ends only (ChargeFor)
+        List<AdmissionCost> ChargesFor(RunRecord w) => admitted.Select(r => ChargeFor(w, r)).ToList();
+        var costs = ChargesFor(candidate);
         // a hold of work already running books load that is there whether it is admitted or not
         // (see RunRecord.HeldRunning): it takes no place in line and is never refused room, only a
         // slot. Its booking is still charged in full beside everything admitted after it (ChargeOf),
@@ -689,15 +704,22 @@ public static class Admission
         // rule, one starvation pass beside undrainable work, or a running hold, and while it is past
         // it no admission adds to it — however long a waiter has waited
         var (bookedCores, bookedMemMb) = (costs.Sum(c => c.Cores), costs.Sum(c => c.MemMb));
-        var overBudget = bookedCores > queue.Cores || bookedMemMb > queue.MemMb;
         if (outside is { } load) costs.Add(load);
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
         // or, where measured admission is on, it fits the room the machine really has (Measured): a booking is what a run might
         // use, and the order, reservation and backfill rules below hold for a run that fits by either
-        bool FitsNow(AdmissionCost c) =>
-            (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, costs, queue))
-            || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && measured?.Invoke(c) == true);
+        bool FitsNow(RunRecord w, AdmissionCost c)
+        {
+            var beside = costs;
+            if (Undrainable(w) != Undrainable(candidate))
+            {
+                beside = ChargesFor(w);
+                if (outside is { } l) beside.Add(l);
+            }
+            return (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, beside, queue))
+                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && measured?.Invoke(c) == true);
+        }
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
         // waits, services never end, and outside load ends on its own clock: waiting for any of
@@ -709,8 +731,21 @@ public static class Admission
         // queue already over its budget. One copy, because whether a hold keeps its place behind a waiter is judged by what this rule
         // (or the exclusive rule, the same past the budget) needs of the queue (StartsBesideHolds below)
         bool StarvesPastHolds(RunRecord w) => Starving(w) && (!w.Hold || admitted.Count == 0);
-        bool StarvationStarts(RunRecord w) => onlyUndrainable && StarvesPastHolds(w) && !queue.PeerBusy;
-        bool PastBudgetAllowed(AdmissionCost c) => !(overBudget && admitted.Count > 0) && SlotsFit(c, costs.Sum(x => x.Slots), queue);
+        // an idle run is nothing to wait for either: a server started without --service never ends, and nobody knows which run is one. So a
+        // starving run that ends starts beside it too. Not one that stays: it is charged the idle run's booking (ChargeFor). The hub,
+        // 2026-12-22: an idle web server's core lent, ten agent sessions booked 1.0 of the 2 cores and a status display 0.05, and four
+        // one-core runs would have gone on waiting for the server to end. Its memory and slots are not lent: a run that does not fit beside them waits
+        bool NothingEnds(RunRecord w) => onlyUndrainable
+            || (!Undrainable(w) && admitted.All(r => Undrainable(r) || IdleRun(r, Clock.UtcNow)) && StartsBesideIdle(w, admitted, queue));
+        // While the peer surface is busy, or the bookings are past the budget, the rule does not start it either, and no projection says when it
+        // will: it then has no projected start, and nothing passes it on one, as in a queue of holds alone
+        bool StarvationStarts(RunRecord w) => StarvesPastHolds(w) && !queue.PeerBusy && NothingEnds(w);
+        bool OverBudget(RunRecord w)
+        {
+            var charged = ChargesFor(w);
+            return charged.Sum(c => c.Cores) > queue.Cores || charged.Sum(c => c.MemMb) > queue.MemMb;
+        }
+        bool PastBudgetAllowed(RunRecord w, AdmissionCost c) => (admitted.Count == 0 || !OverBudget(w)) && SlotsFit(c, costs.Sum(x => x.Slots), queue);
         // a waiter the rule starts beside any holds, whatever they book, once the admitted finite runs end (and, for a starving run,
         // the peer is idle): an exclusive run, or a starving finite one. A hold behind it delays it only by what the rule needs of the
         // queue: the bookings within the budget, and its slots. So a hold that leaves the bookings within the budget keeps no place
@@ -720,7 +755,7 @@ public static class Admission
         // the run's start, and keeping it waiting for the peer would make a hold the peer's own CI job took here wait on itself
         var candidateKeepsTheBudget = bookedCores + cost.Cores <= queue.Cores && bookedMemMb + cost.MemMb <= queue.MemMb;
         bool StartsBesideHolds(RunRecord w) =>
-            (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(CostOf(w)) && candidateKeepsTheBudget;
+            (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(w, CostOf(w)) && candidateKeepsTheBudget;
         // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
         // (only services and holds no history ends left), or, for a run the starvation or exclusive rule starts, what is left keeps the
         // bookings within the budget and its slots free. Outside load is not counted against a run: that rule starts it beside outside load.
@@ -731,7 +766,7 @@ public static class Admission
         // room for it (design §8, INV-D3). Judged on every pass: once the load drops, the waiting hold has its place again
         bool StartReachable(RunRecord w)
         {
-            var stays = admitted.Where(r => !Projected(r)).Select(ChargeOf).ToList();
+            var stays = admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).Select(r => ChargeFor(w, r)).ToList();
             var need = CostOf(w);
             if (w.Hold)
             {
@@ -741,6 +776,8 @@ public static class Admission
                 return Fits(need, [.. stays, o], queue);
             }
             if (Fits(need, stays, queue)) return true;
+            // the starvation rule starts no service beside an idle run (NothingEnds)
+            if (Undrainable(w) && !onlyUndrainable && admitted.Any(r => IdleRun(r, Clock.UtcNow))) return false;
             return stays.Sum(c => c.Cores) <= queue.Cores && stays.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, stays.Sum(c => c.Slots), queue);
         }
         var now = Clock.UtcNow;
@@ -792,11 +829,13 @@ public static class Admission
                 // passes an exclusive waiter until it starves, and from then on waits, so the host drains for it
                 // in a queue that counts slots, a waiter that needs a slot is delayed by any booking
                 // that takes one, a hold included, so it keeps its place ahead of slot-costing holds
-                // even while it would otherwise start beside them
+                // even while it would otherwise start beside them.
+                // A hold or a service that nothing can start keeps no place against a finite run either: a run the starvation rule would
+                // start would wait behind it for as long as the holds, services and idle runs in its way last
                 var earlier = EarlierWaiters(candidate, all)
                     .Where(o => candidate.Hold
                         ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
-                        : !o.Exclusive || Drains(o))
+                        : (!o.Exclusive || Drains(o)) && (!Undrainable(o) || StartReachable(o) || FitsNow(o, CostOf(o))))
                     .ToList();
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
                 // keeps no place ahead of one
@@ -805,7 +844,7 @@ public static class Admission
                 {
                     var first = earlier.OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).First();
                     var firstCost = CostOf(first);
-                    if (FitsNow(firstCost) || !FitsNow(cost)) return false;
+                    if (FitsNow(first, firstCost) || !FitsNow(candidate, cost)) return false;
                     // a run that fits a gap an earlier, larger waiter cannot take may take it only if
                     // its history says it ends before that waiter could start anyway (BackfillEndsFirst).
                     // A waiter that drains the queue — a reservation, a starving run — is passed only so:
@@ -825,7 +864,7 @@ public static class Admission
                             {
                                 Drainer = d.Id, Rule = endsFirst ? "ends-first" : "beside",
                                 EndUtc = endsFirst && candidate.Prediction is { WallSeconds: > 0 } p ? now + TimeSpan.FromSeconds(p.WallSeconds) : null,
-                                DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _),
+                                DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _, waiter: d),
                             };
                         }
                         t_passNote = note;
@@ -851,9 +890,9 @@ public static class Admission
         // Starvation does not pass the other surface's work either: the bound is for a run waiting on this
         // surface's own undrainable bookings, and the peer's end on their own (a CI job, an E2E run). A run
         // larger than what the machine has left waits for both sides to be idle (Capacity.PeerBusy).
-        if (exclusive || StarvationStarts(candidate))
-            return PastBudgetAllowed(cost);
-        return FitsNow(cost);
+        // A starving run is still admitted wherever one that is not would be: on the measured room, over the bookings or not.
+        if (exclusive) return PastBudgetAllowed(candidate, cost);
+        return FitsNow(candidate, cost) || (StarvationStarts(candidate) && PastBudgetAllowed(candidate, cost));
     }
 
     /// <summary>
@@ -886,6 +925,32 @@ public static class Admission
     /// recorded duration. Other holds and services are projected to stay.
     /// </summary>
     internal static bool Projected(RunRecord run) => !run.Service && (!run.Hold || UnknownTakesItsAge && JobHoldsEnd && run.Prediction is { Source: "job", WallSeconds: > 0 });
+
+    /// <summary>
+    /// Whether <paramref name="run"/> is a run, no hold or service, whose work does nothing (<see cref="HoldUsage.IdleSince"/>). Most often a
+    /// server started without --service, and nothing says which one is: it may as well be a test that hangs until its timeout.
+    /// </summary>
+    internal static bool IdleRun(RunRecord run, DateTime now) => !Undrainable(run) && HoldUsage.IdleSince(run, now) is not null;
+
+    /// <summary>
+    /// <see cref="Projected"/>, for one waiter: a hold or a service is charged an idle run's whole booking (<see cref="ChargeFor"/>), and for it
+    /// that run is projected to stay, as a service is. Projected to end, it kept a hold that can never start a place in line (design §8, INV-D3).
+    /// </summary>
+    internal static bool EndsFor(RunRecord? waiter, RunRecord run, DateTime now) =>
+        Projected(run) && !(waiter is not null && Undrainable(waiter) && IdleRun(run, now));
+
+    /// <summary>
+    /// Whether the starvation rule could start <paramref name="waiter"/>, a run that ends, with nothing but <paramref name="beside"/> admitted, idle runs
+    /// among it: its memory and its slots fit beside theirs, which an idle run does not lend, whatever the cores. The rule
+    /// (<see cref="Admits"/>) and both projections ask this one question: a projection that waits for an idle run the rule does not wait for lets
+    /// every later run pass until that run ends, and one that does not wait for an idle run the rule needs gone lets none pass.
+    /// </summary>
+    internal static bool StartsBesideIdle(RunRecord waiter, IEnumerable<RunRecord> beside, NamedQueue queue)
+    {
+        var charges = beside.Select(r => ChargeFor(waiter, r)).ToList();
+        var need = CostOf(waiter);
+        return need.MemMb + charges.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, charges.Sum(c => c.Slots), queue);
+    }
 
     /// <summary>The rule of 0.27.1 (<see cref="PredictedEnd"/>); off only in a replay that compares it with the rule before.</summary>
     internal static bool UnknownTakesItsAge = true;
@@ -1061,7 +1126,7 @@ public static class Admission
         AdmissionCost? outside, NamedQueue queue, DateTime now, bool onlyWhenItFits = false)
     {
         if (candidate.Prediction is not { WallSeconds: > 0 } p) return null;
-        if (StartEta(CostOf(blocker), admitted, outside, queue, now, out _, out var fits) is not { } eta) return null;
+        if (StartEta(CostOf(blocker), admitted, outside, queue, now, out _, out var fits, waiter: blocker) is not { } eta) return null;
         if (onlyWhenItFits && !fits) return null;
         // a run admitted at fewer cores than predicted takes longer by as much (Stretch)
         return now + TimeSpan.FromSeconds(p.WallSeconds * Stretch(candidate)) <= eta;
@@ -1196,7 +1261,7 @@ public static class Admission
         NamedQueue queue, DateTime now, Func<RunRecord, RunRecord?, DateTime?>? measuredStart)
     {
         if (!PassBeside) return false;
-        DateTime? Booked(List<RunRecord> beside) => StartEta(CostOf(head), beside, outside, queue, now, out _, out var fits, r => PassedIt(r, head, queue, now)) is { } eta && fits ? eta : null;
+        DateTime? Booked(List<RunRecord> beside) => StartEta(CostOf(head), beside, outside, queue, now, out _, out var fits, r => PassedIt(r, head, queue, now), head) is { } eta && fits ? eta : null;
         static bool NoLater(DateTime? without, DateTime? with) => without is null || with <= without;
         var booked = Booked(admitted);
         var measured = measuredStart?.Invoke(head, null);
@@ -1244,29 +1309,35 @@ public static class Admission
     /// <paramref name="waitingOn"/> is the finite runs it waits for (all of them when the end is unknown);
     /// <paramref name="fits"/> says whether the projection saw it fit, rather than only run out of finite
     /// runs to end — in which case the ETA is the last of their ends, a floor under the real start.
+    /// <paramref name="waiter"/> is the run it is asked for, where that decides what an idle run is charged (<see cref="ChargeFor"/>) and
+    /// whether it is waited for: not by a hold or a service (<see cref="EndsFor"/>), and by a run that ends only for its memory or a slot, since the
+    /// starvation rule starts that run beside idle ones. Projected to end at its age again, days away, an idle server let every run with
+    /// a history pass such a waiter, and the rule never came to start it.
     /// </summary>
     internal static DateTime? StartEta(AdmissionCost need, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue,
-        DateTime now, out List<RunRecord> waitingOn, out bool fits, Func<RunRecord, bool>? stays = null)
+        DateTime now, out List<RunRecord> waitingOn, out bool fits, Func<RunRecord, bool>? stays = null, RunRecord? waiter = null)
     {
         var remaining = admitted.ToList();
         bool FitsBeside()
         {
             if (remaining.Count == 0)
                 return outside is { } o ? FitsBesideOutside(need, o, queue) : Fits(need, [], queue);
-            var costs = remaining.Select(ChargeOf).ToList();
+            var costs = remaining.Select(r => ChargeFor(waiter, r)).ToList();
             if (outside is { } load) costs.Add(load);
             return Fits(need, costs, queue);
         }
         waitingOn = [];
         fits = FitsBeside();
         if (fits) return now;
-        var finite = admitted.Where(r => Projected(r) && stays?.Invoke(r) is not true)
-            .Select(r => (Run: r, End: PredictedEnd(r, now)))
-            .OrderBy(e => e.End ?? DateTime.MaxValue).ThenBy(e => e.Run.Id, StringComparer.Ordinal)
+        var finite = admitted.Where(r => EndsFor(waiter, r, now) && stays?.Invoke(r) is not true)
+            .Select(r => (Run: r, End: PredictedEnd(r, now), Idle: IdleRun(r, now)))
+            .OrderBy(e => e.Idle).ThenBy(e => e.End ?? DateTime.MaxValue).ThenBy(e => e.Run.Id, StringComparer.Ordinal)
             .ToList();
         var last = now;
-        foreach (var (run, end) in finite)
+        foreach (var (run, end, idle) in finite)
         {
+            if (idle && waiter is not null && StartsBesideIdle(waiter, remaining, queue))
+                return waitingOn.Count == 0 ? null : last;
             if (end is not { } e)
             {
                 waitingOn = finite.Select(f => f.Run).ToList();
@@ -1296,12 +1367,12 @@ public static class Admission
     {
         if (ReservationHolder(queue.Name, all, now) is not { } holder) return null;
         admitted ??= AdmittedRuns(queue.Name, all);
-        var eta = StartEta(CostOf(holder), admitted, outside, queue, now, out var on, out var fits);
+        var eta = StartEta(CostOf(holder), admitted, outside, queue, now, out var on, out var fits, waiter: holder);
         // there is room for it and the rule still says no: somebody ahead in line is the reason, and "any moment" is not true
         if (fits && eta <= now && !Admits(holder, queue, CostOf(holder), holder.Exclusive, all, admitted, outside)
             && EarlierWaiters(holder, all).OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault() is { } ahead)
         {
-            eta = StartEta(CostOf(ahead), admitted, outside, queue, now, out on, out _);
+            eta = StartEta(CostOf(ahead), admitted, outside, queue, now, out on, out _, waiter: ahead);
             return new ReservationInfo(holder, on, eta, ahead);
         }
         return new ReservationInfo(holder, on, eta);

@@ -103,7 +103,7 @@ public static class QueueReport
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, now), capped);
+            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped);
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
@@ -202,7 +202,7 @@ public static class QueueReport
                     w.WriteNumber("cores", Math.Round(charge.Cores, 1));
                     w.WriteNumber("memMb", charge.MemMb);
                     w.WriteEndObject();
-                    // a hold whose work has done nothing for hours: since when; its cores are charged to nobody
+                    // a run, or a hold's work, that has done nothing for hours: since when; its booked cores are charged to nobody
                     JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
                     if (Admission.OverBooking(r) is { } over)
                     {
@@ -255,8 +255,8 @@ public static class QueueReport
                     // it together (an estimate for an ETA, never a promise; null when nothing ahead is predictable)
                     var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
-                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _), now);
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, now) : null, now);
+                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, q.Queue, now) : null, now);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
@@ -311,6 +311,8 @@ public static class QueueReport
                 PredictedLine(sb, r);
                 if (Admission.OverBooking(r) is not null)
                     sb.AppendLine($"  {"",-4}over its booking: uses {Describe(Admission.ChargeOf(r))} of {Describe(Admission.CostOf(r))} booked, and is charged what it uses");
+                if (HoldUsage.IdleSince(r, now) is { } idle)
+                    sb.AppendLine($"  {"",-4}idle for {Canon.Duration(now - idle)}{IdleMeans(r)}");
                 if (r.MemThrottledNow)
                     sb.AppendLine($"  {"",-4}throttled: held at its memory.high by reclaim, so it runs slowly");
             }
@@ -384,6 +386,12 @@ public static class QueueReport
         w.WriteString("why", p.Why);
         w.WriteEndObject();
     }
+
+    /// <summary>What an idle hold or run gives up, and to whom (<see cref="Admission.ChargeFor"/>); nothing where it booked no cores or nothing starts beside it.</summary>
+    static string IdleMeans(RunRecord r) =>
+        r.AdmittedCores is not > 0 || r.Exclusive ? ""
+        : r.Hold ? ": its booked cores are free for others until it uses CPU again"
+        : ": its booked cores are free for runs that end (not for holds or services) until it uses CPU again";
 
     static void PredictedLine(StringBuilder sb, RunRecord r)
     {

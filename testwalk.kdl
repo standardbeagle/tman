@@ -98,7 +98,7 @@ tier "models-hold" {
 // carries. Three tiers, one model's scenarios each, run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the seven models that are checked only (race-lock-claim, hold-idle, backfill, sizes, outcome-declared, young-charge, max-cpu-hold). Their builds are the models tiers', to the same paths.
+// checks the eight models that are checked only (race-lock-claim, hold-idle, starving-beside-idle-run, backfill, sizes, outcome-declared, young-charge, max-cpu-hold). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -109,6 +109,9 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
   statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
+  build "sh" "tests/Statewalk/models/hold-idle-unprotected.sh"
+  statewalk "check" "tests/Statewalk/models/starving-beside-idle-run.kdl"
+  build "sh" "tests/Statewalk/models/starving-beside-idle-run-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/nesting.kdl"
   statewalk "check" "tests/Statewalk/models/nesting-slots.kdl"
@@ -196,6 +199,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-replace.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
+  statewalk "tlc" "tests/Statewalk/models/starving-beside-idle-run.kdl"
   statewalk "tlc" "tests/Statewalk/models/backfill.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting-slots.kdl"

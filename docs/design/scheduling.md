@@ -220,7 +220,17 @@ Every policy below applies one of these.
   drainer's projected start no later (`KeepsTheHeadsStart`, 0.27).
 - *Starvation bound.* Past 5 min of line time a waiter starts as soon as no finite run is admitted,
   even beside holds, services and outside load, one admission past the budget
-  (`Admits`, the `starving && onlyUndrainable` branch). Time the pressure gate held the line does
+  (`Admits`, `StarvationStarts`). A run idle for 2 h (A1) is not waited for either, by a waiter that ends
+  and whose memory and slots fit beside it: a server started without `--service` never ends, and nothing says so.
+  The rule and every projection of a start (by the bookings, by the measured room, in the report) ask that
+  one question (`StartsBesideIdle`): where they differ, later runs pass the waiter for as long as the idle
+  run lasts, or none passes at all. An idle run of another queue that also books a slot here is judged as
+  in its own queue. A starving run that needs the idle run's memory or slot waits for it to end. It keeps its place in
+  line meanwhile, so a later starving run that only this rule could start waits with it, until the earlier one's queue
+  timeout at the latest: a known limit, as it was before 0.28.7. A starving hold or
+  service waits for it too, being charged the idle run's booking; for them it is projected to stay, so one that fits only
+  after it has ended keeps no place in line (§8, exclusion (a)). An exclusive run waits until its own
+  bound. Model `starving-beside-idle-run.kdl`. Time the pressure gate held the line does
   not count (`InLine`).
 - *Holds behind a starving or exclusive run* (0.28.3). A later hold keeps no place behind a waiter that
   the starvation or exclusive rule starts beside holds whatever they book (`StartsBesideHolds`: an
@@ -1075,6 +1085,19 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - **A1. Cores: compress.** Admit on measured cores (with the pressure guard), cap with quotas, and
   let CPU-capped admission start memory-fitting runs. CPU overcommit is acceptable until the
   pressure watcher says thrash (> 2 queued threads per CPU **and** > 3× the usual switches).
+  - *Idle work lends its cores, under booked admission too.* A run or a hold's work that used no CPU for 2 h (every sample under 2%
+    of a core, the newest under 10 min old) is charged what it uses now, not its cores booked, until a sample shows CPU again. Waking
+    never waits and never stops anyone: cores compress, so both run slower until the borrower ends. So an idle *run's* cores go only to work that
+    ends: lent to a hold or a service, they would leave the queue over its budget with nothing in it to wait for, and it would admit nobody.
+    What it lends can still be less than a waiter needs, so past the starvation bound a waiter that ends starts beside it (§3). If the
+    server then works again, the queue stays over its budget until that waiter ends or the server has been quiet for another 2 h.
+    Two limits stay: a hold's idle cores go to anything (as since 0.27), so two holds can still do that, and a server started without
+    `--service` borrows as a run. Memory and slots stay charged,
+    since neither compresses. What tman has no sample of is never idle. Work outside a run's process tree (containers, a build server) is not in
+    its samples, so runs lend only where the host's load is measured (Linux): it is charged there as unattributed load, after the user's
+    reserve has taken what fits in it. CPU used in a gap between samples counts as if used in 10 min; quiet from before the first sample counts only where the
+    kernel's count for the run's scope and its own tman's readings both prove it. A reading from more than a minute in the future, left by a
+    clock that was set back, proves nothing and is taken again. Model `hold-idle.kdl`.
 - **A2. Memory: admit on prediction plus margin, never on hope.** Measured admission stays guarded by
   the floor. The margin is tuned only by the state review, within [0.05, 0.30], at most 20% a step
   (`review_subjects/fleet.py`).
@@ -1196,7 +1219,8 @@ count on ending must be able to let it start (`StartReachable`: it fits once eve
 ended; for a run the starvation or exclusive rule starts, what stays keeps the bookings within the
 budget and its slots free; a hold fits beside what stays and the outside load, or nothing stays and the
 peer is idle, when the starvation rule starts it on the empty queue whatever the load or its size). What
-stays is services and holds no history ends. Outside load is not counted against a run, which the starvation
+stays is services and holds no history ends and, for a hold or a service, a run idle for 2 h, whose
+booking it is charged (A1). Outside load is not counted against a run, which the starvation
 or exclusive rule starts beside it. It is counted against a hold: no rule starts a hold past it beside other
 bookings, and nothing says when it ends (unbooked memory often does not). Each pass judges it afresh, so a
 hold has its place again once the load drops; until then later holds pass it. A waiter nothing can start keeps no place: otherwise `H` waits for `W`'s queue
@@ -1303,8 +1327,8 @@ fails it (`starving-beside-holds-unprotected.sh`).
 - Sim: **joint-runs** (AlsoQueues across two queues, the replay notes' scenario 5). Pass if no state
   persists in which a waiter fits and nothing is admitted for more than one pass interval.
   **stuck-hold** (a hold whose owner never exits and never uses CPU). Pass if it is flagged
-  `idle-hold` at 2 h, and a hold whose work waits on it is flagged `held-while-waiting` within 10 min. (No rule frees a hold's cores: a hold books work tman did not start, so only its owner
-  or the user ends it. The flag goes to the state review, which asks the owner.)
+  `idle-hold` at 2 h, and a hold whose work waits on it is flagged `held-while-waiting` within 10 min. (No rule ends a hold: it books work tman did not start, so only its owner
+  or the user ends it. The flag goes to the state review, which asks the owner. Its cores are lent while it does nothing: A1.)
 
 ---
 

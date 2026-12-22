@@ -9,6 +9,35 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run that has done nothing for two hours no longer keeps its cores booked.** The rule holds have had since 0.27 now covers every run, `--service` or
+  not: under 2% of a core in every sample for two hours, and it is charged its memory, its slots and what it uses now, until a sample shows CPU
+  again. On the hub an idle web server held one of the `default` queue's two cores for 69 hours, in which it used 25 CPU-seconds, while four runs waited
+  (2026-12-22). The sweep samples the runs, so one started by an older tman is covered too. `tman queue` says which runs are idle, and
+  `idleSince` in `--json` now covers runs. A server that already ran when tman was upgraded needs no two more hours where its past is measured: the
+  kernel's CPU count for its scope and its own tman's readings must both show it did nothing (Linux, a run with its own scope). An idle run's cores go
+  only to runs that end: a hold or a service started on them would leave the queue over its budget for good once the run works again. Linux only, since
+  only there does the host's measured load charge what a run started outside its own process tree. Model: `tests/Statewalk/models/hold-idle.kdl`.
+- **A starving run no longer waits for an idle run to end.** Past the starvation bound a run starts beside holds and services, one at a time past the
+  budget, but it waited for every other admitted run, a server started without `--service` included. On the hub that server's core alone was not
+  enough: eleven small holds and services booked the other one, so four one-core runs would have waited on. A starving run still waits when it needs the idle run's memory or slot, and a starving hold or service
+  always does. An idle server that books a slot of this queue with `--also-queue` counts the same. Such a hold or service keeps no place in line meanwhile, so what fits starts past it. Model:
+  `tests/Statewalk/models/starving-beside-idle-run.kdl`.
+- **A starving run that fits the measured room starts on it, as one that is not starving does.** Past the bound only the bookings were asked.
+- **An idle server's end, days away, is no longer a start time.** `predictedStartAt` and `expectedStartAt` gave a waiting run of `true` a start on
+  25 December, and a run that ended sooner could pass a starving one by the same estimate. Both now leave out an idle run that is not waited for.
+- **A reading from the future is not trusted.** After the clock was set back, samples and sweep marks kept their old times, so a server could stay idle and
+  unsampled until the clock had caught up. One more than a minute ahead is now taken again.
+- **Idle means under 2% of a core, as written.** A sample's cores were rounded to a tenth before they were compared, so a hold whose work used up to 5%
+  counted as idle and lost its cores.
+- **A long gap between two samples hides no work.** CPU used in it was averaged over the whole gap, so a minute of work in five hours read as idle. It now
+  counts as if it had been used in ten minutes, as long as a sample is good for.
+- **A waiting run and `tman watch` take the samples too.** Only tman commands did, so on a machine where nobody ran one, a waiter could sit beside idle work.
+- **One hold that cannot be read, or whose reading cannot be stored, no longer costs others theirs.** Such holds came first in every sweep and could fill all
+  its eight places; a failed write ended the sweep. A side file that cannot be read for a moment no longer starts its record again, and one left half
+  written is removed.
+
 ## [0.28.6] - 2026-12-22
 
 ### Fixed

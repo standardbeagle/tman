@@ -222,7 +222,8 @@ public static class Measured
     /// <summary>
     /// When <paramref name="head"/> would fit the room the machine really has, with <paramref name="beside"/> admitted and never ending: the
     /// admitted finite runs end in predicted order and give back what they use and may still take. Null when the room is closed, or a run it
-    /// must wait for has no predicted end. As <see cref="Admission.StartEta"/> by the bookings.
+    /// must wait for has no predicted end, or only idle runs are left that the starvation rule starts it beside (<see cref="Admission.StartsBesideIdle"/>):
+    /// their end, days away, is not when it starts. As <see cref="Admission.StartEta"/> by the bookings.
     /// </summary>
     internal static DateTime? StartEta(Room room, RunRecord head, RunRecord? beside, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
     {
@@ -235,13 +236,20 @@ public static class Measured
             (cores, mem) = (cores - b.Cores, mem - b.MemMb);
         }
         var at = now;
-        foreach (var (run, end) in admitted.Where(r => Admission.Projected(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
+        var remaining = admitted.ToList();
+        var finite = remaining.Where(r => Admission.EndsFor(head, r, now) && !Admission.PassedIt(r, head, queue, now))
+            .Select(r => (Run: r, End: Admission.PredictedEnd(r, now), Idle: Admission.IdleRun(r, now)))
+            .OrderBy(e => e.Idle).ThenBy(e => e.End ?? DateTime.MaxValue).ToList();
+        if (beside is not null) remaining.Add(beside);
+        foreach (var (run, end, idle) in finite)
         {
             if (need.MemMb <= mem && need.Cores <= cores + 1e-9) return at;
+            if (idle && Admission.StartsBesideIdle(head, remaining, queue)) return null;
             if (end is not { } e) return null;
             mem += (run.MemNeedNowMb ?? run.CurrentMemMb ?? 0) + ToComeMb(run, now);
             cores += (run.CurrentCores ?? 0) + ToComeCores(run, now);
-            at = e;
+            remaining.Remove(run);
+            if (e > at) at = e;
         }
         return need.MemMb <= mem && need.Cores <= cores + 1e-9 ? at : null;
     }
@@ -250,16 +258,18 @@ public static class Measured
     /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
     /// until its p90 (stretched when it is capped) and each other waiter as if it started now. What a scheduler over several machines compares, an estimate and never a
     /// promise: the line's own rules decide who starts. A run past its p90, or with no history, is expected to take its age again. Null when the
-    /// room is closed or a hold, a service or a waiter of unknown length stands in its way for good; a CI job's hold ends as its job has
+    /// room is closed or a hold, a service, a waiter of unknown length or an idle run the starvation rule starts it beside stands in its way for good; a CI job's hold ends as its job has
     /// (<see cref="Admission.Projected"/>).
     /// </summary>
-    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> waiting, IEnumerable<RunRecord> admitted, DateTime now)
+    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> waiting, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
     {
         if (room.Closed is not null) return null;
         var need = CandidateCost(run, Admission.CostOf(run));
         var (cores, mem) = (room.FreeCores, room.FreeMemMb);
         var ends = new List<(DateTime At, double Cores, long MemMb)>();
-        foreach (var r in admitted.Where(Admission.Projected))
+        var here = admitted.ToList();
+        var pastIdle = Admission.StartsBesideIdle(run, here.Where(r => Admission.IdleRun(r, now) || !Admission.EndsFor(run, r, now)), queue);
+        foreach (var r in here.Where(r => Admission.EndsFor(run, r, now) && !(pastIdle && Admission.IdleRun(r, now))))
             ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + ToComeMb(r, now)));
         foreach (var w in waiting.Where(w => w.Id != run.Id))
         {
