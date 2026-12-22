@@ -645,7 +645,8 @@ public static class Arbiter
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
                 // re-read whole: a booked run's admission can raise its booker's charge (RunClass.HeldMb), and it may belong to no class itself.
-                // O(n²) in the live records per class (HeldMb asks BookedBy of each); fine at the tens to hundreds a machine holds
+                // O(n²) in the live records per class: HeldMb asks BookedBy of each, and a label check scans the records (the parent walk is
+                // indexed by id and each run's answer kept, so a chain is walked once per reading); fine at the tens to hundreds a machine holds
                 foreach (var c in live.Classes) classHeld[c] = c.HeldMb(all);
                 any = true;
                 continue;

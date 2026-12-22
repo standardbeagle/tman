@@ -3,7 +3,7 @@ namespace Tman;
 /// <summary>
 /// A class of runs with a memory ceiling of its own: <c>class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }</c> in the machine
 /// config (or a drop-in of it). A run or hold is a member when its labels carry every <c>match-label</c> pair; no member is admitted that
-/// would take the memory charged for the class past <c>mem-ceiling</c>, whatever room the host has. Work an admitted member books is
+/// would take the memory charged for the class past <c>mem-ceiling</c>, whatever room the host has. Work a member books is
 /// the one exception: it is admitted whatever the charge (holding it would hold its booker for ever), and charged with its booker.
 /// <para>
 /// WHY. A CI runner's jobs run inside a systemd slice whose MemoryMax is the slice's, and their holds were admitted against the whole
@@ -64,13 +64,14 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     public long HeldMb(IEnumerable<RunRecord> all)
     {
         var records = all as IReadOnlyCollection<RunRecord> ?? all.ToList();
+        var look = new Lookup(records);
         var work = new Dictionary<string, long>(StringComparer.Ordinal);
         var charged = new List<RunRecord>();
         // admitted, or running without an admission: a run of an admitted hold's task, step and run (Admission.HoldOfSameWork) and a nested
         // run start on their booker's booking with no pass, so they are never admitted; counting only admitted work charged them to nobody
         var live = records.Where(Takes).ToList();
         var bookers = new Dictionary<string, RunRecord?>(StringComparer.Ordinal);
-        foreach (var r in live) bookers.TryAdd(r.Id, BookedBy(r, records));
+        foreach (var r in live) bookers.TryAdd(r.Id, BookedBy(r, look));
         // the nested runs each run's tree holds: those its parent books (a hold's go to its work instead)
         var nested = new Dictionary<string, List<RunRecord>>(StringComparer.Ordinal);
         foreach (var r in live)
@@ -81,7 +82,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         long Tree(RunRecord r)
         {
             if (trees.TryGetValue(r.Id, out var known)) return known;
-            if (!path.Add(r.Id)) return 0;   // a parent cycle: a corrupt store, counted once
+            if (!path.Add(r.Id)) return 0;   // unreachable: a chain that loops books nothing by its parent (BookedBy)
             var children = nested.TryGetValue(r.Id, out var c) ? c.Sum(Tree) : 0;
             path.Remove(r.Id);
             return trees[r.Id] = Math.Max(Admission.ChargeOf(r).MemMb, children);
@@ -108,14 +109,54 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     /// wait, and is charged within the hold's booking until the hold's work takes more than that; never the host's room
     /// (docs/design/scheduling.md §6.1, C8).
     /// </summary>
-    internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all)
+    internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all) =>
+        BookedBy(r, new Lookup(all as IReadOnlyCollection<RunRecord> ?? all.ToList()));
+
+    RunRecord? BookedBy(RunRecord r, Lookup look)
     {
         if (r.Hold) return null;
         // its parent, admitted or running (a run started on its booker's booking is running and never admitted), when the parent's tree
         // is charged to this class: the parent is a member, or work a member books. Its memory is in that tree's measure; matched by its
         // labels instead, it was charged a second time beside it (the re-review of #113 at 33a9f98)
-        if (LiveParent(r, all) is { } p && ChargedHere(p, all)) return p;
-        return BookedByLabels(r, all);
+        // A chain of parents that loops (a corrupt store) books nothing by its parent: each of its runs is charged as if unbooked, so the
+        // class over-counts rather than charging the loop to nobody (each run's booker the other, neither charged: the re-review at 32449b0)
+        if (look.Parent(r) is { } p && !Loops(r, look) && ChargedHere(p, look)) return p;
+        return BookedByLabels(r, look.All);
+    }
+
+    /// <summary>The live records of one reading, indexed by id, with what the parent walks found (each run's answer is its chain's, so it is kept).</summary>
+    sealed class Lookup
+    {
+        public readonly IReadOnlyCollection<RunRecord> All;
+        readonly Dictionary<string, RunRecord> _live = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, bool> Charged = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, bool> Looping = new(StringComparer.Ordinal);
+
+        public Lookup(IReadOnlyCollection<RunRecord> all)
+        {
+            All = all;
+            foreach (var r in all) if (Takes(r)) _live.TryAdd(r.Id, r);
+        }
+
+        /// <summary><paramref name="r"/>'s parent (TMAN_RUN_ID) when it is admitted or running, else null.</summary>
+        public RunRecord? Parent(RunRecord r) => r.ParentId is { Length: > 0 } id && _live.TryGetValue(id, out var p) ? p : null;
+    }
+
+    /// <summary>True when following <paramref name="r"/>'s live parents comes back to a run already passed: a corrupt store.</summary>
+    static bool Loops(RunRecord r, Lookup look)
+    {
+        var path = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        bool loops;
+        for (RunRecord? x = r; ; x = look.Parent(x))
+        {
+            if (x is null) { loops = false; break; }
+            if (look.Looping.TryGetValue(x.Id, out loops)) break;
+            if (!seen.Add(x.Id)) { loops = true; break; }
+            path.Add(x.Id);
+        }
+        foreach (var id in path) look.Looping[id] = loops;
+        return loops;
     }
 
     /// <summary>The admitted member hold whose work <paramref name="r"/> is by its labels: the hold of the same work, or one whose labels it inherited.</summary>
@@ -129,24 +170,26 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     /// <summary>
     /// True when <paramref name="r"/>'s tree is charged to this class: it, or a live ancestor whose tree holds it, is a member or work
     /// a member's labels book. Walked to the top of the chain, so a member nested at any depth is booked (a walk 16 deep judged a member
-    /// below that as a newcomer, held while its ancestors waited on it). A chain that loops (a corrupt store: a parent id names a run
-    /// started after it) stops where it repeats, and is charged to nobody past that point.
+    /// below that as a newcomer, held while its ancestors waited on it). Every run the walk passes gets the same answer, kept in
+    /// <paramref name="look"/>, so a reading label-checks each run once. A chain that loops is never asked (<see cref="Loops"/>); the
+    /// walk still stops where one repeats.
     /// </summary>
-    bool ChargedHere(RunRecord r, IEnumerable<RunRecord> all)
+    bool ChargedHere(RunRecord r, Lookup look)
     {
+        var path = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (RunRecord? x = r; x is not null && seen.Add(x.Id); x = LiveParent(x, all))
+        var charged = false;
+        for (RunRecord? x = r; x is not null && seen.Add(x.Id); x = look.Parent(x))
         {
-            if (Member(x)) return true;
-            if (x.Hold) return false;   // a hold is never booked, so a tree under a hold of another class is not this class's
-            if (BookedByLabels(x, all) is not null) return true;
+            if (look.Charged.TryGetValue(x.Id, out charged)) break;
+            path.Add(x.Id);
+            if (Member(x)) { charged = true; break; }
+            if (x.Hold) { charged = false; break; }   // a hold is never booked, so a tree under a hold of another class is not this class's
+            if (BookedByLabels(x, look.All) is not null) { charged = true; break; }
         }
-        return false;
+        foreach (var id in path) look.Charged[id] = charged;
+        return charged;
     }
-
-    /// <summary><paramref name="r"/>'s parent (TMAN_RUN_ID) when it is admitted or running, else null.</summary>
-    static RunRecord? LiveParent(RunRecord r, IEnumerable<RunRecord> all) =>
-        r.ParentId is { Length: > 0 } parent ? all.FirstOrDefault(o => o.Id == parent && Takes(o)) : null;
 
     /// <summary>Admitted, or running without an admission (work started on its booker's booking): what takes memory now.</summary>
     static bool Takes(RunRecord r) => IsAdmitted(r) || r is { State: RunState.Running, AdmittedUtc: null };
@@ -212,7 +255,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         foreach (var c in classes)
         {
             if (!c.Member(waiter)) continue;
-            // work an admitted member books is never held: what books it waits on it. Held by the ceiling check (have + 0 > ceiling,
+            // work a member books is never held: what books it waits on it. Held by the ceiling check (have + 0 > ceiling,
             // the class over it by growth), two nested slot runs each held their parent for ever; held for a past-B member, a job's run
             // held its hold. It is charged with its booker once admitted (HeldMb). A member that books no memory and that nothing
             // books is held like any other: need 0 is not a pass (the re-review of #113)
