@@ -826,5 +826,95 @@
   "outcome": "passed",
   "cause": "released",
   "cancelledBy": null
+ },
+ {
+  "name": "exit 126 of a nested run tman culled on cpu",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 126,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "limit-cpu"
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-cpu",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 126 of a nested run tman culled on memory",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 126,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "limit-mem"
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-mem",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 124 of a nested run that ran past max-time",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 124,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "limit-max-time"
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-max-time",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 125 of a nested run that stalled",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 125,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "limit-stall"
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-stall",
+  "cancelledBy": null
+ },
+ {
+  "name": "a limit hint on an exit not its own",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 1,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "limit-cpu"
+  },
+  "outcome": "failed-verdict",
+  "cause": "exit-1",
+  "cancelledBy": null
+ },
+ {
+  "name": "a cull hint on exit 124 is timeout(1)'s",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 124,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false,
+   "exitHint": "limit-cpu"
+  },
+  "outcome": "infra-failed",
+  "cause": "timeout",
+  "cancelledBy": null
  }
 ]

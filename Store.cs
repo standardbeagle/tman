@@ -1131,9 +1131,14 @@ public static class Store
     /// The exit hint the program left for run <paramref name="id"/>, removed as it is read; null when there is none or it is
     /// not one short kebab-case word. Anything else is not a hint and is not kept, but never silently: tman says so on stderr.
     /// </summary>
-    public static string? TakeExitHint(string id)
+    public static string? TakeExitHint(string id) => TakeExitHint(id, out DateTime? _);
+
+    /// <summary>As <see cref="TakeExitHint(string)"/>, with when the hint was written (null when there is none).</summary>
+    public static string? TakeExitHint(string id, out DateTime? writtenUtc)
     {
-        var hint = TakeExitHint(id, out var refused);
+        try { writtenUtc = File.Exists(ExitHintPathFor(id)) ? File.GetLastWriteTimeUtc(ExitHintPathFor(id)) : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { writtenUtc = null; }
+        var hint = TakeExitHint(id, out string? refused);
         if (refused is not null) Console.Error.WriteLine($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
         return hint;
     }

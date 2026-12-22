@@ -26,7 +26,8 @@ public static class Help
           --max-cpu P         hold the tree to P% of the machine's CPUs with a kernel quota (Linux: a
                               cgroup, as limit-mem's; Windows: a Job Object CPU rate cap): it is
                               throttled and finishes, never killed. Where no quota can be set (macOS,
-                              no user systemd) tman culls above P% instead, and says so
+                              no user systemd, nested in a tman memory scope) tman says so and the run
+                              goes on without it
           --max-cpu-action A  limit (the default) or kill: cull a tree above max-cpu for 3s, exit 126
           --limit-cpus N      run the tree on N CPUs, enforced by the kernel (affinity; nproc sees N)
           --limit-mem M       hard memory ceiling for the tree, enforced by the kernel; crossing it

@@ -103,7 +103,7 @@ tman init --shims --gitignore
 | `--max-time T` | — | wall-clock limit → kill, exit 124 |
 | `--stall T` | 30m | no output **and** no cpu/io/kernel-io-wait activity for T → kill, exit 125 |
 | `--max-mem M` | — | ceiling on the process tree's RSS (MB or `2g`) → cull, exit 126 |
-| `--max-cpu P` | — | hold the process tree to P% of the machine's online CPUs with a kernel quota, so it is throttled and finishes — see [CPU limits](#cpu-limits). Where no quota can be set it culls instead (as `kill` below), and says so on stderr |
+| `--max-cpu P` | — | hold the process tree to P% of the machine's online CPUs with a kernel quota, so it is throttled and finishes — see [CPU limits](#cpu-limits). Where no quota can be set it says so on stderr and the run goes on without it; it is never culled on a limit |
 | `--max-cpu-action A` | `limit` | `kill`: no quota; process-tree CPU above P% for 3 consecutive 1s ticks → cull, exit 126. A tree held to fewer CPUs (a cgroup quota, `DOTNET_PROCESSOR_COUNT`) is still judged against the machine |
 | `--limit-cpus N` | — | run the whole tree on N CPUs, enforced by the kernel — see [Kernel-enforced limits](#kernel-enforced-limits) |
 | `--limit-mem M` | — | memory ceiling (MB or `2g`) the kernel enforces on the whole tree; crossing it ends the tree → exit 126 |
@@ -136,7 +136,7 @@ is nothing to outrun.
 | --- | --- | --- | --- |
 | `limit-cpus N` | affinity mask, set on the forking thread so the child inherits it before it runs | Job Object affinity | refused, exit 127 |
 | `limit-mem M` | a memory cgroup: a systemd user scope by default, or a leaf in the delegated cgroup the machine config names | Job Object job memory limit | refused, exit 127 |
-| `max-cpu P` | a CPU quota on the same scope or leaf (`CPUQuota`, `cpu.max`), or the cgroup the run is already in | Job Object CPU rate hard cap | culled on samples, said once on stderr |
+| `max-cpu P` | a CPU quota on the same scope or leaf (`CPUQuota`, `cpu.max`), or the cgroup the run is already in | Job Object CPU rate hard cap | not held: said once on stderr, the run goes on (only `max-cpu-action kill` culls) |
 
 - **`limit-cpus` narrows what the tree sees, not just what it gets.** `nproc`, .NET's
   `ProcessorCount`, Go's `GOMAXPROCS` and pytest-xdist's `-n auto` all count N, so a runner starts
@@ -201,12 +201,15 @@ is nothing to outrun.
     `enclosing`. When max-cpu is tighter, the run gets its own scope — and since a scope leaves the
     cgroup it was started in, it carries the tightest CPU quota and `memory.max` it leaves, so a nested
     run is never less bounded than its outer one. A run nested in a tman run with `limit-mem` never
-    leaves its parent's scope; a tighter max-cpu there is culled on instead, and says so.
+    leaves its parent's scope (a scope cannot be made inside another), so a tighter max-cpu there is not
+    held: tman says so once and the run goes on.
   - **Windows** sets a hard CPU rate cap on the run's Job Object (hundredths of a percent of the machine).
-    If Windows refuses it, the run is culled on instead and says so.
+    If Windows refuses it, the run goes on without it and says so.
   - **Where no quota can be set** — macOS, which has no unprivileged CPU quota for a process tree, or a
-    Linux with no user manager or no delegated `cpu` controller — tman culls a tree that stays above P%
-    for 3 seconds, as `max-cpu-action kill` does, and says so once on stderr. It does not throttle by
+    Linux with no user manager or no delegated `cpu` controller — tman says so once on stderr and the run
+    goes on without it. It never culls on a limit: a limit is a promise to throttle, and a build culled at
+    exit 126 for using the cores it was given is a broken build (beagle-ab2, 2026-12-22, a nested run in
+    fleet-run's memory scope). `max-cpu-action kill` is the way to ask for a cull. It does not throttle by
     stopping and continuing the tree (SIGSTOP/SIGCONT): a tman that died between the two would leave
     the whole tree stopped, with nothing to wake it.
   - **A throttled run is reported, so slow reads as held, not stuck.** `tman list` shows its state as
@@ -1607,7 +1610,13 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   not retry (no label) counts as `queue-timeout`. A program may write one word to the file
   `$TMAN_EXIT_HINT_FILE` names before it exits: `busy` before an exit 75 says the exit is a busy exit by
   design (`cancelled` / `busy` by `owner`), not `tempfail`. tman reads the hint only for an exit the
-  program made, records it as `exitHint`, and removes the file. A hold released with a reason starting
+  program made, records it as `exitHint`, and removes the file. tman writes to that file itself when the
+  run is a nested tman run ended by one of its own limits: `<cause>-<its id>` (`limit-cpu-…`,
+  `limit-mem-…`, `limit-max-time-…`, `limit-stall-…`). The outer run takes the cause, on the exit that
+  limit gives (126, 124, 125), only from a run nested in it that ended that way within 10s of the outer
+  run's own end; a stale one (a tolerated `|| true` limit, then a later failing step) is dropped and
+  said. An outer run ended that way passes the cause on to its own outer run, so a run three deep still
+  names it at the top. A hold released with a reason starting
   `no-room:` (`tman release --reason "no-room: …"`, the CI hook giving up after its whole wait) is
   `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
@@ -1615,7 +1624,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a slots-only hold, or an unbooked run with no memory scope): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
-  does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).
+  does (no max-cpu, `max-cpu-action kill`, or a machine where no quota can be set).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it
   did not exit by itself.
 - `queuedAt` is when the run joined its named queue, or, while it waits for a bucket slot, when
@@ -1705,7 +1714,7 @@ always count every admission. A machine with no queues declared reports `"queues
 | 74 | the run store (`~/.tman`, or `TMAN_HOME`) cannot be written; the message says how to fix it |
 | 124 | timed out (`--max-time`) |
 | 125 | stalled (`--stall`) |
-| 126 | culled (`--max-mem` / `--max-cpu` with `kill` or where it cannot be held / `--limit-mem`) |
+| 126 | culled (`--max-mem` / `--max-cpu` with `kill` / `--limit-mem`) |
 | 127 | command / config not found; a program that cannot be started is recorded as `startfailed` with the reason, and gets a digest |
 | 75 | stopped by tman, not by the work: killed on request (`tman kill`, or `--replace` by another run; the record says `KillRequested` and the request's reason), or ended by its queue-timeout before its child started (the record says `QueueTimedOut` and `QueuedSeconds`) |
 | 130 | killed (dedup refusal, Ctrl+C, exit status unknown) |

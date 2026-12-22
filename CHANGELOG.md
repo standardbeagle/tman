@@ -9,30 +9,6 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
-### Added
-
-- **A memory ceiling for a class of runs: `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`.** A CI runner's jobs run in a
-  systemd slice with a `MemoryMax` of its own, while their holds were admitted against the whole host: tman could admit more CI holds
-  than the slice can hold (build3: booked CI-hold memory p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds over
-  16 GB). A run or hold whose labels match every `match-label` pair is a member, and no member is admitted that would take what the
-  class's members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`, work a
-  member books excepted: a member that would waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
-  in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
-  it, joint (`--also-queue`) members included: it neither drains the queue nor holds its reservation. Inside the class, a member that
-  has waited past `backfill-until` keeps its room against later members in every queue. Work a member books (a nested run at any depth, or a CI job's own `tman run`
-  inheriting its hold's labels) is never held by the class, and is charged with its booker: a run's tree at the larger of its own
-  measure and what its nested runs are charged, and a hold at the larger of its booking and what its work takes. A hold is never booked, retries of one job included. A
-  member's end wakes every queue, and only a pass with a member in its line takes the class lock. `tman queue --json` reports
-  `classes: [{name, ceilingMb, heldMb, waiting, source}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl`,
-  `class-ceiling-passes.kdl`, `class-ceiling-charge.kdl`, `class-ceiling-tree.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with
-  unprotected variants that must fail (docs/design/scheduling.md §6.1).
-- **Drop-in config files: `~/.tman/tman.d/*.kdl`** are read after `tman.kdl`, in file-name order, so a tool can own its part of the
-  machine's config (the CI hooks' `class "ci"`). A declaration made in two files is applied from neither, except a limit (`class`,
-  `user-reserve`, `run-ceiling`), which binds at its strictest. Either way it is a config error naming both, on stderr, on `tman queue` and in `tman queue --json`'s `configErrors`; everything else in the files still applies.
-- **`size.learned=1` on a CI hold: its caller learned its size.** Such a hold is taken at its booking, not at its job's p90 history,
-  so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history. It is
-  not passed down through `TMAN_LABELS`: the runs a job starts are booked by their own history.
-
 ### Changed
 
 - `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
@@ -65,6 +41,47 @@ below 1.0, behavior changes land in minor releases.
   release --force` releases anyway and names the work it leaves unbooked. A memory
   scope is matched by its whole path, not its last segment. A tree deeper than the walk's 16 records refuses a slot wait
   rather than guess what the rest holds, and the walk's short waits for ended ancestors end together.
+
+## [0.28.3] - 2026-12-22
+
+### Added
+
+- **A memory ceiling for a class of runs: `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`.** A CI runner's jobs run in a
+  systemd slice with a `MemoryMax` of its own, while their holds were admitted against the whole host: tman could admit more CI holds
+  than the slice can hold (build3: booked CI-hold memory p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds over
+  16 GB). A run or hold whose labels match every `match-label` pair is a member, and no member is admitted that would take what the
+  class's members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`, work a
+  member books excepted: a member that would waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
+  in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
+  it, joint (`--also-queue`) members included: it neither drains the queue nor holds its reservation. Inside the class, a member that
+  has waited past `backfill-until` keeps its room against later members in every queue. Work a member books (a nested run at any depth, or a CI job's own `tman run`
+  inheriting its hold's labels) is never held by the class, and is charged with its booker: a run's tree at the larger of its own
+  measure and what its nested runs are charged, and a hold at the larger of its booking and what its work takes. A hold is never booked, retries of one job included. A
+  member's end wakes every queue, and only a pass with a member in its line takes the class lock. `tman queue --json` reports
+  `classes: [{name, ceilingMb, heldMb, waiting, source}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl`,
+  `class-ceiling-passes.kdl`, `class-ceiling-charge.kdl`, `class-ceiling-tree.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with
+  unprotected variants that must fail (docs/design/scheduling.md §6.1).
+- **Drop-in config files: `~/.tman/tman.d/*.kdl`** are read after `tman.kdl`, in file-name order, so a tool can own its part of the
+  machine's config (the CI hooks' `class "ci"`). A declaration made in two files is applied from neither, except a limit (`class`,
+  `user-reserve`, `run-ceiling`), which binds at its strictest. Either way it is a config error naming both, on stderr, on `tman queue` and in `tman queue --json`'s `configErrors`; everything else in the files still applies.
+- **`size.learned=1` on a CI hold: its caller learned its size.** Such a hold is taken at its booking, not at its job's p90 history,
+  so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history. It is
+  not passed down through `TMAN_LABELS`: the runs a job starts are booked by their own history.
+
+### Fixed
+
+- **max-cpu never culls unless asked to.** max-cpu is a limit the kernel holds; where no quota can be set (macOS, no user manager, no
+  delegated cpu controller, or a run nested in a tman run's memory scope, which it may not leave and in which a scope cannot be made)
+  0.28.2 fell back to culling a tree that stayed above it. On beagle-ab2 (2026-12-22) a `.tman.kdl` alias with `defaults { max-cpu 98 }`,
+  nested in fleet-run's scope, was culled at exit 126 for using the cores it had, at least 12 runs in an evening. Now tman says once
+  that the limit cannot be held here and the run goes on (`CpuHold.Unheld`); only `--max-cpu-action kill` culls.
+- **A nested run ended by a limit tells its outer run why.** A cull (126), max-time (124) or stall (125) in a nested tman run reached
+  its outer run only as the exit, which its outcome read as `tool-missing`. The nested run now writes its cause (`limit-cpu`,
+  `limit-mem`, `limit-max-time`, `limit-stall`, `limit-culled`) to the exit hint file its outer run gave it, and the outer run's
+  outcome is `infra-failed` with that cause, on the matching exit only. Only the outer run's own hint file in this store is written.
+  The word names the nested run (`limit-cpu-<id>`), and the outer run takes it only from a run nested in it that ended by that cause
+  within 10s of its own end, so a stale one (a tolerated limit, then an unrelated exit 125) cannot turn a real failure into an infra
+  fault. An outer run ended that way passes the cause on, so three deep the top run names it too. Model: `tests/Statewalk/models/max-cpu-hold.kdl`; new outcome vectors in `outcome-vectors.json`.
 
 ## [0.28.2] - 2026-12-22
 
