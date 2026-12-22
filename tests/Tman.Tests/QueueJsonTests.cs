@@ -258,7 +258,8 @@ public class QueueJsonTests : IDisposable
         var hold = TmanProcess.Run(_home.Path, _cwd.Path, null,
             "hold", "--cores", "2", "--mem", "1g", "--queue", "q", "--label", "task=T7", "--pid", "999999999");
         // a hold for a pid that is gone ends at once; one for a live pid is what a scheduler books
-        Assert.Equal(0, (await hold).Exit);
+        var held = await hold;
+        Assert.True(held.Exit == 0, $"exit {held.Exit}: {held.Err}");
         var list = await TmanProcess.Run(_home.Path, _cwd.Path, null, "list", "--json", "--all", "--label", "task=T7");
         var run = Assert.Single(JsonDocument.Parse(list.Out).RootElement.GetProperty("runs").EnumerateArray());
         Assert.True(run.GetProperty("hold").GetBoolean());

@@ -110,7 +110,7 @@ public class ListJsonTests : IDisposable
 
         var runs = await Runs("--all");
         Assert.Equal(2, runs.Count);
-        Assert.Single(runs, r => !IsNull(r, "outerId"));
+        Assert.True(runs.Count(r => !IsNull(r, "outerId")) == 1, $"no run names its outer: {string.Join('\n', runs)}\n{ran.Err}");
     }
 
     [UnixFact("runs true through the built tman")]
