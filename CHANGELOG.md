@@ -9,27 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
-## [0.28.2] - 2026-12-22
-
 ### Added
 
-- CPU-capped admission: a run whose memory fits, but which waits only on cores, starts at the cores that are free, held to them by a
-  CPU quota (the scope, cgroup or Job Object that holds `max-cpu`), its memory booked in full. Never under half its predicted cores and at least one; judged by
-  the same rule as any run of that size, so the line, a reservation, `backfill-until` and a starving waiter hold it as before, and a
-  draining waiter ahead is passed only when its start is kept or the capped run ends first on its stretched duration. Every projected
-  end (a reservation's ETA, backfill, `predictedEndAt`, `expectedStartAt`, the measured memory curve) stretches a capped run by the work's uncapped CPU
-  curve, now recorded per tenth of each run's life (the record's `CpuCurve`, the history's `cpuCurve`): the mean of max(1, cores ÷ grant). Without a curve the stretch is the
-  p90 peak ÷ grant. A capped run that holds a slot a waiter wants, or any while a waiter drains the queue, is raised toward its
-  prediction from freed cores before anything new is admitted, and its runner widens the quota; a grant never goes down. The record
-  carries `cappedFromCores` and `cappedAtCores`; `measured.jsonl` logs `capped` and `uncapped`; `tman queue --json`'s probe carries
-  `cappedAdmitsAtCores`. Unset, `scheduler { cpu-capped }` is `on` where measured admission is on and `observe` elsewhere (`observe` logs
-  `would-cap`); `"off"` turns it off. Design: docs/design/scheduling.md §5 I5, §7 A4, §17. Never on macOS, nor for holds, exclusive runs, services,
-  joint or light runs. On one runner a filtered test run predicted at 5.3 cores re-queued 73 times behind bookings while 2.7 cores and
-  7.9 GB stood idle. Replayed over two runners' records of 2026-12-20 (bookings only): on the one the replay reproduces (31 cores), 45
-  runs started capped, waits fell from 138 to 121 hours, the small runs' p90 from 107 s to 91 s, the big runs' from 504 s to 482 s, CI's
-  6.9 to 6.3 hours; the capped runs took 0.03 hours longer in all. With measured admission on, the measured room already admitted all but
-  4 of them. On the other (9.4 cores), which the replay does not reproduce (its simulated waits are ten times the recorded), waits fell
-  from 2257 to 1696 hours and CI's from 380 to 350.
 - **A memory ceiling for a class of runs: `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`.** A CI runner's jobs run in a
   systemd slice with a `MemoryMax` of its own, while their holds were admitted against the whole host: tman could admit more CI holds
   than the slice can hold (build3: booked CI-hold memory p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds over
@@ -51,6 +32,28 @@ below 1.0, behavior changes land in minor releases.
 - **`size.learned=1` on a CI hold: its caller learned its size.** Such a hold is taken at its booking, not at its job's p90 history,
   so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history. It is
   not passed down through `TMAN_LABELS`: the runs a job starts are booked by their own history.
+
+## [0.28.2] - 2026-12-22
+
+### Added
+
+- CPU-capped admission: a run whose memory fits, but which waits only on cores, starts at the cores that are free, held to them by a
+  CPU quota (the scope, cgroup or Job Object that holds `max-cpu`), its memory booked in full. Never under half its predicted cores and at least one; judged by
+  the same rule as any run of that size, so the line, a reservation, `backfill-until` and a starving waiter hold it as before, and a
+  draining waiter ahead is passed only when its start is kept or the capped run ends first on its stretched duration. Every projected
+  end (a reservation's ETA, backfill, `predictedEndAt`, `expectedStartAt`, the measured memory curve) stretches a capped run by the work's uncapped CPU
+  curve, now recorded per tenth of each run's life (the record's `CpuCurve`, the history's `cpuCurve`): the mean of max(1, cores ÷ grant). Without a curve the stretch is the
+  p90 peak ÷ grant. A capped run that holds a slot a waiter wants, or any while a waiter drains the queue, is raised toward its
+  prediction from freed cores before anything new is admitted, and its runner widens the quota; a grant never goes down. The record
+  carries `cappedFromCores` and `cappedAtCores`; `measured.jsonl` logs `capped` and `uncapped`; `tman queue --json`'s probe carries
+  `cappedAdmitsAtCores`. Unset, `scheduler { cpu-capped }` is `on` where measured admission is on and `observe` elsewhere (`observe` logs
+  `would-cap`); `"off"` turns it off. Design: docs/design/scheduling.md §5 I5, §7 A4, §17. Never on macOS, nor for holds, exclusive runs, services,
+  joint or light runs. On one runner a filtered test run predicted at 5.3 cores re-queued 73 times behind bookings while 2.7 cores and
+  7.9 GB stood idle. Replayed over two runners' records of 2026-12-20 (bookings only): on the one the replay reproduces (31 cores), 45
+  runs started capped, waits fell from 138 to 121 hours, the small runs' p90 from 107 s to 91 s, the big runs' from 504 s to 482 s, CI's
+  6.9 to 6.3 hours; the capped runs took 0.03 hours longer in all. With measured admission on, the measured room already admitted all but
+  4 of them. On the other (9.4 cores), which the replay does not reproduce (its simulated waits are ten times the recorded), waits fell
+  from 2257 to 1696 hours and CI's from 380 to 350.
 
 ### Changed
 
