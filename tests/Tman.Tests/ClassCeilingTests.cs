@@ -427,6 +427,75 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
     }
 
+    /// <summary>
+    /// A member booking no memory is held by a class charged exactly its ceiling: have + 0 > ceiling never holds it there, and a charge
+    /// cut to the ceiling sits exactly at it. Model: class-ceiling-charge.kdl, need-zero-at-ceiling.
+    /// </summary>
+    [Fact]
+    public void AMemberBookingNoMemory_IsHeldByAClassAtExactlyItsCeiling()
+    {
+        Rec("member000001", 4 * 1024, admitted: true);
+        Rec("member000002", 4 * 1024, admitted: true);
+        var w = Rec("zero00000001", 0, admitted: false);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+    }
+
+    static readonly (string, string)[] Job = [("task", "build"), ("step", "compile"), ("run", "r17")];
+
+    static RunRecord Work(string id, long memMb, bool admitted)
+    {
+        var r = Rec(id, memMb, admitted, kind: null);
+        r.Labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["task"] = "build", ["step"] = "compile", ["run"] = "r17" };
+        Store.Save(r);
+        return r;
+    }
+
+    /// <summary>
+    /// A pass whose line holds work a member hold books (a run of its task, step and run; not a member itself) takes the class lock: its
+    /// admission raises the hold's charge, and taken without the lock it could land under another queue's pass that read the charge
+    /// before it. Model: class-ceiling-charge.kdl, booked-lockless.
+    /// </summary>
+    [Fact]
+    public void APassWithBookedWorkInItsLine_IsBusy_WhileTheClassLockIsHeld()
+    {
+        Labelled(Rec("taskhold0001", 2 * 1024, admitted: true, hold: true), Job);
+        var w = Work("jobwork0001", 4 * 1024, admitted: false);
+        using var held = Admission.ClaimGate(Arbiter.ClassesGate, TimeSpan.FromSeconds(2));
+        Assert.NotNull(held);
+        Assert.Equal(Arbiter.Outcome.GateBusy, Arbiter.Pass("q", null, TimeSpan.FromMilliseconds(200)));
+        Assert.Null(Reload(w).AdmittedUtc);
+    }
+
+    /// <summary>
+    /// A run of an admitted hold's task, step and run starts on the hold's booking without a pass, so it is running and never admitted:
+    /// it is charged with the hold all the same. Counting only admitted work charged it to nobody.
+    /// Model: class-ceiling-charge.kdl, direct-work-uncharged.
+    /// </summary>
+    [Fact]
+    public void ARunStartedOnItsHoldsBooking_IsChargedWithTheHold()
+    {
+        Labelled(Rec("taskhold0001", 2 * 1024, admitted: true, hold: true), Job);
+        var run = Work("jobwork0001", 0, admitted: true);
+        run.AdmittedUtc = null;
+        run.AdmittedMemMb = null;
+        run.CurrentMemMb = 7 * 1024;
+        Store.Save(run);
+        Assert.Equal(7 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
+    /// <summary>A drop-in whose name holds a line break is read like any other: in the bundle it split its own marker line, refusing the config.</summary>
+    [UnixFact("a file name with a line break")]
+    public void ADropInNamedWithALineBreak_IsRead()
+    {
+        _home.WriteFile("tman.kdl", Queue);
+        _home.WriteFile(Path.Combine("tman.d", "ci.kdl"), Ci);
+        File.WriteAllText(Path.Combine(_home.Path, "tman.d", "odd\nname.kdl"), "user-reserve { cores 1; mem 1g }\n");
+        Assert.Equal(8 * 1024, Assert.Single(Config.MachineClasses()).CeilingMb);
+        Assert.Equal(new UserReserve(1, 1024), Config.MachineUserReserve());
+    }
+
     /// <summary>size.learned is the caller's word about the run it labels, so it is not passed down: a job's own runs are booked by their history.</summary>
     [UnixFact("runs a real tman apphost")]
     public async Task SizeLearned_IsNotInheritedByTheRunsARunStarts()

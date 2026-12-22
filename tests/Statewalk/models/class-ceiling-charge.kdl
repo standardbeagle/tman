@@ -5,11 +5,17 @@
 //
 // Holds, ceiling 4: three member holds t1-t3 of 2 units, all of one CI job (the same task, step and run labels: a hold and its retries).
 // Each is charged its booking; none is another's work (RunClass.BookedBy never books a hold).
-// Grown, ceiling 4: an admitted member hold g of 1 unit whose job's run c (booked by g through the labels it inherited) takes 1 unit or
-// grows to 3; and members m1, m2 of 1. g and its work are charged together, at the larger of g's booking and what its runs take.
-// Zero, ceiling 4: a member w of 2 that grows to 5, and a member z that books no memory (a queue with a slot budget and no mem-default, or
-// `--mem 0`) and no admitted run books. A full class holds it like any member: have + 0 <= 4. A verdict stands until the next pass, and
-// w does not change while z's admission is fresh.
+// Grown, ceiling 5: an admitted member hold g booking 1 unit, whose work is two runs: c, a job's run that inherited g's labels and was
+// admitted by a pass, and d, a run of the same task, step and run that started on g's booking without a pass (Program: sameWork), so it
+// is running and never admitted. Each takes 1 unit or grows to 2. Members m1-m3 of 1. g and its work are charged together, at the larger
+// of g's booking and what all its running work takes.
+// Zero, ceiling 4: a member w of 2 that grows to exactly the ceiling (4) and past it (5), and a member z that books no memory (a queue with
+// a slot budget and no mem-default, or `--mem 0`), which no admitted run books, and which takes 1 unit once it runs. A class at or past
+// its ceiling holds it: have + 0 > 4, or need 0 and have >= 4. A verdict stands until the next pass: w does not change while z's
+// admission is fresh.
+// Lock, ceiling 4: a member hold of 1 whose work r (3 units, booked through the hold, not a member itself) waits in queue Q1, and a
+// member n of 2 in queue Q2. Q2's pass takes the class lock and reads the charge; Q1's pass takes it too when its line holds a run a
+// class would charge, so the charge a locked pass judged by holds until it lets go.
 model "class-ceiling-charge"
 fixture "ci-class-charge"
 actor "pass" role="pass"
@@ -38,17 +44,32 @@ machine "BookingHold" {
     instance "g"
 }
 
-machine "HoldsWork" {
-    state "Small" initial=#true terminal=#true observe="c: g's job's run, taking 1 unit (within g's booking)"
-    state "Grown" terminal=#true observe="taking 3 units, past g's booking"
+// the work's real use in units: Small 1, Grown 2; growth is the run's own, not an admission, so it is allowed only into room
+machine "QueuedWork" {
+    state "Small" initial=#true terminal=#true observe="c: g's job's run, admitted by a pass, taking 1 unit"
+    state "Grown" terminal=#true observe="taking 2"
     instance "c"
-    // growth is the run's own, not an admission: it is allowed here only into room, so a state past the ceiling is an admission's
     action "growC" environment=#true description="c grows" {
-        requires "count(Member, Admitted) + 3 <= 4"
+        requires "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + count(DirectWork, Small) + count(DirectWork, Grown) + count(DirectWork, Grown) + 1 <= 5"
         move from="Small" to="Grown"
         roles "work"
     }
     action "shrinkC" environment=#true description="c gives it back" {
+        move from="Grown" to="Small"
+        roles "work"
+    }
+}
+
+machine "DirectWork" {
+    state "Small" initial=#true terminal=#true observe="d: a run of g's task, step and run, started on g's booking without a pass, taking 1 unit"
+    state "Grown" terminal=#true observe="taking 2"
+    instance "d"
+    action "growD" environment=#true description="d grows" {
+        requires "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + count(DirectWork, Small) + count(DirectWork, Grown) + count(DirectWork, Grown) + 1 <= 5"
+        move from="Small" to="Grown"
+        roles "work"
+    }
+    action "shrinkD" environment=#true description="d gives it back" {
         move from="Grown" to="Small"
         roles "work"
     }
@@ -59,9 +80,10 @@ machine "Member" {
     state "Admitted" terminal=#true observe="admitted"
     instance "m1"
     instance "m2"
-    // have: g's group at the larger of its booking (1) and what its runs take (c), and the members
-    action "admitM" description="have + 1 <= 4" {
-        requires "(c is Small and count(Member, Admitted) + 1 + 1 <= 4) or (c is Grown and count(Member, Admitted) + 3 + 1 <= 4)"
+    instance "m3"
+    // have: g's group at the larger of its booking (1) and what all its running work takes (c and d, 2 to 4), and the members
+    action "admitM" description="have + 1 <= 5" {
+        requires "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + count(DirectWork, Small) + count(DirectWork, Grown) + count(DirectWork, Grown) + 1 <= 5"
         move from="Waits" to="Admitted"
         roles "pass"
     }
@@ -73,11 +95,17 @@ machine "Member" {
 
 machine "Grower" {
     state "Small" initial=#true terminal=#true observe="w: an admitted member taking 2 units"
-    state "Big" terminal=#true observe="grown to 5: the class is past its ceiling by growth"
+    state "Full" terminal=#true observe="grown to exactly the ceiling (4)"
+    state "Big" terminal=#true observe="grown to 5: past the ceiling"
     instance "w"
-    action "growW" environment=#true description="w grows" {
+    action "growW" environment=#true description="w grows to the ceiling" {
         requires "not (z is Fresh)"
-        move from="Small" to="Big"
+        move from="Small" to="Full"
+        roles "work"
+    }
+    action "growWPast" environment=#true description="and past it" {
+        requires "not (z is Fresh)"
+        move from="Full" to="Big"
         roles "work"
     }
     action "shrinkW" environment=#true description="w gives it back" {
@@ -85,15 +113,21 @@ machine "Grower" {
         move from="Big" to="Small"
         roles "work"
     }
+    action "shrinkWFull" environment=#true description="w gives it back" {
+        requires "not (z is Fresh)"
+        move from="Full" to="Small"
+        roles "work"
+    }
 }
 
 machine "ZeroMember" {
     state "Waits" initial=#true terminal=#true observe="z: a member booking no memory, which no admitted run books"
-    state "Fresh" terminal=#true observe="admitted by this pass"
+    state "Fresh" terminal=#true observe="admitted by this pass; it takes 1 unit once it runs"
     state "Settled" terminal=#true observe="admitted; the next pass has come"
     instance "z"
-    action "admitZ" description="have + 0 <= 4" {
-        requires "(w is Small and 2 + 0 <= 4) or (w is Big and 5 + 0 <= 4)"
+    // RunClass.Blocker: held when have + need > ceiling, or when it needs nothing and the class is at its ceiling (have >= ceiling)
+    action "admitZ" description="have + 0 <= 4, and have < 4 since it needs 0" {
+        requires "(w is Small and 2 + 0 <= 4 and 2 < 4) or (w is Full and 4 + 0 <= 4 and 4 < 4) or (w is Big and 5 + 0 <= 4 and 5 < 4)"
         move from="Waits" to="Fresh"
         roles "pass"
     }
@@ -107,9 +141,73 @@ machine "ZeroMember" {
     }
 }
 
+machine "LockedPass" {
+    state "Idle" initial=#true terminal=#true observe="Q2's pass is not running"
+    state "ReadLow" terminal=#true observe="Q2's pass holds the class lock and read the charge with r waiting: 1 unit"
+    state "ReadHigh" terminal=#true observe="it read the charge with r admitted: 3 units"
+    instance "q2"
+    action "lockLow" description="Q2's pass takes the lock and reads the class" {
+        requires "r is Waits"
+        move from="Idle" to="ReadLow"
+        roles "pass"
+    }
+    action "lockHigh" description="Q2's pass takes the lock and reads the class" {
+        requires "r is Admitted"
+        move from="Idle" to="ReadHigh"
+        roles "pass"
+    }
+    action "unlockLow" description="and lets it go when its pass ends" {
+        requires "not (n is Fresh)"
+        move from="ReadLow" to="Idle"
+        roles "pass"
+    }
+    action "unlockHigh" description="and lets it go when its pass ends" {
+        move from="ReadHigh" to="Idle"
+        roles "pass"
+    }
+}
+
+machine "BookedWork" {
+    state "Waits" initial=#true terminal=#true observe="r: work the hold books, not a member, waiting in Q1's line"
+    state "Admitted" terminal=#true observe="admitted by Q1's pass: the hold's group is charged 3"
+    instance "r"
+    // Q1's line holds a run a class would charge, so its pass takes the class lock: it cannot run while Q2's holds it
+    action "admitR" description="Q1's pass" {
+        requires "q2 is Idle"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsR" environment=#true description="it ends, and the next joins Q1's line" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "LockMember" {
+    state "Waits" initial=#true terminal=#true observe="n: a member of 2 units in Q2"
+    state "Fresh" terminal=#true observe="admitted by Q2's pass, which still holds the lock"
+    state "Settled" terminal=#true observe="admitted"
+    instance "n"
+    action "admitN" description="Q2's pass, on the charge it read: have + 2 <= 4" {
+        requires "(q2 is ReadLow and 1 + 2 <= 4) or (q2 is ReadHigh and 3 + 2 <= 4)"
+        move from="Waits" to="Fresh"
+        roles "pass"
+    }
+    action "settlesN" environment=#true description="its pass goes on" {
+        move from="Fresh" to="Settled"
+        roles "work"
+    }
+    action "endsN" environment=#true description="it ends, and the next joins the line" {
+        move from="Settled" to="Waits"
+        roles "work"
+    }
+}
+
 // what the admitted task holds take is within the ceiling
 invariant "holds-within-ceiling" "count(TaskHold, Admitted) + count(TaskHold, Admitted) <= 4"
 // what g's work and the members take is within the ceiling
-invariant "booked-work-counted" "not (c is Grown and count(Member, Admitted) + 3 > 4) and not (c is Small and count(Member, Admitted) + 1 > 4)"
-// no member is admitted while its class is past the ceiling
-invariant "no-admission-past-ceiling" "not (z is Fresh and w is Big)"
+invariant "booked-work-counted" "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + count(DirectWork, Small) + count(DirectWork, Grown) + count(DirectWork, Grown) <= 5"
+// what an admission adds is within the ceiling: z takes 1 once it runs, so it is never admitted beside w's 4 or 5
+invariant "no-admission-past-ceiling" "not (z is Fresh and (w is Full or w is Big))"
+// the charge a locked pass admitted by is the charge while it holds the lock: r's 3 units do not arrive under it
+invariant "locked-charge-stands" "not (n is Fresh and r is Admitted)"

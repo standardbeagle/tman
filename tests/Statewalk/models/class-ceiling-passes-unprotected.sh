@@ -81,10 +81,27 @@ variant class-ceiling-charge self-booked holds-within-ceiling \
   'requires "count(TaskHold, Admitted) > 0 or 0 + 2 <= 4"'
 # a run its hold books was charged nothing, and the hold only its booking: growth past the booking was counted nowhere
 variant class-ceiling-charge overage-dropped booked-work-counted \
-  'requires "(c is Small and count(Member, Admitted) + 1 + 1 <= 4) or (c is Grown and count(Member, Admitted) + 3 + 1 <= 4)"' \
-  'requires "count(Member, Admitted) + 1 + 1 <= 4"'
-# a member of need 0 was never held, booked by another run or not
+  'requires "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + count(DirectWork, Small) + count(DirectWork, Grown) + count(DirectWork, Grown) + 1 <= 5"
+        move from="Waits" to="Admitted"' \
+  'requires "count(Member, Admitted) + 1 + 1 <= 5"
+        move from="Waits" to="Admitted"'
+# the charge as b596795 had it: only admitted work counted, and a run of the hold's task, step and run starts on its booking without a
+# pass, so it is never admitted and was charged to nobody
+variant class-ceiling-charge direct-work-uncharged booked-work-counted \
+  'requires "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + count(DirectWork, Small) + count(DirectWork, Grown) + count(DirectWork, Grown) + 1 <= 5"
+        move from="Waits" to="Admitted"' \
+  'requires "count(Member, Admitted) + count(QueuedWork, Small) + count(QueuedWork, Grown) + count(QueuedWork, Grown) + 1 <= 5"
+        move from="Waits" to="Admitted"'
+# a member of need 0 was never held, booked by another run or not (535addf)
 variant class-ceiling-charge need-zero-exempt no-admission-past-ceiling \
-  'requires "(w is Small and 2 + 0 <= 4) or (w is Big and 5 + 0 <= 4)"' \
-  'requires "w is Small or w is Big"'
+  'requires "(w is Small and 2 + 0 <= 4 and 2 < 4) or (w is Full and 4 + 0 <= 4 and 4 < 4) or (w is Big and 5 + 0 <= 4 and 5 < 4)"' \
+  'requires "w is Small or w is Full or w is Big"'
+# held only when have + need > ceiling (b596795): a need-0 member passed a class charged exactly its ceiling
+variant class-ceiling-charge need-zero-at-ceiling no-admission-past-ceiling \
+  ' and 4 < 4)' \
+  ')'
+# the lock as b596795 took it: only for a line holding a member, so Q1's pass admitted the hold's work under Q2's
+variant class-ceiling-charge booked-lockless locked-charge-stands \
+  'requires "q2 is Idle"' \
+  'requires "r is Waits"'
 exit $failed
