@@ -675,7 +675,10 @@ for agent holds.
     the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
     steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
     from the peer's store through the channel admission already uses (`physical-host ... peer`,
-    within `PeerTimeout`), and judged by the same rules. Each hop of the walk is read where its id
+    within `PeerTimeout`), and judged by the same rules. A WSL peer whose share gives no answer (Windows refuses
+    `\\wsl.localhost` to a scheduled task's S4U logon, every time) is read inside its distro with `wsl.exe`, never
+    starting one that is stopped (`WslPeer`): the record, and for the second look a fresh release mark, in the same
+    order as on the share. The first walk ignores that mark on either way in, and nests. Each hop of the walk is read where its id
     lives, so a run a peer-nested step starts reads the step here and its parent on the peer. A non-hex id is never read. A peer that
     cannot be asked (no physical-host peer configured, no answer in time) shows nothing, so the step
     books as its own (`unknown-parent`), and the note says why: a record of a schema this tman does not

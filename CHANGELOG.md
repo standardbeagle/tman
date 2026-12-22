@@ -38,6 +38,16 @@ below 1.0, behavior changes land in minor releases.
   its eight places; a failed write ended the sweep. A side file that cannot be read for a moment no longer starts its record again, and one left half
   written is removed.
 
+## [0.28.6] - 2026-12-22
+
+### Fixed
+
+- **A Windows run started by a scheduled task nests under its hold in WSL again.** Windows refuses `\\wsl.localhost` to a task that runs
+  whether or not its user is logged on, so tman could not read the hold that `peer:<id>` names, however often it asked, and the run booked
+  its room a second time beside that hold (bt-e2e on build4, 2026-12-22). When the share gives no answer, tman now reads the record inside
+  the distro the peer's path names, with `wsl.exe`: only while that distro is running, so it is never started for this, in no window, within
+  3 seconds and 1 MB. When that gives no answer either, the run books as its own, and says why on stderr and in its record (`notNested`).
+
 ## [0.28.5] - 2026-12-22
 
 ### Fixed

@@ -161,9 +161,59 @@ internal static class Nesting
 
     static RunRecord? ReadPeer(string id, out string? miss)
     {
-        miss = null;
         if (!IsRecordId(id)) { miss = "not a record id"; return null; }
         if (Config.MachinePhysicalHost()?.Peer is not { } store) { miss = "no physical-host peer is configured"; return null; }
+        return ReadPeer(store, id, WslPeer.Read, out miss, out _);   // a release under way is judged where the run looks again (PeerParentGoing)
+    }
+
+    /// <summary>
+    /// The record from <paramref name="store"/>, or through <paramref name="insideWsl"/> when the store's path gives no answer.
+    /// <paramref name="releasing"/>: whether a release has just marked it, which only the read inside the distro says; null from the path.
+    /// </summary>
+    internal static RunRecord? ReadPeer(string store, string id, Func<string, string, WslPeer.Answer?> insideWsl, out string? miss, out bool? releasing)
+    {
+        releasing = null;
+        var record = ReadPeerFile(store, id, out miss);
+        // no answer from the path. A WSL store may still answer inside its distro (a scheduled task has no share)
+        return miss is null ? LivePeer(record, out miss) : ReadPeerInside(store, id, insideWsl, miss, out miss, out releasing);
+    }
+
+    /// <summary>The record as <paramref name="insideWsl"/> reads it, where the store's path did not say enough (<paramref name="why"/>).</summary>
+    static RunRecord? ReadPeerInside(string store, string id, Func<string, string, WslPeer.Answer?> insideWsl, string why, out string? miss, out bool? releasing)
+    {
+        releasing = null;
+        var inside = insideWsl(store, id);
+        if (inside is not { Miss: null })
+        {
+            PeerUnanswered = true;
+            miss = inside is null ? why : $"{why}; {inside.Miss}";
+            return null;
+        }
+        releasing = inside.Releasing;
+        return LivePeer(inside.Record, out miss);
+    }
+
+    /// <summary><paramref name="record"/> when it shows a live run this tman can read; else null, and why.</summary>
+    static RunRecord? LivePeer(RunRecord? record, out string? miss)
+    {
+        miss = null;
+        if (record is not { } r) { miss = "the peer store has no such record"; return null; }
+        // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
+        // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
+        if (r.Schema is not (RunRecord.CurrentSchema or RunRecord.JointWaitingSchema))
+        {
+            miss = $"the peer's record is schema {r.Schema} and this tman reads {RunRecord.CurrentSchema} (run the same tman on both surfaces)";
+            return null;
+        }
+        if (r.IsFinished) { miss = "the peer's run has ended"; return null; }
+        if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) { miss = "the peer's run has not beaten its heartbeat lately"; return null; }
+        return r;
+    }
+
+    /// <summary>The record's file, or null when the store answered that it has none; <paramref name="miss"/> when it did not answer.</summary>
+    static RunRecord? ReadPeerFile(string store, string id, out string? miss)
+    {
+        miss = null;
         var read = Task.Run(() =>
         {
             try
@@ -177,26 +227,12 @@ internal static class Nesting
         });
         try
         {
-            if (!read.Wait(Capacity.PeerTimeout))
-            {
-                PeerUnanswered = true;
-                miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}";
-                return null;
-            }
-            if (!read.Result.Answered) { PeerUnanswered = true; miss = "the peer store could not be read"; return null; }
-            if (read.Result.Record is not { } r) { miss = "the peer store has no such record"; return null; }
-            // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
-            // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
-            if (r.Schema is not (RunRecord.CurrentSchema or RunRecord.JointWaitingSchema))
-            {
-                miss = $"the peer's record is schema {r.Schema} and this tman reads {RunRecord.CurrentSchema} (run the same tman on both surfaces)";
-                return null;
-            }
-            if (r.IsFinished) { miss = "the peer's run has ended"; return null; }
-            if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) { miss = "the peer's run has not beaten its heartbeat lately"; return null; }
-            return r;
+            if (!read.Wait(Capacity.PeerTimeout)) miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}";
+            else if (!read.Result.Answered) miss = "the peer store could not be read";
+            else return read.Result.Record;
         }
-        catch (AggregateException) { PeerUnanswered = true; miss = "the peer store could not be read"; return null; }
+        catch (AggregateException) { miss = "the peer store could not be read"; }
+        return null;
     }
 
     /// <summary>
@@ -429,28 +465,46 @@ internal static class Nesting
         answered = true;
         if (!IsRecordId(id)) return "is not a record id the peer can be asked about";
         if (Config.MachinePhysicalHost()?.Peer is not { } store) return "cannot be asked about: no physical-host peer is configured";
-        var runs = Path.Combine(store, "runs");
+        return PeerParentGoing(store, id, WslPeer.Read, out answered);
+    }
+
+    /// <summary>
+    /// The marks are read before the record, each within its own time: a share that hangs on the first must still leave the
+    /// read inside the distro its turn, which looks at both. A record alone does not show the hold still holds.
+    /// </summary>
+    internal static string? PeerParentGoing(string store, string id, Func<string, string, WslPeer.Answer?> insideWsl, out bool answered)
+    {
+        answered = true;
+        const string BeingReleased = "was being released when this run looked (that release may yet be refused)";
+        var marked = PeerMarkedReleasing(store, id);
+        if (marked is true) return BeingReleased;
+        PeerUnanswered = false;
+        var live = ReadPeer(store, id, insideWsl, out var miss, out var releasing);
+        // the path gave the record and not its marks (one file reads faster than a directory lists): inside the distro both are read
+        if (live is not null && (marked ?? releasing) is null)
+            live = ReadPeerInside(store, id, insideWsl, "the peer store did not show whether it is being released", out miss, out releasing);
+        if (live is null) { answered = !PeerUnanswered; return $"cannot be shown live on the peer ({miss})"; }
+        return releasing is true ? BeingReleased : null;
+    }
+
+    /// <summary>
+    /// Whether a release has just marked run <paramref name="id"/> in <paramref name="store"/>; null when its path gave no answer in time.
+    /// The peer's releaser cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here, so a release killed
+    /// there mid-scan stops runs here for up to that long (each release writes a mark of its own: <see cref="Store.MarkReleasing"/>).
+    /// </summary>
+    static bool? PeerMarkedReleasing(string store, string id)
+    {
         var read = Task.Run(() =>
         {
-            // the peer's releaser cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here, so a release
-            // killed there mid-scan stops runs here for up to that long (each release writes a mark of its own: Store.MarkReleasing)
-            if (Directory.Exists(runs)
-                && Directory.EnumerateFiles(runs, id + ".*.releasing").Any(m => DateTime.UtcNow - File.GetLastWriteTimeUtc(m) < Store.UnnamedMarkLife))
-                return (Going: "was being released when this run looked (that release may yet be refused)", Answered: true);
-            PeerUnanswered = false;   // this thread's own (ReadPeer sets it)
-            return ReadPeer(id, out var miss) is null ? (Going: $"cannot be shown live on the peer ({miss})", Answered: !PeerUnanswered) : (Going: (string?)null, Answered: true);
+            var runs = Path.Combine(store, "runs");
+            try
+            {
+                return !Directory.Exists(runs) ? (bool?)null
+                    : Directory.EnumerateFiles(runs, id + ".*.releasing").Any(m => DateTime.UtcNow - File.GetLastWriteTimeUtc(m) < Store.UnnamedMarkLife);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
         });
-        try
-        {
-            if (read.Wait(Capacity.PeerTimeout * 2)) { answered = read.Result.Answered; return read.Result.Going; }
-            answered = false;
-            return "cannot be shown live: the peer store did not answer in time";
-        }
-        catch (AggregateException e) when (e.InnerException is IOException or UnauthorizedAccessException)
-        {
-            answered = false;
-            return $"cannot be shown live: the peer store cannot be read ({e.InnerException.Message})";
-        }
+        return read.Wait(Capacity.PeerTimeout) ? read.Result : null;
     }
 
     /// <summary>
