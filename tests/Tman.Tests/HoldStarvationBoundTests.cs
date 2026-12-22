@@ -181,6 +181,78 @@ public class HoldStarvationBoundTests : IDisposable
         Assert.False(Admits(big, [.. all, quick], admitted));
     }
 
+    // load on this host that nothing booked: a 1-core container hold no history ends, and a 5-core hold past backfill-until that would
+    // fit beside it (6 of 8) but for the outside load. The later hold's job lasts 28 seconds
+    static (RunRecord Big, RunRecord Later, List<RunRecord> All, List<RunRecord> Admitted) BesideOutsideLoad()
+    {
+        var container = Record("container001", 1, 1024, hold: true, TimeSpan.FromHours(5), admitted: true);
+        var big = Record("bighold00001", 5, 8192, hold: true, TimeSpan.FromMinutes(20));
+        var later = Record("laterhold001", 1, 1024, hold: true, TimeSpan.Zero, prediction: Job(28, 26));
+        return (big, later, [container, big, later], [container]);
+    }
+
+    [Theory]
+    [InlineData(3.0, 0L)]      // 1 + 5 + 3 cores of 8
+    [InlineData(0.0, 8192L)]   // 1 + 8 + 8 GB of 16
+    public void AWaitingHoldOutsideLoadKeepsOut_KeepsNoPlace_AndALaterHoldThatFitsPasses(double outsideCores, long outsideMemMb)
+    {
+        // no rule starts a hold past outside load beside other bookings, and nothing says when that load ends: kept behind it, a later hold
+        // waited for its queue timeout with room for it (final review of #115, finding 1; INV-D3)
+        var outside = new Admission.AdmissionCost(outsideCores, outsideMemMb);
+        var (big, later, all, admitted) = BesideOutsideLoad();
+        Assert.False(Admission.Admits(big, Eight, Cost(big), false, all, admitted, outside), "the outside load keeps the big hold out");
+        Assert.True(Admission.Admits(later, Eight, Cost(later), false, all, admitted, outside),
+            "a later hold that fits waited behind a hold only outside load keeps out");
+    }
+
+    [Fact]
+    public void OnAnEmptyQueueWithThePeerBusy_AWaitingHoldOutsideLoadKeepsOut_KeepsNoPlace()
+    {
+        // nothing admitted, but the peer is busy: the starvation rule does not start the hold, and it does not fit beside the load
+        var q = Eight with { PeerBusy = true };
+        var outside = new Admission.AdmissionCost(4, 0);
+        var (big, later, _, _) = BesideOutsideLoad();
+        List<RunRecord> all = [big, later];
+        Assert.False(Admission.Admits(big, q, Cost(big), false, all, [], outside));
+        Assert.True(Admission.Admits(later, q, Cost(later), false, all, [], outside));
+    }
+
+    [Fact]
+    public void OnAnOtherwiseEmptyQueueWithThePeerIdle_AWaitingHoldKeepsItsPlace_WhateverTheOutsideLoad()
+    {
+        // the starvation rule starts the hold once nothing is admitted here and the peer is idle, whatever the outside load: with nothing
+        // admitted now, and once a CI hold projected to end has ended
+        var outside = new Admission.AdmissionCost(4, 0);
+        var (big, _, _, _) = BesideOutsideLoad();
+        var later = Record("laterhold001", 1, 1024, hold: true, TimeSpan.Zero);
+        Assert.True(Admission.Admits(big, Eight, Cost(big), false, [big, later], [], outside), "past the bound, on an empty queue, it starts");
+        Assert.False(Admission.Admits(later, Eight, Cost(later), false, [big, later], [], outside),
+            "a later hold passed a waiting hold the starvation rule starts");
+        var ci = Record("cihold000001", 1, 1024, hold: true, TimeSpan.FromMinutes(15), admitted: true, prediction: Job(1800, 1500));
+        List<RunRecord> all = [ci, big, later];
+        Assert.False(Admission.Admits(big, Eight, Cost(big), false, all, [ci], outside));
+        Assert.False(Admission.Admits(later, Eight, Cost(later), false, all, [ci], outside),
+            "a later hold passed a waiting hold that starts once the CI hold has ended");
+    }
+
+    [Fact]
+    public void AStarvingFiniteRunOutsideLoadKeepsOut_KeepsItsPlace_ForTheStarvationRuleStartsIt()
+    {
+        // the starvation rule starts a finite run beside holds and outside load alike, once the peer is idle: outside load is no reason to
+        // take its place away. The later hold fits only the measured room, past the budget, so it is not exempt (StartsBesideHolds)
+        var outside = new Admission.AdmissionCost(7.5, 0);
+        var container = Record("container001", 1, 1024, hold: true, TimeSpan.FromHours(5), admitted: true);
+        var run = Record("build0000001", 8, 8192, hold: false, TimeSpan.FromMinutes(20));
+        var later = Record("laterhold001", 7.5, 1024, hold: true, TimeSpan.Zero);
+        List<RunRecord> all = [container, run, later];
+        bool Room(Admission.AdmissionCost c) => c.Cores <= 7.5;
+        Assert.True(Admission.Admits(run, Eight, Cost(run), false, all, [container], outside), "the starvation rule starts it past the outside load");
+        var busy = Eight with { PeerBusy = true };
+        Assert.False(Admission.Admits(run, busy, Cost(run), false, all, [container], outside, Room));
+        Assert.False(Admission.Admits(later, busy, Cost(later), false, all, [container], outside, Room),
+            "a later hold past the budget passed a starving run that starts once the peer is idle");
+    }
+
     static RunRecord PeerJobHold(string id, DateTime at, double wallSeconds, string on = Capacity.OnPeer)
     {
         var r = new RunRecord

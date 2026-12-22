@@ -126,6 +126,27 @@ public sealed class AlsoQueueTests : IDisposable
         Assert.NotNull(Reload(plain).AdmittedUtc);   // pg being full holds back neither the cores nor the line of the default queue
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AJointHoldAnAdmittedRunsWorkTook_KeepsNoPlaceInItsOtherQueueEither(bool waiterIsAHold)
+    {
+        // pg counts 2 slots: an admitted run holds one, a waiter past backfill-until needs both, so it waits for that run to end. A hold the
+        // run's own work took needs the free one: kept behind the waiter in pg, the run would wait on itself, as it would in its own queue
+        // (Admission.TakenByAdmittedWork; final review of #117)
+        var parent = Holder("holdera00001", "default", ["pg"]);
+        var both = Waiter("needsboth001", "pg", [], cores: 0, memMb: 0, joinedAgo: TimeSpan.FromMinutes(20));
+        both.AdmittedSlots = 2;
+        both.Hold = waiterIsAHold;
+        Store.Save(both);
+        var joint = Waiter("jointhold001", "default", ["pg"]);
+        joint.Hold = true;
+        joint.WithinRun = "endedrun0001";
+        Assert.Equal("pg", Admission.AlsoBlocker(joint, [parent, both, joint]));   // no admitted run's work: it keeps its place
+        joint.WithinRun = parent.Id;
+        Assert.Null(Admission.AlsoBlocker(joint, [parent, both, joint]));
+    }
+
     [Fact]
     public void ASlotFreedInTheOtherQueue_AdmitsTheWaiter_WithNoEventOtherThanTheReleaseItself()
     {
