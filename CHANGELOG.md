@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-12-22
+
 ### Added
 
 - **A memory ceiling for a class of runs: `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`.** A CI runner's jobs run in a
