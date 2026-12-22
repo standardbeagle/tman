@@ -938,13 +938,39 @@ public static class Store
     /// outer run the starting run is the work of, so a release of that hold sees work whose record is not saved yet
     /// (<see cref="StartingUnder"/>). Best effort: a store that cannot take it leaves the child to the short wait it had before.
     /// </summary>
-    internal static void MarkStarting(string id, string? parentId = null, string? outerId = null)
+    internal static void MarkStarting(string id, string? parentId = null, string? outerId = null, bool required = false)
+    {
+        try { WriteMark(StartingPathFor(id), RunnerLines() + $"parent={parentId ?? ""}\nouter={outerId ?? ""}\n"); }
+        // a run that is the work of another must be seen by that run's release: a mark it could not write is one nothing sees
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { if (required) throw Unwritable(e); }
+    }
+
+    /// <summary>The lines that name this process as a mark's writer: its pid and its start, which a reader checks it still is.</summary>
+    static string RunnerLines()
     {
         var me = ProcUtil.OwnStart();
-        var text = $"pid={Environment.ProcessId}\nstart={me.Utc.Ticks}\nticks={me.Ticks?.ToString(CultureInfo.InvariantCulture) ?? ""}\n" +
-                   $"parent={parentId ?? ""}\nouter={outerId ?? ""}\n";
-        try { File.WriteAllText(StartingPathFor(id), text); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return $"pid={Environment.ProcessId}\nstart={me.Utc.Ticks}\nticks={me.Ticks?.ToString(CultureInfo.InvariantCulture) ?? ""}\n";
+    }
+
+    /// <summary>
+    /// Writes a mark whole or not at all: to a temporary file, then renamed over the mark. A reader never finds it empty or half
+    /// written, which a rewrite in place (truncate, then write) showed it between the two, read as a mark naming nothing.
+    /// </summary>
+    static void WriteMark(string path, string text)
+    {
+        var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+        try
+        {
+            // a store a run has not saved into yet may have no runs directory
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            Delete(tmp);
+            throw;
+        }
     }
 
     /// <summary>Takes back <see cref="MarkStarting"/> once the record is saved, or the start failed.</summary>
@@ -1001,8 +1027,8 @@ public static class Store
     /// </summary>
     internal static bool StartUnderWay(StartingMark mark) =>
         mark.Pid > 0
-            ? mark.Pid == Environment.ProcessId
-              || ProcUtil.Identify(mark.Pid, mark.RunnerStartUtc, mark.RunnerStartTicks) == ProcessIdentity.Mine
+            // the start is compared even for this process's own pid: a runner that died may have left its pid to this one
+            ? ProcUtil.Identify(mark.Pid, mark.RunnerStartUtc, mark.RunnerStartTicks) == ProcessIdentity.Mine
             : DateTime.UtcNow - mark.WrittenUtc < UnnamedMarkLife;
 
     /// <summary>True while run <paramref name="id"/> has said it is starting, has not saved its record yet, and its runner lives.</summary>
@@ -1046,13 +1072,31 @@ public static class Store
     /// <summary>
     /// Says that hold <paramref name="id"/> is being released, before the release looks for work under it: a run about to nest
     /// under the hold writes its starting mark first and then looks for this, so one of the two always sees the other
-    /// (<see cref="Nesting.VerifyParentStillHolds"/>). Taken back when the release is refused; a finished hold's goes with it.
+    /// (<see cref="Nesting.VerifyParentStillHolds"/>). It names the releasing process as a starting mark does, so one a release
+    /// left when it was killed mid-scan stops no run once that process is gone, and the sweep removes it. Taken back when the
+    /// release is refused or fails; a finished hold's goes with it.
     /// </summary>
-    internal static void MarkReleasing(string id) => Writing(() => File.WriteAllText(ReleasingPathFor(id), ""));
+    internal static void MarkReleasing(string id) => Writing(() => WriteMark(ReleasingPathFor(id), RunnerLines()));
 
     internal static void ClearReleasing(string id) => Delete(ReleasingPathFor(id));
 
-    internal static bool IsReleasing(string id) => File.Exists(ReleasingPathFor(id));
+    /// <summary>True while a release of hold <paramref name="id"/> is under way: its mark is there and the process that wrote it lives.</summary>
+    internal static bool IsReleasing(string id) => ReadStartingAt(ReleasingPathFor(id), id) is { } m && StartUnderWay(m);
+
+    /// <summary>Removes release marks whose releaser is gone (killed mid-scan): nothing else would, while the hold lives on.</summary>
+    internal static int SweepReleasingMarks()
+    {
+        var removed = 0;
+        string[] paths;
+        try { paths = Directory.Exists(RunsDir) ? Directory.GetFiles(RunsDir, "*.releasing") : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+        foreach (var path in paths)
+        {
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (ReadStartingAt(path, id) is { } m && !StartUnderWay(m) && Delete(path)) removed++;
+        }
+        return removed;
+    }
 
     static string ReleasingPathFor(string id) => Path.Combine(RunsDir, id + ".releasing");
 

@@ -591,15 +591,24 @@ for agent holds.
     `Nesting.IsAdmitted`, not by a `Running` state) while a run is its work: a live record naming it as
     `parentId` or `outerId`, a starting mark naming it (a run whose record is not saved yet), or a run
     on the physical-host peer naming `peer:<hold>`; and it refuses when the peer's store does not
-    answer, since that work cannot be shown absent. The release and a run about to nest each write
+    answer within 10 s, since that work cannot be shown absent (a peer store with no `runs/` directory
+    has had no tman run there, and has no work). The release and a run about to nest each write
     before they read: the release marks the hold releasing (`runs/<id>.releasing`) and then looks; the
     run writes its starting mark and then looks at the hold again (`Nesting.VerifyParentStillHolds`),
-    stopping with `parent-released` (exit 75) if it is going. Of two that cross, one sees the other
-    (model `nesting-ids.kdl`). `--force` releases anyway and names the runs left under it, which run on
-    with nothing booking them. A hold is still ended under its work in two ways: `--force`, and the
-    sweep ending a detached hold whose owner process is gone (`Reaper.EndIfOwnerGone`), whose tree is
-    then the owner's leftover. A peer with no physical-host peer configured here cannot be read, and is
-    not looked at; and a broker restart that loses its holds is the known gap: its jobs re-book (below);
+    stopping with `parent-released` (exit 75) if it is going. A run under `peer:<hold>` looks in the
+    peer's store, for the hold's release mark and its record, and a peer that does not answer stops
+    it too. Of two that cross, one sees the other, on one surface or across two (model
+    `nesting-ids.kdl`). Both marks are written whole (a temporary file renamed over the mark), so a
+    rewrite never shows a reader an empty one, and a run that cannot write its mark does not run. Each
+    names the process that wrote it: a release killed mid-scan, like a runner killed mid-start, leaves
+    a mark that stops nothing once that process is gone, and the sweep removes it. Across the
+    surfaces a writer cannot be asked whether it lives, so a mark there counts for 60 s from its
+    write. `--force` marks the hold releasing too, releases it whatever runs under it, and names the
+    runs left, which run on with nothing booking them. A hold is still ended under its work in two
+    ways: `--force`, and the sweep ending a detached hold whose owner process is gone
+    (`Reaper.EndIfOwnerGone`), whose tree is then the owner's leftover. Where this surface has no
+    physical-host peer configured, the peer's store cannot be found, so a release here cannot see
+    work there; and a broker restart that loses its holds is the known gap: its jobs re-book (below);
   - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
     the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
     steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
@@ -658,6 +667,16 @@ for agent holds.
   model had no state for (`DiedStarting`), and a run that decided, then marked, then started, which
   the release model had collapsed into one step (`Decided`, `Marked`, `Verified`). Seventeen
   variants.
+
+  A fifth review found the same omission one level out. The release model's run lived on the hold's
+  surface, so the cross-surface run (a step under `peer:<hold>`, whose verify returned at once) had
+  no machine, and "one sees the other" was proved only for the case that had it. And the marks were
+  modelled as atomic and immortal while the code wrote one in place (truncate, then write) and left a
+  release's behind when the release died. The lesson is the third reading of the same rule: every
+  writer the model has must be modelled as able to stop between any two of its steps, every reader on
+  every surface that acts on the rule needs its own machine, and a protection argued for "the run"
+  holds only for the runs the model names. The models now have a peer run (`rp`) and a releaser that
+  dies mid-scan (`ReleaserDead`), and two more variants.
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as

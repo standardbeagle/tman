@@ -26,6 +26,8 @@ public static class Reaper
         // a runner that died between marking its start and saving its record left a mark nothing takes back: a child naming
         // it would wait out ParentStartDeadline for a record that is not coming, and a release of its hold would see it for good
         Store.SweepStartingMarks();
+        // and a release killed mid-scan left its mark: once its releaser is gone it stops no run, and goes
+        Store.SweepReleasingMarks();
         History.Sweep();
         // the temp dirs of runs whose tman died before it could remove them
         PrivateTmp.Sweep();

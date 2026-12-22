@@ -349,27 +349,62 @@ internal static class Nesting
     /// release marks itself first and then looks for marks (<c>tman release</c>), so of two that cross, at least one sees the
     /// other: a release that sees the mark is refused, and a run that sees the release stops here as an infrastructure fault
     /// (exit 75), never running unpaid under a hold that has gone. A parent that has ended since the walk read it is the same.
-    /// A peer parent's release is the peer's: it looks at this store's records (<see cref="PeerWorkUnder"/>).
+    /// A <c>peer:</c> parent is looked at in the peer's store, where its release marks itself and then reads this store's marks
+    /// (<see cref="PeerWorkUnder"/>): the same two writes and two reads across the surfaces. A peer that cannot be read now
+    /// cannot show the hold still holds, and stops the run too.
     /// </summary>
     internal static void VerifyParentStillHolds(string? parentId)
     {
-        if (parentId is not { Length: > 0 } || parentId.StartsWith(PeerPrefix, StringComparison.Ordinal)) return;
-        // never a path component unless it is an id, or the name of a live record's own file
-        var live = IsRecordId(parentId) ? Store.Load(parentId) : Store.LoadLive().FirstOrDefault(r => r.Id == parentId);
-        var ended = live is not { IsFinished: false };
-        if (!ended && !Store.IsReleasing(live!.Id)) return;
+        if (parentId is not { Length: > 0 }) return;
+        string? going;
+        if (parentId.StartsWith(PeerPrefix, StringComparison.Ordinal)) going = PeerParentGoing(parentId[PeerPrefix.Length..]);
+        else
+        {
+            // never a path component unless it is an id, or the name of a live record's own file
+            var live = IsRecordId(parentId) ? Store.Load(parentId) : Store.LoadLive().FirstOrDefault(r => r.Id == parentId);
+            going = live is not { IsFinished: false } ? "has ended"
+                : Store.IsReleasing(live.Id) ? "was being released when this run looked (that release may yet be refused)" : null;
+        }
+        if (going is null) return;
         throw new KnownError(
-            $"parent-released: run {parentId}, which this run would nest under, {(ended ? "has ended" : "is being released")}; " +
+            $"parent-released: run {parentId}, which this run would nest under, {going}; " +
             "this run will not run as its work with nothing paying for it",
             ["Run it again: under a live parent it nests, and with none it books as its own"],
             Runner.ExitStoppedByTman);
     }
 
+    /// <summary>Why the peer's hold <paramref name="id"/> cannot be shown to still hold, or null when it does.</summary>
+    static string? PeerParentGoing(string id)
+    {
+        if (!IsRecordId(id)) return "is not a record id the peer can be asked about";
+        if (Config.MachinePhysicalHost()?.Peer is not { } store) return "cannot be asked about: no physical-host peer is configured";
+        var runs = Path.Combine(store, "runs");
+        var read = Task.Run(() =>
+        {
+            // the peer's releaser cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here
+            var releasing = Path.Combine(runs, id + ".releasing");
+            if (File.Exists(releasing) && DateTime.UtcNow - File.GetLastWriteTimeUtc(releasing) < Store.UnnamedMarkLife)
+                return "was being released when this run looked (that release may yet be refused)";
+            return ReadPeer(id, out var miss) is null ? $"cannot be shown live on the peer ({miss})" : null;
+        });
+        try { return read.Wait(Capacity.PeerTimeout * 2) ? read.Result : $"cannot be shown live: the peer store did not answer in time"; }
+        catch (AggregateException e) when (e.InnerException is IOException or UnauthorizedAccessException)
+        {
+            return $"cannot be shown live: the peer store cannot be read ({e.InnerException.Message})";
+        }
+    }
+
+    /// <summary>
+    /// How long a release waits for the peer's store. Longer than a nesting decision's <see cref="Capacity.PeerTimeout"/>: a peer
+    /// whose VM is stopped can take seconds to answer from the other side, and a refusal costs a person a retry.
+    /// </summary>
+    internal static TimeSpan ReleasePeerTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// The runs in the physical-host peer's store that are the work of hold <paramref name="holdId"/> here (their parent or outer
     /// run is <c>peer:&lt;holdId&gt;</c>): live records, and starting marks. Null, with <paramref name="miss"/> saying why, when
-    /// the peer is configured and cannot be read within <see cref="Capacity.PeerTimeout"/>; empty when no peer is configured,
-    /// which is a surface no peer nests from.
+    /// the peer is configured and cannot be read within <see cref="ReleasePeerTimeout"/>; empty when no peer is configured, or
+    /// its store has no runs directory (no tman has run there), which are surfaces no peer nests from.
     /// </summary>
     internal static List<string>? PeerWorkUnder(string holdId, out string? miss)
     {
@@ -380,13 +415,15 @@ internal static class Nesting
         {
             var found = new List<string>();
             var runs = Path.Combine(store, "runs");
-            if (!Directory.Exists(runs)) return null;
+            if (!Directory.Exists(store)) return null;
+            if (!Directory.Exists(runs)) return found;
             foreach (var path in Directory.EnumerateFiles(runs))
             {
                 var file = Path.GetFileName(path);
-                if (file.EndsWith(".json", StringComparison.Ordinal))
+                // a file that goes while it is read (a record archived, a mark taken back) is a run that ended or saved: gone
+                try
                 {
-                    try
+                    if (file.EndsWith(".json", StringComparison.Ordinal))
                     {
                         using var reader = new StreamReader(Store.OpenForRead(path));
                         var r = System.Text.Json.JsonSerializer.Deserialize(reader.ReadToEnd(), RunRecordJsonContext.Default.RunRecord);
@@ -394,20 +431,20 @@ internal static class Nesting
                             && (r.Hold || Clock.UtcNow - r.HeartbeatUtc <= Capacity.PeerStale))
                             found.Add(PeerPrefix + r.Id);
                     }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+                    // the peer's runner cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here
+                    else if (file.EndsWith(".starting", StringComparison.Ordinal)
+                             && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < Store.UnnamedMarkLife
+                             && File.ReadAllText(path).Split('\n').Any(l => l.TrimEnd('\r') is var t && (t == "parent=" + name || t == "outer=" + name)))
+                        found.Add(PeerPrefix + Path.GetFileNameWithoutExtension(file));
                 }
-                // the peer's runner cannot be asked whether it lives: a fresh mark counts, as an unnamed one does here
-                else if (file.EndsWith(".starting", StringComparison.Ordinal)
-                         && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < Store.UnnamedMarkLife
-                         && File.ReadAllText(path).Split('\n').Any(l => l.TrimEnd('\r') is var t && (t == "parent=" + name || t == "outer=" + name)))
-                    found.Add(PeerPrefix + Path.GetFileNameWithoutExtension(file));
+                catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or System.Text.Json.JsonException) { }
             }
             return found;
         });
         try
         {
-            if (!read.Wait(Capacity.PeerTimeout)) { miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}"; return null; }
-            if (read.Result is not { } found) { miss = "the peer store cannot be read"; return null; }
+            if (!read.Wait(ReleasePeerTimeout)) { miss = $"the peer store did not answer within {Canon.Duration(ReleasePeerTimeout)}"; return null; }
+            if (read.Result is not { } found) { miss = $"the peer store {store} is not there"; return null; }
             return found;
         }
         catch (AggregateException e) when (e.InnerException is IOException or UnauthorizedAccessException)

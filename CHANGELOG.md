@@ -34,7 +34,9 @@ below 1.0, behavior changes land in minor releases.
   with `parent-unsaved` (exit 75), unless the mark's runner has died, whose mark the sweep removes. `tman release` refuses
   an admitted hold while runs nested under it, or its work, still run, start (a starting mark naming it), or run on the
   physical-host peer, and while that peer's store does not answer; a run about to nest under a hold being released stops
-  with `parent-released` (exit 75). `tman release --force` releases anyway and names the work it leaves unbooked. A memory
+  with `parent-released` (exit 75), a run under `peer:<hold>` looking in the peer's store. Both marks are written whole and
+  name their writer, so a release killed mid-scan stops no run. A peer store with no `runs/` directory has no work. `tman
+  release --force` releases anyway and names the work it leaves unbooked. A memory
   scope is matched by its whole path, not its last segment. A tree deeper than the walk's 16 records refuses a slot wait
   rather than guess what the rest holds, and the walk's short waits for ended ancestors end together.
 

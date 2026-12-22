@@ -444,7 +444,7 @@ public static partial class Program
         // the work of a run that is live now, whose record is saved only once its command starts (or it queues): marked first, then
         // the parent looked at again, so a release of that hold either sees this run or is seen by it (Nesting.VerifyParentStillHolds)
         var marked = !string.IsNullOrEmpty(record.ParentId) || !string.IsNullOrEmpty(record.OuterId);
-        if (marked) Store.MarkStarting(record.Id, record.ParentId, record.OuterId);
+        if (marked) Store.MarkStarting(record.Id, record.ParentId, record.OuterId, required: true);
         try
         {
             if (marked)
@@ -938,31 +938,43 @@ public static partial class Program
                 // The release marks itself before it looks, and a run about to nest marks itself before it looks again
                 // (Nesting.VerifyParentStillHolds): of two that cross, one sees the other. The peer's runs under it are looked for in
                 // the peer's store, and a peer that cannot be read refuses the release, since its work cannot be shown absent
-                if (Nesting.IsAdmitted(r) && !force)
+                if (Nesting.IsAdmitted(r))
                 {
+                    // --force marks it too: a run arriving during a forced release sees it going and does not nest under it
                     Store.MarkReleasing(r.Id);
-                    var work = Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id)
-                        .Concat(Store.StartingUnder(r.Id)).Distinct().ToList();
-                    var peerWork = Nesting.PeerWorkUnder(r.Id, out var peerMiss);
-                    if (peerWork is not null) work.AddRange(peerWork);
-                    if (work.Count > 0 || peerWork is null)
+                    List<string> work;
+                    List<string>? peerWork;
+                    string? peerMiss;
+                    try
+                    {
+                        work = Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id)
+                            .Concat(Store.StartingUnder(r.Id)).Distinct().ToList();
+                        peerWork = Nesting.PeerWorkUnder(r.Id, out peerMiss);
+                        if (peerWork is not null) work.AddRange(peerWork);
+                    }
+                    catch
+                    {
+                        // a scan that failed decided nothing: the hold lives on, and work may nest under it again
+                        Store.ClearReleasing(r.Id);
+                        throw;
+                    }
+                    if (force && work.Count > 0)
+                        Console.Error.WriteLine(
+                            $"tman: --force: releasing hold {r.Id} with {string.Join(", ", work)} still under it; they keep running, and nothing books them");
+                    else if (force && peerWork is null)
+                        Console.Error.WriteLine($"tman: --force: releasing hold {r.Id} though the physical-host peer could not be read ({peerMiss})");
+                    else if (work.Count > 0 || peerWork is null)
                     {
                         Store.ClearReleasing(r.Id);
                         Console.Error.WriteLine(work.Count > 0
                             ? $"tman: hold {r.Id} still pays for {string.Join(", ", work)}, which run under it; it is not released while they run. " +
                               "End them first (tman kill <id>), release it once they finish, or release it now with --force and leave them unbooked"
                             : $"tman: hold {r.Id} cannot be shown to have no work on the physical-host peer ({peerMiss}); it is not released. " +
-                              "Release it once the peer answers, or now with --force");
+                              "Release it once the peer answers; if the peer is down for good (its VM stopped, its store gone), " +
+                              "`tman release --force` releases it now, and any work there runs on unbooked");
                         failed++;
                         continue;
                     }
-                }
-                else if (force && Nesting.IsAdmitted(r)
-                         && Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id)
-                             .Concat(Store.StartingUnder(r.Id)).Concat(Nesting.PeerWorkUnder(r.Id, out _) ?? []).Distinct().ToList() is { Count: > 0 } left)
-                {
-                    Console.Error.WriteLine(
-                        $"tman: --force: releasing hold {r.Id} with {string.Join(", ", left)} still under it; they keep running, and nothing books them");
                 }
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
                 if (r.Detached)
