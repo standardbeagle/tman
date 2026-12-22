@@ -108,11 +108,13 @@ public static partial class TreeStats
                 var status = NtQuerySystemInformation(SystemProcessInformation, buffer, size, out _);
                 if (status == StatusInfoLengthMismatch) continue;
                 if (status != 0) return false;
-                // SYSTEM_PROCESS_INFORMATION, 64-bit: NextEntryOffset at 0, CreateTime at 32, UniqueProcessId at 80
+                // SYSTEM_PROCESS_INFORMATION, 64-bit: NextEntryOffset at 0, NumberOfThreads at 4, CreateTime at 32, UniqueProcessId at 80
                 for (var at = 0; ;)
                 {
                     if (Marshal.ReadInt64(buffer, at + 80) == pid)
                     {
+                        // no threads: it has exited, and only a handle somebody holds keeps its entry
+                        if (Marshal.ReadInt32(buffer, at + 4) == 0) return true;
                         startedUtc = DateTime.FromFileTimeUtc(Marshal.ReadInt64(buffer, at + 32));
                         return true;
                     }

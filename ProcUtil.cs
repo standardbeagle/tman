@@ -142,6 +142,13 @@ public static class ProcUtil
             : ProcessIdentity.NotMine;
     }
 
+    /// <summary>True when the pid still names the recorded process and Windows does not let this user open it, so nothing here can end it: it runs elevated.</summary>
+    internal static bool IsMineButClosed(int pid, DateTime? recordedStartUtc, long? recordedStartTicks)
+    {
+        using var mine = OpenIfMine(pid, recordedStartUtc, recordedStartTicks, out var identity);
+        return mine is null && identity == ProcessIdentity.Mine;
+    }
+
     /// <summary>
     /// Kills the recorded process's tree, if the pid still names it. False when part of the tree
     /// could not be killed; each such failure is written to stderr. A pid that no longer names the

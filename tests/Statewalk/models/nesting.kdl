@@ -331,8 +331,8 @@ machine "PeerChild" {
 
 // e is a run that the peer-nested step d starts: its TMAN_RUN_ID is d's id, and d's ParentId is `peer:<hold>`. Its walk reads
 // d here and crosses to the peer at that hop, so it nests while the peer answers, as d did. It books as its own with
-// unknown-parent only once d itself is not nested (d's own booking, if any, then pays, or d has ended), or as unproven when the
-// peer does not answer.
+// unknown-parent only once d itself is not nested (d's own booking, if any, then pays, or d has ended). When the peer does not
+// answer, e nests under d alone, which is live here and joined no queue.
 machine "PeerGrandchild" {
     state "Asked" initial=#true observe="tman run with TMAN_RUN_ID naming the peer-nested step"
     state "NestedRun" observe="tman list: the run under the step, no queue, no admission"
@@ -346,10 +346,16 @@ machine "PeerGrandchild" {
         roles "runner"
         requires "d is NestedRun and q is PeerLive and link is Reachable" bound=#true
     }
-    action "booksPeerUnanswered" environment=#true description="the peer store does not answer at the step's parent's hop" {
-        move from="Asked" to="WaitingUnproven"
+    action "nestsOnTheStepAlone" environment=#true description="the peer store does not answer at the step's parent's hop: the step, live here, joined no queue, so its run joins none" {
+        move from="Asked" to="NestedRun"
         roles "runner"
         requires "d is NestedRun and link is Unreachable" bound=#true
+    }
+    // witness: only a rule that queues it for the peer's silence enables this (nesting-unprotected.sh)
+    action "booksPeerUnanswered" environment=#true description="the peer store does not answer at the step's parent's hop, and the run books as its own" {
+        move from="Asked" to="WaitingUnproven"
+        roles "runner"
+        requires "d is NestedRun and d is Done"
     }
     action "booksUnknownStep" environment=#true description="the step is not nested (it booked, or has ended): unknown-parent or its own booking" {
         move from="Asked" to="WaitingUnknown"
@@ -369,3 +375,4 @@ invariant "a-run-that-joined-no-queue-queues-no-step" "not (c is WaitingUnderNoQ
 invariant "a-silent-peer-is-asked-again" "not (d is WaitingAskedOnce)"
 invariant "a-peer-nested-step-is-paid-for" "d is NestedRun => q is PeerLive"
 invariant "a-peer-nested-steps-run-nests-too" "e is WaitingUnknown => not (d is NestedRun)"
+invariant "a-silent-peer-queues-no-step-of-a-live-run" "not (e is WaitingUnproven)"

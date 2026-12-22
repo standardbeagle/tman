@@ -222,6 +222,27 @@ public class ReaperTests : IDisposable
         Assert.True(Store.Load("elevatedrun1")!.IsFinished);
     }
 
+    [WindowsFact("only Windows refuses to open a process of the same user")]
+    public void KillRun_OfARunItMayNotOpen_LeavesItToTheRunsOwnRunner()
+    {
+        using var elevated = ProcUtilTests.StartUnopenable();
+        try
+        {
+            var r = DeadChildOfADeadRunner("elevatedrun2");
+            r.Pid = elevated.Id;
+            r.ChildStartUtc = elevated.StartTime.ToUniversalTime();
+            r.RunnerPid = Environment.ProcessId;   // its runner lives, and reads the request
+            Store.Save(r);
+            Assert.True(Reaper.KillRun(r, "replaced by newer run"));
+            Assert.Equal("replaced by newer run", Store.ReadKillRequest(r.Id));
+            // with no runner left to ask, nothing ends it, and that is said
+            r.RunnerPid = 2147483645;
+            Store.Save(r);
+            Assert.False(Reaper.KillRun(r, "killed via tman kill"));
+        }
+        finally { elevated.Kill(); elevated.WaitForExit(10_000); }
+    }
+
     /// <summary>
     /// Linux derives a process's wall-clock start from boot time, recomputed on every read, so an
     /// NTP step or a WSL clock resync after sleep moves it. A run recorded before such a step is the

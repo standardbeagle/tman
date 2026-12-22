@@ -175,6 +175,30 @@ public class NestingDecideTests
     }
 
     [Fact]
+    public void AStepOfAnUnqueuedRun_WhoseReservationOnTheSilentPeerCannotBeRead_StillNests()
+    {
+        // frontend -> e2e (no queue, TMAN_RUN_ID=peer:<hold>) -> a hold in a store that does not answer
+        var pause = Nesting.PeerAskAgainAfter;
+        Nesting.PeerAskAgainAfter = TimeSpan.Zero;
+        try
+        {
+            var asked = 0;
+            RunRecord? Silent(string id) { asked++; Nesting.PeerUnanswered = true; return null; }
+            var e2e = Rec("e2e", parent: "peer:abc123", queue: null);
+            var v = Nesting.Decide("e2e", Store(e2e), loadPeer: Silent);
+            Assert.True(v.Nested);
+            Assert.False(v.Bounded);
+            Assert.Equal("e2e", v.Parent?.Id);
+            Assert.True(asked >= Nesting.PeerAsks);
+            // the run that names the silent peer itself has nothing here to nest under, and an answer that the hold is over is an answer
+            Assert.Equal(Nesting.Kind.UnknownParent, Nesting.Decide("peer:abc123", Store(), loadPeer: Silent).Kind);
+            Nesting.PeerUnanswered = false;
+            Assert.Equal(Nesting.Kind.UnknownParent, Nesting.Decide("e2e", Store(e2e), loadPeer: _ => null).Kind);
+        }
+        finally { Nesting.PeerAskAgainAfter = pause; }
+    }
+
+    [Fact]
     public void ARunInAQueueThatBooksNoCoresOrMemory_IsNoParent()
     {
         // it did join a queue, for a slot alone: its child's cores and memory are booked by nobody

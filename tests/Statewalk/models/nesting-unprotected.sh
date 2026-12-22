@@ -67,6 +67,8 @@ variant no-queue-parent-queues a-run-that-joined-no-queue-queues-no-step 'requir
 variant no-queue-parent-ceiling a-run-not-nested-keeps-the-ceiling \
   "requires \"p is Unbounded\" bound=#true${nl}        effect instance=\"cl\" from=\"Unapplied\" to=\"Applied\"" \
   "requires \"p is Unbounded\" bound=#true"
+# review of #121: a step of a run that named its reservation queued for itself while the peer was silent
+variant silent-peer-queues-step a-silent-peer-queues-no-step-of-a-live-run 'requires "d is NestedRun and d is Done"' 'requires "d is NestedRun and link is Unreachable"'
 # 0.28.4: a peer that did not answer once was taken for no parent
 variant peer-asked-once a-silent-peer-is-asked-again 'requires "link is Unreachable and link is Reachable"' 'requires "link is Unreachable"'
 # a `peer:` id trusted when the peer's store does not answer

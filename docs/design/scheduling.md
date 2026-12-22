@@ -633,7 +633,8 @@ for agent holds.
     were compacted cost it once, not once each;
   - a peer that does not answer has said nothing of the hold: it is asked 3 times, a second apart, before its
     step books as its own, and the step's record keeps why (`notNested`), since a server started in a hidden
-    window shows its stderr to nobody;
+    window shows its stderr to nobody. A step further down, inside a live run here that joined no queue, nests
+    under that run while the peer is silent: naming the reservation must not be worse than not naming it;
   - a parent ends its tree before it is released: `tman release` refuses a hold (admitted, by
     `Nesting.IsAdmitted`, not by a `Running` state) while a run is its work: a live record naming it as
     `parentId` or `outerId`, a starting mark naming it (a run whose record is not saved yet), or a run

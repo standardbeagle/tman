@@ -86,6 +86,7 @@ internal static class Nesting
         // child's walk crosses to the peer at that hop. On the peer, ids are the peer's own; one naming a peer of the peer is not followed
         var onPeer = false;
         var next = parentId;
+        RunRecord? unqueued = null;   // the nearest run on the walk, live on this surface, that joined no queue
         for (var depth = 0; depth < MaxDepth; depth++)
         {
             var crosses = next.StartsWith(PeerPrefix, StringComparison.Ordinal);
@@ -104,11 +105,18 @@ internal static class Nesting
                 PeerUnanswered = false;
                 r = read(id);
             }
-            if (r is null && PeerUnanswered) PeerMiss = $"{PeerMiss}, asked {PeerAsks} times";
+            if (r is null && PeerUnanswered)
+            {
+                // a run here that joined no queue nests its steps whatever stands above it: one that named its reservation on the peer
+                // must not be worse off, while the peer is silent, than one that named nothing (bt-e2e's servers)
+                if (unqueued is not null) return new(Kind.UnderUnqueued, unqueued);
+                PeerMiss = $"{PeerMiss}, asked {PeerAsks} times";
+            }
             if (r is null || r.IsFinished) return new(Kind.UnknownParent, null, onPeer);
             if (!IsAdmitted(r)) return new(Kind.ParentNotAdmitted, r, onPeer);
             if ((r.AdmittedCores ?? 0) > 0 || (r.AdmittedMemMb ?? 0) > 0) return new(Kind.UnderBooking, r, onPeer);
             if (r.Hold) return new(Kind.UnderSlotsHold, r, onPeer);
+            if (!onPeer && r.Queue is null) unqueued ??= r;
             if (r.ParentId is not { } up)
                 return onPeer ? new(Kind.UnboundedParent, r, true)
                     : InScopeOf(memScope, r.Id) ? new(Kind.UnderBooking, r)
