@@ -24,7 +24,7 @@ below 1.0, behavior changes land in minor releases.
   what its work takes. A hold is never booked, retries of one job included. A
   member's end wakes every queue, and only a pass with a member in its line takes the class lock. `tman queue --json` reports
   `classes: [{name, ceilingMb, heldMb, waiting, source}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl`,
-  `class-ceiling-passes.kdl`, `class-ceiling-charge.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with
+  `class-ceiling-passes.kdl`, `class-ceiling-charge.kdl`, `class-ceiling-tree.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with
   unprotected variants that must fail (docs/design/scheduling.md §6.1).
 - **Drop-in config files: `~/.tman/tman.d/*.kdl`** are read after `tman.kdl`, in file-name order, so a tool can own its part of the
   machine's config (the CI hooks' `class "ci"`). A declaration made in two files is applied from neither, except a limit (`class`,

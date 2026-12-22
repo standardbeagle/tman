@@ -743,7 +743,7 @@ waiter's stderr, as `waitingOn` in `tman queue --json`, `waitingForClass` in `tm
 
 `tman queue` says per class `class "ci": ceiling 24.0GB; held 20.0GB; 1 waiting on the ceiling`, and `tman queue --json` carries
 `classes`: `[{"name": "ci", "ceilingMb": 24576, "heldMb": 20480, "waiting": 1, "source": "~/.tman/tman.d/ci.kdl"}]` (`waiting`: members the class holds now; a hold of running work is never one; `source`: the file that declared it, which tells two copies apart).
-docs/design/scheduling.md §6 has the rules beside backfill and reservations; the models are `tests/Statewalk/models/class-ceiling.kdl` (what a class guarantees), `class-ceiling-passes.kdl` (how the passes keep it), `class-ceiling-charge.kdl` (what it charges), `class-ceiling-children.kdl` (booked work, as deadlock freedom) and `class-ceiling-config.kdl` (a class in two files).
+docs/design/scheduling.md §6 has the rules beside backfill and reservations; the models are `tests/Statewalk/models/class-ceiling.kdl` (what a class guarantees), `class-ceiling-passes.kdl` (how the passes keep it), `class-ceiling-charge.kdl` and `class-ceiling-tree.kdl` (what it charges), `class-ceiling-children.kdl` (booked work, as deadlock freedom) and `class-ceiling-config.kdl` (a class in two files).
 
 ### A struggling machine
 
