@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.4] - 2026-12-22
+
 ### Changed
 
 - `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
