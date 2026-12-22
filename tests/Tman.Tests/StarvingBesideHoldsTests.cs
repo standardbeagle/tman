@@ -128,6 +128,34 @@ public class StarvingBesideHoldsTests : IDisposable
     }
 
     [Fact]
+    public void AHoldWhoseTmanRunIdNamesNoAdmittedRun_KeepsItsPlace_LikeAnyLaterHold()
+    {
+        // as above, but TMAN_RUN_ID names no run admitted here: a stale environment (a shell started from a run that has ended), or an id
+        // no record has (the CI hooks once wrote ci-<runner>). The hold is no run's work, so nothing ahead can be waiting on it; skipping
+        // the line, it passed every waiter for as long as that environment lasted
+        var (_, later, all, admitted) = OverByProjectedHolds();
+        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        foreach (var stale in new[] { "endedrun0001", "build0000001" })
+        {
+            later.WithinRun = stale;
+            Assert.False(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
+                $"a hold under TMAN_RUN_ID={stale}, which names no admitted run, passed a starving run it holds back");
+        }
+    }
+
+    [Fact]
+    public void AHoldTakenByThePeersRunsWork_PassesAStarvingRun_ForThatRunMayBeWaitingOnIt()
+    {
+        // a Windows CI job's step carries TMAN_RUN_ID=peer:<its hold's id>: the run is in the peer's store, which this pass does not read,
+        // and the starving run may be waiting for the peer to go idle, which waits on this hold (review of #117, finding 8)
+        var (_, later, all, admitted) = OverByProjectedHolds();
+        later.WithinRun = "peer:cihold000009";
+        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        Assert.True(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
+            "a hold of the peer's admitted work kept its place behind a run that waits for the peer");
+    }
+
+    [Fact]
     public void OverTheBudgetByWorkThatNeverEnds_AStarvingRunCannotStart_SoAHoldThatFitsPassesIt()
     {
         // 6.5 cores of 6 by a service (it never ends) and an agent's hold (no prediction: projected to stay): the starvation rule never

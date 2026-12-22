@@ -52,6 +52,10 @@ variant pr117-as-reviewed 'deadlock|NoDeadlock|no-later-hold-delays-the-waiter|n
   'requires "cw is Queued"' "requires \"cw is Queued $in_line_old\"" \
   'w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under)' 'w is GivenBack or wk is Exclusive or (kind1 is Small and budget is Under and peer is Idle)' \
   'w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under)' 'w is GivenBack or wk is Exclusive or (kind2 is Small and budget is Under and peer is Idle)'
+# any TMAN_RUN_ID taken as an admitted run's work, whether or not it names one: a hold under a stale one passes the waiter it holds back
+variant any-run-id-skips-the-line 'no-later-hold-delays-the-waiter' \
+  'or kind1 is BigShort)' 'or kind1 is BigShort or kind1 is StaleLong)' \
+  'or kind2 is BigShort)' 'or kind2 is BigShort or kind2 is StaleLong)'
 # before 0.28.2 a hold kept no place behind any starving finite or exclusive run, whatever held it back
 variant always-exempt 'no-later-hold-delays-the-waiter' \
   'w is GivenBack or budget is OverForGood or (kind' 'w is GivenBack or not (wk is Unset) or budget is OverForGood or (kind'

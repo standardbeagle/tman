@@ -19,9 +19,13 @@
 // timeout ends it); a timeout of a waiter that can still start would hide exactly those cycles. A hold that waits on a waiter that can
 // never start is shown by a witness step (waitsOnADeadWaiter), which only a rule that keeps it waiting enables.
 //
+// A hold is an admitted run's work only when the run its TMAN_RUN_ID names is admitted (or running) here, or is the peer's (peer:<id>):
+// a TMAN_RUN_ID that names no such run (a stale environment, an id no record has: the CI hooks once wrote ci-<runner>) keeps its place
+// like any hold, or it would pass every waiter for as long as the environment lasts (StaleLong).
+//
 // Checked: the waiter (finite or exclusive); one admitted finite run; the peer, busy with a CI job; the budget, under, over until an
 // admitted CI hold ends, or over for good; the three holds of admitted work; two later holds, Small (within what the budget leaves),
-// BigShort (fits only the measured room, ends first) or BigLong (neither).
+// BigShort (fits only the measured room, ends first), BigLong (neither) or StaleLong (BigLong, under a stale TMAN_RUN_ID).
 // Not modelled: the projections' arithmetic (BackfillTests.cs, StarvingBesideHoldsTests.cs).
 model "starving-beside-holds"
 fixture "starving-past-backfill-until"
@@ -174,12 +178,12 @@ machine "Later1" {
     state "Done" terminal=#true
     instance "p1"
     action "passes1" {
-        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort) and not (w is Waits and not (budget is OverForGood) and (kind1 is BigLong or (kind1 is Small and not (budget is Under))))"
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort) and not (w is Waits and not (budget is OverForGood) and (kind1 is BigLong or kind1 is StaleLong or (kind1 is Small and not (budget is Under))))"
         move from="Behind" to="Passed"
         roles "pass"
     }
     action "passesHarmfully1" {
-        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort) and (w is Waits and not (budget is OverForGood) and (kind1 is BigLong or (kind1 is Small and not (budget is Under))))"
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort) and (w is Waits and not (budget is OverForGood) and (kind1 is BigLong or kind1 is StaleLong or (kind1 is Small and not (budget is Under))))"
         move from="Behind" to="Harmful"
         roles "pass"
     }
@@ -200,6 +204,7 @@ machine "Kind1" {
     state "Small" terminal=#true observe="leaves the bookings within the budget"
     state "BigShort" terminal=#true observe="fits only the measured room; predicted to end before the waiter could start"
     state "BigLong" terminal=#true observe="fits only the measured room; not predicted to end first"
+    state "StaleLong" terminal=#true observe="as BigLong, taken under a TMAN_RUN_ID that names no admitted run (a stale environment): no run's work"
     instance "kind1"
     action "isSmall1" environment=#true {
         move from="Unset" to="Small"
@@ -213,6 +218,10 @@ machine "Kind1" {
         move from="Unset" to="BigLong"
         roles "work"
     }
+    action "isStaleLong1" environment=#true {
+        move from="Unset" to="StaleLong"
+        roles "work"
+    }
 }
 
 machine "Later2" {
@@ -223,12 +232,12 @@ machine "Later2" {
     state "Done" terminal=#true
     instance "p2"
     action "passes2" {
-        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort) and not (w is Waits and not (budget is OverForGood) and (kind2 is BigLong or (kind2 is Small and not (budget is Under))))"
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort) and not (w is Waits and not (budget is OverForGood) and (kind2 is BigLong or kind2 is StaleLong or (kind2 is Small and not (budget is Under))))"
         move from="Behind" to="Passed"
         roles "pass"
     }
     action "passesHarmfully2" {
-        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort) and (w is Waits and not (budget is OverForGood) and (kind2 is BigLong or (kind2 is Small and not (budget is Under))))"
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort) and (w is Waits and not (budget is OverForGood) and (kind2 is BigLong or kind2 is StaleLong or (kind2 is Small and not (budget is Under))))"
         move from="Behind" to="Harmful"
         roles "pass"
     }
@@ -249,6 +258,7 @@ machine "Kind2" {
     state "Small" terminal=#true observe="leaves the bookings within the budget"
     state "BigShort" terminal=#true observe="fits only the measured room; predicted to end before the waiter could start"
     state "BigLong" terminal=#true observe="fits only the measured room; not predicted to end first"
+    state "StaleLong" terminal=#true observe="as BigLong, taken under a TMAN_RUN_ID that names no admitted run (a stale environment): no run's work"
     instance "kind2"
     action "isSmall2" environment=#true {
         move from="Unset" to="Small"
@@ -260,6 +270,10 @@ machine "Kind2" {
     }
     action "isBigLong2" environment=#true {
         move from="Unset" to="BigLong"
+        roles "work"
+    }
+    action "isStaleLong2" environment=#true {
+        move from="Unset" to="StaleLong"
         roles "work"
     }
 }
