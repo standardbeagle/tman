@@ -1,0 +1,805 @@
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>
+/// The one memory account of a machine Windows and WSL share (docs/design/scheduling.md §7, A7). Windows CI jobs book in WSL; they were
+/// judged by the VM's memory, so on build4 (32 GB, a 4 GB VM) a second 2.8 GB job waited beside 20 GB free.
+/// </summary>
+[Collection("cwd")]
+public sealed class MachineMemoryTests : IDisposable
+{
+    const long Gb = 1024;
+    static readonly TimeSpan Gate = TimeSpan.FromSeconds(5);
+
+    readonly TempDir _home = new();
+    readonly TempDir _peer = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+    readonly TimeSpan _prevPeerTimeout = Capacity.PeerTimeout;
+    readonly Func<MachineMemory.Setting> _settings = MachineMemory.Settings;
+    readonly Func<bool> _onWindows = MachineMemory.OnWindows;
+    readonly Func<long?> _vmSize = MachineMemory.MeasureVmSizeMb;
+    readonly Func<(long, long)?> _windowsMemory = MachineMemory.MeasureWindowsMemory;
+    readonly Func<long?> _vmHolds = Capacity.MeasureWslVmMemMb;
+
+    public MachineMemoryTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        // a store without runs/ is no store: the peer would count as unreachable
+        Directory.CreateDirectory(Path.Combine(_home.Path, "runs"));
+        Directory.CreateDirectory(Path.Combine(_peer.Path, "runs"));
+        Capacity.PeerTimeout = TimeSpan.FromSeconds(30);
+        MachineMemory.OnWindows = () => false;
+        MachineMemory.MeasureVmSizeMb = () => 4 * Gb;
+        MachineMemory.MeasureWindowsMemory = () => null;
+        Configure("on");
+    }
+
+    public void Dispose()
+    {
+        (MachineMemory.Settings, MachineMemory.OnWindows, MachineMemory.MeasureVmSizeMb, MachineMemory.MeasureWindowsMemory) =
+            (_settings, _onWindows, _vmSize, _windowsMemory);
+        Capacity.MeasureWslVmMemMb = _vmHolds;
+        Capacity.PeerTimeout = _prevPeerTimeout;
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
+        _home.Dispose();
+        _peer.Dispose();
+    }
+
+    /// <summary>build4: 32 GB, a 4 GB VM whose queue is 3 GB, 6 GB kept for the user.</summary>
+    void Configure(string mode, string vm = "size") => _home.WriteFile("tman.kdl", $$"""
+        queue "default" { cores 64; mem "3g" }
+        queue "other" { cores 64; mem "3g" }
+        user-reserve { mem "6g" }
+        physical-host "box" { cores 64; mem "32g"; share "50%"; peer "{{_peer.Path.Replace('\\', '/')}}" }
+        scheduler { machine-memory "{{mode}}"; machine-memory-vm "{{vm}}" }
+        """);
+
+    /// <summary>What Windows last wrote into its own store.</summary>
+    void WindowsSays(long freeMb, long vmMb = 2 * Gb, TimeSpan? ago = null, HostLoad.RunnerMemory? runners = null) =>
+        HostLoad.Write(_peer.Path, new HostLoad.Reading(DateTime.UtcNow - (ago ?? TimeSpan.Zero), "windows", 0, 0, 0, 0,
+            TotalMb: 32 * Gb, FreeMb: freeMb, VmMb: vmMb, RunnerMem: runners));
+
+    static RunRecord Run(string id, long memMb, bool onPeer, bool admitted = false, string queue = "default", TimeSpan? ago = null, string? runner = null)
+    {
+        var me = ProcUtil.OwnStart();
+        var at = DateTime.UtcNow - (ago ?? TimeSpan.Zero);
+        var labels = new SortedDictionary<string, string>();
+        if (onPeer) labels["on"] = "peer";
+        if (runner is not null) labels["runner"] = runner;
+        var r = new RunRecord
+        {
+            Id = id, Command = "/bin/sh", Args = [], Group = id, State = admitted ? RunState.Running : RunState.Queued, Queue = queue,
+            AdmittedCores = 0.1, AdmittedMemMb = memMb, Hold = true, Labels = labels,
+            QueuedUtc = at, StartedUtc = at, HeartbeatUtc = DateTime.UtcNow, Arbitrated = true, Cwd = "/tmp",
+            Pid = Environment.ProcessId, RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        if (admitted) r.AdmittedUtc = at;
+        Store.Save(r);
+        return r;
+    }
+
+    static void Pass(string queue = "default") => Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass(queue, null, Gate));
+    static bool Started(RunRecord r) => Store.Load(r.Id)!.AdmittedUtc is not null;
+    static string? Why(RunRecord r) => Store.Load(r.Id)!.Waiting?.Gate;
+
+    // ---- the fault
+
+    [Fact]
+    public void ASecondWindowsJob_StartsOnTheMachinesMemory_NotOnTheVMs()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Run("a001", 2800, onPeer: true, admitted: true);
+        var second = Run("a002", 2800, onPeer: true);
+        var smoke = Run("a003", 4096, onPeer: true);
+        Pass();
+        Assert.True(Started(second));
+        Assert.True(Started(smoke));
+    }
+
+    [Fact]
+    public void WorkInTheVM_IsStillJudgedByTheQueue()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Run("a001", 2 * Gb, onPeer: false, admitted: true);
+        var second = Run("a002", 2 * Gb, onPeer: false);
+        Pass();
+        Assert.False(Started(second));
+    }
+
+    // ---- the account, with the VM at its full size
+
+    [Fact]
+    public void TheVM_CountsAtItsFullSize_NotAtWhatItHoldsNow()
+    {
+        WindowsSays(freeMb: 28 * Gb, vmMb: 1 * Gb);
+        // 32 - 6 - 4 = 22
+        Run("a001", 12 * Gb, onPeer: true, admitted: true);
+        var over = Run("a002", 11 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(over));
+    }
+
+    [Fact]
+    public void WindowsOwnBookings_ComeOffTheAccount()
+    {
+        WindowsSays(freeMb: 26 * Gb, vmMb: 4 * Gb);
+        var state = State(peerMem: 15 * Gb);
+        Assert.Equal(26 * Gb - 6 * Gb - 15 * Gb, MachineMemory.Account(state, "default", DateTime.UtcNow).MemMb);
+    }
+
+    static MachineMemory.State State(long peerMem = 0, bool vmByUse = false, long free = 26 * Gb, long vm = 4 * Gb, bool windows = false,
+        long guest = 0, params RunRecord[] own) =>
+        new(new(Config.Switch.On, vmByUse), windows, null, new(DateTime.UtcNow, 32 * Gb, free, vm), 4 * Gb, 6 * Gb, 64, own, null, peerMem, 0, null, guest);
+
+    // ---- what is free now decides last
+
+    [Fact]
+    public void WhatIsFreeNow_KeepsAJobWaiting_WhateverTheAccountSays()
+    {
+        WindowsSays(freeMb: 10 * Gb, vmMb: 4 * Gb);        // 4 GB beyond the reserve
+        var big = Run("a001", 5 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(big));
+        Assert.Contains("of this machine's memory", Why(big));
+        WindowsSays(freeMb: 12 * Gb, vmMb: 4 * Gb);
+        Pass();
+        Assert.True(Started(big));
+    }
+
+    [Fact]
+    public void WhatOnePassStarts_ComesOffWhatWasFreeWhenItBegan()
+    {
+        WindowsSays(freeMb: 14 * Gb, vmMb: 4 * Gb);        // 8 GB beyond the reserve
+        var a = Run("a001", 5 * Gb, onPeer: true, ago: TimeSpan.FromSeconds(3));
+        var b = Run("a002", 5 * Gb, onPeer: true);
+        Pass();
+        Assert.True(Started(a));
+        Assert.False(Started(b));
+        Pass();                                            // nor in the next one, whose reading is older than the start
+        Assert.False(Started(b));
+    }
+
+    [Theory]
+    [InlineData(1000, 1800)]                               // its runner was seen to hold 1000 of 2800
+    [InlineData(4000, 0)]
+    public void AJobsBooking_IsStillToCome_LessWhatItsRunnerHolds(long used, long toCome)
+    {
+        var now = DateTime.UtcNow;
+        var job = Run("a001", 2800, onPeer: true, admitted: true, ago: TimeSpan.FromMinutes(5), runner: "win-1");
+        Assert.Equal(toCome, MachineMemory.ToCome(job, now, new(now, new() { ["win-1"] = used }), now));
+        Assert.Equal(2800, MachineMemory.ToCome(job, now, new(now, new() { ["win-2"] = used }), now));
+        Assert.Equal(2800, MachineMemory.ToCome(job, now, new(now - TimeSpan.FromMinutes(5), new() { ["win-1"] = used }), now));
+        Assert.Equal(2800, MachineMemory.ToCome(job, job.AdmittedUtc!.Value - TimeSpan.FromSeconds(1), null, now));
+    }
+
+    // ---- figures that cannot be read
+
+    [Fact]
+    public void WithoutWindowsFigures_AWindowsJobWaitsAndSaysSo_AndWorkInTheVMGoesOn()
+    {
+        var job = Run("a001", 512, onPeer: true);
+        var here = Run("a002", 512, onPeer: false);
+        Pass();
+        Assert.False(Started(job));
+        Assert.Contains("has not reported its free memory", Why(job));
+        Assert.True(Started(here));
+
+        WindowsSays(freeMb: 20 * Gb, ago: TimeSpan.FromMinutes(10));
+        Pass();
+        Assert.False(Started(job));
+        Assert.Contains("ago", Why(job));
+
+        WindowsSays(freeMb: 20 * Gb);
+        Pass();
+        Assert.True(Started(job));
+    }
+
+    [Fact]
+    public void OnWindows_UnreadableFigures_KeepEverythingWaiting()
+    {
+        var a = MachineMemory.Account(State(windows: true) with { Unreadable = "no answer", Now = null }, "default", DateTime.UtcNow);
+        Assert.NotNull(MachineMemory.Block(new(1, 100), a, 0));
+        var inVm = MachineMemory.Account(State() with { Unreadable = "no answer", Now = null }, "default", DateTime.UtcNow);
+        Assert.Null(MachineMemory.Block(new(1, 100), inVm, 0));
+        Assert.NotNull(MachineMemory.Block(new(1, 100, OnPeer: true), inVm, 0));
+    }
+
+    /// <summary>A VM that cannot be read is not a VM that holds nothing: its memory would be given away twice.</summary>
+    [Fact]
+    public void WhatTheVMHolds_Unread_IsUnknown_OnBothSides()
+    {
+        HostLoad.Write(_peer.Path, new HostLoad.Reading(DateTime.UtcNow, "windows", 0, 0, 0, 0, TotalMb: 32 * Gb, FreeMb: 20 * Gb));
+        var job = Run("a001", 512, onPeer: true);
+        Pass();
+        Assert.False(Started(job));
+        Assert.Contains("what the WSL VM holds", Why(job));
+
+        MachineMemory.OnWindows = () => true;
+        MachineMemory.MeasureWindowsMemory = () => (32 * Gb, 20 * Gb);
+        Capacity.MeasureWslVmMemMb = () => null;
+        Assert.Contains("WSL VM's memory", MachineMemory.Of(Box(_peer.Path), 6 * Gb, null, 8)!.Unreadable);
+        Capacity.MeasureWslVmMemMb = () => 0;                                  // none runs: its bookings are not needed
+        Assert.Null(MachineMemory.Of(Box(_peer.Path), 6 * Gb, null, 8)!.Unreadable);
+    }
+
+    // ---- the most a booking can be
+
+    [Fact]
+    public void AWindowsBooking_IsCutToWhatTheMachineCouldEverGive()
+    {
+        MachineMemory.OnWindows = () => true;
+        var queue = new NamedQueue("default", 64, 30 * Gb, TimeSpan.FromHours(1), 1, 512);
+        Assert.Equal(30 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);           // WSL has not said how large its VM is
+        HostLoad.Write(Store.Root, new HostLoad.Reading(DateTime.UtcNow, "linux", 0, 0, 0, 0, VmSizeMb: 4 * Gb), HostLoad.PeerFileName);
+        Assert.Equal(22 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);           // 32 - 6 - 4
+        Configure("on", vm: "use");
+        Assert.Equal(26 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);
+        Configure("observe");
+        Assert.Equal(30 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);
+    }
+
+    // ---- the VM counted by its use
+
+    /// <summary>What WSL's runs hold is inside what the VM holds, and its page cache is room the VM has already taken.</summary>
+    [Fact]
+    public void OnWindows_TheVMByUse_GrowsByWhatItsRunsMayStillTake_AndNotByWhatTheyHold()
+    {
+        var run = Run("a001", 3 * Gb, onPeer: false, admitted: true, ago: TimeSpan.FromMinutes(30));
+        (run.Hold, run.CurrentMemMb, run.MemNeedNowMb) = (false, 3 * Gb, 3 * Gb);
+        MachineMemory.State S(long guest) => State(windows: true, vmByUse: true, vm: 3 * Gb, guest: guest) with { Peer = [run] };
+        // the VM holds 3 GB and that is the run: nothing to come but what the run's own growth says
+        var toCome = Measured.ToComeMb(run, DateTime.UtcNow);
+        Assert.Equal(26 * Gb - 6 * Gb - Math.Min(1 * Gb, toCome), MachineMemory.Account(S(3 * Gb), "default", DateTime.UtcNow).FreeMb);
+        // 2 GB of the 3 are page cache: the VM reuses them first
+        var hold = Run("a002", 2 * Gb, onPeer: false, admitted: true);
+        Assert.Equal(20 * Gb, MachineMemory.Account(S(1 * Gb) with { Peer = [hold] }, "default", DateTime.UtcNow).FreeMb);
+        // and a hold WSL took for work on Windows is no work in the VM
+        var forHere = Run("a003", 2 * Gb, onPeer: true, admitted: true);
+        Assert.Equal(32 * Gb - 6 * Gb - 3 * Gb - 2 * Gb, MachineMemory.Account(S(1 * Gb) with { Peer = [forHere], PeerHereMemMb = 2 * Gb, Now = new(DateTime.UtcNow, 32 * Gb, 32 * Gb, 3 * Gb) },
+            "default", DateTime.UtcNow).MemMb);
+    }
+
+    [Fact]
+    public void WithTheVMCountedByUse_WorkOnBothSidesIsOneSum()
+    {
+        var vmRun = Run("a001", 3 * Gb, onPeer: false, admitted: true);
+        var winRun = Run("a002", 5 * Gb, onPeer: true, admitted: true);
+        var s = State(vmByUse: true, vm: 2 * Gb, guest: 2 * Gb, own: [vmRun, winRun]);
+        var a = MachineMemory.Account(s, "default", DateTime.UtcNow);
+        Assert.True(a.CountsAll);
+        // the queue's own bookings are the queue's to count, so the account leaves them in
+        Assert.True(a.MemMb <= 26 * Gb);
+        Assert.NotNull(MachineMemory.Block(new(1, a.FreeMb + 1), a, 0));   // VM work too waits for the machine's free memory
+        Assert.Null(MachineMemory.Block(new(1, a.FreeMb), a, 0));
+    }
+
+    [Fact]
+    public void ARunPastItsBooking_CountsWithWhatItHolds()
+    {
+        var r = Run("a001", 1 * Gb, onPeer: false, admitted: true, queue: "other", ago: TimeSpan.FromMinutes(30));
+        var before = MachineMemory.Account(State(vmByUse: true, vm: 0, free: 40 * Gb, own: [r]), "default", DateTime.UtcNow);
+        r.Hold = false;
+        r.CurrentMemMb = 6 * Gb;
+        var after = MachineMemory.Account(State(vmByUse: true, vm: 0, free: 40 * Gb, own: [r]), "default", DateTime.UtcNow);
+        Assert.True(after.MemMb < before.MemMb, $"{after.MemMb} < {before.MemMb}");
+    }
+
+    // ---- off and observe
+
+    [Theory]
+    [InlineData("off")]
+    [InlineData("observe")]
+    public void OffAndObserve_ChangeNoAdmission(string mode)
+    {
+        Configure(mode);
+        WindowsSays(freeMb: 20 * Gb);
+        Run("a001", 2800, onPeer: true, admitted: true);
+        var second = Run("a002", 2800, onPeer: true);
+        Pass();
+        Assert.False(Started(second));
+        var log = Path.Combine(_home.Path, Measured.LogName);
+        var said = File.Exists(log) && File.ReadAllText(log).Contains("machine-would-start");
+        Assert.Equal(mode == "observe", said);
+    }
+
+    [Fact]
+    public void Observe_LogsAStartTheMachineWouldRefuse()
+    {
+        Configure("observe");
+        WindowsSays(freeMb: 6 * Gb);
+        var job = Run("a001", 1 * Gb, onPeer: true);
+        Pass();
+        Assert.True(Started(job));
+        Assert.Contains("machine-would-wait", File.ReadAllText(Path.Combine(_home.Path, Measured.LogName)));
+    }
+
+    /// <summary>What observe records of one waiter changes nothing for the next: both start, as with the switch off.</summary>
+    [Fact]
+    public void Observe_StartsEveryWaiterThatOffWould()
+    {
+        Configure("observe");
+        WindowsSays(freeMb: 6 * Gb);
+        WindowsKeeps(1, 10 * Gb, Twenty);
+        RunRecord[] waiting = [Run("a001", 1 * Gb, onPeer: true), Run("a002", 1 * Gb, onPeer: false), Run("a003", 512, onPeer: true)];
+        Pass();
+        Assert.All(waiting, w => Assert.True(Started(w)));
+    }
+
+    // ---- the lock both surfaces share
+
+    static PhysicalHost Box(string peer) => new("box", 64, 32 * Gb, 0.5, peer);
+
+    [Fact]
+    public void TheSharedLock_IsBusyWhileTheOtherSideHoldsIt()
+    {
+        using var other = new FileStream(Path.Combine(_peer.Path, MachineGate.FileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using (var refused = MachineGate.Claim(Box(_peer.Path), TimeSpan.FromMilliseconds(50))) Assert.True(refused.Busy);
+        other.Dispose();
+        using var got = MachineGate.Claim(Box(_peer.Path), Gate);
+        Assert.True(got.Held);
+        using var again = MachineGate.Claim(Box(_peer.Path), TimeSpan.FromMilliseconds(50));
+        Assert.True(again.Busy);
+    }
+
+    [Fact]
+    public void APassThatCannotGetTheLock_StartsNothingAndStaysOwed()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        var job = Run("a001", 512, onPeer: true);
+        using var other = new FileStream(Path.Combine(_peer.Path, MachineGate.FileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Assert.Equal(Arbiter.Outcome.GateBusy, Arbiter.Pass("default", null, TimeSpan.FromMilliseconds(50)));
+        Assert.False(Started(job));
+    }
+
+    [Fact]
+    public void AMissingStore_MakesTheLockUnreachable_AndNothingIsCreatedThere()
+    {
+        var missing = Path.Combine(_peer.Path, "not", "mounted");
+        using var gate = MachineGate.Claim(Box(missing), Gate);
+        Assert.False(gate.Held);
+        Assert.False(gate.Busy);
+        Assert.NotNull(gate.Unreachable);
+        Assert.False(Directory.Exists(missing));
+    }
+
+    /// <summary>Taken for the other side's pass, a file this user may not write would keep every queue waiting and name no reason.</summary>
+    [Fact]
+    public void ALockThatMayNotBeWritten_IsUnreachable_NotBusy()
+    {
+        File.WriteAllText(LockFile, "");
+        File.SetAttributes(LockFile, FileAttributes.ReadOnly);
+        try
+        {
+            if (Environment.IsPrivilegedProcess && !OperatingSystem.IsWindows()) return;     // root writes it all the same
+            using (var gate = MachineGate.Claim(Box(_peer.Path), TimeSpan.FromMilliseconds(50)))
+            {
+                Assert.False(gate.Busy);
+                Assert.Contains("could not be opened", gate.Unreachable);
+            }
+            WindowsSays(freeMb: 20 * Gb);
+            var (job, here) = (Run("a001", 512, onPeer: true), Run("a002", 512, onPeer: false));
+            Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("default", null, TimeSpan.FromMilliseconds(50)));
+            Assert.False(Started(job));
+            Assert.Contains("could not be opened", Why(job));
+            Assert.True(Started(here));
+        }
+        finally { File.SetAttributes(LockFile, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void AnAdmission_IsInTheReadingTheOtherSideGets_BeforeTheLockIsGivenBack()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Run("a001", 2800, onPeer: true);
+        Pass();
+        Assert.Equal(2800, HostLoad.Read(_peer.Path, HostLoad.PeerFileName)!.ForPeerMemMb);
+    }
+
+    /// <summary>
+    /// A first pass has no CPU reading. The bookings go out all the same where the machine keeps one account, and what is not known of the host
+    /// is not read as an idle host, by the peer or by this surface's next pass.
+    /// </summary>
+    [Fact]
+    public void BookingsSentWithoutAMeasurement_SaySo_AndTheirHostCountsAsUnknown()
+    {
+        var measure = HostLoad.Measure;
+        var peerStore = HostLoad.PeerStore;
+        try
+        {
+            HostLoad.PeerStore = () => null;
+            HostLoad.Measure = () => null;
+            var mine = Run("a001", 512, onPeer: false, admitted: true);
+            var now = DateTime.UtcNow;
+            HostLoad.Publish([mine], now);
+            var sent = HostLoad.Read(Store.Root)!;
+            Assert.True(sent.HostUnknown);
+            Assert.Equal(512, sent.BookedMemMb);
+            Assert.Null(HostLoad.Unattributed(sent, now, null));
+
+            HostLoad.Measure = () => new Host.Usage(3, 2048);
+            HostLoad.Publish([mine], now);
+            HostLoad.Measure = () => null;
+            HostLoad.Publish([], now.AddSeconds(30));                           // the measurement is fresh: it stays, the bookings do not
+            sent = HostLoad.Read(Store.Root)!;
+            Assert.Null(sent.HostUnknown);
+            Assert.Equal((3.0, 2048L, 0L), (sent.HostCores, sent.HostMemMb, sent.BookedMemMb));
+            Assert.Equal((now, now.AddSeconds(30), "on"), (sent.MeasuredAt, sent.At, sent.MachineMemory));
+            HostLoad.Publish([], now.AddSeconds(100));
+            Assert.Equal(now, HostLoad.Read(Store.Root)!.MeasuredAt);           // it keeps its age, however often it is sent on
+            HostLoad.Publish([], now.AddSeconds(150));
+            Assert.True(HostLoad.Read(Store.Root)!.HostUnknown);
+
+            Configure("observe");
+            var last = HostLoad.Read(Store.Root)!.At;
+            HostLoad.Publish([mine], now.AddMinutes(3));
+            Assert.Equal(last, HostLoad.Read(Store.Root)!.At);               // as before the shared account: no measurement, no reading
+        }
+        finally { (HostLoad.Measure, HostLoad.PeerStore) = (measure, peerStore); }
+    }
+
+    /// <summary>Windows seen from a session that cannot reach WSL's store: WSL's bookings are what WSL last sent.</summary>
+    [Fact]
+    public void BookingsSentBeforeTheOtherSideLastAdmitted_AreNotJudgedBy()
+    {
+        var at = new DateTime(2026, 12, 22, 12, 0, 0, DateTimeKind.Utc);
+        using (var wsl = MachineGate.Claim(Box(_peer.Path), Gate)) Assert.True(wsl.Announce(at));
+        MachineMemory.OnWindows = () => true;
+        File.Copy(Path.Combine(_peer.Path, MachineGate.FileName), Path.Combine(Store.Root, MachineGate.FileName), overwrite: true);
+        using var gate = MachineGate.Claim(Box(_peer.Path), Gate);
+        Assert.True(gate.Held);
+        Capacity.Surface Sent(DateTime when, IReadOnlyList<RunRecord>? runs = null) => new(null, Box(_peer.Path),
+            new Capacity.PeerReading(_peer.Path, true, 0, 0, null, null, new HostLoad.Reading(when, "linux", 0, 0, 0, 0), Runs: runs), 8, 8 * Gb)
+            { Machine = State() };
+        Assert.Contains("since it last sent", gate.Judge(Sent(at)).Machine!.Unreadable);
+        Assert.Null(gate.Judge(Sent(at.AddMilliseconds(1))).Machine!.Unreadable);
+        Assert.Null(gate.Judge(Sent(at, runs: [])).Machine!.Unreadable);      // its records were read themselves
+        // and what Windows writes leaves WSL's time as it was
+        Assert.True(gate.Announce(at.AddMinutes(1)));
+        Assert.Contains("since it last sent", gate.Judge(Sent(at)).Machine!.Unreadable);
+    }
+
+    [Fact]
+    public void AnAdmittingPass_SaysSoInTheLock_BeforeTheReadingItSends()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Run("a001", 2800, onPeer: true);
+        Pass();
+        var said = File.ReadAllLines(Path.Combine(_peer.Path, MachineGate.FileName)).Single(l => l.StartsWith("wsl="));
+        Assert.InRange(long.Parse(said[4..]), 1, HostLoad.Read(_peer.Path, HostLoad.PeerFileName)!.At.Ticks - 1);
+    }
+
+    // ---- cores, the line and the report
+
+    static NamedQueue Vm(double cores, HostAccount machine) => new("default", cores, 14 * Gb, TimeSpan.FromHours(1), 1, 512) { Machine = machine, PeerBusy = true };
+
+    // ---- a fault in the account
+
+    static string Faults(TempDir home) => File.Exists(Path.Combine(home.Path, "measured.jsonl"))
+        ? string.Join('\n', File.ReadAllLines(Path.Combine(home.Path, "measured.jsonl")).Where(l => l.Contains("\"fault\"") && l.Contains("\"machine-memory\""))) : "";
+
+    /// <summary>Observe is the default of every machine with two surfaces: a fault there must not end the pass.</summary>
+    [Fact]
+    public void AFaultWhileOnlyWatching_StartsWhatOffWould_AndIsLoggedOnce()
+    {
+        Configure("observe");
+        WindowsSays(freeMb: 20 * Gb);
+        MachineMemory.MeasureVmSizeMb = () => throw new InvalidOperationException("broken");
+        var a = Run("a001", 2 * Gb, onPeer: false);
+        Pass();
+        Assert.True(Started(a));
+        Run("a002", 2 * Gb, onPeer: false);
+        Pass();
+        Assert.Contains("broken", Faults(_home));
+        Assert.DoesNotContain('\n', Faults(_home));
+    }
+
+    [Fact]
+    public void AFaultInTheAccountThatDecides_KeepsWindowsJobsWaiting_AndSaysSo_WhileTheVMsWorkGoesOn()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        MachineMemory.MeasureVmSizeMb = () => throw new InvalidOperationException("broken");
+        var windows = Run("a001", 1 * Gb, onPeer: true);
+        var inside = Run("a002", 1 * Gb, onPeer: false);
+        Pass();
+        Assert.False(Started(windows));
+        Assert.Contains("InvalidOperationException", Why(windows));
+        Assert.True(Started(inside));
+    }
+
+    /// <summary>What a writer other than tman left in the file: a reading whose runners carry no figures.</summary>
+    [Theory]
+    [InlineData("observe")]
+    [InlineData("on")]
+    public void RunnersWithoutFigures_CountAsNotSeen(string mode)
+    {
+        Configure(mode);
+        WindowsSays(freeMb: 20 * Gb, runners: new(DateTime.UtcNow, null!));
+        Run("a001", 2 * Gb, onPeer: true, admitted: true, ago: TimeSpan.FromMinutes(5), runner: "win-1");
+        var next = Run("a002", 1 * Gb, onPeer: true);
+        Pass();
+        Assert.True(Started(next));
+        Assert.Equal("", Faults(_home));
+    }
+
+    /// <summary>16 cores with 2 for the user: another queue's holds have 10, so 8 more do not fit, though the run is alone in its own queue.</summary>
+    [Theory]
+    [InlineData(false, 8, false)]
+    [InlineData(false, 4, true)]
+    [InlineData(true, 8, true)]                            // a service never ends: a run larger than what it leaves would wait for ever
+    public void ARunAloneInItsQueue_IsNotAloneOnTheMachine(bool service, double cores, bool fits)
+    {
+        var other = Run("a001", 1 * Gb, onPeer: false, admitted: true, queue: "other");
+        (other.AdmittedCores, other.Hold, other.Service) = (10, !service, service);
+        var state = State(own: other) with { Cores = 14 };
+        var queue = new NamedQueue("default", 14, 14 * Gb, TimeSpan.FromHours(1), 1, 512);
+        var judged = Capacity.OnTheMachine(queue, queue, new Capacity.Surface(null, null, null, 14, 26 * Gb) { Machine = state }, state);
+        Assert.Equal(fits, Admission.Fits(new(cores, 1 * Gb), [], judged));
+        Assert.Equal(fits, Admission.FitsBesideOutside(new(cores, 1 * Gb), new(0, 0), judged));
+    }
+
+    [Fact]
+    public void WithoutWindowsFigures_OtherQueuesCoresStillComeOff()
+    {
+        var other = Run("a001", 1 * Gb, onPeer: false, admitted: true, queue: "other");
+        other.AdmittedCores = 10;
+        var account = MachineMemory.Account(State(own: other) with { Cores = 14, Unreadable = "no answer" }, "default", DateTime.UtcNow);
+        Assert.Equal((4, "no answer"), (account.Cores, account.Unreadable));
+    }
+
+    /// <summary>beagle-ab2: 8 cores with 2 kept for the user, and a VM that would see all 8.</summary>
+    [Fact]
+    public void Cores_AreOneSumOverBothSides_HoweverManyTheVMHas()
+    {
+        var queue = Vm(6, new HostAccount(6, 20 * Gb, CountsAll: true, FreeMb: 20 * Gb));
+        var windows = new Admission.AdmissionCost(4, 1 * Gb, OnPeer: true);
+        Assert.True(Admission.Fits(new(2, 1 * Gb), [windows], queue));
+        Assert.False(Admission.Fits(new(2.5, 1 * Gb), [windows], queue));
+        Assert.False(Admission.Fits(windows, [new(2.5, 1 * Gb)], queue));
+    }
+
+    /// <summary>Two queues of 6 cores on a machine with 6 to give admitted 12.</summary>
+    [Fact]
+    public void Cores_AreOneSumOverThisSidesQueuesToo()
+    {
+        var other = Run("a001", 1 * Gb, onPeer: true, admitted: true, queue: "other");
+        (other.AdmittedCores, other.Hold) = (4, false);
+        var a = MachineMemory.Account(State(own: other) with { Cores = 6 }, "default", DateTime.UtcNow);
+        Assert.Equal((2.0, 6.0), (a.Cores, a.ReachCores));                         // the run ends, so its cores come back
+        other.Hold = true;
+        a = MachineMemory.Account(State(own: other) with { Cores = 6 }, "default", DateTime.UtcNow);
+        Assert.Equal((2.0, 2.0), (a.Cores, a.ReachCores));
+        Assert.Equal(6, MachineMemory.Account(State(own: other) with { Cores = 6 }, "other", DateTime.UtcNow).Cores);   // its own queue counts it
+    }
+
+    [Fact]
+    public void TheVMsOwnCores_BoundOnlyWhatRunsInIt()
+    {
+        var queue = Vm(4, new HostAccount(10, 20 * Gb, CountsAll: true, FreeMb: 20 * Gb));
+        Admission.AdmissionCost[] vmFull = [new(4, 1 * Gb)];
+        Assert.True(Admission.Fits(new(6, 1 * Gb, OnPeer: true), vmFull, queue));
+        Assert.False(Admission.Fits(new(1, 1 * Gb), vmFull, queue));
+    }
+
+    /// <summary>12 GB beyond the reserve, 10 of it booked in another queue by a run that ends; a job of 8 GB drains this queue.</summary>
+    (RunRecord Other, RunRecord Big) ABigJobBehindAnotherQueuesRun()
+    {
+        WindowsSays(freeMb: 18 * Gb, vmMb: 4 * Gb);
+        var other = Run("a000", 10 * Gb, onPeer: true, admitted: true, queue: "other", ago: TimeSpan.FromMinutes(1));
+        other.Hold = false;
+        Store.Save(other);
+        return (other, Run("a001", 8 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(25)));
+    }
+
+    /// <summary>INV-S2: a big job held up by our own work in another queue is still the one later work waits behind.</summary>
+    [Fact]
+    public void ABigJobHeldUpByAnotherQueuesRun_KeepsItsPlaceBeforeLaterOnes()
+    {
+        var (other, big) = ABigJobBehindAnotherQueuesRun();
+        var small = Run("a002", 1 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(big));
+        Assert.False(Started(small));
+        (other.State, other.HeartbeatUtc) = (RunState.Exited, DateTime.UtcNow);
+        Store.Save(other);
+        Pass();
+        Assert.True(Started(big));
+    }
+
+    /// <summary>INV-D3: nothing says when the user's own programs end, so a job only they keep out holds nobody back.</summary>
+    [Fact]
+    public void ABigJobHeldUpByTheUsersOwnLoad_LetsLaterOnesStart_AndKeepsNoRoom()
+    {
+        WindowsSays(freeMb: 10 * Gb, vmMb: 4 * Gb);        // 4 GB beyond the reserve
+        var big = Run("a001", 8 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(25));
+        var small = Run("a002", 1 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(big));
+        Assert.True(Started(small));
+        Assert.Null(KeepLine());
+        WindowsSays(freeMb: 18 * Gb, vmMb: 4 * Gb);
+        Pass();
+        Assert.True(Started(big));
+    }
+
+    /// <summary>The same for a finite run, which no hold has to be kept out for: a finite one behind it starts too.</summary>
+    [Fact]
+    public void AFiniteRunHeldUpByTheUsersOwnLoad_LetsLaterFiniteOnesStart()
+    {
+        WindowsSays(freeMb: 10 * Gb, vmMb: 4 * Gb);        // 4 GB beyond the reserve
+        var big = Run("a001", 8 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(25));
+        var small = Run("a002", 1 * Gb, onPeer: true);
+        foreach (var r in new[] { big, small })
+        {
+            r.Hold = false;
+            Store.Save(r);
+        }
+        Pass();
+        Assert.False(Started(big));
+        Assert.True(Started(small));
+    }
+
+    /// <summary>A newcomer that would stay is judged on the memory it takes: on the machine's, not on the VM's.</summary>
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(1, true)]
+    public void WhoPassesADrainingWindowsJob_IsCountedOnTheMachine(int gb, bool passes)
+    {
+        var now = DateTime.UtcNow;
+        var runs = Run("a000", 8 * Gb, onPeer: true, admitted: true, ago: TimeSpan.FromMinutes(26));     // before the head joined
+        (runs.Hold, runs.Prediction) = (false, new() { WallSeconds = 3600, MedianWallSeconds = 3000 });
+        var head = Run("a001", 10 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(25));
+        var later = Run("a002", gb * Gb, onPeer: true);
+        var queue = Vm(64, new HostAccount(64, 12 * Gb, CountsAll: false, FreeMb: 12 * Gb));
+        Assert.Equal(passes, Admission.KeepsTheHeadsStart(later, head, [runs], null, queue, now, null));
+    }
+
+    /// <summary>A hold that waits for cores the other surface's run gives back at its end can start, so it keeps its place.</summary>
+    [Fact]
+    public void CoresTheOtherSidesRunGivesBack_AreWithinReach()
+    {
+        var hold = Run("a001", 1 * Gb, onPeer: true);
+        hold.AdmittedCores = 4;
+        var ends = new HostLoad.Ending(4, 2 * Gb, 0);
+        var account = MachineMemory.Account(State(peerMem: 2 * Gb) with { Cores = 2, PeerEnding = ends }, "default", DateTime.UtcNow);
+        Assert.Equal((6, 2 * Gb), (account.ReachCores, account.ReachMb - account.MemMb));
+        Assert.True(Admission.StartReachable(hold, Vm(2, account), [], new(0, 0)));
+        Assert.False(Admission.StartReachable(hold, Vm(2, account with { ReachCores = 2 }), [], new(0, 0)));
+        // a hold inside the VM needs its queue's cores back too
+        var inside = Run("a002", 1 * Gb, onPeer: false);
+        inside.AdmittedCores = 4;
+        Assert.False(Admission.StartReachable(inside, Vm(2, account), [], new(0, 0)));
+        Assert.True(Admission.StartReachable(inside, Vm(2, account) with { Reach = (6, 14 * Gb) }, [], new(0, 0)));
+    }
+
+    // ---- the room kept for a draining waiter, over both surfaces and every queue
+
+    string LockFile => Path.Combine(_peer.Path, MachineGate.FileName);
+    string? KeepLine(string side = "wsl") => File.ReadAllLines(LockFile).SingleOrDefault(l => l.StartsWith($"keep:{side}:"));
+
+    /// <summary>What a pass on Windows wrote: it keeps room for a waiter that joined <paramref name="since"/> ago.</summary>
+    void WindowsKeeps(double cores, long memMb, TimeSpan since, bool holdsOnly = false, TimeSpan? written = null) =>
+        File.WriteAllText(LockFile, $"windows={0:D20}\nwsl={0:D20}\nkeep:windows:{(DateTime.UtcNow - (written ?? TimeSpan.Zero)).Ticks}:" +
+            $"{(DateTime.UtcNow - since).Ticks}:{cores.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{memMb}:{(holdsOnly ? 1 : 0)}:b001:default\n");
+
+    static readonly TimeSpan Twenty = TimeSpan.FromMinutes(20);
+
+    [Fact]
+    public void ADrainingWaiter_IsWrittenInTheLock_AndGoneOnceItStarts()
+    {
+        var (other, big) = ABigJobBehindAnotherQueuesRun();
+        Pass();
+        var line = KeepLine()!.Split(':');
+        Assert.Equal((8 * Gb).ToString(), line[5]);
+        Assert.Equal(("a001", "default"), (line[7], line[8]));
+        (other.State, other.HeartbeatUtc) = (RunState.Exited, DateTime.UtcNow);
+        Store.Save(other);
+        Pass();
+        Assert.True(Started(big));
+        Assert.Null(KeepLine());
+    }
+
+    [Fact]
+    public void LaterWork_LeavesTheRoomTheOtherSideKeeps()
+    {
+        WindowsSays(freeMb: 20 * Gb, vmMb: 4 * Gb);        // 14 GB beyond the reserve
+        WindowsKeeps(1, 10 * Gb, Twenty);
+        var large = Run("a001", 6 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(1));
+        var small = Run("a002", 3 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(large));
+        Assert.Contains("keeps room for b001", Why(large));
+        Assert.True(Started(small), Why(small));
+        Assert.NotNull(KeepLine("windows"));       // an admission here leaves it written
+    }
+
+    [Fact]
+    public void ADrainingWaiterHeldByKeptRoom_IsNotPassed()
+    {
+        WindowsSays(freeMb: 20 * Gb, vmMb: 4 * Gb);
+        WindowsKeeps(1, 10 * Gb, TimeSpan.FromHours(1));
+        var large = Run("a001", 6 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(20));     // past backfill-until: it drains the queue
+        var small = Run("a002", 3 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(large));
+        Assert.Contains("keeps room for b001", Why(large));
+        Assert.False(Started(small));
+    }
+
+    [Fact]
+    public void KeptCores_AreLeftToo_WhereverTheWorkRuns()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        WindowsKeeps(1000, 0, Twenty);
+        var here = Run("a001", 1 * Gb, onPeer: false);
+        var there = Run("a002", 1 * Gb, onPeer: true);
+        Pass();
+        Assert.False(Started(here));
+        Assert.False(Started(there));
+    }
+
+    [Theory]
+    [InlineData("earlier")]      // joined the whole machine's line before it
+    [InlineData("finite")]       // the other waiter holds back later holds only
+    [InlineData("stale")]        // nobody has renewed it
+    [InlineData("a hold's step")]  // finite: the hold on the other side keeps its slots until this step has run
+    public void KeptRoom_HoldsBackNothingElse(string how)
+    {
+        WindowsSays(freeMb: 20 * Gb, vmMb: 4 * Gb);
+        WindowsKeeps(1, 10 * Gb, Twenty, holdsOnly: how == "finite", written: how == "stale" ? TimeSpan.FromMinutes(3) : null);
+        var w = Run("a001", 6 * Gb, onPeer: true, ago: TimeSpan.FromMinutes(how == "earlier" ? 30 : 1));
+        w.Hold = how is not ("finite" or "a hold's step");
+        if (how == "a hold's step") w.WithinRun = "peer:cihold000001";
+        Store.Save(w);
+        Pass();
+        Assert.True(Started(w));
+    }
+
+    [Fact]
+    public void AnotherQueuesDrainingWaiter_KeepsItsMemoryHereToo()
+    {
+        var (_, _) = ABigJobBehindAnotherQueuesRun();
+        Pass();
+        var later = Run("a003", 1 * Gb, onPeer: true, queue: "other");
+        Pass("other");
+        Assert.False(Started(later));
+        Assert.Contains("keeps room for a001", Why(later));
+        Assert.NotNull(KeepLine());                // the other queue's pass did not clear it
+    }
+
+    [Fact]
+    public void TheKeptRoom_IsTheEarliestOfThisSidesQueues()
+    {
+        var now = DateTime.UtcNow;
+        MachineGate.Keep K(string id, string queue, int minutes) => new(now, now.AddMinutes(-minutes), 2.5, 5 * Gb, false, id, queue);
+        void Do(Action<MachineGate> act) { using var g = MachineGate.Claim(Box(_peer.Path), Gate); act(g); }
+        Do(g => g.Reserve(K("a001", "default", 20), "default", now));
+        Do(g => g.Reserve(K("a002", "other", 10), "other", now));
+        Assert.Contains(":a001:", KeepLine());
+        Do(g => g.Reserve(null, "other", now));
+        Assert.Contains(":a001:", KeepLine());
+        Do(g => g.Reserve(K("a003", "other", 30), "other", now));
+        Assert.Contains(":a003:", KeepLine());
+        Do(g => Assert.True(g.Announce(now)));
+        Assert.Contains(":2.5:5120:0:a003:other", KeepLine());
+        Do(g => g.Reserve(null, "other", now));
+        Assert.Null(KeepLine());
+    }
+
+    [Fact]
+    public void TheReport_ShowsTheMachinesMemory_AndDoesNotChargeWindowsJobsToTheVM()
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Run("a001", 2800, onPeer: true, admitted: true);
+        var surface = Capacity.Current();
+        var snapshot = QueueReport.Take(Config.MachineQueues().Single(q => q.Name == "default"), Store.LoadAll().ToList(), null, null, DateTime.UtcNow, surface: surface);
+        Assert.Equal(snapshot.Queue.MemMb, snapshot.Free.MemMb);
+        Assert.Equal(Config.Switch.On, snapshot.MachineMode);
+        Assert.InRange(snapshot.Machine!.FreeMb, 1, 14 * Gb);
+        Assert.Contains("this machine's memory (on)", QueueReport.Text([snapshot], new Dictionary<string, string>(), DateTime.UtcNow));
+    }
+}

@@ -114,6 +114,8 @@ public static class Arbiter
         public string? AlsoQueue { get; set; }
         /// <summary>What CPU-capped admission would have done, observing (`cpu-capped "observe"`); null when it would not have started it.</summary>
         public string? WouldCap { get; set; }
+        /// <summary>What the machine's own memory account would have done, where it is only watched (<see cref="MachineMemory"/>).</summary>
+        public string? WouldMachine { get; set; }
         /// <summary>The class of runs whose memory ceiling keeps it waiting (<see cref="RunClass"/>); its <see cref="Gate"/> says why.</summary>
         public string? Class { get; set; }
 
@@ -395,8 +397,14 @@ public static class Arbiter
             r is { State: RunState.Queued, AdmittedUtc: null } && r.Queue == queueName && live.Classes.Any(c => c.Concerns(r, lockRecords)));
         using var classLock = classLockNeeded ? Admission.ClaimGate(ClassesGate, gateWait) : null;
         if (classLockNeeded && classLock is null) return Outcome.GateBusy;
-        LiveQueue.RememberGood(queueName);
+        // A reap can wait on a dying process, so it comes before the lock the other surface waits for.
         Reaper.ReapOrphans(quiet: true);
+        // On a machine that keeps one memory account over Windows and WSL (MachineMemory), the pass reads both stores and books under one
+        // lock both surfaces share, so what one admits is on disk before the other reads. Taken last and held to the end of the pass;
+        // nothing waits for another lock while holding it.
+        using var machineGate = MachineGate.Claim(live.Physical, gateWait);
+        if (machineGate.Busy) return Outcome.GateBusy;
+        LiveQueue.RememberGood(queueName);
         using var linePriority = Admission.UsePassPriority(live.Priority);
 
         // live records only (Store.LoadLive): a pass runs on queue events for as long as anyone waits,
@@ -406,7 +414,7 @@ public static class Arbiter
         var admitted = Admission.AdmittedRuns(queueName, all);
         // the budget admission judges by is the queue's cut to what this surface may book now: the
         // user's reserve and the peer surface's bookings come off the machine (see Capacity)
-        var surface = live.Surface();
+        var surface = machineGate.Judge(live.Surface());
         var now = Clock.UtcNow;
         HoldUsage.JudgeOnce(all, now);
         // a surface that shares its machine says what its host is doing, for the peer that cannot see it
@@ -446,6 +454,7 @@ public static class Arbiter
             .OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var any = false;
+        var announced = false;
         var admittedJoint = new List<RunRecord>();
         var pressure = PressureState.Current(now);
         // the room the machine really has, taken from as this pass admits (Measured); off: none
@@ -475,6 +484,26 @@ public static class Arbiter
             Measured.Log("uncapped", run, measuredMode, room, now, l =>
                 (l["fromCores"], l["toCores"], l["predictedCores"]) = (was, to, run.CappedFromCores));
         }
+        // the machine's account where it is only watched (machine-memory "observe"): what it would have said, beside what today's rule does
+        var watching = surface.Machine is { Setting.Mode: Config.Switch.Observe };
+        var watched = Watch(() => Capacity.OnTheMachine(effective, queue, surface, surface.Machine!));
+        var watchedRoom = Watch(() => watched is null || room is null ? null : Measured.RoomOf(watched, admitted, pressure, host, margin, now, reserveLoad));
+        // watching never decides, so a fault in it must not end the pass that does: the rest of the pass goes on without it
+        T? Watch<T>(Func<T?> look)
+        {
+            if (!watching) return default;
+            try { return look(); }
+            catch (Exception e)
+            {
+                watching = false;
+                Measured.Fault("machine-memory", e, now);
+                return default;
+            }
+        }
+        // what this pass started on the machine's memory: its free figure was read before
+        long machineTaken = 0;
+        // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
+        var keptOut = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -503,13 +532,23 @@ public static class Arbiter
             // a hold of work already running is not new work: refusing it would only hide load that is there
             var working = w is { Hold: true, HeldRunning: true };
             var shut = working ? null : pressure?.Refusing(cost, all, now);
+            // the memory free now decides last, for every door into the queue; the waiter keeps its place in the line meanwhile
+            var memBlock = working ? null : MachineMemory.Block(cost, effective.Machine, machineTaken);
+            // Room that the other surface, or another queue here, keeps for a waiter earlier in the line of the whole machine (INV-S2). The
+            // waiter is judged as before and then again without that room, so every rule of its own line holds unchanged. The light lane
+            // and start-now pass the draining waiters of their own queue, and this one as well
+            var kept = working ? [] : machineGate.KeptFrom(w, queueName, all, now);
+            var beyond = MachineGate.Less(effective, kept);
+            bool Enters(NamedQueue q, Func<Admission.AdmissionCost, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
+                Admission.Admits(w, q, cost, w.Exclusive, seen, admitted, outside, fits, start);
+            bool LeavesKeptRoom(Admission.AdmissionCost c) => kept.Count == 0 || MachineMemory.Block(c, beyond.Machine, machineTaken) is null;
             // an admitted exclusive run holds the queue until it exits: neither way past the line (the light lane, start-now) starts
             // a run beside it; a hold may start, as the line lets it
             var behindExclusive = !w.Hold && Admission.ExclusiveHeld(queueName, all);
             // the light lane (LightLane): tiny control work starts past the line and the bookings, a few runs at a time, booked at no
             // more than the lane's size; the guard (shut), another queue's slot and an exclusive run still hold it
             var light = false;
-            if (shut is null && alsoBlock is null && classBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
+            if (shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
             {
                 light = true;
                 cost = LightLane.Cost(cost);
@@ -533,11 +572,12 @@ public static class Arbiter
             // passing the line is all it asks for: an exclusive run still runs alone, so it waits for the finite runs admitted here
             // to end (past the starvation bound the line itself starts it beside them, and names them)
             var waitsToRunAlone = w.Exclusive && admitted.Any(r => !Admission.Undrainable(r));
-            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && classBlock is null && !behindExclusive && !waitsToRunAlone)
+            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && !waitsToRunAlone)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
-                if (r0.Fits(real) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective))
+                if (r0.Fits(real) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective)
+                    && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective))
                 {
                     forced = true;
                     if (!ReferenceEquals(r0, room)) r0.Take(real);
@@ -548,8 +588,33 @@ public static class Arbiter
                     });
                 }
             }
-            if (!forced && !light && shut is null && alsoBlock is null && classBlock is null && !Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts)
-                && fitsRoom is not null && Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, fitsRoom, startOf))
+            // asked before the real judgement, whose note of a pass past a drainer (Admission.TakePassNote) must be the last one written
+            bool? machineSays = watched is null || working || light || forced || shut is not null || alsoBlock is not null || classBlock is not null
+                || behindExclusive ? null : Watch<bool?>(() => MachineWouldStart(watched, watchedRoom));
+            bool MachineWouldStart(NamedQueue machine, Measured.Room? open)
+            {
+                if (MachineMemory.Block(cost, machine.Machine, machineTaken) is not null) return false;
+                Func<RunRecord, RunRecord?, DateTime?>? start = open is null ? null
+                    : (head, beside) => Measured.StartEta(open, head, beside, admitted, machine, now);
+                var on = measuredMode == Config.Switch.On;
+                return Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside, measuredStart: on ? start : null)
+                       || on && open is not null && Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside,
+                           c => open.Fits(c == cost ? real : c), start);
+            }
+            var keptCores = kept.Sum(k => k.Cores);
+            // in the measured room only the kept cores are taken off here: its memory is the machine's, which Less has reduced
+            Func<Admission.AdmissionCost, bool>? fitsBeyond = judged is null || kept.Count == 0 ? fitsRoom
+                : c => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores });
+            // A waiter ahead that only another line's kept room holds would start in every other respect, so judged without that room it would
+            // hold everyone behind it, however small. It is left out there; judged with the kept room taken off it has its place as any
+            // waiter that does not fit. One that drains the queue keeps its place in both: nothing says when the kept room comes back
+            var ahead = kept.Count == 0 || keptOut.Count == 0 ? seen : seen.Where(o => o.Id == w.Id || !keptOut.Contains(o.Id)).ToList();
+            bool EntersHere(Func<Admission.AdmissionCost, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
+                Admission.Admits(w, effective, cost, w.Exclusive, ahead, admitted, outside, fits, start);
+            bool ByBookings() => EntersHere(start: starts) && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, start: starts));
+            bool ByRoom() => fitsRoom is not null && EntersHere(fitsRoom, startOf)
+                && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, fitsBeyond, startOf));
+            if (!forced && !light && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !ByBookings() && ByRoom())
             {
                 // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
                 if (measuredMode == Config.Switch.On) byMeasure = true;
@@ -564,16 +629,17 @@ public static class Arbiter
                     }
                 }
             }
-            var admit = shut is null && alsoBlock is null && classBlock is null && (light || forced || byMeasure || Admission.Admits(w, effective, cost, w.Exclusive, seen, admitted, outside, measuredStart: starts));
+            var admit = shut is null && alsoBlock is null && classBlock is null && memBlock is null && (light || forced || byMeasure || ByBookings());
             // the bookings keep it waiting, its memory fits and only cores are short: on, it starts at the cores that are free, held to
             // them; observing, it is logged once. The rule judges it at those cores, so the line and every reservation hold it as before
             string? wouldCap = null;
             double? cappedFrom = null;
-            if (!admit && shut is null && alsoBlock is null && classBlock is null && !behindExclusive && capping != Config.Switch.Off
-                && Admission.CoreCapped(w, effective, cost, seen, admitted, outside,
-                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.FreeCores : null,
-                    measuredMode == Config.Switch.On && room is not null ? (cand, c) => room.Fits(Measured.CandidateCost(cand, c)) : null,
-                    starts) is { } cap)
+            if (!admit && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && capping != Config.Switch.Off
+                && Admission.CoreCapped(w, beyond, cost, seen, admitted, outside,
+                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.FreeCores - keptCores : null,
+                    measuredMode == Config.Switch.On && room is not null
+                        ? (cand, c) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }) : null,
+                    starts) is { } cap && LeavesKeptRoom(cap.Cost))
             {
                 if (capping == Config.Switch.On)
                 {
@@ -587,6 +653,29 @@ public static class Arbiter
                         Measured.Log("would-cap", w, measuredMode, room, now, l => (l["grantedCores"], l["predictedCores"]) = (cap.Cost.Cores, cost.Cores));
                 }
             }
+            string? wouldMachine = null;
+            if (machineSays is { } says && says != admit)
+            {
+                var account = watched!.Machine!;
+                // the free figure is in the log only: it moves with every pass, and each change of the note is a write of the record
+                if (!admit) wouldMachine = "would start by this machine's own memory (machine-memory \"observe\")";
+                // a waiter that would start is told once; one that would wait starts now, which happens once
+                if (admit || w.Waiting?.WouldMachine is null) Watch<object>(() =>
+                {
+                    Measured.Log(admit ? "machine-would-wait" : "machine-would-start", w, measuredMode, room, now, l =>
+                    {
+                        (l["machineFreeMb"], l["machineTakenMb"], l["machineAccountMb"], l["machineCores"]) =
+                            (account.FreeMb, machineTaken, account.MemMb, account.Cores);
+                        (l["machineUnreadable"], l["onPeer"], l["cores"], l["memMb"]) = (account.Unreadable, cost.OnPeer, cost.Cores, cost.MemMb);
+                        l["why"] = admit ? MachineMemory.Block(cost, account, machineTaken) ?? "the bookings on both surfaces together do not leave its room" : null;
+                    });
+                    return null;
+                });
+            }
+            // written before the admission is: the other surface may otherwise judge by a reading that lacks it
+            if (admit && !working)
+                if (machineGate.Announce(now)) announced = true;
+                else (admit, memBlock) = (false, "waiting for this machine's memory figures: the lock Windows and WSL share could not be written");
             if (admit)
             {
                 if (cappedFrom is { } from)
@@ -597,6 +686,7 @@ public static class Arbiter
                     });
                 room?.Take(real);
                 shadow?.Take(real);
+                watchedRoom?.Take(real);
                 if (byMeasure) w.MeasuredSinceUtc ??= now;
                 if (w.MeasuredSinceUtc is { } since && !forced && !light)
                     Measured.Log(byMeasure ? "started" : "admitted", w, measuredMode, room, now, l =>
@@ -648,6 +738,7 @@ public static class Arbiter
                 if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
+                if (cost.OnPeer || (effective.Machine ?? watched?.Machine)?.CountsAll == true) machineTaken += cost.MemMb;
                 // re-read whole: a booked run's admission can raise its booker's charge (RunClass.HeldMb), and it may belong to no class itself.
                 // O(n²) in the live records per class: HeldMb asks BookedBy of each, and a label check scans the records (the parent walk is
                 // indexed by id and each run's answer kept, so a chain is walked once per reading); fine at the tens to hundreds a machine holds
@@ -662,17 +753,23 @@ public static class Arbiter
             // the reservation as the line has it: a waiter its class holds does not hold it (C3), so it is neither named nor waited for
             var reservation = Admission.ReservationOf(effective, classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList(),
                 admitted, outside, now);
+            var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
+                && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOf));
+            if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
             var note = new WaitNote
             {
                 Position = Admission.Position(w, seen),
                 AlsoQueue = alsoBlock,
                 WouldCap = wouldCap,
+                WouldMachine = wouldMachine,
                 Class = shut is null ? classBlock?.Class.Name : null,
                 BudgetCores = effective.Cores,
                 BudgetMemMb = effective.MemMb,
                 ReservationHolder = reservation?.Holder.Id,
                 Gate = shut is not null ? $"nothing new starts here now: {shut.Describe()}"
                     : classBlock is { } held ? held.Why
+                    : memBlock is not null ? memBlock
+                    : keptHere ? MachineGate.Describe(kept)
                     : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad)).Describe()}"
@@ -687,12 +784,31 @@ public static class Arbiter
             changed.Remove(w);
         }
         foreach (var r in changed) Store.SaveIfStill(r, StillWaiting);
+        if (machineGate.Held) machineGate.Reserve(KeepOf(), queueName, now);
+        // under the lock both surfaces share, the reading the other one judges by must carry this pass's admissions before the lock goes: an
+        // announced admission that did not happen too (its waiter left the line), or the other surface waits for a reading newer than it
+        if ((any || announced) && machineGate.Held && surface.Physical is not null) HostLoad.Publish(all, Clock.UtcNow, surface.Peer?.Reachable ?? false);
         // an admission changes the admitted set, which can free a gap or a turn for another waiter,
         // and it is what wakes the waiter that was admitted
         if (any) Store.TouchQueue(gate);
         foreach (var also2 in admittedJoint.SelectMany(r => r.AlsoQueues!).Select(a => a.Name).Distinct(StringComparer.Ordinal)) Store.TouchQueue(Admission.QueueKey(also2));
         MarkArbitrated(key, stamp);
         return Outcome.Done;
+
+        // the first waiter that drains this queue and that ending work will let start; one the user's own programs keep out keeps nothing
+        MachineGate.Keep? KeepOf()
+        {
+            var alsoBlocked = Admission.BlockedByAlsoQueue(all);
+            var reserver = Admission.ReservationHolder(queueName, all.Where(o => !classBlocked.Contains(o.Id)).ToList(), now)?.Id;
+            var first = line.FirstOrDefault(w => w is { AdmittedUtc: null, Arbitrated: true } && w is not { Hold: true, HeldRunning: true }
+                && !classBlocked.Contains(w.Id) && !alsoBlocked.Contains(w.Id) && Store.ReadKillRequest(w.Id) is null
+                && (w.Id == reserver || Admission.PastBackfill(w, queue, now))
+                && Admission.StartReachable(w, effective, admitted, outside));
+            if (first is null) return null;
+            var need = Admission.CostOf(first);
+            return new(now, Admission.LineTime(first), need.Cores, need.OnPeer || effective.Machine?.CountsAll == true ? need.MemMb : 0,
+                first.Hold && first.Id != reserver, first.Id, queueName);
+        }
     }
 
     /// <summary>

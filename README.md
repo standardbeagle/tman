@@ -995,7 +995,8 @@ charged nothing**: it says what the peer was doing, not what it is doing, and ch
 hold this surface back for load that may have ended an hour ago with nothing to correct it until
 the peer measures again. The peer's bookings and the reserve still apply. A surface publishes only
 when it admits — no thread measures in the background — so a side where no tman is admitting has
-no fresh reading and its own load goes uncharged until it does. Windows still books only its
+no fresh reading and its own load goes uncharged until it does. The one exception is work judged by
+`machine-memory "on"` (below): without a fresh Windows figure it waits. Windows still books only its
 admitted runs and the WSL VM for its own admission; it publishes its host load for WSL, and does not
 yet charge its own unattributed load. `tman queue --json` adds `peer.outside` (what is charged, or
 null) and `peer.loadAt`.
@@ -1023,10 +1024,40 @@ run must fit the budget that is left, and the starvation bound does not let it p
 starts when it fits or when both sides are idle. An unreadable peer does not count as busy, because this
 surface already keeps to its `share`.
 
-Coordination is by reading, not by a shared lock (no file lock is honoured by both a Linux and a
-Windows kernel across drvfs/9p): two surfaces admitting in the same instant can each miss the other's
-newest admission, so the machine can be oversubscribed by one admission per surface until the next
-attempt.
+By default the two sides coordinate by reading, not by a shared lock: two surfaces admitting in the same instant can each
+miss the other's newest admission, so the machine can be oversubscribed by one admission per surface until the next
+attempt. `machine-memory "on"` closes that.
+
+**One account of the machine's memory and cores.** A Windows job booked in WSL (`on=peer`) takes Windows' memory, not the VM's. With
+`machine-memory` it is judged by Windows' memory only:
+
+```kdl
+// in ~/.tman/tman.kdl on both sides
+scheduler {
+    machine-memory "on"          // "off", "observe" (the default with a physical-host peer) or "on"
+    machine-memory-vm "size"     // the VM counts at its full configured size (the default); "use": by its bookings and what it holds
+}
+```
+
+- A start must fit the machine less the user's reserve, the VM and what both sides have admitted. A run past its booking counts with what it
+  holds plus the growth its history predicts. Cores are one sum in the same way.
+- What is free now decides last: Windows' free physical memory must cover the booking, the reserve and what admitted work may still take.
+- Both sides admit under one lock, `machine.gate` in the Windows store, held open for one pass (Windows and WSL refuse each other's open of
+  a file on the Windows drive). The first waiter that ending work will let start keeps its room there: later work on either side leaves it.
+- A Windows job never books more than the machine less the reserve and the VM, so one sized for a larger machine still starts, alone.
+- With no fresh Windows figure, no reachable store or no lock (also a `machine.gate` this side may not write), such a job waits and says
+  so. Work inside the VM goes on by its queue.
+- `"use"` is for a machine whose VM is so large that nothing would be left beside it. `"observe"` starts what tman started before and
+  records on the run where the account would have decided otherwise. `tman queue --json` shows the account as `machine`; its `alone` says
+  why the other side doesn't keep to it (switched off, or a tman too old), when both could still start into the same room.
+
+Before you switch it to `"on"`:
+
+1. Upgrade tman on both sides, the WSL side first. An older tman takes no lock and doesn't read the other side's kept room.
+2. Have something run `tman queue` every minute on both sides (a scheduled task on Windows, a timer in WSL). A figure older than 2 minutes
+   counts as unknown, and an idle side measures nothing else: Windows then does not know how large the VM is, or WSL what is free. A task that writes `host-load.json` itself must keep the fields tman wrote and add `TotalMb`,
+   `FreeMb` and `VmMb`.
+3. Leave it at `"observe"` for a while and look at what the runs recorded.
 
 ### Holds
 

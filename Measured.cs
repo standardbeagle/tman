@@ -200,7 +200,9 @@ public static class Measured
         // host's use nor, by design, the peer's outside load: it is charged at its whole booking, never measured as nothing
         var mine = admitted.Where(r => !Capacity.RunsOnPeer(r)).ToList();
         var peers = admitted.Where(Capacity.RunsOnPeer).ToList();
-        room.ToComeMb = mine.Sum(r => ToComeMb(r, now)) + peers.Sum(r => r.AdmittedMemMb ?? 0);
+        // with a machine account (MachineMemory) its memory is judged there, in the machine it lives in, and takes nothing of this kernel's
+        room.PeerMemApart = budget.Machine is not null;
+        room.ToComeMb = mine.Sum(r => ToComeMb(r, now)) + (room.PeerMemApart ? 0 : peers.Sum(r => r.AdmittedMemMb ?? 0));
         room.ToComeCores = Math.Round(mine.Sum(r => ToComeCores(r, now)) + peers.Sum(r => r.AdmittedCores ?? 0), 2);
         room.MarginMb = (long)(margin * budget.MemMb);
         if (host is { } h)
@@ -233,7 +235,7 @@ public static class Measured
         if (beside is not null)
         {
             var b = CandidateCost(beside, Admission.CostOf(beside));
-            (cores, mem) = (cores - b.Cores, mem - b.MemMb);
+            (cores, mem) = (cores - b.Cores, mem - room.MemOf(b));
         }
         var at = now;
         var remaining = admitted.ToList();
@@ -241,17 +243,20 @@ public static class Measured
             .Select(r => (Run: r, End: Admission.PredictedEnd(r, now), Idle: Admission.IdleRun(r, now)))
             .OrderBy(e => e.Idle).ThenBy(e => e.End ?? DateTime.MaxValue).ToList();
         if (beside is not null) remaining.Add(beside);
+        // the machine both surfaces share must hold it too, by the bookings: the room says nothing of memory outside this kernel
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9
+                       && Admission.MachineMemFits(need, Admission.Booked.Of(remaining.Select(Admission.ChargeOf)), queue);
         foreach (var (run, end, idle) in finite)
         {
-            if (need.MemMb <= mem && need.Cores <= cores + 1e-9) return at;
+            if (Fits()) return at;
             if (idle && Admission.StartsBesideIdle(head, remaining, queue)) return null;
             if (end is not { } e) return null;
-            mem += (run.MemNeedNowMb ?? run.CurrentMemMb ?? 0) + ToComeMb(run, now);
+            mem += room.GivesBackMb(run, now);
             cores += (run.CurrentCores ?? 0) + ToComeCores(run, now);
             remaining.Remove(run);
             if (e > at) at = e;
         }
-        return need.MemMb <= mem && need.Cores <= cores + 1e-9 ? at : null;
+        return Fits() ? at : null;
     }
 
     /// <summary>
@@ -270,14 +275,14 @@ public static class Measured
         var here = admitted.ToList();
         var pastIdle = Admission.StartsBesideIdle(run, here.Where(r => Admission.IdleRun(r, now) || !Admission.EndsFor(run, r, now)), queue);
         foreach (var r in here.Where(r => Admission.EndsFor(run, r, now) && !(pastIdle && Admission.IdleRun(r, now))))
-            ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + ToComeMb(r, now)));
+            ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), room.GivesBackMb(r, now)));
         foreach (var w in waiting.Where(w => w.Id != run.Id))
         {
             var c = CandidateCost(w, Admission.CostOf(w));
-            (cores, mem) = (cores - c.Cores, mem - c.MemMb);
-            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, c.MemMb));
+            (cores, mem) = (cores - c.Cores, mem - room.MemOf(c));
+            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, room.MemOf(c)));
         }
-        bool Fits() => need.MemMb <= mem && need.Cores <= cores + 1e-9;
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9;
         if (Fits()) return now;
         foreach (var (at, c, m) in ends.OrderBy(e => e.At))
         {
@@ -315,11 +320,21 @@ public static class Measured
         /// <summary>Why it admits nothing now; null when it is open.</summary>
         public string? Closed { get; set; }
 
-        public bool Fits(Admission.AdmissionCost c) => Closed is null && c.MemMb <= FreeMemMb && c.Cores <= FreeCores + 1e-9;
+        /// <summary>Whether work on the other surface is judged for memory by the machine's account, so it is in none of these figures.</summary>
+        public bool PeerMemApart { get; set; }
+
+        /// <summary>What <paramref name="c"/> takes of this kernel's memory.</summary>
+        internal long MemOf(Admission.AdmissionCost c) => PeerMemApart && c.OnPeer ? 0 : c.MemMb;
+
+        /// <summary>What <paramref name="r"/> gives back of this kernel's memory when it ends.</summary>
+        internal long GivesBackMb(RunRecord r, DateTime now) =>
+            PeerMemApart && Capacity.RunsOnPeer(r) ? 0 : (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + Measured.ToComeMb(r, now);
+
+        public bool Fits(Admission.AdmissionCost c) => Closed is null && MemOf(c) <= FreeMemMb && c.Cores <= FreeCores + 1e-9;
 
         public void Take(Admission.AdmissionCost c)
         {
-            FreeMemMb -= c.MemMb;
+            FreeMemMb -= MemOf(c);
             FreeCores = Math.Round(FreeCores - c.Cores, 2);
         }
 
@@ -393,6 +408,26 @@ public static class Measured
         var line = new JsonObject { ["at"] = now.ToString("o", CultureInfo.InvariantCulture), ["event"] = "sample", ["queue"] = queue, ["waiting"] = waiting };
         Put(line, room);
         Append(line);
+    }
+
+    /// <summary>
+    /// A <c>fault</c> line in <c>measured.jsonl</c>: something that only advises admission failed, and the pass went on without it. At most
+    /// one a <see cref="SampleEvery"/> per <paramref name="what"/>, since every pass may meet the same fault.
+    /// </summary>
+    internal static void Fault(string what, Exception e, DateTime now)
+    {
+        try
+        {
+            var marker = Path.Combine(Store.Root, "measured-fault-" + what);
+            if (File.Exists(marker) && now - File.GetLastWriteTimeUtc(marker) < SampleEvery) return;
+            File.WriteAllText(marker, "");
+            File.SetLastWriteTimeUtc(marker, now);
+        }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { return; }
+        Append(new JsonObject
+        {
+            ["at"] = now.ToString("o", CultureInfo.InvariantCulture), ["event"] = "fault", ["what"] = what, ["error"] = e.ToString(),
+        });
     }
 
     static void Append(JsonObject line)

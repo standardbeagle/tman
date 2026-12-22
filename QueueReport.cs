@@ -22,6 +22,8 @@ public static class QueueReport
     /// </param>
     /// <param name="Probe">The cost the verdict was asked for.</param>
     /// <param name="AdmitsProbe">Whether a finite run costing <paramref name="Probe"/>, arriving now, is admitted at once.</param>
+    /// <param name="MachineAlone">Why the other surface does not keep the account this one admits by, or null.</param>
+    /// <param name="Machine">The memory account Windows and WSL share (<see cref="MachineMemory"/>); it decides only when <paramref name="MachineMode"/> is on.</param>
     public sealed record Snapshot(
         NamedQueue Queue,
         List<RunRecord> Admitted,
@@ -39,7 +41,10 @@ public static class QueueReport
         bool BookedAdmitsProbe = false,
         Config.Switch MeasuredMode = Config.Switch.Off,
         DateTime? ProbeStart = null,
-        double? CappedProbeCores = null);
+        double? CappedProbeCores = null,
+        HostAccount? Machine = null,
+        Config.Switch MachineMode = Config.Switch.Off,
+        string? MachineAlone = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -67,8 +72,10 @@ public static class QueueReport
         var unattributed = Admission.UnattributedLoad(admitted, host);
         // what admission books beside the admitted runs: the user's load beyond their reserve
         var outside = Capacity.BeyondReserve(unattributed, surface);
+        // where the machine keeps its own account, work on the other surface takes the machine's memory and none of this queue's (Admission.MemFits)
+        var elsewhereMb = queue.Machine is null ? 0 : Admission.Booked.Of(admitted.Select(Admission.ChargeOf)).PeerMemMb;
         var free = new Admission.AdmissionCost(
-            queue.Cores - charged.Cores - (outside?.Cores ?? 0), queue.MemMb - charged.MemMb - (outside?.MemMb ?? 0),
+            queue.Cores - charged.Cores - (outside?.Cores ?? 0), queue.MemMb - (charged.MemMb - elsewhereMb) - (outside?.MemMb ?? 0),
             (queue.Slots ?? 0) - booked.Slots);
 
         var probe = new Admission.AdmissionCost(probeCores ?? queue.DefaultCores, probeMemMb ?? queue.DefaultMemMb,
@@ -91,7 +98,7 @@ public static class QueueReport
         // the reservation, judged as admission judges it: the effective budget, beside outside load
         var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
-        var refused = pressure?.Refusing(probe, all, now) is not null;
+        var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null;
         admits &= !refused;
         // not admitted at what it asks for: the cores a pass would admit it at, held to them (Admission.CoreCapped), as the arbiter judges it
         double? capped = null;
@@ -103,8 +110,15 @@ public static class QueueReport
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped);
+            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped,
+            surface.Machine is { } m ? MachineMemory.Account(m, queue.Name, now) : null, surface.Machine?.Setting.Mode ?? Config.Switch.Off,
+            MachineAlone(surface));
     }
+
+    // the lock and the kept room bind only a surface that takes part: said here, since the machine is oversubscribed without a trace otherwise
+    static string? MachineAlone(Capacity.Surface surface) =>
+        surface.Machine is { Setting.Mode: Config.Switch.On } && surface.Peer is { Reachable: true, Load: { } load } && load.MachineMemory is not "on"
+            ? load.MachineMemory is { } other ? $"the other side has machine-memory \"{other}\"" : "the other side's tman is too old for machine-memory" : null;
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
     /// <param name="classes">Each class of runs and its memory ceiling (<see cref="RunClass.Report"/>); none when null.</param>
@@ -185,6 +199,20 @@ public static class QueueReport
                     w.WriteEndObject();
                 }
                 else w.WriteNull("measured");
+                if (q.Machine is { } machine)
+                {
+                    // the machine's own memory, which Windows and WSL share: what a run on the other surface (on=peer) is judged by
+                    w.WriteStartObject("machine");
+                    w.WriteString("mode", q.MachineMode.ToString().ToLowerInvariant());
+                    w.WriteNumber("cores", machine.Cores);
+                    w.WriteNumber("memMb", machine.MemMb);
+                    w.WriteNumber("freeMemMb", machine.FreeMb);
+                    w.WriteBoolean("countsAll", machine.CountsAll);
+                    JsonReport.String(w, "unreadable", machine.Unreadable);
+                    JsonReport.String(w, "alone", q.MachineAlone);
+                    w.WriteEndObject();
+                }
+                else w.WriteNull("machine");
 
                 w.WriteStartArray("admitted");
                 foreach (var r in q.Admitted.Where(r => Labels.Match(r.Labels, filter)))
@@ -294,6 +322,12 @@ public static class QueueReport
                 sb.AppendLine($"  measured ({q.MeasuredMode.ToString().ToLowerInvariant()}): {room.Describe()}; " +
                               $"would {(q.MeasuredAdmitsProbe ? "admit" : "not admit")} it, " +
                               $"{q.Waiting.Count(r => r.MeasuredSinceUtc is not null)} of {q.Waiting.Count} waiting would have started");
+            if (q.Machine is { } machine)
+                sb.AppendLine($"  this machine's memory ({q.MachineMode.ToString().ToLowerInvariant()}): " + (machine.Unreadable is { } unreadable
+                    ? $"not known: {unreadable}"
+                    : $"{Canon.Mem(Math.Max(0, machine.FreeMb))} free for {(machine.CountsAll ? "work on either surface" : "work on the other surface")}, " +
+                      $"{Describe(machine.Cores, Math.Max(0, machine.MemMb))} to book")
+                    + (q.MachineAlone is { } alone ? $"; {alone}, so both may start into the same room" : ""));
             if (q.Reservation is { } res)
                 sb.AppendLine(
                     $"  draining for a reservation by {Admission.Who(res.Holder)}: " +
@@ -465,6 +499,8 @@ public static class QueueReport
                 w.WriteString("os", m.Os);
                 w.WriteNumber("hostCores", Math.Round(m.HostCores, 2));
                 w.WriteNumber("hostMemMb", m.HostMemMb);
+                // its machine-memory switch; null from a tman older than that switch
+                JsonReport.String(w, "machineMemory", m.MachineMemory);
                 w.WriteNumber("bookedCores", Math.Round(m.BookedCores, 2));
                 w.WriteNumber("bookedMemMb", m.BookedMemMb);
                 w.WriteNumber("forPeerCores", Math.Round(m.ForPeerCores, 2));

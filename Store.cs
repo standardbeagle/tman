@@ -461,7 +461,7 @@ public sealed class RunRecord
     /// For a hold: the run whose work took it, the <c>TMAN_RUN_ID</c> its process carried (a CI job's later steps carry the job's hold, a
     /// tman run's children carry that run). The hold is then that booking's work, which may wait on it: a waiter that waits for that
     /// booking to end, keeping its place against this hold, would wait on itself. So it keeps no place in line (<see cref="Admission.Admits"/>).
-    /// Null for a hold taken outside any run.
+    /// Null for a hold taken outside any run. For a run that ends: the slots-only hold whose step it is, which waits for it too.
     /// </summary>
     public string? WithinRun { get; set; }
 

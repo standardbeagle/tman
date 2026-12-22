@@ -9,6 +9,17 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **One account of a machine's memory and cores for Windows and its WSL VM.** `scheduler { machine-memory "off|observe|on" }`; `observe`, the
+  default where a `physical-host` names a peer, decides nothing and records where it would. A Windows job booked in WSL (`on=peer`) was judged by the
+  VM's memory: on build4 (32 GB, a 4 GB VM) one 2.8 GB job kept a second one waiting beside 20 GB free. With `on` it is judged by Windows' memory
+  alone: the machine less the user's reserve, the VM, and what both sides have admitted, a run past its booking at what it holds plus its growth. What is
+  free now decides last. Both sides admit under one lock, so two passes cannot take the same room, and later work on either side leaves
+  the room an earlier waiter waits for. Cores are one sum too. With no fresh Windows figure such work waits and says so. `machine-memory-vm
+  "size|use"` counts the VM at its configured size (default) or by its bookings and use. `tman queue --json` shows the account as
+  `machine`. Design §7 A7, model `tests/Statewalk/models/machine-memory.kdl`.
+
 ## [0.28.7] - 2026-12-22
 
 ### Fixed

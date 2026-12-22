@@ -35,10 +35,10 @@ public sealed record PhysicalHost(string Name, double Cores, long MemMb, double 
 /// A machine that declares neither a reserve nor a physical host keeps every queue's declared budget
 /// exactly, as before either existed.
 /// <para>
-/// Coordination across surfaces is by reading, not locking: each surface reads the other's run store
-/// at admission. Two surfaces admitting in the same instant can both see the other's old bookings, so
-/// the machine can be oversubscribed by at most one admission per surface until the next attempt —
-/// a lock both a Linux and a Windows kernel honour on one file does not exist across drvfs/9p.
+/// Each surface reads the other's run store at admission. Where the machine's memory account is on (<see cref="MachineMemory"/>) a pass
+/// does so under one lock both kernels honour (<see cref="MachineGate"/>), so the two never admit into the same room at once. Elsewhere
+/// nothing serializes them: two surfaces admitting in the same instant can both see the other's old bookings, and the machine can be
+/// oversubscribed by at most one admission per surface until the next attempt.
 /// </para>
 /// </summary>
 public static class Capacity
@@ -66,8 +66,11 @@ public static class Capacity
     /// unbooked load out of what WSL charged, and was charged twice on the Windows side — once as
     /// Windows host load, once as a WSL booking (2026-12-12, checking the beagle-ab over-admission).
     /// </summary>
-    internal static bool RunsOnPeer(RunRecord r) =>
-        r.Labels is not null && r.Labels.TryGetValue(OnLabel, out var on) && on == OnPeer;
+    internal static bool RunsOnPeer(RunRecord r) => OnPeerBy(r.Labels);
+
+    /// <summary><see cref="RunsOnPeer"/> for work that has no record yet.</summary>
+    internal static bool OnPeerBy(IReadOnlyDictionary<string, string>? labels) =>
+        labels is not null && labels.TryGetValue(OnLabel, out var on) && on == OnPeer;
 
     /// <summary>
     /// What this surface's live admitted runs labelled <c>on=peer</c> booked; settable for tests. Production
@@ -101,8 +104,10 @@ public static class Capacity
     /// broker's hold for a Windows CI job, bt-e2e's reservation for a Windows E2E run). It is this surface's
     /// work, booked ahead of its load, so it comes off this surface's budget as its own bookings do.
     /// </param>
+    /// <param name="Runs">The peer's live admitted records themselves, <c>on=peer</c> ones included; null when only the peer's own sums could be read.</param>
     public sealed record PeerReading(string Store, bool Reachable, double Cores, long MemMb, long? VmMemMb, string? Error,
-        HostLoad.Reading? Load = null, Admission.AdmissionCost? Outside = null, Admission.AdmissionCost? Here = null);
+        HostLoad.Reading? Load = null, Admission.AdmissionCost? Outside = null, Admission.AdmissionCost? Here = null,
+        IReadOnlyList<RunRecord>? Runs = null);
 
     /// <summary>
     /// This surface's own use as the peer's host figures contain it — in WSL, the VM: busy cores, and
@@ -115,6 +120,9 @@ public static class Capacity
     /// <param name="Cores">Cores this surface's queues may book between them; null when nothing limits the declared budgets.</param>
     public sealed record Surface(UserReserve? Reserve, PhysicalHost? Physical, PeerReading? Peer, double? Cores, long? MemMb)
     {
+        /// <summary>The machine's own memory account (<see cref="MachineMemory"/>); null where none is kept.</summary>
+        internal MachineMemory.State? Machine { get; init; }
+
         /// <summary>True when budgets are cut to the surface; false when declared budgets stand as written.</summary>
         public bool Limits => Cores is not null;
     }
@@ -184,20 +192,40 @@ public static class Capacity
             cores = usableCores * physical.Share;
             mem = (long)(usableMem * physical.Share);
         }
+        // work on the other surface lives in the machine's memory and runs on its cores, not in what this kernel sees: its account is
+        // taken before the cut to the VM
+        var machine = MachineMemory.Of(physical, r.MemMb, peer, Math.Max(0, cores));
         cores = Math.Clamp(cores, 0, Host.Cores);
         mem = Math.Clamp(mem, 0, Host.MemMb);
-        return new Surface(reserve, physical, peer, cores, mem);
+        return new Surface(reserve, physical, peer, cores, mem) { Machine = machine };
     }
 
     /// <summary>
     /// <paramref name="queue"/> with its budget cut to what <paramref name="surface"/> may book; the
     /// queue itself when the surface limits nothing.
     /// </summary>
-    public static NamedQueue Effective(NamedQueue queue, Surface surface) =>
-        surface.Limits
-            ? queue with { Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value),
-                           PeerBusy = PeerBusy(surface) }
-            : queue;
+    public static NamedQueue Effective(NamedQueue queue, Surface surface)
+    {
+        if (!surface.Limits) return queue;
+        var cut = queue with
+        {
+            Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface),
+        };
+        return surface.Machine is { Setting.Mode: Config.Switch.On } m ? OnTheMachine(cut, queue, surface, m) : cut;
+    }
+
+    /// <summary><paramref name="cut"/>, the effective <paramref name="queue"/>, judged by the machine's one account as well.</summary>
+    internal static NamedQueue OnTheMachine(NamedQueue cut, NamedQueue queue, Surface surface, MachineMemory.State machine)
+    {
+        var ends = MachineMemory.PeerEnds(machine);
+        return cut with
+        {
+            Machine = MachineMemory.Account(machine, queue.Name, Clock.UtcNow),
+            PeerBusy = cut.PeerBusy || MachineMemory.OtherQueuesBusy(machine, queue.Name),
+            Reach = (Math.Min(queue.Cores, Math.Min(Host.Cores, surface.Cores!.Value + ends.Cores)),
+                     Math.Min(queue.MemMb, Math.Min(Host.MemMb, surface.MemMb!.Value + ends.MemMb))),
+        };
+    }
 
     /// <summary>
     /// Whether the other surface of this machine has work booked: its own admissions, or work it booked to run on
@@ -261,6 +289,7 @@ public static class Capacity
         if (!Directory.Exists(runs)) return new PeerReading(store, false, 0, 0, null, $"{runs} does not exist");
         double cores = 0, hereCores = 0;
         long mem = 0, hereMem = 0;
+        var admitted = new List<RunRecord>();
         var now = Clock.UtcNow;
         // A finished record never books again, and the peer keeps them for days: beagle-ab's Windows
         // store held 446, which took 4.5s to open one by one through WSL's /mnt/c — every read
@@ -295,6 +324,7 @@ public static class Capacity
             }
             if (r.AdmittedUtc is null) continue;
             if (!r.Hold && now - r.HeartbeatUtc > PeerStale) continue;
+            admitted.Add(r);
             // work the peer booked to run here: not the peer's load but this surface's own (Here)
             if (RunsOnPeer(r))
             {
@@ -307,7 +337,7 @@ public static class Capacity
         }
         if (learned.Count > 0 || known.Count > present.Count) FinishedPeerRuns.Save(store, known, learned, present);
         return new PeerReading(store, true, cores, mem, OperatingSystem.IsWindows() ? MeasureWslVmMemMb() : null, null,
-            Load: HostLoad.Read(store), Here: new Admission.AdmissionCost(hereCores, hereMem));
+            Load: HostLoad.Read(store), Here: new Admission.AdmissionCost(hereCores, hereMem), Runs: admitted);
     }
 
     /// <summary>
@@ -318,22 +348,24 @@ public static class Capacity
     {
         if (!OperatingSystem.IsWindows()) return null;
         long bytes = 0;
-        var any = false;
+        bool any = false, failed = false;
         foreach (var name in new[] { "vmmem", "VmmemWSL" })
         {
             Process[] found;
             try { found = Process.GetProcessesByName(name); }
-            catch (InvalidOperationException) { continue; }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { failed = true; continue; }
             foreach (var p in found)
             {
                 using (p)
                 {
                     try { bytes += p.WorkingSet64; any = true; }
-                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                    // one that ended since it was listed holds nothing
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { failed = true; }
                 }
             }
         }
-        return any ? bytes / (1024 * 1024) : null;
+        return any ? bytes / (1024 * 1024) : failed ? null : 0;
     }
 }
 
