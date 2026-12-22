@@ -425,7 +425,8 @@ queue is the only limit they all share. A machine that declares no `default` que
   within its budget; one that would take them past it (or comes while they are past it) keeps its place
   like any later run. A hold keeps no place behind a waiter that nothing will ever let start, and a hold
   taken inside an admitted run (its `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in
-  line at all, since that run may be what a waiter ahead waits for.
+  line at all, since that run may be what a waiter ahead waits for (one whose `TMAN_RUN_ID` names no
+  admitted run, a stale environment, keeps its place like any hold).
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
@@ -1595,8 +1596,9 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
   [Wrappers](#wrappers) — and `null` otherwise. `withinRun`, on a hold, is the run whose work took it
-  (the `TMAN_RUN_ID` it was taken under: a CI job's later steps carry the job's hold): such a hold keeps
-  no place in line, since that run may be what a waiter ahead waits for. `null` otherwise.
+  (the `TMAN_RUN_ID` it was taken under: a CI job's later steps carry the job's hold): while that run is
+  admitted (or is the peer's, `peer:<id>`) such a hold keeps no place in line, since that run may be what
+  a waiter ahead waits for. `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where it is culled on instead).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it

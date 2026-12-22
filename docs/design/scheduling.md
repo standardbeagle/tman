@@ -1016,11 +1016,16 @@ histories say `H` would still run when `W` could start:
 Two exclusions hold in every case. **(a)** `W`'s start must be reachable: something the projections
 count on ending must be able to let it start (`StartReachable`: it fits once every projected run has
 ended; for a run the starvation or exclusive rule starts, what stays keeps the bookings within the
-budget and its slots free; for a hold, nothing stays). What stays is services, holds no history ends,
-and outside load. A waiter that can never start keeps no place: otherwise `H` waits for `W`'s queue
+budget and its slots free; for a hold, nothing stays). What stays is services and holds no history ends;
+outside load is not counted as staying, since it ends on its own clock. A waiter that can never start keeps no place: otherwise `H` waits for `W`'s queue
 timeout (8 h) with room for it, which breaks INV-D3. **(b)** `H` keeps no place in line at all when an
 admitted run's own work took it (`WithinRun`, the `TMAN_RUN_ID` its process carried: a CI job's later
 steps carry the job's hold, `peer:<id>` on a Windows runner; a tman run's children carry that run).
+The run it names must be admitted or running here, or be the peer's (`peer:<id>`, whose store a pass
+does not read: `TakenByAdmittedWork`). A `TMAN_RUN_ID` that names no such run (a stale environment, or
+an id no record has: the CI hooks once wrote `ci-<runner>`) is no run's work, nothing can be waiting
+on it, and the hold keeps its place like any hold; taken at its word, it passed every waiter for as long
+as that environment lasted.
 
 Why no cycle forms. A cycle needs `W` to wait on something that waits on `H`. `W` waits on four kinds
 of thing: admitted finite runs ending, admitted holds projected to end (a CI job's hold) ending, the
@@ -1051,6 +1056,9 @@ fails it (`starving-beside-holds-unprotected.sh`).
    `TMAN_RUN_ID` removed, can still close a cycle: fleet-run takes its holds that way on purpose (a
    hold is its owner's booking), so a CI job's step whose fleet-run books on the same machine waits on
    a hold that keeps its place behind a waiter waiting for that job. The job's time limit ends it.
+   The same holds for any CI integration that books a job's hold but does not hand its id to the job's
+   steps as `TMAN_RUN_ID` (the fleet's hooks do, `peer:<id>` on Windows), and a `peer:<id>` is taken at
+   its word, since the peer's store is not read.
 6. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
    each repeat for ever without a cap.
 

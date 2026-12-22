@@ -42,7 +42,9 @@ below 1.0, behavior changes land in minor releases.
   behind such a run only while it leaves the bookings within the budget (`Admission.StartsBesideHolds`); otherwise it is judged like any
   later run, and past `backfill-until` passes only by ending first or fitting beside it. Two waits that could never end are excluded: a
   waiter nothing will ever let start keeps no place against a later hold, and a hold taken by an admitted run's own work (`withinRun`,
-  from `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in line at all, since that run may be what the waiter waits for.
+  from `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in line at all, since that run may be what the waiter waits for;
+  only when that run is admitted or running here, or is the peer's (`peer:<id>`): a `TMAN_RUN_ID` that names no admitted run (a stale
+  environment) keeps its place like any hold.
   Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`, whose holds now end
   only once their work has run, so a rule that would close a cycle fails its deadlock check.
 
