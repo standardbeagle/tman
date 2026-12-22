@@ -96,7 +96,8 @@ public static class Runner
         var (cause, id) = (m.Groups[1].Value, m.Groups[2].Value);
         if (!RunOutcome.LimitHints.Contains(cause)) return hint;
         string? why =
-            Store.Load(id) is not { } nested || nested.ParentId != outer.Id ? $"run {id} is not nested in this one"
+            // nested, or the work of a run that books nothing for it (Nesting.Kind.UnboundedParent, UnderSlotsHold): named by OuterId
+            Store.Load(id) is not { } nested || (nested.ParentId != outer.Id && nested.OuterId != outer.Id) ? $"run {id} is not nested in this one"
             : RunOutcome.Of(nested)?.Cause != cause ? $"run {id} did not end by {cause}"
             : writtenUtc is not { } at || nowUtc - at > LimitHintFreshFor ? $"run {id} ended more than {LimitHintFreshFor.TotalSeconds:0}s before this one did"
             : null;
@@ -115,7 +116,8 @@ public static class Runner
     /// </summary>
     internal static void TellParentWhyItEnded(RunRecord record)
     {
-        if (Environment.GetEnvironmentVariable(ParentIdEnvVar) is not { Length: > 0 } parent) return;
+        // a run that books as its own under a live one (Nesting: UnboundedParent, UnderSlotsHold) has TMAN_RUN_ID cleared; its OuterId names that one
+        if ((Environment.GetEnvironmentVariable(ParentIdEnvVar) is { Length: > 0 } id ? id : record.OuterId) is not { Length: > 0 } parent) return;
         if (Environment.GetEnvironmentVariable(ExitHintEnvVar) is not { Length: > 0 } path) return;
         if (RunOutcome.Of(record) is not { Cause: { } cause } || !RunOutcome.LimitHints.Contains(cause)) return;
         if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(Store.ExitHintPathFor(parent)), StringComparison.Ordinal))
@@ -319,6 +321,8 @@ public static class Runner
         var privateTmp = PrivateTmp.Create(record.Id);
         if (privateTmp is { } pt) PrivateTmp.Apply(psi.Environment, pt.Tmp);
 
+        // a child that re-enters tman before this record is saved waits for it while this says the run is starting (Nesting.LoadLive)
+        Store.MarkStarting(record.Id, record.ParentId, record.OuterId);
         Process proc;
         try
         {
@@ -326,6 +330,7 @@ public static class Runner
         }
         catch (Exception e)
         {
+            Store.ClearStarting(record.Id);
             Interrupt.Unlisten(onCancel);
             confinement.Dispose();
             if (privateTmp is { } failed) PrivateTmp.Remove(failed.Dir);
@@ -334,23 +339,40 @@ public static class Runner
         var startedAt = clock.GetTimestamp();
         // a Windows job that could not take the child with its CPU rate cap gave the cap up at start
         if (!confinement.HoldsCpu) (record.CpuLimitCores, record.CpuLimitedBy) = (null, null);
-        // read now, while both ends are certainly open: after the root exits these are how the
-        // processes still holding its output are told apart from every other process
-        var outputPipes = OperatingSystem.IsLinux()
-            ? ProcUtil.PipeIds(proc.StandardOutput.BaseStream, proc.StandardError.BaseStream)
-            : [];
-
+        string[] outputPipes;
         (DateTime Utc, long? Ticks)? childStart;
-        try { childStart = ProcUtil.StartStamp(proc); }
-        // the child exited before its start could be read: the record says so rather than inventing a
-        // start, and a record with no start never identifies as a live run. Once the runtime has seen
-        // the exit, StartTime refuses outright; before that, /proc is already gone (Linux) or
-        // proc_pidinfo refuses the unreaped zombie (macOS) while HasExited, which only asks
-        // kill(pid, 0), still calls it alive. It is this user's own child, so the read cannot have
-        // been refused for privilege: the exit is confirmed by reaping it, which returns at once for
-        // a zombie. A child that is still running after that re-throws.
-        catch (Exception e) when ((e is InvalidOperationException || ProcUtil.VerdictFor(e) is not null)
-                                  && proc.WaitForExit(ExitConfirmMs)) { childStart = null; }
+        try
+        {
+            // read now, while both ends are certainly open: after the root exits these are how the
+            // processes still holding its output are told apart from every other process
+            outputPipes = OperatingSystem.IsLinux()
+                ? ProcUtil.PipeIds(proc.StandardOutput.BaseStream, proc.StandardError.BaseStream)
+                : [];
+            try { childStart = ProcUtil.StartStamp(proc); }
+            // the child exited before its start could be read: the record says so rather than inventing a
+            // start, and a record with no start never identifies as a live run. Once the runtime has seen
+            // the exit, StartTime refuses outright; before that, /proc is already gone (Linux) or
+            // proc_pidinfo refuses the unreaped zombie (macOS) while HasExited, which only asks
+            // kill(pid, 0), still calls it alive. It is this user's own child, so the read cannot have
+            // been refused for privilege: the exit is confirmed by reaping it, which returns at once for
+            // a zombie. A child that is still running after that re-throws.
+            catch (Exception e) when ((e is InvalidOperationException || ProcUtil.VerdictFor(e) is not null)
+                                      && proc.WaitForExit(ExitConfirmMs)) { childStart = null; }
+        }
+        // a start that cannot be read is a run that can never be recorded: it goes as a save failure does, its mark with it,
+        // or a child re-entering tman would wait on a start nobody finishes, and the release of its hold would see it for good
+        catch
+        {
+            Store.ClearStarting(record.Id);
+            Interrupt.Unlisten(onCancel);
+            ProcUtil.KillTree(proc);
+            proc.WaitForExit();
+            proc.Dispose();
+            confinement.Dispose();
+            if (privateTmp is { } unread) PrivateTmp.Remove(unread.Dir);
+            log?.Dispose();
+            throw;
+        }
         record.Pid = proc.Id;
         record.ChildStartUtc = childStart?.Utc;
         record.ChildStartTicks = childStart?.Ticks;
@@ -360,6 +382,7 @@ public static class Runner
         // running behind the error that reports it
         catch (KnownError)
         {
+            Store.ClearStarting(record.Id);
             Interrupt.Unlisten(onCancel);
             ProcUtil.KillTree(proc);
             proc.WaitForExit();
@@ -370,6 +393,7 @@ public static class Runner
             throw;
         }
 
+        Store.ClearStarting(record.Id);
         long outputBytes = 0;
         var outPump = PumpAsync(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct);
         var errPump = PumpAsync(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct);

@@ -370,8 +370,10 @@ public static class QueueReport
     {
         if (prediction is not { } p) { w.WriteNull("predicted"); return; }
         w.WriteStartObject("predicted");
-        w.WriteNumber("cores", p.Cores);
-        w.WriteNumber("memMb", p.MemMb);
+        // a prediction of duration alone (a CI job's hold on the peer surface) says nothing of cores or memory: null, never 0
+        if (p.WallOnly) { w.WriteNull("cores"); w.WriteNull("memMb"); }
+        else { w.WriteNumber("cores", p.Cores); w.WriteNumber("memMb", p.MemMb); }
+        w.WriteBoolean("wallOnly", p.WallOnly);
         w.WriteNumber("wallSeconds", p.WallSeconds);
         w.WriteNumber("medianWallSeconds", p.MedianWallSeconds);
         w.WriteNumber("cpuSeconds", p.CpuSeconds);
@@ -386,8 +388,11 @@ public static class QueueReport
     static void PredictedLine(StringBuilder sb, RunRecord r)
     {
         if (r.Prediction is { } p)
-            sb.AppendLine($"  {"",-4}predicted {Describe(p.Cores, p.MemMb)}, booked {Describe(Admission.CostOf(r))}: {p.Why}");
+            sb.AppendLine($"  {"",-4}{PredictionText(p)}, booked {Describe(Admission.CostOf(r))}: {p.Why}");
     }
+
+    internal static string PredictionText(History.Prediction p) =>
+        p.WallOnly ? $"predicted wall time {Canon.Duration(TimeSpan.FromSeconds(p.WallSeconds))} (its use is the peer's)" : $"predicted {Describe(p.Cores, p.MemMb)}";
 
     /// <summary>A line for each gate that is not open; empty when both are.</summary>
     internal static string GateLines(PressureState s) => string.Join(Environment.NewLine,

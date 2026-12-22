@@ -164,6 +164,7 @@ Every policy below applies one of these.
 |---|---|---|
 | A standing run's end, for passes and projections | **proposed:** p90, then its age again; CI hold: its job's p90; other holds and services: never. **Today** (checked): median, then p90, then age again | `Admission.PredictedEnd` (0.28 branch). Moving to p90 makes projected starts later, so promises and `P0` err late; it changes which passes qualify in both directions, measured by stream-of-shorts |
 | A passer's end | p90 (stretched by §7 A4 if capped); a passer with no duration history has no end and may only fit beside | `BackfillEndsFirst`; errs late |
+| A later hold's end, passing a hold past `B` (0.28.3) | its job's p90 wall time: a CI hold's from its job's history, a peer surface's CI hold (`on=peer`) from wall-only history of that job (`bucket\|ci:<job>\|<class>\|peer`, released holds only, once each, whoever released them); no history, or a waiting hold whose start cannot be projected, and it passes only by fitting beside | `BackfillEndsFirst` true, or `KeepsTheHeadsStart`, as for any drainer; a waiting hold drains nothing for finite runs, which still pass it by the plain rules. A peer job's use is measured on the peer, so none is filed here, and its prediction reports cores and memory as null (`wallOnly`) |
 | A drainer's projected start | the earlier of the booked projection and (where `measured "on"`) the measured one | admission accepts a run that fits by either (`Admits`), so the start is when the first of them fits; built from the ends above, so it inherits their late bias |
 | The ETA shown to people (`expectedStartAt`) | the waiter's projected start with every waiter and promise ahead of it standing (earlier drainers at their projected starts and p90 durations) | one figure, the one the line protects (§14 O2) |
 | Promises (`Earliest`, `Keeps`) | booked figures (bookings and predictions), not measured room | a promise must hold even if measured use grows to the booking |
@@ -174,7 +175,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -221,10 +222,46 @@ Every policy below applies one of these.
   even beside holds, services and outside load, one admission past the budget
   (`Admits`, the `starving && onlyUndrainable` branch). Time the pressure gate held the line does
   not count (`InLine`).
+- *Holds behind a starving or exclusive run* (0.28.3). A later hold keeps no place behind a waiter that
+  the starvation or exclusive rule starts beside holds whatever they book (`StartsBesideHolds`: an
+  exclusive run, or a starving finite one) **while the hold leaves the bookings within the budget** and
+  takes no slot the waiter needs. The rule then starts the waiter as soon as the admitted finite runs
+  end (and, for a starving run, the peer surface is idle), whatever holds are admitted, so such a hold
+  delays nothing. A hold that would take the bookings past the budget (it fits only the measured
+  room), or that comes while they are past it, keeps its place like any later run: past `B` the waiter
+  drains, and the hold passes only by ending first or fitting beside. Until 0.28.3 every such waiter
+  counted, whatever held it back: beagle-ab 2026-12-21, a 4-core build run waited 52 min, past the
+  bound from its fifth minute, while later CI holds (1-2.5 cores, some `on=peer`) were admitted at
+  once, some on the measured room past the budget the rule needs. Two waits that could never end are
+  excluded, here and wherever a hold keeps its place: a waiter nothing projected will ever let start
+  keeps no place against a later hold (`StartReachable`, INV-D3), and a hold taken by an admitted
+  run's own work (`RunRecord.WithinRun`, from `TMAN_RUN_ID`) keeps no place in line at all. Whether the
+  peer is busy is not asked. A first version (reviewed as #117) also kept a hold waiting while the
+  peer was busy, which made the peer's CI job's hold here wait for the peer: §8. Model:
+  `starving-beside-holds.kdl`.
 - *Unknown ends* (0.28, PR #76). An admitted run with no history, or past its p90, is projected to
   take its age again, at least 2 min (`PredictedEnd`). A CI job's hold ends as that job has. Before
   this, one such run made every start unprojectable, and nothing passed.
 - *Reservations* lapse after 30 min (`LapsedReserver`).
+- *A waiting hold drains for later holds* (0.28.3). A waiting hold drains nothing for finite runs: its
+  admitted peers' owners may queue finite work behind it, which must still pass it. A later **hold**, though,
+  used to pass it whenever the projection could not say it would still be running when the waiting hold
+  could start (`BackfillEndsFirst` null passed). A hold with no wall prediction, or beside admitted holds
+  whose end nobody predicts, always got null, so a stream of small holds could pass a big one for ever:
+  beagle-ab 2026-12-21, a 4-core, 8 GB CI hold waited 45 min and was given back `no-room` while later
+  holds (lint jobs, peer-surface CI jobs, a 30-min model job) were admitted at once. A waiting hold is now
+  a waiter like any other for later holds (`Drains`): before `B` a plain one, from `B` a drainer, passed
+  only by ending first or fitting beside its projected start. The §8 exclusions apply: a waiting hold that
+  nothing projected lets fit keeps no place (its room kept by holds no history ends or by outside load, or
+  larger than the budget while the peer is busy, where `Fits` admits a hold larger than the budget only on
+  a queue empty on both sides), and a hold an admitted run's work took keeps none in line. To keep the safe
+  passes, a peer surface's CI hold (`on=peer`) is predicted its job's wall time from wall-only history,
+  filed once per hold and only for a hold that was released, not one killed or whose owner died (its use is
+  the peer's, so none is filed). A release is not always the job's end: the Windows broker also releases
+  when it stops or finds the job's worker gone, which files a wall time shorter than the job's. A queued CI
+  hold on this surface already carries its job's prediction from the moment it joins (`History.PredictJob`).
+  A first version (reviewed as #115) bounded it from `S0` with ends-first alone and kept the two waits §8
+  excludes. Model: `hold-starvation-bound.kdl`.
 
 **Falls short.**
 1. *No cutoff once a waiter drains.* Each pass is judged on projections, and every error that
@@ -546,6 +583,149 @@ for agent holds.
   starts runs on the hold's booking, the way a nested run does. The CI hook exports `TMAN_RUN_ID` of
   the hold into the job's environment. The daemon does the same for an agent hold. Label matching
   stays as the fallback.
+- **I1a. Nesting needs a real parent that pays** (`Nesting.cs`, model `nesting.kdl`). `TMAN_RUN_ID`
+  is a claim, so tman checks it against the live records before it skips anything:
+  - a live run (or hold) that books cores or memory: nested as before, with no queue, no project
+    slot, no booking and no ceiling;
+  - a live run tman started un-nested that books nothing (no queue): nested only while the child is
+    inside that run's own memory scope, matched whole (`Nesting.ProvenScope`): a cgroup leaf by its
+    full path, and a `tman-<its id>.scope` unit only where systemd puts one (below the user manager,
+    in slices), never a directory of that name made inside another unit's delegated cgroup.
+    `TMAN_MEM_SCOPE` names the scope, but it is a string any caller can set, so it is never proof on
+    its own. The bound is the
+    scope: a nested run never leaves it (its own `limit-mem` is dropped, a `max-cpu` it would need a
+    new cgroup for is culled instead), so the whole tree stays under the parent's ceiling and any CPU
+    quota the scope carries. Where that run has no scope (no limit or ceiling, no systemd user
+    session, Windows), nothing bounds its tree, and as a rule its children book as their own
+    (`parent-unbounded`). Test: `RunCeilingTests.AnUnqueuedParentsChild_AskingForMoreThanTheParentsCeiling_StaysInsideIt`;
+  - a live hold that books no cores or memory (an agent hold, which books one slot): the run books its
+    own cores and memory and is held to the ceiling. Its record names the hold (`outerId`), not a
+    parent. The same work of such a hold found by labels (I1's fallback) is treated the same way.
+    Labels are only the fallback: when `TMAN_RUN_ID` names a live hold, that hold decides, and a
+    label match with another hold is not read;
+  - a run that books as its own under a live parent (that hold, or an unbooked parent with no scope)
+    never books a slot the parent's tree already holds, whether its main queue or an also-queue asks
+    for it (`Nesting.SlotsFor`, `AlsoFor`), and is refused one the tree lacks (`nested-needs-slot`,
+    D5). The tree is every run it is part of: up through `parentId` and `outerId` (`Nesting.HeldAlong`),
+    so a nested run of a hold's work reaches the hold, though the work itself holds no slot. A tree
+    deeper than the walk's bound (16 records) is not known whole, so a run that would wait for a slot
+    is refused (`nested-needs-slot`) rather than judged on part of it;
+  - a parent whose record shows no admission (`parent-not-admitted`), or an id no live record has, made
+    up or ended (`unknown-parent`): not nested, and the run books as its own. Admission stamps
+    `AdmittedUtc` and leaves the record `Queued` until the runner has started the command and saved it
+    `Running`, so a child that starts at once reads that shape; it is admitted
+    (`Nesting.IsAdmitted`). A parent with no queue saves its record only after its command has
+    started (the record carries the child's pid), so it marks itself starting first
+    (`runs/<id>.starting`, `Store.MarkStarting`): a child that finds the mark waits for the record, and
+    stops after 60 s with `parent-unsaved` (exit 75, an infrastructure stop) rather than book beside a
+    parent that may hold what it asks for. The mark names the runner that wrote it (pid and start), so
+    a mark whose runner died before it could take it back (killed, or a throw between the start and the
+    save, which now takes it back too) is no start under way, and the sweep removes it; a mark an older
+    tman wrote, which names no runner, counts for 60 s. Without the mark the wait is the short
+    `ParentSaveWait`, and the short waits of one slot walk end together, so ancestors that ended and
+    were compacted cost it once, not once each;
+  - a parent ends its tree before it is released: `tman release` refuses a hold (admitted, by
+    `Nesting.IsAdmitted`, not by a `Running` state) while a run is its work: a live record naming it as
+    `parentId` or `outerId`, a starting mark naming it (a run whose record is not saved yet), or a run
+    on the physical-host peer naming `peer:<hold>`; and it refuses when the peer's store does not
+    answer within 10 s, since that work cannot be shown absent (a peer store with no `runs/` directory
+    has had no tman run there, and has no work). The release and a run about to nest each write
+    before they read: the release marks the hold releasing (`runs/<id>.<nonce>.releasing`) and then looks; the
+    run writes its starting mark and then looks at the hold again (`Nesting.VerifyParentStillHolds`),
+    stopping with `parent-released` (exit 75) if it is going. A run under `peer:<hold>` looks in the
+    peer's store, for the hold's release mark and its record, and a peer that does not answer stops
+    it too. Of two that cross, one sees the other, on one surface or across two (model
+    `nesting-ids.kdl`). Both marks are written whole (a temporary file renamed over the mark), so a
+    rewrite never shows a reader an empty one, and a run that cannot write its mark does not run. Each
+    names the process that wrote it: a release killed mid-scan, like a runner killed mid-start, leaves
+    a mark that stops nothing once that process is gone, and the sweep removes it. Each release writes
+    a mark of its own (`runs/<hold>.<nonce>.releasing`), never over another's: the sweep reads a mark,
+    finds its writer dead and deletes it, two steps apart, and a shared name let a release that wrote
+    between them lose its mark to that delete. On Windows both marks are replaced as a record is
+    (`StoreRename.Replace`) and read sharing delete, so a reader never refuses the rewrite. Across the
+    surfaces a writer cannot be asked whether it lives, so a mark there counts for 60 s from its
+    write. `--force` marks the hold releasing too, releases it whatever runs under it, and names the
+    runs left, which run on with nothing booking them. A hold is still ended under its work in two
+    ways: `--force`, and the sweep ending a detached hold whose owner process is gone
+    (`Reaper.EndIfOwnerGone`), whose tree is then the owner's leftover. Where this surface has no
+    physical-host peer configured, the peer's store cannot be found, so a release here cannot see
+    work there; and a broker restart that loses its holds is the known gap: its jobs re-book (below);
+  - `peer:<id>`: a record of the physical-host peer surface. A Windows runner's CI hold is booked in
+    the WSL surface's tman (its NETWORK SERVICE jobs cannot own a hold on Windows), while the job's
+    steps ask the Windows tman, and dev-setup's broker passes them `peer:<hold id>`. The record is read
+    from the peer's store through the channel admission already uses (`physical-host ... peer`,
+    within `PeerTimeout`), and judged by the same rules. Each hop of the walk is read where its id
+    lives, so a run a peer-nested step starts reads the step here and its parent on the peer. A non-hex id is never read. A peer that
+    cannot be asked (no physical-host peer configured, no answer in time) shows nothing, so the step
+    books as its own (`unknown-parent`), and the note says why: a record of a schema this tman does not
+    read is named as such (a joint waiter's schema is read, as a parent not admitted yet). A peer hold's slots are the peer's queues, never a queue of
+    the same name here. Known limit: a job the broker re-books after a restart lost its hold keeps the
+    old id, so its later steps book as their own.
+
+  Before this, any value nested. A made-up id skipped every queue, booking and the ceiling, which is
+  gap 9's self-service precedence again, this time without even a flag. It also made the CI hook's
+  fixed `ci-<runner>` work by accident, so the hook now exports the job's real hold id. The order of
+  rollout follows from that: dev-setup ships the hook change first (the real id nests under 0.27 too),
+  and the tman rule follows.
+
+  **Why the model missed four faults, and what changed.** An independent review of the first version
+  found four the model had passed: a parent admitted but not yet saved `Running` read as queued; a
+  hold's work booking an also-queue slot its hold held; a hold's work's nested run waiting for a slot
+  while the hold kept another; and `TMAN_MEM_SCOPE` trusted as a string. Each was outside what
+  `nesting.kdl` could say, not a violation it overlooked:
+  - it modelled the parent's state as the runner holds it in memory, not as the child reads it from the
+    store, so the window between admission and the saved `Running` did not exist in it;
+  - the hold's work could only ask for a slot its hold lacked, so "asks for one it holds" had no state,
+    and `no-circular-wait` held because the only action was the refusal;
+  - "inside the parent's scope" was a fact of the parent's state, so a child outside the scope with
+    the variable set could not be written down;
+  - there was one level of work: nothing ran under the work, so the `outerId` link was never walked;
+  - its unprotected variants were hand copies that nothing ran, and they had already drifted.
+
+  So a model is written from what the deciding process can observe (the record, `/proc/self/cgroup`),
+  every input the code branches on gets a state in it, including the ones the rule says are harmless,
+  and each protection is shown by a variant that takes it out and fails: `nesting-unprotected.sh`
+  makes the variants from the model itself and runs in the races tier, the code before each
+  fix among them. A model whose invariant can only hold because no action can break it proves nothing.
+
+  A second review found the same shape again: the slot invariants held because nothing could reach
+  the waiting states, and a variant only added the forbidden move. Slots are now a resource in the
+  model (free, or held by a hold), the wait is a real move guarded by what the code reads (the tree
+  holds no slot), and a variant takes the guard away. The same review added four cases the model
+  could not say: the walk crossing to the peer at a later hop, a named hold against a label match, a
+  parent whose record is not saved yet, and a release under running work (twelve variants).
+
+  A fourth review found two guards in the model that the code did not have. `nesting.kdl` let a
+  peer's hold end only while no step nested under it, and let a hold be released only from `Running`
+  with the work's record saved, so the invariants held; the code read neither the peer's store nor a
+  run whose record was not saved, and asked `State != Queued` where admission is `IsAdmitted`. A
+  guard on an environment action is a claim about code, and nothing checked the claim: the variants
+  only take out guards someone already knew were protections. So each guard on a release, an end or
+  a wait now names the code that enforces it, and has a variant (the code without it) and a .NET
+  test that fails on the code before the fix; a guard nobody can point to code for is a fault in the
+  model. The same review found a third kind of state the models lacked, the process that dies
+  between two writes: a runner killed between its starting mark and its save, which the `.starting`
+  model had no state for (`DiedStarting`), and a run that decided, then marked, then started, which
+  the release model had collapsed into one step (`Decided`, `Marked`, `Verified`). Seventeen
+  variants.
+
+  A fifth review found the same omission one level out. The release model's run lived on the hold's
+  surface, so the cross-surface run (a step under `peer:<hold>`, whose verify returned at once) had
+  no machine, and "one sees the other" was proved only for the case that had it. And the marks were
+  modelled as atomic and immortal while the code wrote one in place (truncate, then write) and left a
+  release's behind when the release died. The lesson is the third reading of the same rule: every
+  writer the model has must be modelled as able to stop between any two of its steps, every reader on
+  every surface that acts on the rule needs its own machine, and a protection argued for "the run"
+  holds only for the runs the model names. The models now have a peer run (`rp`) and a releaser that
+  dies mid-scan (`ReleaserDead`), and two more variants.
+
+  A sixth review found the cleanup of that fix modelled as atomic: the sweep that removes a dead
+  releaser's mark reads it and deletes it in two steps, and the model had no sweep at all, so a later
+  release writing the same name between them went unseen. The rule, a fourth time: a cleaner is a
+  writer too, with its own steps, and a file two writers can write is one whose reader's verdict
+  can be stale by the time it acts. The model now has the sweep (`sw`) and the release's scan apart
+  from its end (`Scanned`), and the variant with one shared name fails. The claim about a dead
+  releaser is scoped to its own surface: across the peer its mark counts for 60 s.
 - **I2. CI ages; it does not jump.** Drop the `--running` re-book. A CI hold gets the 10-min head start
   (P1), drains from `B` like a finite run (S1), and, as a hold, never waits for its own work. If CI must start within N minutes, the runner's
   project declares promises (§15) and gets a promised start, which is admitted by the same rule as
@@ -978,12 +1158,59 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | `--also-queue` slots | yes | broken: all or none in one record write | — | deadlock-free (README) |
 | Nested runs | no own booking | broken: a nested run books nothing; it runs on its parent's booking (`NestedAsk`) | — | deadlock-free, except the next row |
 | Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
-| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken by the starvation rule: a starving waiter starts beside holds, and holds drain nothing (`Admits`) | live, but the work waits up to `S0` behind its own booking |
+| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: a hold drains nothing for finite runs, so the owner's finite runs pass it, and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
 | A class member's own work (§6.1) | the class's ceiling | **present**: a member hold books, its job's run (inheriting its labels) or a nested run waits in a class it fills | broken: the class neither holds nor charges work an admitted run books (`RunClass.BookedBy`), nor a run of need 0. The starvation rule does NOT break it, unlike the row above: the class judges before `Admits`, and nothing passes a ceiling | live (`class-ceiling-children.kdl`, as deadlock freedom); work the hold's labels do not name (a run that drops them) still waits on its hold's room |
+| A later hold kept behind a waiter (backfill, draining, a starving or exclusive run; 0.28.3) | yes | none added: the waiting run holds nothing | broken where it could close: a hold an admitted run's work took keeps no place, and a waiter nothing can start keeps none (below) | deadlock-free, under the `TMAN_RUN_ID` assumption below |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
 | BeagleTerm leases (whole machine) | yes | a lease holder may then wait in that machine's tman queue | not modelled | **unknown**: bounded by the 2-min TTL only if the holder stops renewing |
 | testwalk batch holds | yes | first hold waits; extras use `AdmitsNow` and a 10 s wait, so no blocking wait while holding (`SlotCapacity`) | — | safe on one machine |
 | A `flock` taken inside a booking (the five gridlock) | yes | **present** | present across queue + lock | deadlocked a 32-core runner once; removed by moving to `--also-queue` |
+
+**Which holds keep their place, and why no cycle forms (0.28.3).** One rule, stated once. A later hold
+`H` that would fit now keeps its place behind an earlier waiter `W` in exactly these cases, and passes
+`W` only by ending first or by leaving `W`'s projected start where it was (`BackfillEndsFirst`,
+`KeepsTheHeadsStart`); `W` drains from `B`, and before `B` a plain waiter is passed unless both
+histories say `H` would still run when `W` could start:
+- `W` is a run the starvation or exclusive rule starts beside holds, and `H` would take the bookings
+  past the budget, or comes while they are past it, or takes a slot `W` needs. Within the budget `H`
+  does not move `W`'s start, so it keeps no place (§3).
+- `W` is any other waiter: a plain one, a reservation's holder, or a hold. A waiting hold drains (from
+  `B`) for later holds only; finite runs pass it, since its admitted peers' owners may queue theirs behind it.
+
+Two exclusions hold in every case. **(a)** `W`'s start must be reachable: something the projections
+count on ending must be able to let it start (`StartReachable`: it fits once every projected run has
+ended; for a run the starvation or exclusive rule starts, what stays keeps the bookings within the
+budget and its slots free; a hold fits beside what stays and the outside load, or nothing stays and the
+peer is idle, when the starvation rule starts it on the empty queue whatever the load or its size). What
+stays is services and holds no history ends. Outside load is not counted against a run, which the starvation
+or exclusive rule starts beside it. It is counted against a hold: no rule starts a hold past it beside other
+bookings, and nothing says when it ends (unbooked memory often does not). Each pass judges it afresh, so a
+hold has its place again once the load drops; until then later holds pass it. A waiter nothing can start keeps no place: otherwise `H` waits for `W`'s queue
+timeout (8 h) with room for it, which breaks INV-D3. **(b)** `H` keeps no place in line at all when an
+admitted run's own work took it (`WithinRun`, the `TMAN_RUN_ID` its process carried: a CI job's later
+steps carry the job's hold, `peer:<id>` on a Windows runner; a tman run's children carry that run).
+The run it names must be admitted or running here, or be the peer's (`peer:<id>`, whose store a pass
+does not read: `TakenByAdmittedWork`). A `TMAN_RUN_ID` that names no such run (a stale environment, or
+an id no record has: the CI hooks once wrote `ci-<runner>`) is no run's work, nothing can be waiting
+on it, and the hold keeps its place like any hold; taken at its word, it passed every waiter for as long
+as that environment lasted.
+
+Why no cycle forms. A cycle needs `W` to wait on something that waits on `H`. `W` waits on four kinds
+of thing: admitted finite runs ending, admitted holds projected to end (a CI job's hold) ending, the
+peer surface going idle (a starving run), and slots. Each of them waits on `H` only if its work took
+`H`. That work carries `TMAN_RUN_ID`: a finite run's children get it from tman, a CI job's steps from
+the job-started hook, the peer's CI job's steps from its hook, so `H` is excluded by (b). Work that
+holds no record (an agent session, a container) books through a hold no history ends, which no
+projection counts on, so `W` never waits for it, by (a). Nor does a kept hold wait on outside load: a
+waiting hold that load keeps out keeps no place, by (a), and a run starts beside it. What is left of `W`'s wait ends on its own:
+finite runs end, a CI job ends within its time limit, the peer's work ends on its own clock. So a
+kept hold waits at most until `W` starts or ends first. The claim this replaces, *a hold's work runs
+nested on its booking or as finite runs*, was false: `tman hold` never nested (a testwalk batch hold
+in a CI job queued as a later hold), and a first version of this rule (#117 as reviewed) also kept
+`H` waiting while the peer was busy, which closed `W` → peer → its CI job → `H` → `W`. Model:
+`starving-beside-holds.kdl`, whose environment moves wait on what they really wait on, so a rule that
+keeps such an `H` in line leaves a world with no step (a deadlock in `check`); each version reviewed
+fails it (`starving-beside-holds-unprotected.sh`).
 
 **Falls short.**
 1. P3 is a memory, not a check. The gridlock happened because a runner script held a booking while
@@ -994,7 +1221,14 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
    machine holds the machine while it waits. The lease model covers the lease alone.
 4. The hold-then-work wait (row 5) is live but slow. The work waits up to 5 min behind its own
    booking unless the labels match (§5 I1 removes it).
-5. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
+5. *The `TMAN_RUN_ID` assumption.* Work a waiter waits for, which takes a hold here with
+   `TMAN_RUN_ID` removed, can still close a cycle: fleet-run takes its holds that way on purpose (a
+   hold is its owner's booking), so a CI job's step whose fleet-run books on the same machine waits on
+   a hold that keeps its place behind a waiter waiting for that job. The job's time limit ends it.
+   The same holds for any CI integration that books a job's hold but does not hand its id to the job's
+   steps as `TMAN_RUN_ID` (the fleet's hooks do, `peer:<id>` on Windows), and a `peer:<id>` is taken at
+   its word, since the peer's store is not read.
+6. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
    each repeat for ever without a cap.
 
 **Policy.**
@@ -1018,8 +1252,12 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
   queued, when the parent holds at least one slot. The parent books it up front with `--also-queue`.
   (A parent may also release its whole booking and re-join with the larger set; it re-joins at its
   original line time, D2.) A parent that holds no slot cannot be part of a circular wait, so its
-  children book and wait for slots as any run does: CI steps nest under `TMAN_RUN_ID=ci-<runner>`,
-  a parent with no record, and they need slots such as a database's. Model:
+  children book and wait for slots as any run does: CI steps nest under their job's hold, which books
+  cores and memory and no slot, and they need slots such as a database's. A run whose parent does not
+  book it (I1a: a slots-only hold's work, the child of an unbooked run) books its own slots, except
+  those its parent's tree holds, and is refused the same way when that tree holds one and lacks the
+  one it asks for. The tree is every run the child is part of, up through `parentId` and `outerId`:
+  a nested run of a hold's work is refused while the hold keeps its slot. Model:
   `tests/Statewalk/models/nested-slot.kdl` (`no-slot-holder-waits`, `no-circular-wait`).
 - **D6. Every retry has a cap and backoff.** Release-and-retry (D2, G3): at most 5 attempts, with N7's
   backoff; then the principal fails with `infra-failed: gave-up` and names what it waited for. Moves:
@@ -1817,8 +2055,8 @@ both limits are settings.
 Harm is judged by what the user loses: hours waited, work killed, or the fleet's word broken. Each gap
 has the smallest change that closes it.
 
-Ranks are by harm. Rows 21–24 were found in review and are ranked by the harm noted in each row,
-not by their number. "Quick" marks a gap closed by one change with no dependency, which ships at once
+Ranks are by harm. Rows 21–24 were found in review, and rows 25–26 on beagle-ab (2026-12-21); they
+are ranked by the harm noted in each row, not by their number. "Quick" marks a gap closed by one change with no dependency, which ships at once
 whatever its rank (§17 explains where the order of work departs from the ranking).
 
 | # | Gap | Harm | Smallest change | Owner | Quick |
@@ -1831,10 +2069,10 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 6 | No durable intent ledger: lost waits on a partition, double starts on retry, nothing to resume after a client crash | a run silently not done, or done twice | N3/N6: ledger before submit, attempt id in the admitting record write, reconcile with the assigned runner first | fleet-run, tman | |
 | 7 | Finish-first herds placers and favours a black hole; the move check ignores the target | the 31 of 108 hours it saves can be lost; flapping | N2 (score with `lasts_on`, own sends, target ETA; moves correct herds) and N9 | fleet-run | |
 | 8 | A lapsed reservation never drains again | a big run that asked for priority waits behind a plain one | S1: drop the lapse exclusion in `Drains` | tman | yes, in progress |
-| 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4) | tman, fleet-run | |
+| 9 | Precedence is self-service: `prio 9` for anyone, `keep_place` raises every mover to 9, no caller identity | priority stops meaning anything; aging counted twice | retire `keep_place` (needs N4); caller tokens (O4). Its cheapest form, any `TMAN_RUN_ID` nesting past queue, booking and ceiling, is closed by I1a | tman, fleet-run | |
 | 10 | A nested run may wait for a slot its parent lacks | two parents can deadlock on two slots | D5: refuse at once, `nested-needs-slot`, when the parent holds a slot | tman | yes, in progress |
 | 11 | No fair share between projects | one project's flood takes a runner | F1/F2: decayed dominant-resource penalty, 0 to 15 min | tman | |
-| 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook and the daemon's agent holds | fleet-run, daemon | yes, in progress |
+| 12 | A hold's own work queues behind it unless labels match | work waits up to 5 min behind its own booking, double booked | I1: export the hold's `TMAN_RUN_ID` from the CI hook (the real hold id, not `ci-<runner>`) and the daemon's agent holds; I1a: tman nests only under a live parent that books cost, and a slots-only hold's work books its own cores and memory | fleet-run, daemon, tman | yes, in progress |
 | 13 | Three ETAs and lossy wait reasons | the user cannot tell why a run waits or when it may start | O1/O2 | tman, daemon | |
 | 14 | No maintenance drain | runs lost when a runner is taken down | R4 | tman, fleet-run | |
 | 15 | Absolute times compared across machines | a skewed clock misplaces runs | N5 | tman | yes, in progress |
@@ -1849,6 +2087,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |
 | 25 | CI holds admitted against the whole host while their jobs run in a slice with a smaller `MemoryMax` | the slice's kernel ends a job tman admitted; 2.4% of CI holds book over 16 GB | a class with a memory ceiling (§6.1, C1–C9), with a `tman.d` drop-in for the CI hooks to own | tman, dev-setup | yes, closed by the class ceiling |
+| 26 | WSL VM overhead is charged to the WSL surface as Windows outside load | beagle-ab: `vmmemWSL` and `wslhost` time beyond the guest's own measured cores, about 1.6 + 1.9 cores, counts as Windows outside load against the WSL surface, which shrinks the WSL budget for the WSL surface's own work (harm between gaps 18 and 19) | **proposed:** attribute the overhead to the guest surface's runs as a factor on their measured cores, not to the peer's outside load | tman | |
+| 27 | §15 promise eligibility reads history cores that CI holds do not have | a CI hold's history has cores 0 until its hook reports usage (`tman release --cpu-seconds --peak-mem`), so a promise would be judged on no cores (0.29; harm with gap 2) | where history has no cores, fall back to the booking | tman | 0.29 |
 
 ---
 
@@ -1917,6 +2157,21 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | fleet-run's pytest + models | placement, moves, lifelines, silent hosts | fleet-wide waits (FleetSim does that) |
 
 ### 18.2 Models to add or extend
+
+**Lesson (0.28.3): a model whose environment moves freely cannot see a wait that never ends.**
+`starving-beside-holds.kdl` and `hold-starvation-bound.kdl` passed as first written, and a review then
+found cycles and an INV-D3 break in the rules they checked. Three things hid them. They had no
+liveness property: `check` has none, and their invariants only said who was admitted, never that
+anyone eventually was. Their environment moved unconditionally: admitted holds ended whenever they
+liked, so nothing the waiter waited for could ever wait on a hold behind it. And they built the
+design's claim in rather than checking it: "a hold's work runs nested" was a comment, so no hold in the
+model was an admitted run's work. Every scheduling model now follows four rules. An environment move
+waits on what its product counterpart waits on (a hold ends once the work it books has run, including
+holds that work took). Progress is checked as `check`'s deadlock search over those guarded moves, so a
+wait that never ends is a world with no step. A waiter is given up only when nothing can start it
+(its timeout ending a waiter that could start would hide the cycle). And a claim that X never waits on
+Y is modelled as an X that may, so the rule has to prove it; a wait on a waiter that can never start
+is shown by a witness step that only a rule keeping it waiting enables.
 
 | Model | Repository | New invariants | § |
 |---|---|---|---|

@@ -289,6 +289,9 @@ public class ConfinementRunTests : IDisposable
     [MemScopeFact]
     public async Task ANestedRun_StaysInItsParentsScope()
     {
+        // nested for real: TMAN_RUN_ID names a live parent that books cost, as tman sets it for the parent's children
+        LiveParent.Save("0123456789abcdef", cores: 2, memMb: 2048);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "0123456789abcdef");
         Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-outer.scope");
         // no user manager to ask: a nested run must not need one, since it makes no scope
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _home.Path);
@@ -298,6 +301,20 @@ public class ConfinementRunTests : IDisposable
         Assert.True(exit == 0, stderr);
         Assert.Contains("stays in its parent's memory scope tman-outer.scope", stderr);
         Assert.DoesNotContain("/tman-", File.ReadAllText(Path.Combine(_work.Path, "cgroup")));
+    }
+
+    [LinuxFact("refuses limit-mem where no systemd user manager answers")]
+    public async Task AMemoryScopeNamedWithNoParent_IsNotTrusted_AndLimitMemStillNeedsItsOwnScope()
+    {
+        // TMAN_MEM_SCOPE alone is a string any caller can set: a run that books as its own keeps its own limit-mem
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-outer.scope");
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _home.Path);
+
+        var (exit, stderr) = await Tman("run", "--limit-mem", "96m", "--", "true");
+
+        Assert.Equal(Runner.ExitNotFound, exit);
+        Assert.Contains("no systemd user manager is running", stderr);
+        Assert.DoesNotContain("stays in its parent's memory scope", stderr);
     }
 
     [LinuxFact("refuses limit-mem where no systemd user manager answers")]
@@ -507,7 +524,7 @@ public class ConfinementRunTests : IDisposable
     {
         // beagle-ab2, 2026-12-22: a .tman.kdl alias with max-cpu 98, run nested in fleet-run's tman memory scope, was culled at exit
         // 126 for using the cores it had. A nested run may not leave its parent's scope, and a scope cannot be made inside one
-        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-0123456789abcdef.scope");
+        NestUnderALiveParent();
 
         var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--", .. BusyFor(5)]);
 
@@ -518,18 +535,28 @@ public class ConfinementRunTests : IDisposable
     [LinuxFact("needs a Linux host to place a nested run")]
     public async Task MaxCpuActionKill_NestedInAParentsMemoryScope_StillCulls()
     {
-        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-0123456789abcdef.scope");
+        NestUnderALiveParent();
 
         var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--max-cpu-action", "kill", "--", .. BusyFor(30)]);
 
         Assert.True(exit == Runner.ExitCulled, $"exit {exit}: {stderr}");
-        Assert.Equal("max-cpu", Assert.Single(Store.LoadAll()).CulledBy);
+        Assert.Equal("max-cpu", Assert.Single(Store.LoadAll(), r => r.Id != ScopedParent).CulledBy);
+    }
+
+    const string ScopedParent = "0123456789abcdef";
+
+    /// <summary>Nested for real: a live parent that books, whose scope the environment names. The scope alone nests nothing, and is dropped (Nesting).</summary>
+    static void NestUnderALiveParent()
+    {
+        LiveParent.Save(ScopedParent);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, ScopedParent);
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, $"tman-{ScopedParent}.scope");
     }
 
     void AssertWentOnUnheld(int exit, string stderr)
     {
         Assert.True(exit == 124, $"exit {exit}: {stderr}");
-        var record = Assert.Single(Store.LoadAll());
+        var record = Assert.Single(Store.LoadAll(), r => r.Id != ScopedParent);
         Assert.Equal(RunState.Exited, record.State);
         Assert.Null(record.CulledBy);
         Assert.Null(record.CpuLimitCores);

@@ -1,0 +1,340 @@
+// What a nested run reads beside its parent's record (Nesting.LoadLive, Store.MarkStarting, Program.GatedRun; design §8 I1a).
+// Split from nesting.kdl: independent of its parent and child, and their product was past what check explores. Two pieces,
+// independent of each other: a parent with no queue whose record is not saved yet, a run whose TMAN_RUN_ID names a hold
+// while its labels match another, and a release of a hold racing a run about to nest under it.
+//
+// Safety:
+// - `a-starting-parents-child-never-books-beside-it`: a child books as its own only when no record has its parent's id and
+//   none is coming.
+// - `a-dead-runners-mark-stops-no-child`: a child stops as parent-unsaved only while the runner that marked the start lives;
+//   a mark whose runner died is no start under way.
+// - `the-named-hold-decides`: a run is the booked work of a hold its labels match only when TMAN_RUN_ID names no live hold.
+// - `a-released-hold-pays-for-nothing-running`, `a-peer-run-of-a-released-hold-is-not-running`: no run is the hold's nested
+//   work once the hold is released, the run whose record was not saved yet included, on this surface or the peer's.
+// - `a-dead-releaser-stops-no-local-run`: a release mark whose releaser was killed mid-scan stops no run on its surface; on
+//   the peer's it stops runs for up to 60 s from its write, which the model, having no clock, lets it do or not.
+//
+// Each protection taken out must fail check on its invariant (nesting-unprotected.sh).
+model "tman-nesting-ids"
+
+actor "runner" role="runner"
+
+// sp is a parent with no queue, started a moment ago: its runner marks it starting (Store.MarkStarting) before it starts the
+// command, and saves its record only after (the record carries the child's pid). sc is a child that re-enters tman in that
+// window. Unknown parent and starting parent read alike from the record alone; the mark tells them apart. While the parent
+// says it is starting the child waits for its record, and past ParentStartDeadline it stops (exit 75, parent-unsaved). It
+// books as its own only once no live record has the id and none is coming: booked beside a parent that holds what it asks
+// for, it would wait on its own parent.
+machine "StartingParent" {
+    state "Starting" initial=#true observe="runs/<id>.starting: the runner is starting the command, no record yet"
+    state "Saved" observe="tman list: the parent runs, booked"
+    state "Gone" terminal=#true observe="no record and no starting mark: the id names no run"
+    state "DiedStarting" terminal=#true observe="runs/<id>.starting names a runner pid that no longer runs; no record"
+    instance "sp"
+
+    action "savesItsRecord" environment=#true description="the runner has started the command and saves the record" {
+        move from="Starting" to="Saved"
+        roles "runner"
+    }
+    action "startFails" environment=#true description="the command cannot be started: the mark is taken back" {
+        move from="Starting" to="Gone"
+        roles "runner"
+    }
+    // the runner is killed, or throws, between its mark and its save: the mark stays, and nothing takes it back. A child that
+    // has decided is past it; one still asking reads the mark again on every look
+    action "runnerDiesStarting" environment=#true description="the parent's runner dies before it saves, leaving its mark" {
+        move from="Starting" to="DiedStarting"
+        roles "runner"
+        requires "sc is Asked"
+    }
+    action "savedParentEnds" environment=#true description="the parent ends while no child nests under it" {
+        move from="Saved" to="Gone"
+        roles "runner"
+        requires "not (sc is NestedRun)"
+    }
+}
+
+machine "StartingChild" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID naming a parent that has just started"
+    state "NestedRun" observe="tman list: the child under its parent"
+    state "Booked" observe="tman list: the child queued for its own admission, having said unknown-parent"
+    state "Stopped" terminal=#true observe="tman exits 75: parent-unsaved"
+    state "Done" terminal=#true observe="the child's record is finished"
+    instance "sc"
+
+    action "nestsOnceSaved" environment=#true description="the record is there: the child is the parent's work" {
+        move from="Asked" to="NestedRun"
+        roles "runner"
+        requires "sp is Saved" bound=#true
+    }
+    action "booksAsUnknown" environment=#true description="no record, and no start under way (no mark, or its runner is gone): unknown-parent, the child books as its own" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "sp in (Gone, DiedStarting)" bound=#true
+    }
+    action "stopsPastTheDeadline" environment=#true description="the parent says it is starting past ParentStartDeadline, its runner alive: parent-unsaved" {
+        move from="Asked" to="Stopped"
+        roles "runner"
+        requires "sp is Starting" bound=#true
+    }
+    action "startingChildExits" environment=#true description="the nested child exits" {
+        move from="NestedRun" to="Done"
+        roles "runner"
+    }
+    action "bookedChildExits" environment=#true description="the child is admitted on its own booking and exits, or its wait times out" {
+        move from="Booked" to="Done"
+        roles "runner"
+    }
+}
+
+// lw is a run whose TMAN_RUN_ID may name a hold (nh) and whose task, run and step labels may match a hold (mh) as well: what an
+// agent that exports its hold's id does. The id is I1 and the labels are its fallback, so a hold the id names decides; the
+// labels count only when the id names none. A hold that books cost pays for its work; a slots-only one pays for nothing.
+machine "NamedHold" {
+    state "Absent" initial=#true terminal=#true observe="TMAN_RUN_ID names no live hold"
+    state "SlotsOnly" terminal=#true observe="TMAN_RUN_ID names a live hold with a slot and no cores or memory"
+    state "CostHold" terminal=#true observe="TMAN_RUN_ID names a live hold that books cores or memory"
+    instance "nh"
+
+    action "idNamesASlotsHold" environment=#true description="TMAN_RUN_ID is a slots-only hold's id" {
+        move from="Absent" to="SlotsOnly"
+        roles "runner"
+        requires "lw is Asked"
+    }
+    action "idNamesACostHold" environment=#true description="TMAN_RUN_ID is a booked hold's id" {
+        move from="Absent" to="CostHold"
+        roles "runner"
+        requires "lw is Asked"
+    }
+}
+
+machine "LabelHold" {
+    state "NoMatch" initial=#true terminal=#true observe="no admitted hold in the queue carries the run's task, run and step labels"
+    state "SlotsOnly" terminal=#true observe="a slots-only hold carries the labels"
+    state "CostHold" terminal=#true observe="a hold that books cores or memory carries the labels"
+    instance "mh"
+
+    action "labelsMatchASlotsHold" environment=#true description="a slots-only hold has the same task, run and step" {
+        move from="NoMatch" to="SlotsOnly"
+        roles "runner"
+        requires "lw is Asked"
+    }
+    action "labelsMatchACostHold" environment=#true description="a booked hold has the same task, run and step" {
+        move from="NoMatch" to="CostHold"
+        roles "runner"
+        requires "lw is Asked"
+    }
+}
+
+machine "LabelledWork" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID and work labels"
+    state "UnderNamedHold" observe="tman list: the run under the hold its id names, booking nothing"
+    state "UnderLabelHold" observe="tman list: the run booking nothing, as the work of the hold its labels match"
+    state "Booked" observe="tman list: the run booked its own cores and memory"
+    state "Done" terminal=#true observe="the run's record is finished"
+    instance "lw"
+
+    action "nestsUnderTheNamedHold" environment=#true description="the id names a booked hold: the run is its work" {
+        move from="Asked" to="UnderNamedHold"
+        roles "runner"
+        requires "nh is CostHold" bound=#true
+    }
+    action "booksUnderTheNamedSlotsHold" environment=#true description="the id names a slots-only hold: the run books its own cost, whatever the labels say" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "nh is SlotsOnly" bound=#true
+    }
+    action "sameWorkOfABookedHold" environment=#true description="no hold named; the labels match a booked hold: the run is its work" {
+        move from="Asked" to="UnderLabelHold"
+        roles "runner"
+        requires "nh is Absent and mh is CostHold" bound=#true
+    }
+    action "sameWorkOfASlotsHold" environment=#true description="no hold named; the labels match a slots-only hold: the run books its own cost" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "nh is Absent and mh is SlotsOnly" bound=#true
+    }
+    action "booksAlone" environment=#true description="no hold named, none matched" {
+        move from="Asked" to="Booked"
+        roles "runner"
+        requires "nh is Absent and mh is NoMatch" bound=#true
+    }
+    action "labelledWorkExits" environment=#true description="the run exits" {
+        move from="UnderNamedHold" to="Done"
+        roles "runner"
+    }
+    action "labelledWorkExitsUnderLabels" environment=#true description="the run exits" {
+        move from="UnderLabelHold" to="Done"
+        roles "runner"
+    }
+    action "bookedWorkExits" environment=#true description="the run is admitted on its own booking and exits, or its wait times out" {
+        move from="Booked" to="Done"
+        roles "runner"
+    }
+}
+
+// rh is a hold that books cost; rk is a run whose TMAN_RUN_ID names it. The run reads the hold live and decides to nest, then
+// writes its starting mark naming the hold, then looks at the hold again (Nesting.VerifyParentStillHolds) before it starts and
+// saves its record. `tman release` marks the hold releasing, then looks for runs and starting marks naming it. Each writes
+// before it reads, so of two that cross at least one sees the other: the release is refused, or the run stops (exit 75).
+machine "ReleasedHold" {
+    state "Live" initial=#true observe="tman list: the hold runs, admitted with cores or memory"
+    state "Releasing" observe="runs/<hold>.<nonce>.releasing: tman release is looking for work under the hold"
+    state "Scanned" observe="(in tman release) the scan found no work; its mark is still there until the hold has ended"
+    state "Released" terminal=#true observe="tman list: the hold's record is finished, released"
+    state "ReleaserDead" observe="runs/<hold>.releasing names a process that no longer runs (the release was killed mid-scan); the hold lives"
+    instance "rh"
+
+    action "releaseBegins" environment=#true description="tman release marks the hold releasing" {
+        move from="Live" to="Releasing"
+        roles "runner"
+    }
+    action "releaseBeginsAgain" environment=#true description="a later tman release writes its own mark over the dead one" {
+        move from="ReleaserDead" to="Releasing"
+        roles "runner"
+    }
+    // killed between its mark and its decision (Ctrl+C, a fault in the scan): the mark stays. A run that has looked already is
+    // past it; a run still to look reads the mark, and its writer, then
+    action "releaserDies" environment=#true description="the release is killed mid-scan, leaving its mark" {
+        move from="Releasing" to="ReleaserDead"
+        roles "runner"
+        requires "not (rk is Stopped)"
+    }
+    action "releaseFindsNoWork" environment=#true description="no run and no starting mark names the hold: the scan is done" {
+        move from="Releasing" to="Scanned"
+        roles "runner"
+        requires "rk in (Asked, Decided, Stopped, Done) and rp in (Asked, Decided, Stopped, Done)"
+    }
+    action "releaseEnds" environment=#true description="the release ends the hold it scanned" {
+        move from="Scanned" to="Released"
+        roles "runner"
+    }
+    action "releaserDiesAfterScan" environment=#true description="the release is killed after its scan, before it ends the hold" {
+        move from="Scanned" to="ReleaserDead"
+        roles "runner"
+        requires "not (rk is Stopped)"
+    }
+    action "releaseRefused" environment=#true description="a run or a starting mark names the hold: the release is refused, its mark taken back" {
+        move from="Releasing" to="Live"
+        roles "runner"
+        requires "rk in (Marked, Verified, NestedRun) or rp in (Marked, Verified, NestedRun)"
+    }
+}
+
+machine "RunUnderHold" {
+    state "Asked" initial=#true observe="tman run with TMAN_RUN_ID naming the hold"
+    state "Decided" observe="(in the runner) the walk read the hold live and booked: the run is its work"
+    state "Marked" observe="runs/<id>.starting names the hold; no record yet"
+    state "Verified" observe="(in the runner) the hold was live and not being released after the mark; the command starts, no record yet"
+    state "NestedRun" observe="tman list: the run under the hold, booking nothing"
+    state "Stopped" terminal=#true observe="tman exits 75: parent-released"
+    state "Done" terminal=#true observe="the run's record is finished"
+    instance "rk"
+
+    action "decidesToNest" environment=#true description="the walk reads the hold live and booked" {
+        move from="Asked" to="Decided"
+        roles "runner"
+        requires "rh in (Live, ReleaserDead)" bound=#true
+    }
+    action "marksItsStart" environment=#true description="the run writes its starting mark, naming the hold" {
+        move from="Decided" to="Marked"
+        roles "runner"
+    }
+    action "holdStillThere" environment=#true description="the hold is live and no live process is releasing it: the run starts its command" {
+        move from="Marked" to="Verified"
+        roles "runner"
+        requires "rh in (Live, ReleaserDead)" bound=#true
+    }
+    action "savesItsRecord" environment=#true description="the command has started: the run saves its record and takes its mark back" {
+        move from="Verified" to="NestedRun"
+        roles "runner"
+    }
+    action "holdGoing" environment=#true description="the hold is being released, or is gone: parent-released, the mark taken back" {
+        move from="Marked" to="Stopped"
+        roles "runner"
+        requires "rh in (Releasing, Scanned, Released)" bound=#true
+    }
+    action "nestedWorkExits" environment=#true description="the run exits" {
+        move from="NestedRun" to="Done"
+        roles "runner"
+    }
+    action "holdAlreadyReleased" environment=#true description="the walk reads the hold finished: unknown-parent, the run books as its own (nesting.kdl)" {
+        move from="Asked" to="Done"
+        roles "runner"
+        requires "rh is Released" bound=#true
+    }
+}
+
+// sw is the sweep (Reaper.Sweep): it reads a release mark, finds its releaser dead, and deletes it, two steps apart. Each
+// release writes a mark of its own (Store.MarkReleasing), so the file it deletes is the dead one it read, never a later
+// release's: deleting it changes nothing a run sees.
+machine "MarkSweep" {
+    state "Idle" initial=#true terminal=#true observe="no sweep is between its read of a release mark and its delete"
+    state "ReadDead" observe="(in a sweep) a release mark read, its releaser found dead; the delete is next"
+    instance "sw"
+
+    action "sweepReadsADeadMark" environment=#true description="a sweep reads a release mark whose releaser is gone" {
+        move from="Idle" to="ReadDead"
+        roles "runner"
+        requires "rh is ReleaserDead"
+    }
+    action "sweepDeletesWhatItRead" environment=#true description="the sweep deletes that mark, the dead releaser's own file" {
+        move from="ReadDead" to="Idle"
+        roles "runner"
+    }
+}
+
+// rp is the same run on the physical-host peer, naming `peer:<hold>`: its mark is in its own store, which the release reads
+// across (Nesting.PeerWorkUnder), and it reads the hold's release mark and record in the hold's store.
+machine "PeerRunUnderHold" {
+    state "Asked" initial=#true observe="tman run on the peer surface with TMAN_RUN_ID=peer:<hold>"
+    state "Decided" observe="(in the runner) the walk read the hold live and booked: the run is its work"
+    state "Marked" observe="runs/<id>.starting names the hold; no record yet"
+    state "Verified" observe="(in the runner) the hold was live and not being released after the mark; the command starts, no record yet"
+    state "NestedRun" observe="tman list: the run under the hold, booking nothing"
+    state "Stopped" terminal=#true observe="tman exits 75: parent-released"
+    state "Done" terminal=#true observe="the run's record is finished"
+    instance "rp"
+
+    action "peerDecidesToNest" environment=#true description="the walk reads the hold live and booked" {
+        move from="Asked" to="Decided"
+        roles "runner"
+        requires "rh in (Live, ReleaserDead)" bound=#true
+    }
+    action "peerMarksItsStart" environment=#true description="the run writes its starting mark, naming the hold" {
+        move from="Decided" to="Marked"
+        roles "runner"
+    }
+    action "peerHoldStillThere" environment=#true description="the peer store shows the hold live and no fresh release mark (VerifyParentStillHolds, PeerParentGoing): the run starts its command" {
+        move from="Marked" to="Verified"
+        roles "runner"
+        requires "rh in (Live, ReleaserDead)" bound=#true
+    }
+    action "peerSavesItsRecord" environment=#true description="the command has started: the run saves its record and takes its mark back" {
+        move from="Verified" to="NestedRun"
+        roles "runner"
+    }
+    action "peerHoldGoing" environment=#true description="the peer store shows the hold being released, or gone: parent-released, the mark taken back" {
+        move from="Marked" to="Stopped"
+        roles "runner"
+        // a dead releaser's mark counts there for 60 s from its write (no clock here: it may, or may not, stop the run)
+        requires "rh in (Releasing, Scanned, Released, ReleaserDead)" bound=#true
+    }
+    action "peerNestedWorkExits" environment=#true description="the run exits" {
+        move from="NestedRun" to="Done"
+        roles "runner"
+    }
+    action "peerHoldAlreadyReleased" environment=#true description="the walk reads the hold finished: unknown-parent, the run books as its own (nesting.kdl)" {
+        move from="Asked" to="Done"
+        roles "runner"
+        requires "rh is Released" bound=#true
+    }
+}
+
+invariant "a-starting-parents-child-never-books-beside-it" "sc is Booked => sp in (Gone, DiedStarting)"
+invariant "a-dead-runners-mark-stops-no-child" "sc is Stopped => not (sp is DiedStarting)"
+invariant "the-named-hold-decides" "lw is UnderLabelHold => nh is Absent"
+invariant "a-released-hold-pays-for-nothing-running" "rk in (Verified, NestedRun) => not (rh is Released)"
+invariant "a-peer-run-of-a-released-hold-is-not-running" "rp in (Verified, NestedRun) => not (rh is Released)"
+// on this surface only: across the surfaces a dead releaser's mark stops runs for up to 60 s from its write (Nesting.PeerParentGoing)
+invariant "a-dead-releaser-stops-no-local-run" "rk is Stopped => not (rh is ReleaserDead)"

@@ -168,7 +168,9 @@ internal static class HoldUsage
     internal static void ForgetOnEnd(RunRecord r)
     {
         if (!r.Hold || !r.IsFinished) return;
-        if (File.Exists(SideFile(r.Id))) History.RecordJob(r);
+        // a peer job's hold is filed for its wall time alone (History.RecordJob), which needs no reading of its owner here; a finished
+        // record can be saved more than once (a release that reports figures saves it again), and RecordJob files each run once
+        if (File.Exists(SideFile(r.Id)) || Capacity.RunsOnPeer(r)) History.RecordJob(r);
         try { File.Delete(SideFile(r.Id)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 

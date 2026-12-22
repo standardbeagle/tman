@@ -1,0 +1,217 @@
+// Slots as a resource for a hold's work and that work's nested runs (Nesting.SlotsFor, AlsoFor, HeldAlong, SlotRefusal;
+// design §8 I1a and D5). Split from nesting.kdl: independent of its parent and child, and their product was past what check
+// explores.
+//
+// Safety:
+// - `never-waits-for-a-held-slot`: a hold's work never waits for a slot its hold holds.
+// - `no-circular-wait`: two holds' work never wait each for the slot the other's hold keeps, nor do their work's nested
+//   runs, which reach the hold only through the work's OuterId.
+//
+// Each protection taken out must fail check on its invariant (nesting-unprotected.sh).
+model "tman-nesting-slots"
+
+actor "runner" role="runner"
+
+// Two slot-holding parents and their work (D5 for work that books as its own: a slots-only hold's, or an unbooked
+// parent's). Slots are a resource: sa is the one slot of queue A, sb of queue B, each Free or held by its hold (h1 takes A,
+// h2 takes B, before their work asks; a hold is not released while its work runs, CmdRelease). k1, h1's work, asks for A,
+// its hold's own queue, or for B, which it lacks; k2 the other way round. A slot the tree holds is the work's already, so it
+// is skipped; while the tree holds nothing the work may wait like any run. A lacked slot waited for while the tree keeps its
+// own can wait for ever on the other pair, so it is refused (`nested-needs-slot`); nothing else stops that wait.
+machine "Slot" {
+    state "Free" initial=#true terminal=#true observe="tman list: no run holds the queue's slot"
+    state "Held" terminal=#true observe="tman list: the queue's slot is held by its hold"
+    instance "sa"
+    instance "sb"
+}
+
+machine "HoldWork1" {
+    state "Asked" initial=#true observe="h1's work runs tman run --queue/--also-queue"
+    state "AsksHeld" observe="what it asks for includes A, its hold's queue"
+    state "AsksLacked" observe="what it asks for includes B, a slot its hold's tree does not hold"
+    state "Runs" observe="tman list: the work admitted on its own cores and memory, holding none of its hold's slots again"
+    state "WaitsForHeldSlot" observe="tman list: the work queued for A"
+    state "WaitsForSlot" observe="tman list: the work queued for B"
+    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    state "Done" terminal=#true observe="the work's record is finished"
+    instance "k1"
+
+    action "h1HoldsA" environment=#true description="h1 is admitted with the slot of A, before its work asks" {
+        move from="Asked" to="Asked"
+        roles "runner"
+        effect instance="sa" from="Free" to="Held"
+    }
+    action "asksForAHeldSlot" environment=#true description="the work asks for its hold's queue A, as its queue or an also-queue" {
+        move from="Asked" to="AsksHeld"
+        roles "runner"
+    }
+    action "asksForALackedSlot" environment=#true description="the work asks for B" {
+        move from="Asked" to="AsksLacked"
+        roles "runner"
+    }
+    action "takesTheHeldSlot" environment=#true description="Nesting.SlotsFor / AlsoFor: A, held by h1, is not booked again" {
+        move from="AsksHeld" to="Runs"
+        roles "runner"
+        requires "sa is Held" bound=#true
+    }
+    action "waitsForAWhileH1HoldsNothing" environment=#true description="h1 holds no slot: the work books A like any run" {
+        move from="AsksHeld" to="WaitsForHeldSlot"
+        roles "runner"
+        requires "sa is Free" bound=#true
+    }
+    action "refusedSlot" environment=#true description="h1 holds A and lacks B: refused at once" {
+        move from="AsksLacked" to="Refused"
+        roles "runner"
+        requires "sa is Held" bound=#true
+    }
+    action "waitsForBWhileH1HoldsNothing" environment=#true description="h1 holds no slot: the work waits for B like any run" {
+        move from="AsksLacked" to="WaitsForSlot"
+        roles "runner"
+        requires "sa is Free" bound=#true
+    }
+    action "admittedOnA" environment=#true description="the work is admitted to A, which h1 does not hold" {
+        move from="WaitsForHeldSlot" to="Runs"
+        roles "runner"
+    }
+    action "admittedOnB" environment=#true description="the work is admitted to B once no run holds it" {
+        move from="WaitsForSlot" to="Runs"
+        roles "runner"
+        requires "sb is Free"
+    }
+    action "waitTimesOut" environment=#true description="the queue-timeout ends the work's wait (exit 75)" {
+        move from="WaitsForSlot" to="Done"
+        roles "runner"
+    }
+    action "workExits" environment=#true description="the work exits" {
+        move from="Runs" to="Done"
+        roles "runner"
+    }
+}
+
+machine "HoldWork2" {
+    state "Asked" initial=#true observe="h2's work runs tman run --queue/--also-queue"
+    state "AsksHeld" observe="what it asks for includes B, its hold's queue"
+    state "AsksLacked" observe="what it asks for includes A, a slot its hold's tree does not hold"
+    state "Runs" observe="tman list: the work admitted on its own cores and memory, holding none of its hold's slots again"
+    state "WaitsForHeldSlot" observe="tman list: the work queued for B"
+    state "WaitsForSlot" observe="tman list: the work queued for A"
+    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    state "Done" terminal=#true observe="the work's record is finished"
+    instance "k2"
+
+    action "h2HoldsB" environment=#true description="h2 is admitted with the slot of B, before its work asks" {
+        move from="Asked" to="Asked"
+        roles "runner"
+        effect instance="sb" from="Free" to="Held"
+    }
+    action "asksForAHeldSlot2" environment=#true description="the work asks for its hold's queue B" {
+        move from="Asked" to="AsksHeld"
+        roles "runner"
+    }
+    action "asksForALackedSlot2" environment=#true description="the work asks for A" {
+        move from="Asked" to="AsksLacked"
+        roles "runner"
+    }
+    action "takesTheHeldSlot2" environment=#true description="B, held by h2, is not booked again" {
+        move from="AsksHeld" to="Runs"
+        roles "runner"
+        requires "sb is Held" bound=#true
+    }
+    action "waitsForBWhileH2HoldsNothing" environment=#true description="h2 holds no slot: the work books B like any run" {
+        move from="AsksHeld" to="WaitsForHeldSlot"
+        roles "runner"
+        requires "sb is Free" bound=#true
+    }
+    action "refusedSlot2" environment=#true description="h2 holds B and lacks A: refused at once" {
+        move from="AsksLacked" to="Refused"
+        roles "runner"
+        requires "sb is Held" bound=#true
+    }
+    action "waitsForAWhileH2HoldsNothing" environment=#true description="h2 holds no slot: the work waits for A like any run" {
+        move from="AsksLacked" to="WaitsForSlot"
+        roles "runner"
+        requires "sb is Free" bound=#true
+    }
+    action "admittedOnB" environment=#true description="the work is admitted to B, which h2 does not hold" {
+        move from="WaitsForHeldSlot" to="Runs"
+        roles "runner"
+    }
+    action "admittedOnA2" environment=#true description="the work is admitted to A once no run holds it" {
+        move from="WaitsForSlot" to="Runs"
+        roles "runner"
+        requires "sa is Free"
+    }
+    action "waitTimesOut2" environment=#true description="the queue-timeout ends the work's wait (exit 75)" {
+        move from="WaitsForSlot" to="Done"
+        roles "runner"
+    }
+    action "workExits2" environment=#true description="the work exits" {
+        move from="Runs" to="Done"
+        roles "runner"
+    }
+}
+
+// The work's own nested runs: g1 under k1 and g2 under k2, while the work runs. Each is nested (the work books cores), and
+// asks for the slot of the other pair's queue. The work holds no slot itself; its hold does, and only the work's OuterId
+// names the hold. The slot check walks there (Nesting.HeldAlong): with the hold's slot held, refused; a tree that holds
+// nothing may wait.
+machine "WorkChild1" {
+    state "Asked" initial=#true observe="k1's nested run asks tman run --also-queue B"
+    state "WaitsForSlot" observe="tman list: the nested run queued for B"
+    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    state "Ended" terminal=#true observe="the nested run's record is finished, or the work ended without starting one"
+    instance "g1"
+
+    action "nestedWaitEnds1" environment=#true description="the nested run is admitted and exits, or its queue-timeout ends the wait" {
+        move from="WaitsForSlot" to="Ended"
+        roles "runner"
+    }
+    action "workEndedWithoutIt1" environment=#true description="the work ended, or was refused, before it started a nested run" {
+        move from="Asked" to="Ended"
+        roles "runner"
+        requires "k1 in (Done, Refused)"
+    }
+
+    action "refusedAlongOuter" environment=#true description="HeldAlong reaches h1 through k1's OuterId: A is held and B lacked, refused" {
+        move from="Asked" to="Refused"
+        roles "runner"
+        requires "k1 is Runs and sa is Held"
+    }
+    action "waitsAlongOuter" environment=#true description="HeldAlong reaches h1 through k1's OuterId and finds no slot held: it waits for B" {
+        move from="Asked" to="WaitsForSlot"
+        roles "runner"
+        requires "k1 is Runs and sa is Free"
+    }
+}
+
+machine "WorkChild2" {
+    state "Asked" initial=#true observe="k2's nested run asks tman run --also-queue A"
+    state "WaitsForSlot" observe="tman list: the nested run queued for A"
+    state "Refused" terminal=#true observe="tman exits 77: nested-needs-slot"
+    state "Ended" terminal=#true observe="the nested run's record is finished, or the work ended without starting one"
+    instance "g2"
+
+    action "nestedWaitEnds2" environment=#true description="the nested run is admitted and exits, or its queue-timeout ends the wait" {
+        move from="WaitsForSlot" to="Ended"
+        roles "runner"
+    }
+    action "workEndedWithoutIt2" environment=#true description="the work ended, or was refused, before it started a nested run" {
+        move from="Asked" to="Ended"
+        roles "runner"
+        requires "k2 in (Done, Refused)"
+    }
+
+    action "refusedAlongOuter2" environment=#true description="HeldAlong reaches h2 through k2's OuterId: B is held and A lacked, refused" {
+        move from="Asked" to="Refused"
+        roles "runner"
+        requires "k2 is Runs and sb is Held"
+    }
+    action "waitsAlongOuter2" environment=#true description="HeldAlong reaches h2 through k2's OuterId and finds no slot held: it waits for A" {
+        move from="Asked" to="WaitsForSlot"
+        roles "runner"
+        requires "k2 is Runs and sb is Free"
+    }
+}
+
+invariant "never-waits-for-a-held-slot" "not ((k1 is WaitsForHeldSlot and sa is Held) or (k2 is WaitsForHeldSlot and sb is Held))"
+invariant "no-circular-wait" "not (k1 is WaitsForSlot and sa is Held and k2 is WaitsForSlot and sb is Held) and not (g1 is WaitsForSlot and sa is Held and g2 is WaitsForSlot and sb is Held)"

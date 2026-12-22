@@ -75,6 +75,8 @@ public static class History
     public sealed class Entry
     {
         public string Key { get; set; } = "";
+        /// <summary>The run it was filed for, where a run can be filed more than once (a peer CI hold, <see cref="RecordJob"/>); null otherwise.</summary>
+        public string? RunId { get; set; }
         public DateTime EndedUtc { get; set; }
         public long PeakMemMb { get; set; }
         public double MeanCores { get; set; }
@@ -203,6 +205,8 @@ public static class History
         public long MemMb { get; set; }
         public double Cores { get; set; }
         public double WallSeconds { get; set; }
+        /// <summary>A prediction of duration alone (a CI job's hold on the peer surface: its use is the peer's): <see cref="Cores"/> and <see cref="MemMb"/> say nothing.</summary>
+        public bool WallOnly { get; set; }
         /// <summary>
         /// The median duration × the time factor: a run's typical length, which a reservation's ETA
         /// projects admitted runs to end by (0 in a record from before it was kept: unknown).
@@ -395,22 +399,33 @@ public static class History
 
     /// <summary>
     /// The key a CI job's holds are filed under: its repository, workflow and job, on any runner (`agent` is "ci:runner:repository:workflow/job").
-    /// Null for any other hold: one container's or agent's hold says nothing of the next.
+    /// Null for any other hold: one container's or agent's hold says nothing of the next. A hold whose job runs on the peer surface
+    /// (<see cref="Capacity.RunsOnPeer"/>) has a key of its own, <c>|peer</c>: what this surface measures of it is its owner's tree here, not the
+    /// job's use, which is in the peer's figures, so only its wall time is filed (<see cref="RecordJob"/>), and the two never stand in for
+    /// each other.
     /// </summary>
     static string? JobKey(RunRecord r) =>
         r.Hold && r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == "ci" && l.TryGetValue("agent", out var agent)
-        && !Capacity.RunsOnPeer(r) && agent.Split(':', 3) is ["ci", _, var job] ? $"bucket|ci:{job}|{HostClass}" : null;
+        && agent.Split(':', 3) is ["ci", _, var job] ? $"bucket|ci:{job}|{HostClass}" + (Capacity.RunsOnPeer(r) ? "|peer" : "") : null;
 
     /// <summary>Files what an ended CI job's hold was measured to use. Never throws: it loses one sample.</summary>
     internal static void RecordJob(RunRecord r)
     {
-        if (JobKey(r) is not { } key || r.PeakMemMb <= 0 || r.AdmittedUtc is not { } at) return;
+        if (JobKey(r) is not { } key || r.AdmittedUtc is not { } at) return;
+        // a peer job's wall time is real; its use is not measured here, so none is filed (JobKey)
+        var wallOnly = Capacity.RunsOnPeer(r);
+        if (!wallOnly && r.PeakMemMb <= 0) return;
+        var wall = Math.Round((r.HeartbeatUtc - at).TotalSeconds, 1);
+        // a peer job's hold ends by its job-completed hook's release; one that ended any other way (its owner gone, killed) did not last
+        // its job, and each such end would pull the job's p90 down, the side that lets a hold pass a waiter it then holds back. Its record
+        // is saved again by a release that reports figures, and the store files a finished peer hold on every save: once per run
+        if (wallOnly && (wall <= 0 || !r.Released || KeyRuns(key).Any(e => e.RunId == r.Id))) return;
         try
         {
             Append(new Entry
             {
-                Key = key, EndedUtc = r.HeartbeatUtc, PeakMemMb = r.PeakMemMb, PeakCores = r.PeakCores, CpuSeconds = Math.Round(r.CpuSeconds, 1),
-                WallSeconds = Math.Round((r.HeartbeatUtc - at).TotalSeconds, 1), BookedMemMb = r.AdmittedMemMb,
+                Key = key, RunId = wallOnly ? r.Id : null, EndedUtc = r.HeartbeatUtc, PeakMemMb = wallOnly ? 0 : r.PeakMemMb, PeakCores = wallOnly ? 0 : r.PeakCores,
+                CpuSeconds = wallOnly ? 0 : Math.Round(r.CpuSeconds, 1), WallSeconds = wall, BookedMemMb = r.AdmittedMemMb,
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -426,6 +441,16 @@ public static class History
         if (JobKey(r) is not { } key) return null;
         var runs = KeyRuns(key);
         if (runs.Count < MinRuns) return null;
+        // a peer job: its wall time only, so a hold waiting behind it can be projected to start and a short one can pass a waiter
+        // safely (Admission.BackfillEndsFirst, Projected); no memory or cores, which measured admission would read as the job's use here
+        if (Capacity.RunsOnPeer(r))
+        {
+            var peerWalls = runs.Where(e => e.WallSeconds > 0).Select(e => e.WallSeconds).ToList();
+            if (peerWalls.Count < MinRuns) return null;
+            return new Prediction { Key = key, Source = "job", Runs = peerWalls.Count, WallOnly = true, WallSeconds = Math.Round(P90(peerWalls)),
+                MedianWallSeconds = Math.Round(Median(peerWalls)),
+                Why = $"p90 wall time of {peerWalls.Count} runs of this CI job on the peer surface (its use is the peer's, not measured here)" };
+        }
         // a hold whose caller sized it from its own history (`size.learned=1`, the CI hooks' hold-size.py) is taken at its booking: a
         // second learner under the first would cut what the first already learned. Its job's durations still project its end
         var learned = SizeLearned(r);

@@ -126,6 +126,27 @@ public sealed class AlsoQueueTests : IDisposable
         Assert.NotNull(Reload(plain).AdmittedUtc);   // pg being full holds back neither the cores nor the line of the default queue
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AJointHoldAnAdmittedRunsWorkTook_KeepsNoPlaceInItsOtherQueueEither(bool waiterIsAHold)
+    {
+        // pg counts 2 slots: an admitted run holds one, a waiter past backfill-until needs both, so it waits for that run to end. A hold the
+        // run's own work took needs the free one: kept behind the waiter in pg, the run would wait on itself, as it would in its own queue
+        // (Admission.TakenByAdmittedWork; final review of #117)
+        var parent = Holder("holdera00001", "default", ["pg"]);
+        var both = Waiter("needsboth001", "pg", [], cores: 0, memMb: 0, joinedAgo: TimeSpan.FromMinutes(20));
+        both.AdmittedSlots = 2;
+        both.Hold = waiterIsAHold;
+        Store.Save(both);
+        var joint = Waiter("jointhold001", "default", ["pg"]);
+        joint.Hold = true;
+        joint.WithinRun = "endedrun0001";
+        Assert.Equal("pg", Admission.AlsoBlocker(joint, [parent, both, joint]));   // no admitted run's work: it keeps its place
+        joint.WithinRun = parent.Id;
+        Assert.Null(Admission.AlsoBlocker(joint, [parent, both, joint]));
+    }
+
     [Fact]
     public void ASlotFreedInTheOtherQueue_AdmitsTheWaiter_WithNoEventOtherThanTheReleaseItself()
     {
@@ -559,6 +580,32 @@ public sealed class AlsoQueueTests : IDisposable
             Assert.Contains("run parenta00001, which holds a slot of 'alpha' but none of 'beta'", said);
             Assert.DoesNotContain(Store.LoadLive(), r => r.State == RunState.Queued && r.Queue == "beta");
             Assert.Equal(1, Held("beta"));
+        }
+        finally
+        {
+            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+        }
+    }
+
+    // A run nested two deep: its own parent is a nested run that books nothing, and the run whose booking covers both holds alpha. The
+    // slot rule asks that run, as nesting does, so the grandchild is refused beta as its parent would be, never left waiting for it.
+    [UnixFact("runs a real tman apphost")]
+    public async Task ANestedRunUnderANestedRun_IsRefusedASlotItLacks_WhenTheRunThatBooksForBothHoldsOne()
+    {
+        Holder("parenta00001", "default", ["alpha"]);
+        Holder("parentb00001", "default", ["beta"]);
+        var middle = Holder("middle000001", "default", [], cores: 0, memMb: 0);
+        middle.AdmittedSlots = null;
+        middle.ParentId = "parenta00001";
+        Store.Save(middle);
+        var (proc, err) = StartTman("middle000001", "run", "--queue", "default", "--also-queue", "beta", "--", "true");
+        try
+        {
+            Assert.True(proc.WaitForExit(30_000), "the nested run waited for beta while the run that books for it held alpha");
+            Assert.Equal(Runner.ExitRefused, proc.ExitCode);
+            var said = await err;
+            Assert.Contains("run parenta00001, which holds a slot of 'alpha' but none of 'beta'", said);
+            Assert.DoesNotContain(Store.LoadLive(), r => r.State == RunState.Queued && r.Queue == "beta");
         }
         finally
         {

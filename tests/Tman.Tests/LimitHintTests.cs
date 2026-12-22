@@ -149,6 +149,20 @@ public sealed class LimitHintTests : IDisposable
     }
 
     [Fact]
+    public void ALimitThatEndedTheWorkOfAnUnbookedRun_IsToldAndTaken_ThoughItIsNotNestedInIt()
+    {
+        // as Program.GatedRun leaves a run that books as its own: TMAN_RUN_ID cleared, the outer run in OuterId
+        NestUnder(Outer);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+        var work = Ended(RunState.Culled, "max-mem", "memory", parent: null);
+        work.OuterId = Outer;
+        Runner.TellParentWhyItEnded(work);
+        Store.Save(work);
+
+        Assert.Equal("limit-mem", Runner.TakeExitHintFor(OuterRecord(), DateTime.UtcNow));
+    }
+
+    [Fact]
     public void ALimitHintNamingARunThatEndedOtherwise_IsNotTaken()
     {
         Store.Save(Ended(RunState.TimedOut, null, "max-time"));
@@ -191,7 +205,8 @@ public sealed class LimitHintTests : IDisposable
         var runs = Store.LoadAll();
         var topRecord = Assert.Single(runs, r => r.Name == "top");
         var middle = Assert.Single(runs, r => r.Name == "middle");
-        Assert.Equal(topRecord.Id, middle.ParentId);
+        // top books nothing and has no scope, so middle does not nest under it: it is named as top's work (Nesting.Kind.UnboundedParent)
+        Assert.Equal(topRecord.Id, middle.ParentId ?? middle.OuterId);
         Assert.Equal("limit-max-time", RunOutcome.Of(middle)?.Cause);
         Assert.Equal("limit-max-time", RunOutcome.Of(topRecord)?.Cause);
     }

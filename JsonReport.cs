@@ -112,6 +112,8 @@ public static class JsonReport
         String(w, "alias", r.Alias);
         String(w, "parentId", r.ParentId);
         String(w, "wrapperId", r.WrapperId);
+        String(w, "outerId", r.OuterId);
+        String(w, "withinRun", r.WithinRun);
         String(w, "cwd", r.Cwd);
         w.WriteString("projectRoot", Scope.RootOf(r));
         String(w, "agentSession", r.AgentSession);

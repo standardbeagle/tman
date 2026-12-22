@@ -306,10 +306,33 @@ public static partial class Program
         double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
         bool service = false)
     {
-        // a supervised process that re-enters tman is one logical run, not a second claim on a slot
-        var nested = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not null;
-        // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork)
-        var sameWork = !nested && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
+        // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
+        // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
+        var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
+        // the memory scope counts only when this process is in it: the variable alone is a string any caller can set
+        var memScope = Nesting.ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.OwnCgroup(), out Nesting.ScopeMiss);
+        var nesting = Nesting.Decide(parentId, Nesting.LoadLive, memScope, Nesting.LoadPeer);
+        if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
+        if (!nesting.Nested)
+        {
+            // un-nested for everything downstream (the record's ParentId, the watcher, the memory scope): this run is its own. The
+            // scope goes whether or not a parent was named: Confinement drops limit-mem (the run-ceiling's too) for a run it thinks
+            // is inside one, and a run that books as its own is held by its own
+            Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
+            Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, null);
+        }
+        var nested = nesting.Nested;
+        // or the work of a hold that is already admitted for it: same task, step and run labels (see Admission.HoldOfSameWork). Only
+        // when TMAN_RUN_ID named no parent: labels are I1's fallback, and a parent the id names is the one the run is part of
+        var sameWork = !nested && nesting.Parent is null && queue is not null ? Admission.HoldOfSameWork(queue.Queue.Name, labels, Store.LoadLive()) : null;
+        if (sameWork is { } slotsOnly && nesting.Parent is null && (slotsOnly.AdmittedCores ?? 0) <= 0 && (slotsOnly.AdmittedMemMb ?? 0) <= 0)
+        {
+            // a hold that books only a slot pays for no cores or memory: its same work books its own, as it would under the hold's
+            // TMAN_RUN_ID (Nesting.Kind.UnderSlotsHold), skipping only the slots the hold holds
+            var slotsHeld = Nesting.HeldAlong(slotsOnly.Id, Nesting.LoadLive, Nesting.LoadPeer, out var complete);
+            nesting = new Nesting.Verdict(Nesting.Kind.UnderSlotsHold, slotsOnly) { Held = slotsHeld, HeldComplete = complete };
+            sameWork = null;
+        }
         var booked = nested || sameWork is not null;
         // the machine's ceiling, before anything waits: a run it lowers queues as the run it will be.
         // A nested run is inside its parent's scope already, which the ceiling bounded at the top
@@ -412,15 +435,30 @@ public static partial class Program
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
+        if (nesting.Kind is Nesting.Kind.UnderSlotsHold or Nesting.Kind.UnboundedParent && nesting.Parent is { } outer)
+            record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
+        // the work of a run that is live now, whose record is saved only once its command starts (or it queues): marked first, then
+        // the parent looked at again, so a release of that hold either sees this run or is seen by it (Nesting.VerifyParentStillHolds)
+        var marked = !string.IsNullOrEmpty(record.ParentId) || !string.IsNullOrEmpty(record.OuterId);
         try
         {
+            if (marked)
+            {
+                // inside the try: a write that half-happens (the temp file made, the rename refused) is taken back by the finally
+                Store.MarkStarting(record.Id, record.ParentId, record.OuterId, required: true);
+                Nesting.VerifyParentStillHolds(record.ParentId);
+                Nesting.VerifyParentStillHolds(record.OuterId);
+            }
             // bucket first, then queue: a run held up in its own project must not sit on a slot of
             // a queue other projects are waiting for. A light run (LightLane) claims none: its lane has its own limit
-            if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0 && !LightLane.SkipsBucket(record, queue))
+            // nor does the work of a live run that books nothing and has no scope: that run may hold a slot of the same bucket, and keeps
+            // it until this work ends, so this would wait for its own parent
+            if (!booked && nesting.Kind != Nesting.Kind.UnboundedParent && caps.MaxParallel is { } maxPar && maxPar > 0
+                && !LightLane.SkipsBucket(record, queue))
             {
                 slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
                 if (slotFile is null) return Runner.ExitCodeFor(record);
@@ -433,16 +471,21 @@ public static partial class Program
             // for ever. Refusing it breaks hold-and-wait for slot holders, so no circular wait can form (model nested-slot.kdl).
             if (booked && queue?.Also is { Count: > 0 } wanted)
             {
-                var parent = sameWork ?? Store.Load(Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) ?? "");
-                var held = NestedSlot.HeldBy(parent);
+                // the run whose booking covers this one (Nesting walks up through nested runs that book nothing), and every slot held by
+                // what this run is part of (Nesting.HeldAlong: up through parents and the holds whose work they are); a peer's are its own queues
+                var parent = sameWork ?? nesting.Parent;
+                var prefix = sameWork is null && nesting.OnPeer ? Nesting.PeerPrefix : "";
+                var complete = nesting.HeldComplete;
+                var held = sameWork is not null ? Nesting.HeldAlong(sameWork.Id, Nesting.LoadLive, Nesting.LoadPeer, out complete) : nesting.Held;
                 var missing = wanted.Where(a => !held.Contains(a.Name)).ToList();
-                if (missing.Count > 0 && NestedSlot.Refusal(parent, missing) is { } slotRefusal) throw slotRefusal;
+                if (missing.Count > 0 && !complete && parent is not null) throw Nesting.TooDeep(parent, prefix);
+                if (missing.Count > 0 && NestedSlot.Refusal(parent, held, missing, prefix) is { } slotRefusal) throw slotRefusal;
                 if (missing.Count > 0)
                 {
                     var holds = parent is null ? "something" : parent.Queue is null ? "its booking"
                         : $"{parent.AdmittedCores ?? 0:0.#} cores and {Canon.Mem(parent.AdmittedMemMb ?? 0)} of '{parent.Queue}'";
                     Console.Error.WriteLine(
-                        $"tman: this run is part of {(parent is null ? "its parent" : $"run {parent.Id}")}, which holds no slot of " +
+                        $"tman: this run is part of {(parent is null ? "its parent" : $"run {prefix}{parent.Id}")}, which holds no slot of " +
                         $"{string.Join(", ", missing.Select(m => $"'{m.Name}'"))}: it books its own, and the parent keeps {holds} while this run waits for it");
                     var first = Config.MachineQueues().First(q => q.Name == missing[0].Name) with { Timeout = queue.Queue.Timeout };
                     Config.KeepLastGoodMachineConfig = true;
@@ -457,13 +500,15 @@ public static partial class Program
                 Console.Error.WriteLine(overAsk);
             if (!booked && queue is not null)
             {
+                if (Nesting.SlotRefusal(nesting, queue.Queue.Name, queue.Slots, queue.Also) is { } slotRefusal) throw slotRefusal;
                 record.Service = queue.Service;
-                var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb) with { Slots = queue.Slots };
+                var cost = Admission.ExpectedCost(record, queue.Queue, expectedCores, expectedMemMb)
+                    with { Slots = Nesting.SlotsFor(nesting, queue.Queue.Name, queue.Slots) };
                 cost = Sizing.Apply(record, cost, projectMemMb);
                 // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
                 Config.KeepLastGoodMachineConfig = true;
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
-                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: queue.Also))
+                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also)))
                     return Runner.ExitCodeFor(record);
             }
 
@@ -475,6 +520,8 @@ public static partial class Program
         finally
         {
             Interrupt.Unlisten(onCancel, onStop);
+            // the runner takes it back once the record is saved; a run that never got there (refused, timed out) does it here
+            if (marked) Store.ClearStarting(record.Id);
             if (slotFile is not null) Store.ReleaseLock(slotFile);
             if (lockFile is not null) Store.ReleaseLock(lockFile);
         }
@@ -670,6 +717,10 @@ public static partial class Program
             Hold = true,
             HeldRunning = running,
             Reserve = reserve,
+            // taken by an admitted run's own work (a CI job's later steps carry the job's hold as TMAN_RUN_ID, a tman run's children
+            // carry that run): it keeps no place in line, since that run may be what a waiter ahead waits for (Admission.Admits).
+            // A hold that should book as its own (fleet-run's) is taken with TMAN_RUN_ID removed
+            WithinRun = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is { Length: > 0 } within ? within : null,
         };
 
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
@@ -832,9 +883,11 @@ public static partial class Program
         string? why = null;
         double? cpuSeconds = null;
         long? peakMemMb = null;
+        var force = false;
         var targets = new List<string>();
         for (var i = 0; i < argv.Length; i++)
         {
+            if (argv[i] == "--force") { force = true; continue; }
             if (argv[i] == "--reason")
             {
                 if (i + 1 >= argv.Length || string.IsNullOrWhiteSpace(argv[i + 1]))
@@ -883,12 +936,62 @@ public static partial class Program
             }
             foreach (var r in matches)
             {
-                if (reported && r.State == RunState.Queued)
+                string? releasing = null;   // this release's own mark of r, taken back when the release does not go ahead
+                if (reported && !Nesting.IsAdmitted(r))
                 {
                     // nothing ran behind a hold still in line: figures for it would be some other work's
                     Console.Error.WriteLine($"tman: hold {r.Id} is still waiting, so nothing ran behind it; release it without --cpu-seconds/--peak-mem");
                     failed++;
                     continue;
+                }
+                // a nested run books nothing because this hold pays for it, and a hold's work skips the slots it holds: released under
+                // them, the hold would leave work running that nothing books (design §8 I1a). The work ends first, or the hold stays.
+                // Admitted is what counts (Nesting.IsAdmitted), not Running: admission stamps the record before its state moves.
+                // The release marks itself before it looks, and a run about to nest marks itself before it looks again
+                // (Nesting.VerifyParentStillHolds): of two that cross, one sees the other. The peer's runs under it are looked for in
+                // the peer's store, and a peer that cannot be read refuses the release, since its work cannot be shown absent
+                if (Nesting.IsAdmitted(r))
+                {
+                    // --force marks it too: a run arriving during a forced release sees it going and does not nest under it
+                    releasing = Store.MarkReleasing(r.Id);
+                    List<string> work;
+                    List<string>? peerWork;
+                    string? peerMiss;
+                    try
+                    {
+                        work = Reaper.LiveRuns().Where(w => w.Id != r.Id && (w.ParentId == r.Id || w.OuterId == r.Id)).Select(w => w.Id)
+                            .Concat(Store.StartingUnder(r.Id)).Distinct().ToList();
+                        peerWork = Nesting.PeerWorkUnder(r.Id, out peerMiss);
+                        if (peerWork is not null) work.AddRange(peerWork);
+                    }
+                    catch
+                    {
+                        // a scan that failed decided nothing: the hold lives on, and work may nest under it again
+                        Store.ClearReleasing(releasing!);
+                        throw;
+                    }
+                    if (force && work.Count > 0)
+                        Console.Error.WriteLine(
+                            $"tman: --force: releasing hold {r.Id} with {string.Join(", ", work)} still under it; they keep running, and nothing books them");
+                    else if (force && peerWork is null)
+                        Console.Error.WriteLine($"tman: --force: releasing hold {r.Id} though the physical-host peer could not be read ({peerMiss})");
+                    else if (work.Count > 0 || peerWork is null)
+                    {
+                        Store.ClearReleasing(releasing!);
+                        // every cause is named: work here that ends still leaves a peer that does not answer, and the reverse
+                        var causes = new List<string>();
+                        if (work.Count > 0) causes.Add($"it still pays for {string.Join(", ", work)}, which run under it");
+                        if (peerWork is null) causes.Add($"it cannot be shown to have no work on the physical-host peer ({peerMiss})");
+                        var ways = new List<string>();
+                        if (work.Count > 0) ways.Add("end that work first (tman kill <id>) or release it once it finishes");
+                        if (peerWork is null) ways.Add("release it once the peer answers (if the peer is down for good, its VM stopped or its store gone, nothing there can answer)");
+                        Console.Error.WriteLine(
+                            $"tman: hold {r.Id} is not released: {string.Join("; and ", causes)}. " +
+                            $"{char.ToUpperInvariant(ways[0][0])}{string.Join("; ", ways)[1..]}; " +
+                            "or `tman release --force` releases it now, and the work under it runs on unbooked");
+                        failed++;
+                        continue;
+                    }
                 }
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
                 if (r.Detached)
@@ -904,7 +1007,12 @@ public static partial class Program
                 var since = Stopwatch.GetTimestamp();
                 while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
                     await Task.Delay(100);
-                if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason)) failed++;
+                if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason))
+                {
+                    // the hold lives on: work may nest under it again
+                    Store.ClearReleasing(releasing!);
+                    failed++;
+                }
                 // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
                 else if (reported && Store.Load(r.Id) is { IsFinished: true } done)
                 {
@@ -1424,7 +1532,9 @@ public static partial class Program
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);
+        Row("within", r.WithinRun);
         Row("wrapper", r.WrapperId);
+        Row("outer", r.OuterId);
         Row("pid", $"{PidLabel(r)} (runner {r.RunnerPid})");
         Row(r.State == RunState.Queued ? "waiting" : "started", $"{r.StartedUtc:u} ({Canon.Duration(now - r.StartedUtc)} ago)");
         Row("heartbeat", $"{r.HeartbeatUtc:u} ({Canon.Duration(now - r.HeartbeatUtc)} ago)");

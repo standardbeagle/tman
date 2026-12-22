@@ -274,7 +274,7 @@ public static class Help
             (`tman kill`, queue timeout), 130 when cancelled or refused.
             """),
         new("release",
-            ["tman release <hold-id>... [--reason <text>]",
+            ["tman release <hold-id>... [--force] [--reason <text>]",
              "tman release <hold-id> [--cpu-seconds S] [--peak-mem M] [--reason <text>]"],
             "give a hold's booking back",
             """
@@ -292,7 +292,12 @@ public static class Help
             Either marks the record usageReported, written in the same write that ends the hold. One
             hold at a time, and only an admitted one: a hold still in line ran nothing.
 
-            exit: 0, or 1 when a target is not a live hold.
+            A hold pays for the runs nested under it (TMAN_RUN_ID, or its same work), so it is not
+            released while one runs, starts, or runs under it on the physical-host peer; nor when
+            the peer's store does not answer. --force releases it anyway and names the runs left
+            under it, which keep running with nothing booking them.
+
+            exit: 0, or 1 when a target is not a live hold or the release was refused.
             """),
         new("watch",
             ["tman watch --json [--queue <name>] [--label K=V]..."],

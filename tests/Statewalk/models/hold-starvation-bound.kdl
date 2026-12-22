@@ -1,0 +1,240 @@
+// A hold waits for room in its queue; later holds would fit now. May they pass it?
+// A waiting hold drains nothing for finite runs (Admission.Drains): work its admitted peers' owners queue behind it must pass it, or a
+// hold waiting on those peers would wait on itself. Until 0.28.3 that left a later HOLD free to pass it too unless the projection said
+// the later one would still run when it could start (BackfillEndsFirst false), and with no wall prediction, or a start nobody could
+// project, the answer was null and the later hold passed: beagle-ab 2026-12-21, a 4-core, 8 GB CI hold waited 45 minutes and was given
+// back unadmitted (`no-room`) while a stream of later holds was admitted at once.
+//
+// The rule now, the one every waiter has (docs/design/scheduling.md §8). Before backfill-until the waiting hold is a plain waiter: a
+// later hold passes unless both histories say it would still run when the waiting one could start. From backfill-until it drains for
+// later holds: one passes only by ending first (BackfillEndsFirst) or by fitting beside its projected start (KeepsTheHeadsStart). Two
+// waits that could never end are excluded: a waiting hold that nothing projected will let fit (its room kept by holds no history ends or by
+// outside load, or larger than the budget while the peer is busy) keeps no place, and a hold taken by an admitted run's own work
+// (RunRecord.WithinRun, TMAN_RUN_ID) keeps none in line.
+//
+// Outside load (work on the host that nothing booked) is counted because no rule starts a hold past it beside other bookings, and nothing
+// says when it ends. It may end (Heavy to Light, once), and the waiting hold then has its place again. Heavy means it keeps the hold out:
+// on a queue otherwise empty, with the peer idle, the starvation rule starts the hold whatever the load, which is Light here.
+//
+// Every environment move waits on what it really waits on: the admitted CI hold ends once its job's work has run, the finite runs its
+// owners queued (which pass a waiting hold) and a hold its job's step took here. So a rule that keeps that step's hold in line behind
+// the waiting one leaves a world with no step, a deadlock in check, which has no liveness of its own. The waiting hold is given back
+// only when nothing can start it; a hold kept waiting where passing could delay nothing is shown by a witness step (keptNeedlessly)
+// that only such a rule enables. Kinds are set once: a free toggle would let the environment dodge every wait.
+//
+// Checked: one waiting hold, before and past backfill-until, that fits once the admitted hold ends or never will, with and without outside
+// load that keeps it out; one admitted CI hold
+// and the two kinds of work it ends on; two later holds, each Short, Beside, Late or Unknown.
+// Not modelled: the projections' arithmetic (HoldStarvationBoundTests.cs, BackfillTests.cs).
+model "hold-starvation-bound"
+fixture "hold-past-backfill-until"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Waiting" {
+    state "Young" initial=#true observe="a hold waiting for room, before backfill-until"
+    state "Draining" observe="past backfill-until: it drains for later holds"
+    state "Started" terminal=#true observe="admitted"
+    state "GivenBack" terminal=#true observe="its queue timeout ended it: nothing could ever start it"
+    instance "h"
+    action "waitsPastBackfillUntil" environment=#true {
+        move from="Young" to="Draining"
+        roles "work"
+    }
+    action "holdStarts" description="it fits" {
+        requires "room is Free and fit is Fits and outside is Light"
+        move from="Young" to="Started"
+        move from="Draining" to="Started"
+        roles "pass"
+    }
+    action "givenBack" environment=#true description="only when nothing can start it: a timeout of a hold that could start would hide a cycle" {
+        requires "fit is Never or outside is Heavy"
+        move from="Young" to="GivenBack"
+        move from="Draining" to="GivenBack"
+        roles "work"
+    }
+}
+
+machine "Fit" {
+    state "Unset" initial=#true
+    state "Fits" terminal=#true observe="fits once the admitted CI hold, projected to end, has ended"
+    state "Never" terminal=#true observe="nothing projected lets it fit: holds no history ends keep its room, or it is larger than the budget while the peer is busy"
+    instance "fit"
+    action "fitsOnceItEnds" environment=#true {
+        move from="Unset" to="Fits"
+        roles "work"
+    }
+    action "neverFits" environment=#true {
+        move from="Unset" to="Never"
+        roles "work"
+    }
+}
+
+machine "Outside" {
+    state "Unset" initial=#true
+    state "Light" terminal=#true observe="outside load keeps the waiting hold out of nothing"
+    state "Heavy" observe="load nothing booked keeps the waiting hold out, beside what stays; nothing says when it ends"
+    instance "outside"
+    action "loadIsLight" environment=#true {
+        move from="Unset" to="Light"
+        roles "work"
+    }
+    action "loadIsHeavy" environment=#true {
+        move from="Unset" to="Heavy"
+        roles "work"
+    }
+    action "loadEnds" environment=#true description="once: a load that came and went for ever would dodge every wait" {
+        move from="Heavy" to="Light"
+        roles "work"
+    }
+}
+
+machine "Room" {
+    state "Held" initial=#true observe="an admitted CI hold holds what the waiting hold needs"
+    state "Free" terminal=#true observe="it ended"
+    instance "room"
+    action "admittedHoldEnds" environment=#true description="once its job's work has run" {
+        requires "own is Ran and cw is Done"
+        move from="Held" to="Free"
+        roles "work"
+    }
+}
+
+machine "OwnersWork" {
+    state "Queued" initial=#true observe="finite runs the admitted hold's owner queued behind the waiting hold"
+    state "Ran" terminal=#true observe="they passed it and ended"
+    instance "own"
+    action "ownersWorkPasses" description="a finite run passes a waiting hold: a hold drains nothing for finite runs" {
+        move from="Queued" to="Ran"
+        roles "pass"
+    }
+}
+
+machine "CiWork" {
+    state "Queued" initial=#true observe="a hold the admitted CI hold's job's step took here (TMAN_RUN_ID: a testwalk batch hold)"
+    state "Running" observe="admitted"
+    state "Done" terminal=#true
+    instance "cw"
+    action "cwAdmitted" description="the work of an admitted run keeps no place in line (WithinRun)" {
+        requires "cw is Queued"
+        move from="Queued" to="Running"
+        roles "pass"
+    }
+    action "cwEnds" environment=#true {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "Later1" {
+    state "Behind" initial=#true observe="a later hold, outside any run; would fit now"
+    state "Passed" observe="admitted, and no delay to the waiting hold"
+    state "Harmful" observe="admitted past backfill-until while it holds back a waiting hold that can still start"
+    state "Needless" terminal=#true observe="witness: kept waiting though passing could delay nothing"
+    state "Done" terminal=#true
+    instance "p1"
+    action "passes1" {
+        requires "not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesHarmfully1" {
+        requires "not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))"
+        move from="Behind" to="Harmful"
+        roles "pass"
+    }
+    action "keptNeedlessly1" environment=#true description="witness: only a rule that keeps it waiting enables this" {
+        requires "(h is Young or h is Draining) and (fit is Never or outside is Heavy or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))"
+        move from="Behind" to="Needless"
+        roles "work"
+    }
+    action "ends1" environment=#true {
+        move from="Passed" to="Done"
+        move from="Harmful" to="Done"
+        roles "work"
+    }
+}
+
+machine "Kind1" {
+    state "Unset" initial=#true
+    state "Short" terminal=#true observe="predicted to end before the waiting hold could start"
+    state "Beside" terminal=#true observe="fits beside the waiting hold at its projected start: moves it not at all"
+    state "Late" terminal=#true observe="predicted to still run when it could start, and does not fit beside it"
+    state "Unknown" terminal=#true observe="no wall prediction (or a start nobody can project), and does not fit beside it"
+    instance "kind1"
+    action "isShort1" environment=#true {
+        move from="Unset" to="Short"
+        roles "work"
+    }
+    action "isBeside1" environment=#true {
+        move from="Unset" to="Beside"
+        roles "work"
+    }
+    action "isLate1" environment=#true {
+        move from="Unset" to="Late"
+        roles "work"
+    }
+    action "isUnknown1" environment=#true {
+        move from="Unset" to="Unknown"
+        roles "work"
+    }
+}
+
+machine "Later2" {
+    state "Behind" initial=#true observe="a later hold, outside any run; would fit now"
+    state "Passed" observe="admitted, and no delay to the waiting hold"
+    state "Harmful" observe="admitted past backfill-until while it holds back a waiting hold that can still start"
+    state "Needless" terminal=#true observe="witness: kept waiting though passing could delay nothing"
+    state "Done" terminal=#true
+    instance "p2"
+    action "passes2" {
+        requires "not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesHarmfully2" {
+        requires "not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))"
+        move from="Behind" to="Harmful"
+        roles "pass"
+    }
+    action "keptNeedlessly2" environment=#true description="witness: only a rule that keeps it waiting enables this" {
+        requires "(h is Young or h is Draining) and (fit is Never or outside is Heavy or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))"
+        move from="Behind" to="Needless"
+        roles "work"
+    }
+    action "ends2" environment=#true {
+        move from="Passed" to="Done"
+        move from="Harmful" to="Done"
+        roles "work"
+    }
+}
+
+machine "Kind2" {
+    state "Unset" initial=#true
+    state "Short" terminal=#true observe="predicted to end before the waiting hold could start"
+    state "Beside" terminal=#true observe="fits beside the waiting hold at its projected start: moves it not at all"
+    state "Late" terminal=#true observe="predicted to still run when it could start, and does not fit beside it"
+    state "Unknown" terminal=#true observe="no wall prediction (or a start nobody can project), and does not fit beside it"
+    instance "kind2"
+    action "isShort2" environment=#true {
+        move from="Unset" to="Short"
+        roles "work"
+    }
+    action "isBeside2" environment=#true {
+        move from="Unset" to="Beside"
+        roles "work"
+    }
+    action "isLate2" environment=#true {
+        move from="Unset" to="Late"
+        roles "work"
+    }
+    action "isUnknown2" environment=#true {
+        move from="Unset" to="Unknown"
+        roles "work"
+    }
+}
+
+// past backfill-until no later hold that could still delay a waiting hold that can start is admitted
+invariant "no-later-hold-delays-the-waiting-hold" "not (p1 is Harmful) and not (p2 is Harmful)"
+// nor is one kept waiting where passing could delay nothing: behind a hold nothing can start now, or one it fits beside
+invariant "no-hold-waits-where-passing-delays-nothing" "not (p1 is Needless) and not (p2 is Needless)"

@@ -32,7 +32,7 @@ public interface IContainerEngine
 /// THE OWNERSHIP RULE. A container labelled <c>tman.run=X</c> is removed when X is a run this
 /// store can account for and nothing above it is still running:
 ///   - X has a record here, and X and every run above it — its parent, the parent's parent, through
-///     <see cref="RunRecord.ParentId"/> — have ended. A nested tman hands its children its own id,
+///     <see cref="RunRecord.ParentId"/>, or <see cref="RunRecord.OuterId"/> for a run named by one that does not book it — have ended. A nested tman hands its children its own id,
 ///     so a fixture started inside a nested run is labelled with the nested run; it belongs to the
 ///     outermost run still going, and stays up until that one ends.
 ///   - Or X has no record here, X carries this store's tag (<see cref="Store.Issued"/>), and the
@@ -110,13 +110,23 @@ public static class Containers
         for (var run = r; seen.Add(run.Id);)
         {
             if (!run.IsFinished) return true;
-            if (run.ParentId is not { Length: > 0 } parent) return false;
+            if (Above(run) is not { } parent) return false;
             // the records given are the live ones; a parent that has ended is in the archive
             if (!byId.TryGetValue(parent, out var above) && (above = Store.Load(parent)) is null) return Store.RecordExists(parent);
             run = above;
         }
         return false;
     }
+
+    /// <summary>
+    /// The run a container labelled with <paramref name="run"/> also belongs to: its parent, else the live run its
+    /// TMAN_RUN_ID named that did not book it (<see cref="RunRecord.OuterId"/>). A peer surface's run is not in this store,
+    /// so it is not followed: the container goes with the run itself, as it did when that id named nothing here.
+    /// </summary>
+    static string? Above(RunRecord run) =>
+        run.ParentId is { Length: > 0 } parent ? parent
+        : run.OuterId is { Length: > 0 } outer && !outer.StartsWith(Nesting.PeerPrefix, StringComparison.Ordinal) ? outer
+        : null;
 
     /// <summary>A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything.</summary>
     static bool HadAChild(RunRecord r) => r.Pid != 0 && !r.Hold;
@@ -275,7 +285,7 @@ public static class Containers
         for (var run = r; seen.Add(run.Id);)
         {
             if (!run.IsFinished) outermost = run;
-            if (run.ParentId is not { Length: > 0 } parent || !byId.TryGetValue(parent, out var above)) break;
+            if (Above(run) is not { } parent || !byId.TryGetValue(parent, out var above)) break;
             run = above;
         }
         return outermost;

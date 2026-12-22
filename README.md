@@ -87,7 +87,7 @@ tman init --shims --gitignore
 | `tman init [--shims] [--gitignore]` | scaffold `.tman.kdl` + shims (aliases it cannot detect are left commented out, so `./test` fails loudly instead of faking a pass); shims are named after the aliases in the config on disk, so re-running it in a project that already has one shims that file's aliases; `--gitignore` ignores `.tman/` and the shims, and skips an alias whose name is already a directory, so `/test` never hides a `test/` tree |
 | `tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label K=V]... [--wait [--queue-timeout T] [--json]]` | book the cost of work another program started into a machine queue, for as long as it lives, so a client such as an agent runner reserves admission without tman knowing what the work is. Without `--pid`, the hold lasts until it is killed (Ctrl+C). With `--wait` it returns once admitted, printing the hold's id, and the hold lives on with no tman process until its owner (`--pid`, else the calling process) exits or it is released — see [Holds](#holds). The queue defaults to the machine's `default`. Labels work as on `tman run` |
 | `tman hold transfer <hold-id>... --to <pid> [--from <pid>]` | hand an admitted `--wait` hold to another owner process without giving its booking back, so no waiter can take it in between; `--from <pid> --to <pid>` moves every hold that pid owns — see [Holds](#holds) |
-| `tman release <hold-id>... [--reason <text>]` | give a hold's booking back: it ends `released` (exit status 0), not killed. Refuses a run (`tman kill` ends those) |
+| `tman release <hold-id>... [--force] [--reason <text>]` | give a hold's booking back: it ends `released` (exit status 0), not killed. Refuses a run (`tman kill` ends those), and a hold that still pays for work: runs nested under it or that are its work, running, starting, or on the physical-host peer, or a peer whose store does not answer. `--force` releases it anyway and names the work left running unbooked |
 | `tman watch --json [--queue <name>] [--label K=V]...` | the run store as an NDJSON stream of changes — admissions, waits, exits, holds, budget — until Ctrl+C; see [Reports for another program](#reports-for-another-program) |
 | `tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N]` | each machine queue as admission sees it: budget, admitted runs and what they book, unattributed host load, what is free, the line in order, and whether a run costing `--cores`/`--mem` (default: the queue's `cores-default`/`mem-default`) arriving now would be admitted at once — the queue's own rule, not a copy. `--label` narrows the entries, never the totals. `--json`: see [Reports for another program](#reports-for-another-program). An alias named `queue` is reached with `tman run --alias queue` |
 | `tman probe --pid <pid> [--start-ticks <ticks>]` | is a pid you recorded earlier still that process? Exit 0 mine, 1 gone, 3 not mine (the OS reused the pid); the verdict is also printed. `--start-ticks` is Linux only, read from field 22 of `/proc/<pid>/stat` when you record the pid; without it a live pid counts as yours. Read-only: it never signals or kills, and does not run the housekeeping sweep |
@@ -317,6 +317,27 @@ count before any of them has a record to be counted. A slot is given up when the
 which includes the runner dying and the kernel closing it. A run that is already inside a
 supervised tree (`TMAN_RUN_ID` set) is the same work as its parent and claims no slot of its own.
 
+#### Nesting needs a live parent that books
+
+`TMAN_RUN_ID` is checked against the live records before a run skips anything:
+
+| what the id names | the run |
+|---|---|
+| a live run or hold admitted with cores or memory (up a chain of nested runs, the first that is not), its record saved `Running` or only just admitted | nested: no queue, no slot, no booking, no run-ceiling, no log of its own |
+| a live run with no queue whose memory scope this run is in (`/proc/self/cgroup` has `tman-<its id>` on its path; `TMAN_MEM_SCOPE` alone proves nothing) | nested: the scope holds the whole tree to that run's ceiling, and a nested run never leaves it |
+| a live run with no queue and no scope of its own (no limit or ceiling, no systemd user session, Windows) | books as its own, saying `parent-unbounded`; its record's `outerId` names that run, so a container it labels still goes with the outer run |
+| a live hold with no cores or memory (an agent hold, which books a slot) | books its own cores and memory under the run-ceiling; its record's `outerId` names the hold. Its same work found by labels is treated the same way |
+| a parent whose record shows no admission yet | books as its own, saying `parent-not-admitted` |
+| no live record: a made-up id, or an ended run | books as its own, saying `unknown-parent`. An id this store issued whose record is not there yet is waited for up to 2 s: an unqueued parent saves its record only once its child has started |
+| `peer:<id>`: a record in the physical-host peer surface's store (`physical-host { peer "…" }`), such as a Windows CI step under its job's WSL hold | judged by the same rules from the peer's record, read within 2 s; a peer that cannot be asked, a record of a schema this tman does not read, or a non-hex id, is `unknown-parent`, and the note says which |
+
+A run that books as its own under a live parent never books again a slot that the parent, or any run the parent is part of
+(up through `parentId` and `outerId`), already holds, in its own queue or an also-queue; a slot none of them holds it is
+refused (`nested-needs-slot`) while any of them holds one.
+
+A CI job or an agent that wants its steps nested exports its hold's own id (the `id` of the hold's `added` line), never a
+name of its own making.
+
 #### Wrappers
 
 A wrapper that wants its real work to queue for a booking of its own starts it un-nested, with
@@ -423,8 +444,17 @@ queue is the only limit they all share. A machine that declares no `default` que
   the wait (see [Reservations](#reservations)); a run waiting past a bound is admitted next whatever its
   size (a `--reserve` run holds back later arrivals from the moment it joins), so nothing starves: it starts as soon as no ordinary run is
   admitted, even if `tman hold` bookings, service runs or load outside the queue leave it no room.
-  A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an
-  exclusive or a starving waiter, which starts beside holds anyway.
+  A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an exclusive
+  or starving waiter, which starts beside holds anyway, as long as the hold leaves the queue's bookings
+  within its budget; one that would take them past it (or comes while they are past it) keeps its place
+  like any later run. A hold keeps no place behind a waiter that nothing will ever let start, nor
+  behind a waiting hold that load outside the queue keeps out for now, and a hold
+  taken inside an admitted run (its `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in
+  line at all, since that run may be what a waiter ahead waits for (one whose `TMAN_RUN_ID` names no
+  admitted run, a stale environment, keeps its place like any hold).
+  A waiting hold drains nothing for finite runs (its peers' owners may queue theirs behind it), but past
+  `backfill-until` it drains for later holds: one passes it only when its history says it ends before the
+  waiting hold could start, or it fits beside it then.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
@@ -531,7 +561,9 @@ ahead of it only if its history says it ends before the large run could start an
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
 duration from admission (`tman predict` shows both). An admitted run with no history, or past its p90, is
 expected to take its age again (at least 2 minutes), and a CI job's hold to last as long as that job has (its
-p90); other holds and services never end. Past a draining waiter — a reservation or a run past
+p90; for a job on the other surface, `on=peer`, from the wall time of its past holds alone, since its use is
+measured there: its `predicted` object says `wallOnly: true`, with `cores` and `memMb` null, and `tman queue` shows
+its wall time); other holds and services never end. Past a draining waiter — a reservation or a run past
 `backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
@@ -586,7 +618,8 @@ card. The queue is declared like any other (`queue "pg" { slots 2 }`) and must c
   never waits for cores or memory while it holds one); that argument does not cover a holder that took the slot by another means, a lock
   file for instance, which is why such a mix should be short. A parent that itself holds a slot is the exception: its nested run is
   refused a slot the parent lacks, at once (`nested-needs-slot`, exit 77), because two such parents holding slots A and B, each with a
-  child waiting for the other's, would wait for ever (docs/design/scheduling.md §8, D5). Have the parent book the slot too.
+  child waiting for the other's, would wait for ever (docs/design/scheduling.md §8, D5). Have the parent book the slot too. The same
+  refusal meets the work of a slots-only hold, or the child of an unbooked run, that needs a slot its parent lacks.
 - **Reports.** `tman ls` says which other queues a run books and which it waits for; `--json` carries `alsoQueues` and `waitingForQueue`;
   `tman queue pg` lists the runs that hold its slots (for their slots only, no cores) and the runs waiting for them.
 - **An older tman on the same store.** While a run waits in several queues its record is saved as a schema an older tman leaves
@@ -1012,8 +1045,8 @@ tman release "$id"                                                          # or
 A `--wait` hold needs no tman process: its record names its **owner** — the `--pid` process, else
 the process that ran tman — by pid and start time (start ticks on Linux, the start time elsewhere,
 as `tman probe` compares), and every tman command's sweep gives the booking back once that process
-is gone, so a reused pid never keeps it. `tman kill <id>` and `tman release <id>` end it at once and
-touch nothing else; the owner is never signalled. Holds are named by id, since every hold is named
+is gone, so a reused pid never keeps it. `tman kill <id>` ends it at once, and `tman release <id>` does
+once no work runs under it (or with `--force`); both touch nothing else, and the owner is never signalled. Holds are named by id, since every hold is named
 `hold`.
 
 A hold whose work has used no CPU for two hours (under 2% of a core in every sample) is charged its memory and no cores, so the
@@ -1538,7 +1571,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   "runs": [
     {
       "id": "0b2e5ee52c4f3a91", "name": "test", "alias": "test", "parentId": null,
-      "wrapperId": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
+      "wrapperId": null, "withinRun": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
       "killReason": null, "outcome": "passed", "outcomeCause": null, "cancelledBy": null,
@@ -1598,8 +1631,12 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `no-room:` (`tman release --reason "no-room: …"`, the CI hook giving up after its whole wait) is
   `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
-  booked by the parent. `wrapperId` is the run that wraps this one without nesting it — see
-  [Wrappers](#wrappers) — and `null` otherwise.
+  booked by the parent (only a live parent that books; see [Nesting needs a live parent that books](#nesting-needs-a-live-parent-that-books)).
+  `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a slots-only hold, or an unbooked run with no memory scope): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see
+  [Wrappers](#wrappers) — and `null` otherwise. `withinRun`, on a hold, is the run whose work took it
+  (the `TMAN_RUN_ID` it was taken under: a CI job's later steps carry the job's hold): while that run is
+  admitted (or is the peer's, `peer:<id>`) such a hold keeps no place in line, since that run may be what
+  a waiter ahead waits for. `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where no quota can be set).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it

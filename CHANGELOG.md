@@ -9,6 +9,67 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
+  cores or memory) books its own cores and memory under the run-ceiling, skipping only the hold's slot, and its record's
+  `outerId` names the hold. A parent still queued, or an id no live record has, nests nothing: the run books as its own and
+  says `parent-not-admitted` or `unknown-parent`. A parent with no queue nests its children only from inside its own memory
+  scope, which holds the whole tree to its ceiling; with no scope (no limit, no systemd user session, Windows) its children
+  book as their own (`parent-unbounded`), and wait for no `max-parallel` slot, which that parent may be holding. `peer:<id>` names a record of the physical-host peer surface (a Windows CI step under
+  its job's hold in WSL): it is read from the peer's store and judged the same way, and a peer that cannot be asked nests
+  nothing. Before, any value nested, a made-up one included, and skipped every
+  queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must
+  export its hold's real id first. A slots-only hold's work that needs a slot its hold lacks is refused at once
+  (`nested-needs-slot`), as a nested run is. A run that books as its own under a live parent never books again a
+  slot the parent's tree holds (its main queue or an also-queue), and the tree is walked through `parentId` and
+  `outerId`, so a nested run of a hold's work is refused a slot while the hold keeps another. A parent the arbiter has
+  admitted but whose runner has not saved it `Running` yet is admitted. A memory scope counts only when
+  `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests, and only the memory hierarchy is read
+  (the unified `0::` line or a v1 `memory` line, never `name=systemd`); a run that books as its own drops the variable, so it
+  keeps its own `limit-mem` and the run-ceiling's. A peer record of a schema this tman does not read is named in the
+  `unknown-parent` note. The walk reads each hop where its id lives, so a run under a peer-nested step nests too. A hold that
+  `TMAN_RUN_ID` names decides over work labels that match another hold. An unqueued parent marks itself starting before its
+  record exists (`runs/<id>.starting`), and its child waits for the record rather than book beside it; past 60 s it stops
+  with `parent-unsaved` (exit 75), unless the mark's runner has died, whose mark the sweep removes. `tman release` refuses
+  an admitted hold while runs nested under it, or its work, still run, start (a starting mark naming it), or run on the
+  physical-host peer, and while that peer's store does not answer; a run about to nest under a hold being released stops
+  with `parent-released` (exit 75), a run under `peer:<hold>` looking in the peer's store. Both marks are written whole and
+  name their writer, so a release killed mid-scan stops no run on its own surface; across the physical-host peer, where its
+  writer cannot be asked, its mark stops runs for up to 60 s from its write. Each release writes a mark of its own, so the
+  sweep that removes a dead releaser's mark never removes a later release's. A peer store with no `runs/` directory has no work. `tman
+  release --force` releases anyway and names the work it leaves unbooked. A memory
+  scope is matched by its whole path, not its last segment. A tree deeper than the walk's 16 records refuses a slot wait
+  rather than guess what the rest holds, and the walk's short waits for ended ancestors end together.
+
+### Fixed
+
+- A hold no longer passes a starving or exclusive run while it holds that run back. A hold kept no place behind any run past the starvation
+  bound, nor behind an exclusive one, on the grounds that such a run starts beside holds whatever they book; but it starts only into a
+  queue under its budget, and holds admitted on the measured room past the budget held it back without end: on beagle-ab (2026-12-21) a
+  4-core build run waited 52 minutes, past the bound from its fifth, while later CI holds were admitted at once. A hold now keeps no place
+  behind such a run only while it leaves the bookings within the budget (`Admission.StartsBesideHolds`); otherwise it is judged like any
+  later run, and past `backfill-until` passes only by ending first or fitting beside it. Two waits that could never end are excluded: a
+  waiter nothing will ever let start keeps no place against a later hold, and a hold taken by an admitted run's own work (`withinRun`,
+  from `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in line at all, since that run may be what the waiter waits for;
+  only when that run is admitted or running here, or is the peer's (`peer:<id>`): a `TMAN_RUN_ID` that names no admitted run (a stale
+  environment) keeps its place like any hold. The same holds in the other queues of a joint (`--also-queue`) hold.
+  Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`, whose holds now end
+  only once their work has run, so a rule that would close a cycle fails its deadlock check.
+- A waiting hold is no longer passed without end by later holds. A waiting hold drains nothing for finite runs, since its admitted
+  peers' owners may queue theirs behind it; but a later hold passed it too whenever the projection could not say it would still run
+  when the waiting one could start, and with no wall prediction, or beside admitted holds nobody predicts, that was always: on
+  beagle-ab (2026-12-21) a 4-core, 8 GB CI hold waited 45 minutes and was given back `no-room` while later holds were admitted at once.
+  Past `backfill-until` a waiting hold now drains for later holds, as any waiter does: one passes it only by ending first or by fitting
+  beside its projected start. It keeps no place where nothing can start it (its room kept by holds no history ends or by outside
+  load, or larger than the budget while the peer is busy), and a hold an admitted run's work took keeps none in line. Model:
+  `tests/Statewalk/models/hold-starvation-bound.kdl`.
+- A CI job's hold on the other surface (`on=peer`) is predicted its job's wall time, so a short one can pass a waiting hold safely and a
+  waiter behind it has a projected start. Its use is measured on the peer, so only its wall time is filed, under a key of its own
+  (`bucket|ci:<job>|<class>|peer`), once per hold, and only for a hold that was released (one whose owner died or that was killed did not
+  last its job). Its prediction says so: `wallOnly: true` with `cores` and `memMb` null in `--json`, and its wall time in
+  `tman queue`, which showed "predicted 0 cores, 0 B"; before, it was never predicted at all.
+
 ## [0.28.3] - 2026-12-22
 
 ### Added

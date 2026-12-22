@@ -196,6 +196,169 @@ public class HoldTransferTests : IDisposable
         Assert.Equal(1, r.Exit);
         Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
     }
+
+    // A nested run books nothing because its hold pays for it: a release under it would leave work running that nothing books
+    // (design §8 I1a). The release is refused while the work runs, and goes through once it has ended.
+    [Fact]
+    public async Task AHoldWithNestedWorkRunning_IsNotReleased_UntilTheWorkEnds()
+    {
+        var owner = Owner();
+        var id = await HoldFor(owner);
+        var worker = Owner();
+        var start = ProcUtil.StartStamp(worker);
+        var work = new RunRecord
+        {
+            Id = RunRecord.NewId(), Command = "/bin/sh", Args = [], State = RunState.Running, ParentId = id, Cwd = "/tmp",
+            StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Pid = worker.Id, ChildStartUtc = start.Utc, ChildStartTicks = start.Ticks,
+            RunnerPid = worker.Id, RunnerStartUtc = start.Utc, RunnerStartTicks = start.Ticks,
+        };
+        var runs = Path.Combine(_home.Path, "runs");
+        File.WriteAllText(Path.Combine(runs, work.Id + ".json"), JsonSerializer.Serialize(work, RunRecordJsonContext.Default.RunRecord));
+
+        var refused = await Tman("release", id);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains(work.Id, refused.Err);
+        Assert.Equal("running", (await Run(id)).GetProperty("state").GetString());
+
+        await Kill(worker);
+        Assert.Equal(0, (await Tman("release", id)).Exit);
+        Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
+    }
+
+    RunRecord WorkUnder(string holdId, Process worker, string? parentId = null, string? outerId = null)
+    {
+        var start = ProcUtil.StartStamp(worker);
+        return new RunRecord
+        {
+            Id = RunRecord.NewId(), Command = "/bin/sh", Args = [], State = RunState.Running, ParentId = parentId ?? holdId, OuterId = outerId,
+            Cwd = "/tmp", StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Pid = worker.Id, ChildStartUtc = start.Utc, ChildStartTicks = start.Ticks,
+            RunnerPid = worker.Id, RunnerStartUtc = start.Utc, RunnerStartTicks = start.Ticks,
+        };
+    }
+
+    static void Write(string runs, RunRecord r) =>
+        File.WriteAllText(Path.Combine(runs, r.Id + ".json"), JsonSerializer.Serialize(r, RunRecordJsonContext.Default.RunRecord));
+
+    // review of #97 (4): a run that decided to nest under the hold had not saved its record yet (an unqueued run saves once its
+    // command starts), so the release saw nothing under the hold. Its starting mark names the hold, and the release reads it
+    [Fact]
+    public async Task AHoldWithNestedWorkStillStarting_IsNotReleased()
+    {
+        var id = await HoldFor(Owner());
+        var worker = Owner();
+        var start = ProcUtil.StartStamp(worker);
+        var child = RunRecord.NewId();
+        File.WriteAllText(Path.Combine(_home.Path, "runs", child + ".starting"),
+            $"pid={worker.Id}\nstart={start.Utc.Ticks}\nticks={start.Ticks}\nparent={id}\nouter=\n");
+
+        var refused = await Tman("release", id);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains(child, refused.Err);
+        Assert.Equal("running", (await Run(id)).GetProperty("state").GetString());
+
+        // the runner that wrote it dies before it could save: its mark holds nothing, and the release goes through
+        await Kill(worker);
+        Assert.Equal(0, (await Tman("release", id)).Exit);
+    }
+
+    // review of #97 (4): the release asked State != Queued, but admission stamps AdmittedUtc before the state moves: an admitted
+    // hold read as one still in line, and was released under its work
+    [Fact]
+    public async Task AnAdmittedHoldNotYetSavedRunning_WithWorkUnderIt_IsNotReleased()
+    {
+        var id = await HoldFor(Owner());
+        var runs = Path.Combine(_home.Path, "runs");
+        var hold = JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(runs, id + ".json")), RunRecordJsonContext.Default.RunRecord)!;
+        Assert.NotNull(hold.AdmittedUtc);
+        hold.State = RunState.Queued;
+        Write(runs, hold);
+        var work = WorkUnder(id, Owner());
+        Write(runs, work);
+
+        var refused = await Tman("release", id);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains(work.Id, refused.Err);
+    }
+
+    // review of #97 (4): a refusal had no way through for a user who means it: --force releases, and names what it leaves unbooked
+    [Fact]
+    public async Task Force_ReleasesAHoldWithWorkUnderIt_AndNamesTheWorkLeftUnbooked()
+    {
+        var id = await HoldFor(Owner());
+        var work = WorkUnder(id, Owner());
+        Write(Path.Combine(_home.Path, "runs"), work);
+
+        var forced = await Tman("release", "--force", id);
+        Assert.True(forced.Exit == 0, forced.Err);
+        Assert.Contains(work.Id, forced.Err);
+        Assert.Contains("nothing books them", forced.Err);
+        Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
+    }
+
+    // review of #97 (4): a step on the physical-host peer nests under `peer:<hold>`, and its record is in the peer's store, which the
+    // release never read; nor may it release when that store cannot be read
+    [Fact]
+    public async Task AHoldWithWorkOnThePeer_IsNotReleased_NorWhenThePeerCannotBeRead()
+    {
+        using var peer = new TempDir();
+        var peerRuns = Path.Combine(peer.Path, "runs");
+        Directory.CreateDirectory(peerRuns);
+        _home.WriteFile("tman.kdl", $$"""
+            queue "agents" {
+                slots 1
+                queue-timeout "2m"
+            }
+            physical-host "box" {
+                cores 64
+                mem "64g"
+                peer "{{peer.Path.Replace("\\", "/")}}"
+            }
+            """);
+        var id = await HoldFor(Owner());
+        var step = WorkUnder(id, Owner(), parentId: "peer:" + id);
+        Write(peerRuns, step);
+
+        var refused = await Tman("release", id);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains("peer:" + step.Id, refused.Err);
+
+        // the store itself gone (a stopped VM's mount): its work cannot be shown absent, and --force is named as the way through
+        File.Delete(Path.Combine(peerRuns, step.Id + ".json"));
+        Directory.Delete(peerRuns);
+        Directory.Delete(peer.Path);
+        var unread = await Tman("release", id);
+        Assert.Equal(1, unread.Exit);
+        Assert.Contains("peer", unread.Err);
+        Assert.Contains("--force", unread.Err);
+        Assert.Equal("running", (await Run(id)).GetProperty("state").GetString());
+
+        Directory.CreateDirectory(peerRuns);
+        Assert.Equal(0, (await Tman("release", id)).Exit);
+    }
+
+    // review of #97 (5): a configured peer where no tman has run yet has no runs directory, and that blocked every release for good
+    [Fact]
+    public async Task APeerStoreWithNoRunsDirectory_HasNoWork_AndTheHoldIsReleased()
+    {
+        using var peer = new TempDir();
+        _home.WriteFile("tman.kdl", $$"""
+            queue "agents" {
+                slots 1
+                queue-timeout "2m"
+            }
+            physical-host "box" {
+                cores 64
+                mem "64g"
+                peer "{{peer.Path.Replace("\\", "/")}}"
+            }
+            """);
+        var id = await HoldFor(Owner());
+        var released = await Tman("release", id);
+        Assert.True(released.Exit == 0, released.Err);
+        Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
+    }
 }
 
 /// <summary>

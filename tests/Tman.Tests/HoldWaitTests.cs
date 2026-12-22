@@ -128,6 +128,20 @@ public class HoldWaitTests : IDisposable
     }
 
     [Fact]
+    public async Task AHoldTakenInsideARun_RecordsThatRun_AndOneTakenOutsideAnyRecordsNone()
+    {
+        // a CI job's later steps carry TMAN_RUN_ID=<the job's hold>: a hold one of them takes is that booking's work (RunRecord.WithinRun)
+        var owner = Owner();
+        var inside = await TmanProcess.Run(_home.Path, _cwd.Path, new Dictionary<string, string> { ["TMAN_RUN_ID"] = "jobhold00001" },
+            "hold", "--queue", "default", "--cores", "1", "--mem", "1g", "--pid", owner.Id.ToString(), "--wait");
+        Assert.True(inside.Exit == 0, inside.Err);
+        var outside = await Tman("hold", "--queue", "default", "--cores", "1", "--mem", "1g", "--pid", owner.Id.ToString(), "--wait");
+        Assert.True(outside.Exit == 0, outside.Err);
+        Assert.Equal("jobhold00001", (await Run(inside.Out.Trim())).GetProperty("withinRun").GetString());
+        Assert.Equal(JsonValueKind.Null, (await Run(outside.Out.Trim())).GetProperty("withinRun").ValueKind);
+    }
+
+    [Fact]
     public async Task HoldWait_ReturnsOnceAdmitted_AndTheHoldOutlivesTman_UntilReleased()
     {
         var owner = Owner();
