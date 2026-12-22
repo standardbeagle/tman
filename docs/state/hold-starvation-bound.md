@@ -11,9 +11,13 @@ back unadmitted (`no-room`) while a stream of later holds was admitted at once.
 The rule now, the one every waiter has (docs/design/scheduling.md §8). Before backfill-until the waiting hold is a plain waiter: a
 later hold passes unless both histories say it would still run when the waiting one could start. From backfill-until it drains for
 later holds: one passes only by ending first (BackfillEndsFirst) or by fitting beside its projected start (KeepsTheHeadsStart). Two
-waits that could never end are excluded: a waiting hold that nothing projected will let fit (its room kept by holds no history ends, or
-larger than the budget while the peer is busy) keeps no place, and a hold taken by an admitted run's own work (RunRecord.WithinRun,
-TMAN_RUN_ID) keeps none in line.
+waits that could never end are excluded: a waiting hold that nothing projected will let fit (its room kept by holds no history ends or by
+outside load, or larger than the budget while the peer is busy) keeps no place, and a hold taken by an admitted run's own work
+(RunRecord.WithinRun, TMAN_RUN_ID) keeps none in line.
+
+Outside load (work on the host that nothing booked) is counted because no rule starts a hold past it beside other bookings, and nothing
+says when it ends. It may end (Heavy to Light, once), and the waiting hold then has its place again. Heavy means it keeps the hold out:
+on a queue otherwise empty, with the peer idle, the starvation rule starts the hold whatever the load, which is Light here.
 
 Every environment move waits on what it really waits on: the admitted CI hold ends once its job's work has run, the finite runs its
 owners queued (which pass a waiting hold) and a hold its job's step took here. So a rule that keeps that step's hold in line behind
@@ -21,7 +25,8 @@ the waiting one leaves a world with no step, a deadlock in check, which has no l
 only when nothing can start it; a hold kept waiting where passing could delay nothing is shown by a witness step (keptNeedlessly)
 that only such a rule enables. Kinds are set once: a free toggle would let the environment dodge every wait.
 
-Checked: one waiting hold, before and past backfill-until, that fits once the admitted hold ends or never will; one admitted CI hold
+Checked: one waiting hold, before and past backfill-until, that fits once the admitted hold ends or never will, with and without outside
+load that keeps it out; one admitted CI hold
 and the two kinds of work it ends on; two later holds, each Short, Beside, Late or Unknown.
 Not modelled: the projections' arithmetic (HoldStarvationBoundTests.cs, BackfillTests.cs).
 
@@ -31,10 +36,10 @@ stateDiagram-v2
     %% hold-starvation-bound: machine Waiting
     [*] --> Young
     Young --> Draining : waitsPastBackfillUntil by work
-    Young --> Started : holdStarts by pass [room is Free and fit is Fits]
-    Draining --> Started : holdStarts by pass [room is Free and fit is Fits]
-    Young --> GivenBack : givenBack by work [fit is Never]
-    Draining --> GivenBack : givenBack by work [fit is Never]
+    Young --> Started : holdStarts by pass [room is Free and fit is Fits and outside is Light]
+    Draining --> Started : holdStarts by pass [room is Free and fit is Fits and outside is Light]
+    Young --> GivenBack : givenBack by work [fit is Never or outside is Heavy]
+    Draining --> GivenBack : givenBack by work [fit is Never or outside is Heavy]
     Started --> [*]
     GivenBack --> [*]
 
@@ -48,6 +53,17 @@ stateDiagram-v2
     Unset --> Never : neverFits by work
     Fits --> [*]
     Never --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% hold-starvation-bound: machine Outside
+    [*] --> Unset
+    Unset --> Light : loadIsLight by work
+    Unset --> Heavy : loadIsHeavy by work
+    Heavy --> Light : loadEnds by work
+    Light --> [*]
 
 ```
 
@@ -83,9 +99,9 @@ stateDiagram-v2
 stateDiagram-v2
     %% hold-starvation-bound: machine Later1
     [*] --> Behind
-    Behind --> Passed : passes1 by pass [not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and (kind1 is Late or kind1 is Unknown))]
-    Behind --> Harmful : passesHarmfully1 by pass [not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and (kind1 is Late or kind1 is Unknown))]
-    Behind --> Needless : keptNeedlessly1 by work [(h is Young or h is Draining) and (fit is Never or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))]
+    Behind --> Passed : passes1 by pass [not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))]
+    Behind --> Harmful : passesHarmfully1 by pass [not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))]
+    Behind --> Needless : keptNeedlessly1 by work [(h is Young or h is Draining) and (fit is Never or outside is Heavy or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))]
     Passed --> Done : ends1 by work
     Harmful --> Done : ends1 by work
     Needless --> [*]
@@ -112,9 +128,9 @@ stateDiagram-v2
 stateDiagram-v2
     %% hold-starvation-bound: machine Later2
     [*] --> Behind
-    Behind --> Passed : passes2 by pass [not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and (kind2 is Late or kind2 is Unknown))]
-    Behind --> Harmful : passesHarmfully2 by pass [not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and (kind2 is Late or kind2 is Unknown))]
-    Behind --> Needless : keptNeedlessly2 by work [(h is Young or h is Draining) and (fit is Never or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))]
+    Behind --> Passed : passes2 by pass [not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))]
+    Behind --> Harmful : passesHarmfully2 by pass [not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))]
+    Behind --> Needless : keptNeedlessly2 by work [(h is Young or h is Draining) and (fit is Never or outside is Heavy or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))]
     Passed --> Done : ends2 by work
     Harmful --> Done : ends2 by work
     Needless --> [*]
@@ -153,12 +169,12 @@ machine Waiting (instances h)
       moves: Young -> Draining
     holdStarts (by pass): it fits
       moves: Young -> Started; Draining -> Started
-      requires: room is Free and fit is Fits
+      requires: room is Free and fit is Fits and outside is Light
       refusals: (not stated in the model)
       controls: (not stated in the model)
     givenBack (by work) [environment]: only when nothing can start it: a timeout of a hold that could start would hide a cycle
       moves: Young -> GivenBack; Draining -> GivenBack
-      requires: fit is Never
+      requires: fit is Never or outside is Heavy
 
 machine Fit (instances fit)
   observable states:
@@ -170,6 +186,19 @@ machine Fit (instances fit)
       moves: Unset -> Fits
     neverFits (by work) [environment]
       moves: Unset -> Never
+
+machine Outside (instances outside)
+  observable states:
+    Unset: (not stated in the model)
+    Light [terminal]: outside load keeps the waiting hold out of nothing
+    Heavy: load nothing booked keeps the waiting hold out, beside what stays; nothing says when it ends
+  actions:
+    loadIsLight (by work) [environment]
+      moves: Unset -> Light
+    loadIsHeavy (by work) [environment]
+      moves: Unset -> Heavy
+    loadEnds (by work) [environment]: once: a load that came and went for ever would dodge every wait
+      moves: Heavy -> Light
 
 machine Room (instances room)
   observable states:
@@ -214,17 +243,17 @@ machine Later1 (instances p1)
   actions:
     passes1 (by pass)
       moves: Behind -> Passed
-      requires: not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and (kind1 is Late or kind1 is Unknown))
+      requires: not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))
       refusals: (not stated in the model)
       controls: (not stated in the model)
     passesHarmfully1 (by pass)
       moves: Behind -> Harmful
-      requires: not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and (kind1 is Late or kind1 is Unknown))
+      requires: not (kind1 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind1 is Late or kind1 is Unknown))
       refusals: (not stated in the model)
       controls: (not stated in the model)
     keptNeedlessly1 (by work) [environment]: witness: only a rule that keeps it waiting enables this
       moves: Behind -> Needless
-      requires: (h is Young or h is Draining) and (fit is Never or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))
+      requires: (h is Young or h is Draining) and (fit is Never or outside is Heavy or kind1 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind1 is Short or kind1 is Beside or (h is Young and not (kind1 is Late)))
     ends1 (by work) [environment]
       moves: Passed -> Done; Harmful -> Done
 
@@ -255,17 +284,17 @@ machine Later2 (instances p2)
   actions:
     passes2 (by pass)
       moves: Behind -> Passed
-      requires: not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and (kind2 is Late or kind2 is Unknown))
+      requires: not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and not (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))
       refusals: (not stated in the model)
       controls: (not stated in the model)
     passesHarmfully2 (by pass)
       moves: Behind -> Harmful
-      requires: not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and (kind2 is Late or kind2 is Unknown))
+      requires: not (kind2 is Unset) and (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late))) and (h is Draining and fit is Fits and outside is Light and (kind2 is Late or kind2 is Unknown))
       refusals: (not stated in the model)
       controls: (not stated in the model)
     keptNeedlessly2 (by work) [environment]: witness: only a rule that keeps it waiting enables this
       moves: Behind -> Needless
-      requires: (h is Young or h is Draining) and (fit is Never or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))
+      requires: (h is Young or h is Draining) and (fit is Never or outside is Heavy or kind2 is Beside) and not (h is Started or h is GivenBack or fit is Never or outside is Heavy or kind2 is Short or kind2 is Beside or (h is Young and not (kind2 is Late)))
     ends2 (by work) [environment]
       moves: Passed -> Done; Harmful -> Done
 
