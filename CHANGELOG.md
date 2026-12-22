@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.5] - 2026-12-22
+
 ### Fixed
 
 - **A step inside a run that joined no queue joins none either, as before 0.28.4.** 0.28.4 queued it for itself where the outer run had
