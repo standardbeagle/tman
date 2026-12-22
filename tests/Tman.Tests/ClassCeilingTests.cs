@@ -496,9 +496,12 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.Equal(new UserReserve(1, 1024), Config.MachineUserReserve());
     }
 
-    static RunRecord RunningUnadmitted(string id, string? parent, long currentMb, params (string, string)[] labels)
+    static RunRecord RunningUnadmitted(string id, string? parent, long currentMb, params (string, string)[] labels) =>
+        RunningUnadmitted(id, parent, currentMb, "ci", labels);
+
+    static RunRecord RunningUnadmitted(string id, string? parent, long currentMb, string? kind, params (string, string)[] labels)
     {
-        var r = Rec(id, 0, admitted: true);
+        var r = Rec(id, 0, admitted: true, kind: kind);
         r.AdmittedUtc = null;
         r.AdmittedMemMb = null;
         r.ParentId = parent;
@@ -547,6 +550,70 @@ public sealed class ClassCeilingTests : IDisposable
         File.WriteAllText(Path.Combine(_home.Path, "tman.d", "a\\nb.kdl"), "user-reserve { cores 2; mem 2g }\n");
         Assert.Equal(new UserReserve(2, 2 * 1024), Config.MachineUserReserve());
         Assert.Contains(Config.MachineConfigErrors(), e => e.Contains("user-reserve") && e.Contains("strictest"));
+    }
+
+    /// <summary>
+    /// Work started on a hold's booking has no booking of its own, so its tree is charged at least what its nested runs are charged: a
+    /// parent not sampled yet (or whose tree sampler failed) left its nested run, measured at its full size, charged nothing beside the
+    /// hold's booking (the re-review of #113 at 62c4c18). Model: class-ceiling-tree.kdl, unsampled-parent.
+    /// </summary>
+    [Fact]
+    public void ARunNestedInUnsampledWork_IsChargedItsOwnMeasure()
+    {
+        var hold = Labelled(Rec("taskhold0001", 2 * 1024, admitted: true, hold: true), Job);
+        var a = RunningUnadmitted("jobwork0001", null, 0, Job);   // not sampled yet
+        RunningUnadmitted("jobwork0002", a.Id, 6 * 1024, Job);
+        Assert.Equal(6 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
+    /// <summary>A member's tree is charged at least what its nested runs are charged, when they measure more than its own sample says.</summary>
+    [Fact]
+    public void AMembersNestedRun_GrownPastItsParentsMeasure_IsCharged()
+    {
+        var member = Rec("member000001", 2 * 1024, admitted: true);
+        RunningUnadmitted("nested000001", member.Id, 5 * 1024);
+        Assert.Equal(5 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
+    /// <summary>
+    /// A member nested any depth below a member is booked by it, never held while its ancestors wait on it: a chain of parent ids was
+    /// followed 16 deep, and past that a nested member was judged as a newcomer.
+    /// </summary>
+    [Fact]
+    public void AMemberNestedDeeperThanSixteen_IsBookedByItsAncestor()
+    {
+        var parent = Rec("member000001", 2 * 1024, admitted: true);
+        for (var i = 0; i < 20; i++) parent = RunningUnadmitted($"chain{i:0000000}", parent.Id, 0, kind: null);
+        var waiter = Rec("waiter000001", 3 * 1024, admitted: false);
+        waiter.ParentId = parent.Id;
+        Store.Save(waiter);
+        Assert.Equal(0, Assert.Single(Config.MachineClasses()).NeedMb(waiter, Store.LoadLive()));
+    }
+
+    /// <summary>
+    /// A drop-in's name is read back as it is on disk, backslashes included: the bundle escaped a backslash and never decoded it, so every
+    /// Windows path showed doubled backslashes in errors and in `tman queue --json`'s source.
+    /// </summary>
+    [UnixFact("a backslash in a file name")]
+    public void ADropInNamedWithABackslash_IsNamedAsItIs()
+    {
+        _home.WriteFile("tman.kdl", Queue);
+        var file = Path.Combine(_home.Path, "tman.d", "a\\b.kdl");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, Ci);
+        Assert.Equal(file, Assert.Single(Config.MachineClasses()).Source);
+    }
+
+    /// <summary>A bundle naming a Windows path reads it back with single backslashes, and a line break and a carriage return in a name too.</summary>
+    [Fact]
+    public void ABundlesNames_RoundTripBackslashesAndLineBreaks()
+    {
+        foreach (var name in new[] { @"C:\Users\me\.config\tman\tman.d\ci.kdl", "/x/tman.d/odd\nna\\me\r.kdl" })
+        {
+            var written = name.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r");
+            var bundle = $"//tman-machine-config 3\n//tman-source {Ci.Length} {written}\n{Ci}";
+            Assert.Equal(name, Assert.Single(Config.ParseMachine(bundle, "/x/tman.kdl").Classes!).Source);
+        }
     }
 
     /// <summary>size.learned is the caller's word about the run it labels, so it is not passed down: a job's own runs are booked by their history.</summary>

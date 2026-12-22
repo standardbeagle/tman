@@ -105,18 +105,15 @@ variant class-ceiling-charge booked-lockless locked-charge-stands \
   'requires "q2 is Idle"' \
   'requires "r is Waits"'
 # the parent rule as 33a9f98 had it: only an admitted parent books its nested run, so b, under a running a, matched the hold by its labels
-# and was charged beside a's tree, which already holds it
+# and was charged beside a's tree, which already holds it: 6 once a's sample holds b
 variant class-ceiling-tree tree-counted-twice full-means-full \
-  'requires "1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 > 4"' \
-  'requires "1 + count(TreeChild, Running) + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 > 4"' \
-  'requires "1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4"
-        move from="Waits" to="Admitted"
-        roles "pass"
-    }
-    action "tellX"' \
-  'requires "1 + count(TreeChild, Running) + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4"
-        move from="Waits" to="Admitted"
-        roles "pass"
-    }
-    action "tellX"'
+  '((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 <= 4)' \
+  '((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 <= 4 and not (a is Big and b is Running))' \
+  '((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 > 4)' \
+  '(((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 > 4) or (a is Big and b is Running))'
+# the tree charge as 62c4c18 had it: a parent started on a booking is charged its own measure alone, so b, measured at its full size under an
+# a not sampled yet (or sampled before b), was charged nothing
+variant class-ceiling-tree unsampled-parent room-means-room \
+  '(a is Big or b is Running)' \
+  '(a is Big)'
 exit $failed
