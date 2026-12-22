@@ -38,17 +38,19 @@ below 1.0, behavior changes land in minor releases.
   waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
   in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
   it, joint (`--also-queue`) members included: it neither drains the queue nor holds its reservation. Inside the class, a member that
-  has waited past `backfill-until` keeps its room against later members in every queue. Work an admitted run books (a nested run, or a CI job's own `tman run`
-  inheriting its hold's labels) and a run needing no memory are neither charged in the class nor held by it. A
+  has waited past `backfill-until` keeps its room against later members in every queue. Work an admitted member books (a nested run, or a CI job's own `tman run`
+  inheriting its hold's labels) is never held by the class, and is charged with its booker: a hold at the larger of its booking and
+  what its work takes. A hold is never booked, retries of one job included. A
   member's end wakes every queue, and only a pass with a member in its line takes the class lock. `tman queue --json` reports
-  `classes: [{name, ceilingMb, heldMb, waiting}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl` and
-  `class-ceiling-passes.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with
+  `classes: [{name, ceilingMb, heldMb, waiting, source}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl`,
+  `class-ceiling-passes.kdl`, `class-ceiling-charge.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with
   unprotected variants that must fail (docs/design/scheduling.md §6.1).
 - **Drop-in config files: `~/.tman/tman.d/*.kdl`** are read after `tman.kdl`, in file-name order, so a tool can own its part of the
   machine's config (the CI hooks' `class "ci"`). A declaration made in two files is applied from neither, except a limit (`class`,
   `user-reserve`, `run-ceiling`), which binds at its strictest. Either way it is a config error naming both, on stderr, on `tman queue` and in `tman queue --json`'s `configErrors`; everything else in the files still applies.
 - **`size.learned=1` on a CI hold: its caller learned its size.** Such a hold is taken at its booking, not at its job's p90 history,
-  so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history.
+  so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history. It is
+  not passed down through `TMAN_LABELS`: the runs a job starts are booked by their own history.
 
 ### Changed
 

@@ -17,7 +17,7 @@
 // for ever.
 // Class F2, ceiling 3: a member gc of 2 that may be cancelled before its nested run kc starts, and a member om grown to 4 units. With gc
 // gone, kc books no memory and no admitted run books it: the ceiling holds it (have 4 + 0 > 3) until om ends.
-// class-ceiling-passes-unprotected.sh puts each rule back as the code had it; each variant must deadlock.
+// class-ceiling-passes-unprotected.sh puts the first two rules back as the code had them; each variant must deadlock.
 model "class-ceiling-children"
 fixture "ci-class-children"
 actor "pass" role="pass"

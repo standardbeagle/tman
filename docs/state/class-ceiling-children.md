@@ -2,18 +2,25 @@
 # State model: class-ceiling-children
 
 A class's ceiling and its drain against the work an admitted member already booked: liveness, checked as deadlock freedom. Every
-state but the end is non-terminal, and nothing arrives again, so a world where nothing can move before every run has ended is a
-deadlock statewalk reports: the run its admitted parent waits on is held by the class, and the parent never ends.
+state but an end is non-terminal, and nothing arrives again, so a world where nothing can move before every run has ended is a
+deadlock statewalk reports: the run its admitted booker waits on is held by the class, and the booker never ends.
 
-Class E, ceiling 3 units: an admitted member hold p of 2 whose job starts a run j of 1 that inherits the hold's labels (TMAN_LABELS:
-kind=ci and the job's identity), queued as an ordinary member with no parent id; and a member hold h of 2 waiting past
-backfill-until. j is p's work, which p books: the class neither charges nor holds it (RunClass.BookedBy). Held for h, as it was, j
-waits on h, h waits on p's room, and p waits on j.
-Class F, ceiling 3: two admitted members g1 and g2 of 2 each, together over the ceiling by growth, each waiting on its own nested
-run (TMAN_RUN_ID) that books a slot of another queue at no memory (need 0). A run of need 0 frees nothing by waiting, and its memory
-is in its parent's tree, which is charged already: the class neither holds nor charges it. Held by the ceiling check (have + 0 >
-ceiling), as it was, both waited for ever.
-class-ceiling-children-unprotected.sh puts each rule back as the code had it; each variant must deadlock.
+Each rule has two branches, and both are reached: while its booker is admitted a run is its booker's work, neither held nor charged
+on its own (RunClass.BookedBy); once its booker is gone (a hold cancelled before its job's run started) it is an ordinary member,
+held by the ceiling and the drain like any other. The re-review of #113 found the first version reached only the first branch: no
+booker could end before its run, so the fallback was never judged.
+
+Class E, ceiling 3 units: an admitted member hold p of 2 whose job starts a run j of 1 that inherits the hold's labels (TMAN_LABELS),
+queued as an ordinary member with no parent id; and a member hold h of 2 waiting past backfill-until. Held for h, as it was, j waits
+on h, h on p's room, p on j.
+Class E2, ceiling 3: a member hold q of 2 that may be cancelled before its job's run jq starts, and another member hold o of 2. With q
+gone, jq is an ordinary member of 1 the ceiling holds while o is admitted.
+Class F, ceiling 3: two admitted members g1 and g2 of 2 each, together over the ceiling by growth, each waiting on its own nested run
+(TMAN_RUN_ID) that books a slot of another queue at no memory. Held by the ceiling check (have + 0 > ceiling), as it was, both waited
+for ever.
+Class F2, ceiling 3: a member gc of 2 that may be cancelled before its nested run kc starts, and a member om grown to 4 units. With gc
+gone, kc books no memory and no admitted run books it: the ceiling holds it (have 4 + 0 > 3) until om ends.
+class-ceiling-passes-unprotected.sh puts the first two rules back as the code had them; each variant must deadlock.
 
 ## Machines
 ```mermaid
@@ -46,9 +53,48 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    %% class-ceiling-children: machine Grown
+    %% class-ceiling-children: machine QHold
+    [*] --> Running
+    Running --> Cancelled : cancelQ by work [jq is Waits]
+    Running --> Done : endsQ by work [jq is Done]
+    Cancelled --> [*]
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine QJobRun
+    [*] --> Waits
+    Waits --> Admitted : admitJQ by pass [q is Running or count(OHold, Admitted) + count(OHold, Admitted) + 1 <= 3]
+    Admitted --> Done : endsJQ by work
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine OHold
+    [*] --> Waits
+    Waits --> Admitted : admitO by pass [(q is Running and 2 + 2 <= 3) or (not (q is Running) and jq is Admitted and 1 + 2 <= 3) or (not (q is Running) and not (jq is Admitted) and 0 + 2 <= 3)]
+    Admitted --> Done : endsO by work
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine Parent1
     [*] --> Running
     Running --> Done : endsG1 by work [k1 is Done]
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine Parent2
+    [*] --> Running
     Running --> Done : endsG2 by work [k2 is Done]
     Done --> [*]
 
@@ -56,18 +102,50 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    %% class-ceiling-children: machine Need
-    [*] --> Zero
-    Zero --> [*]
+    %% class-ceiling-children: machine Child1
+    [*] --> Waits
+    Waits --> Admitted : admitK1 by pass [g1 is Running or count(Parent1, Running) + count(Parent1, Running) + count(Parent2, Running) + count(Parent2, Running) + 0 <= 3]
+    Admitted --> Done : endsK1 by work
+    Done --> [*]
 
 ```
 
 ```mermaid
 stateDiagram-v2
-    %% class-ceiling-children: machine Nested
+    %% class-ceiling-children: machine Child2
     [*] --> Waits
-    Waits --> Admitted : admitK by pass [need is Zero or count(Grown, Running) + count(Grown, Running) + 0 <= 3]
-    Admitted --> Done : endsK by work
+    Waits --> Admitted : admitK2 by pass [g2 is Running or count(Parent1, Running) + count(Parent1, Running) + count(Parent2, Running) + count(Parent2, Running) + 0 <= 3]
+    Admitted --> Done : endsK2 by work
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine CParent
+    [*] --> Running
+    Running --> Cancelled : cancelGC by work [kc is Waits]
+    Running --> Done : endsGC by work [kc is Done]
+    Cancelled --> [*]
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine OverMember
+    [*] --> Running
+    Running --> Done : endsOM by work
+    Done --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% class-ceiling-children: machine CChild
+    [*] --> Waits
+    Waits --> Admitted : admitKC by pass [gc is Running or count(CParent, Running) + count(CParent, Running) + count(OverMember, Running) + count(OverMember, Running) + count(OverMember, Running) + count(OverMember, Running) + 0 <= 3]
+    Admitted --> Done : endsKC by work
     Done --> [*]
 ```
 
@@ -89,7 +167,7 @@ machine Hold (instances p)
 machine JobRun (instances j)
   observable states:
     Waits: j: 1 unit, a member by the labels it inherited, p's work by the same labels
-    Admitted: admitted, charged nothing while p books it
+    Admitted: admitted, charged in p's booking while p books it
     Done [terminal]: ended
   actions:
     admitJ (by pass): j's pass
@@ -105,40 +183,131 @@ machine PastHold (instances h)
     PastB: h: a member hold of 2 units, waiting past backfill-until
     Admitted [terminal]: admitted
   actions:
-    admitH (by pass): have + 2 <= 3; j charges nothing while p books it
+    admitH (by pass): have + 2 <= 3; j is charged within p's booking
       moves: PastB -> Admitted
       requires: count(Hold, Running) + count(Hold, Running) + 2 <= 3
       refusals: (not stated in the model)
       controls: (not stated in the model)
 
-machine Grown (instances g1, g2)
+machine QHold (instances q)
   observable states:
-    Running: admitted, charged 2 units (grown: the two together are over the ceiling); waits on its nested run
+    Running: admitted, 2 units; its job is about to start jq
+    Cancelled [terminal]: cancelled before jq started
+    Done [terminal]: its job ended
+  actions:
+    cancelQ (by work) [environment]: the hold is cancelled before its job's run starts
+      moves: Running -> Cancelled
+      requires: jq is Waits
+    endsQ (by work) [environment]: its job ends once jq has
+      moves: Running -> Done
+      requires: jq is Done
+
+machine QJobRun (instances jq)
+  observable states:
+    Waits: jq: 1 unit, a member by the labels it inherited
+    Admitted: admitted
+    Done [terminal]: ended
+  actions:
+    admitJQ (by pass): jq's pass
+      moves: Waits -> Admitted
+      requires: q is Running or count(OHold, Admitted) + count(OHold, Admitted) + 1 <= 3
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+    endsJQ (by work) [environment]: jq ends
+      moves: Admitted -> Done
+
+machine OHold (instances o)
+  observable states:
+    Waits: o: a member hold of 2 units
+    Admitted: admitted
+    Done [terminal]: ended
+  actions:
+    admitO (by pass): have + 2 <= 3
+      moves: Waits -> Admitted
+      requires: (q is Running and 2 + 2 <= 3) or (not (q is Running) and jq is Admitted and 1 + 2 <= 3) or (not (q is Running) and not (jq is Admitted) and 0 + 2 <= 3)
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+    endsO (by work) [environment]: o ends
+      moves: Admitted -> Done
+
+machine Parent1 (instances g1)
+  observable states:
+    Running: g1: admitted, charged 2 units (with g2 over the ceiling by growth); waits on its nested run
     Done [terminal]: ended
   actions:
     endsG1 (by work) [environment]: g1 ends once its nested run has
       moves: Running -> Done
       requires: k1 is Done
+
+machine Parent2 (instances g2)
+  observable states:
+    Running: g2: admitted, charged 2 units; waits on its nested run
+    Done [terminal]: ended
+  actions:
     endsG2 (by work) [environment]: g2 ends once its nested run has
       moves: Running -> Done
       requires: k2 is Done
 
-machine Need (instances need)
+machine Child1 (instances k1)
   observable states:
-    Zero [terminal]: the nested runs need 0 of the class
-  actions:
-
-machine Nested (instances k1, k2)
-  observable states:
-    Waits: a nested run booking a slot of another queue at need 0, a member by the labels it inherited
-    Admitted: admitted, charged nothing: its memory is its parent's
+    Waits: k1: a nested run of g1 booking a slot of another queue at no memory
+    Admitted: admitted: its memory is in g1's tree
     Done [terminal]: ended
   actions:
-    admitK (by pass): its pass
+    admitK1 (by pass): its pass
       moves: Waits -> Admitted
-      requires: need is Zero or count(Grown, Running) + count(Grown, Running) + 0 <= 3
+      requires: g1 is Running or count(Parent1, Running) + count(Parent1, Running) + count(Parent2, Running) + count(Parent2, Running) + 0 <= 3
       refusals: (not stated in the model)
       controls: (not stated in the model)
-    endsK (by work) [environment]: it ends
+    endsK1 (by work) [environment]: it ends
+      moves: Admitted -> Done
+
+machine Child2 (instances k2)
+  observable states:
+    Waits: k2: a nested run of g2 booking a slot of another queue at no memory
+    Admitted: admitted: its memory is in g2's tree
+    Done [terminal]: ended
+  actions:
+    admitK2 (by pass): its pass
+      moves: Waits -> Admitted
+      requires: g2 is Running or count(Parent1, Running) + count(Parent1, Running) + count(Parent2, Running) + count(Parent2, Running) + 0 <= 3
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+    endsK2 (by work) [environment]: it ends
+      moves: Admitted -> Done
+
+machine CParent (instances gc)
+  observable states:
+    Running: gc: admitted, 2 units
+    Cancelled [terminal]: cancelled before its nested run started
+    Done [terminal]: ended
+  actions:
+    cancelGC (by work) [environment]: cancelled before its nested run starts
+      moves: Running -> Cancelled
+      requires: kc is Waits
+    endsGC (by work) [environment]: ends once kc has
+      moves: Running -> Done
+      requires: kc is Done
+
+machine OverMember (instances om)
+  observable states:
+    Running: om: an admitted member grown to 4 units
+    Done [terminal]: ended
+  actions:
+    endsOM (by work) [environment]: om ends
+      moves: Running -> Done
+
+machine CChild (instances kc)
+  observable states:
+    Waits: kc: gc's nested run, booking a slot and no memory
+    Admitted: admitted
+    Done [terminal]: ended
+  actions:
+    admitKC (by pass): its pass: booked while gc runs; otherwise have + 0 <= 3
+      moves: Waits -> Admitted
+      requires: gc is Running or count(CParent, Running) + count(CParent, Running) + count(OverMember, Running) + count(OverMember, Running) + count(OverMember, Running) + count(OverMember, Running) + 0 <= 3
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+    endsKC (by work) [environment]: it ends
       moves: Admitted -> Done
 ```
