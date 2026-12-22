@@ -174,20 +174,29 @@ internal static class Nesting
     {
         releasing = null;
         var record = ReadPeerFile(store, id, out miss);
-        if (miss is not null)
+        // no answer from the path. A WSL store may still answer inside its distro (a scheduled task has no share)
+        return miss is null ? LivePeer(record, out miss) : ReadPeerInside(store, id, insideWsl, miss, out miss, out releasing);
+    }
+
+    /// <summary>The record as <paramref name="insideWsl"/> reads it, where the store's path did not say enough (<paramref name="why"/>).</summary>
+    static RunRecord? ReadPeerInside(string store, string id, Func<string, string, WslPeer.Answer?> insideWsl, string why, out string? miss, out bool? releasing)
+    {
+        releasing = null;
+        var inside = insideWsl(store, id);
+        if (inside is not { Miss: null })
         {
-            // no answer from the path. A WSL store may still answer inside its distro (a scheduled task has no share)
-            var inside = insideWsl(store, id);
-            if (inside is not { Miss: null })
-            {
-                PeerUnanswered = true;
-                if (inside is not null) miss = $"{miss}; {inside.Miss}";
-                return null;
-            }
-            miss = null;
-            releasing = inside.Releasing;
-            record = inside.Record;
+            PeerUnanswered = true;
+            miss = inside is null ? why : $"{why}; {inside.Miss}";
+            return null;
         }
+        releasing = inside.Releasing;
+        return LivePeer(inside.Record, out miss);
+    }
+
+    /// <summary><paramref name="record"/> when it shows a live run this tman can read; else null, and why.</summary>
+    static RunRecord? LivePeer(RunRecord? record, out string? miss)
+    {
+        miss = null;
         if (record is not { } r) { miss = "the peer store has no such record"; return null; }
         // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
         // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
@@ -471,11 +480,11 @@ internal static class Nesting
         if (marked is true) return BeingReleased;
         PeerUnanswered = false;
         var live = ReadPeer(store, id, insideWsl, out var miss, out var releasing);
+        // the path gave the record and not its marks (one file reads faster than a directory lists): inside the distro both are read
+        if (live is not null && (marked ?? releasing) is null)
+            live = ReadPeerInside(store, id, insideWsl, "the peer store did not show whether it is being released", out miss, out releasing);
         if (live is null) { answered = !PeerUnanswered; return $"cannot be shown live on the peer ({miss})"; }
-        if (releasing is true) return BeingReleased;
-        if ((marked ?? releasing) is not null) return null;
-        answered = false;
-        return "cannot be shown to hold still: the peer store did not show whether it is being released";
+        return releasing is true ? BeingReleased : null;
     }
 
     /// <summary>

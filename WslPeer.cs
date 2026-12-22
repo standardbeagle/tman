@@ -116,11 +116,13 @@ static class WslPeer
             var output = Task.Run(() => ReadBounded(proc.StandardOutput.BaseStream));
             try
             {
-                if (!output.Wait(timeout) || !proc.WaitForExit(Left())) { End(proc); return new(-1, "", $"no answer within {Canon.Duration(timeout)}"); }
+                if (!output.Wait(timeout)) return NoAnswer();
             }
             catch (AggregateException e) { End(proc); return new(-1, "", e.InnerException?.Message ?? e.Message); }
+            // before the wait for its end: with nobody reading any more, a program that goes on writing never ends
             if (output.Result is not { } text) { End(proc); return new(-1, "", $"wrote more than {MaxBytes / 1024} kB"); }
-            return new(proc.ExitCode, text);
+            return proc.WaitForExit(Left()) ? new(proc.ExitCode, text) : NoAnswer();
+            Output NoAnswer() { End(proc); return new(-1, "", $"no answer within {Canon.Duration(timeout)}"); }
         }
         TimeSpan Left() => timeout - clock.Elapsed is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
     }

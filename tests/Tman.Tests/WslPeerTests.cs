@@ -219,6 +219,11 @@ public class WslPeerTests : IDisposable
         {
             Assert.Contains("did not show whether it is being released", Nesting.PeerParentGoing(peer.Path, Id, (_, _) => null, out var answered));
             Assert.False(answered);
+            // inside the distro both are read: a listing slower than the time given it must not stop a run under a live hold
+            Assert.Null(Nesting.PeerParentGoing(peer.Path, Id, (_, _) => new(Hold()), out answered));
+            Assert.True(answered);
+            Assert.Contains("was being released", Nesting.PeerParentGoing(peer.Path, Id, (_, _) => new(Hold(), Releasing: true), out answered));
+            Assert.True(answered);
         }
         finally { File.SetUnixFileMode(runs, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }
