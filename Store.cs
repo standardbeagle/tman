@@ -401,7 +401,7 @@ public sealed class RunRecord
     [JsonIgnore]
     public DateTime? SampleTriedUtc { get; set; }
     /// <summary>
-    /// Set by a pass or a report on the copy it read: whether this one is idle, answered once (<see cref="HoldUsage.JudgeOnce"/>), so that every rule of the
+    /// Set by an admission pass on the copy it read: whether this one is idle, answered once (<see cref="HoldUsage.JudgeOnce"/>), so that every rule of the
     /// pass charges it the same and its side file is read once. Never stored.
     /// </summary>
     internal (DateTime? Since, bool Judged) IdleJudged;

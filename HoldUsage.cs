@@ -130,7 +130,7 @@ internal static class HoldUsage
     /// </summary>
     internal static Func<bool> RunsLend = () => OperatingSystem.IsLinux() && Host.LoadMeasured;
 
-    /// <summary>Answers <see cref="IdleSince"/> once for every one of <paramref name="read"/>, the records one pass or one report has just read.</summary>
+    /// <summary>Answers <see cref="IdleSince"/> once for every one of <paramref name="read"/>, the records one admission pass has just read. A report judges each when asked.</summary>
     internal static void JudgeOnce(IEnumerable<RunRecord> read, DateTime now)
     {
         foreach (var r in read) r.IdleJudged = (IdleSince(r, now), true);
