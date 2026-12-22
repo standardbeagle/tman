@@ -164,7 +164,7 @@ Every policy below applies one of these.
 |---|---|---|
 | A standing run's end, for passes and projections | **proposed:** p90, then its age again; CI hold: its job's p90; other holds and services: never. **Today** (checked): median, then p90, then age again | `Admission.PredictedEnd` (0.28 branch). Moving to p90 makes projected starts later, so promises and `P0` err late; it changes which passes qualify in both directions, measured by stream-of-shorts |
 | A passer's end | p90 (stretched by §7 A4 if capped); a passer with no duration history has no end and may only fit beside | `BackfillEndsFirst`; errs late |
-| A later hold's end, passing a hold past `B` (0.28.3) | its job's p90 wall time: a CI hold's from its job's history, a peer surface's CI hold (`on=peer`) from wall-only history of that job (`bucket\|ci:<job>\|<class>\|peer`, released holds only, once each); no history, or a waiting hold whose start cannot be projected, and it passes only by fitting beside | `BackfillEndsFirst` true, or `KeepsTheHeadsStart`, as for any drainer; a waiting hold drains nothing for finite runs, which still pass it by the plain rules. A peer job's use is measured on the peer, so none is filed here, and its prediction reports cores and memory as null (`wallOnly`) |
+| A later hold's end, passing a hold past `B` (0.28.3) | its job's p90 wall time: a CI hold's from its job's history, a peer surface's CI hold (`on=peer`) from wall-only history of that job (`bucket\|ci:<job>\|<class>\|peer`, released holds only, once each, whoever released them); no history, or a waiting hold whose start cannot be projected, and it passes only by fitting beside | `BackfillEndsFirst` true, or `KeepsTheHeadsStart`, as for any drainer; a waiting hold drains nothing for finite runs, which still pass it by the plain rules. A peer job's use is measured on the peer, so none is filed here, and its prediction reports cores and memory as null (`wallOnly`) |
 | A drainer's projected start | the earlier of the booked projection and (where `measured "on"`) the measured one | admission accepts a run that fits by either (`Admits`), so the start is when the first of them fits; built from the ends above, so it inherits their late bias |
 | The ETA shown to people (`expectedStartAt`) | the waiter's projected start with every waiter and promise ahead of it standing (earlier drainers at their projected starts and p90 durations) | one figure, the one the line protects (§14 O2) |
 | Promises (`Earliest`, `Keeps`) | booked figures (bookings and predictions), not measured room | a promise must hold even if measured use grows to the booking |
@@ -252,11 +252,13 @@ Every policy below applies one of these.
   holds (lint jobs, peer-surface CI jobs, a 30-min model job) were admitted at once. A waiting hold is now
   a waiter like any other for later holds (`Drains`): before `B` a plain one, from `B` a drainer, passed
   only by ending first or fitting beside its projected start. The §8 exclusions apply: a waiting hold that
-  nothing projected lets fit keeps no place (its room kept by holds no history ends, or larger than the
-  budget while the peer is busy, where `Fits` admits a hold larger than the budget only on a queue empty
-  on both sides), and a hold an admitted run's work took keeps none in line. To keep the safe passes, a peer
-  surface's CI hold (`on=peer`) is predicted its job's wall time from wall-only history, filed once per
-  hold and only for a hold its job's hook released (its use is the peer's, so none is filed). A queued CI
+  nothing projected lets fit keeps no place (its room kept by holds no history ends or by outside load, or
+  larger than the budget while the peer is busy, where `Fits` admits a hold larger than the budget only on
+  a queue empty on both sides), and a hold an admitted run's work took keeps none in line. To keep the safe
+  passes, a peer surface's CI hold (`on=peer`) is predicted its job's wall time from wall-only history,
+  filed once per hold and only for a hold that was released, not one killed or whose owner died (its use is
+  the peer's, so none is filed). A release is not always the job's end: the Windows broker also releases
+  when it stops or finds the job's worker gone, which files a wall time shorter than the job's. A queued CI
   hold on this surface already carries its job's prediction from the moment it joins (`History.PredictJob`).
   A first version (reviewed as #115) bounded it from `S0` with ends-first alone and kept the two waits §8
   excludes. Model: `hold-starvation-bound.kdl`.
@@ -1035,9 +1037,12 @@ histories say `H` would still run when `W` could start:
 Two exclusions hold in every case. **(a)** `W`'s start must be reachable: something the projections
 count on ending must be able to let it start (`StartReachable`: it fits once every projected run has
 ended; for a run the starvation or exclusive rule starts, what stays keeps the bookings within the
-budget and its slots free; a hold fits beside what stays, and one larger than the budget fits only on a queue empty on
-both sides, so not while the peer is busy). What stays is services and holds no history ends; outside
-load is not counted as staying, since it ends on its own clock. A waiter that can never start keeps no place: otherwise `H` waits for `W`'s queue
+budget and its slots free; a hold fits beside what stays and the outside load, or nothing stays and the
+peer is idle, when the starvation rule starts it on the empty queue whatever the load or its size). What
+stays is services and holds no history ends. Outside load is not counted against a run, which the starvation
+or exclusive rule starts beside it. It is counted against a hold: no rule starts a hold past it beside other
+bookings, and nothing says when it ends (unbooked memory often does not). Each pass judges it afresh, so a
+hold has its place again once the load drops; until then later holds pass it. A waiter nothing can start keeps no place: otherwise `H` waits for `W`'s queue
 timeout (8 h) with room for it, which breaks INV-D3. **(b)** `H` keeps no place in line at all when an
 admitted run's own work took it (`WithinRun`, the `TMAN_RUN_ID` its process carried: a CI job's later
 steps carry the job's hold, `peer:<id>` on a Windows runner; a tman run's children carry that run).
@@ -1053,7 +1058,8 @@ peer surface going idle (a starving run), and slots. Each of them waits on `H` o
 `H`. That work carries `TMAN_RUN_ID`: a finite run's children get it from tman, a CI job's steps from
 the job-started hook, the peer's CI job's steps from its hook, so `H` is excluded by (b). Work that
 holds no record (an agent session, a container) books through a hold no history ends, which no
-projection counts on, so `W` never waits for it, by (a). What is left of `W`'s wait ends on its own:
+projection counts on, so `W` never waits for it, by (a). Nor does a kept hold wait on outside load: a
+waiting hold that load keeps out keeps no place, by (a), and a run starts beside it. What is left of `W`'s wait ends on its own:
 finite runs end, a CI job ends within its time limit, the peer's work ends on its own clock. So a
 kept hold waits at most until `W` starts or ends first. The claim this replaces, *a hold's work runs
 nested on its booking or as finite runs*, was false: `tman hold` never nested (a testwalk batch hold
