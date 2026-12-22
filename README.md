@@ -423,7 +423,8 @@ queue is the only limit they all share. A machine that declares no `default` que
   A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an exclusive
   or starving waiter, which starts beside holds anyway, as long as the hold leaves the queue's bookings
   within its budget; one that would take them past it (or comes while they are past it) keeps its place
-  like any later run. A hold keeps no place behind a waiter that nothing will ever let start, and a hold
+  like any later run. A hold keeps no place behind a waiter that nothing will ever let start, nor
+  behind a waiting hold that load outside the queue keeps out for now, and a hold
   taken inside an admitted run (its `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in
   line at all, since that run may be what a waiter ahead waits for (one whose `TMAN_RUN_ID` names no
   admitted run, a stale environment, keeps its place like any hold).
