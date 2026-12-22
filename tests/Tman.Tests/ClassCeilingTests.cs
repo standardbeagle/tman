@@ -496,6 +496,59 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.Equal(new UserReserve(1, 1024), Config.MachineUserReserve());
     }
 
+    static RunRecord RunningUnadmitted(string id, string? parent, long currentMb, params (string, string)[] labels)
+    {
+        var r = Rec(id, 0, admitted: true);
+        r.AdmittedUtc = null;
+        r.AdmittedMemMb = null;
+        r.ParentId = parent;
+        r.CurrentMemMb = currentMb;
+        foreach (var (k, v) in labels) r.Labels![k] = v;
+        Store.Save(r);
+        return r;
+    }
+
+    /// <summary>
+    /// A run nested in work its hold books, where that work started on the hold's booking (running, never admitted), is charged once,
+    /// in its parent's measured tree: only an admitted parent booked its nested run, so it matched the hold by the labels it inherited
+    /// and was charged beside the tree that holds it. Model: class-ceiling-tree.kdl, tree-counted-twice.
+    /// </summary>
+    [Fact]
+    public void ARunNestedInWorkStartedOnABooking_IsChargedOnce()
+    {
+        var hold = Labelled(Rec("taskhold0001", 2 * 1024, admitted: true, hold: true), Job);
+        var a = RunningUnadmitted("jobwork0001", hold.Id, 6 * 1024, Job);   // its tree: itself and b
+        RunningUnadmitted("jobwork0002", a.Id, 3 * 1024, Job);
+        Assert.Equal(6 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
+    /// <summary>A member's grandchild (nested in its nested run) is in the member's measured tree, charged once with it.</summary>
+    [Fact]
+    public void AMembersGrandchild_IsChargedOnce_InTheMembersTree()
+    {
+        var member = Rec("member000001", 4 * 1024, admitted: true);
+        member.CurrentMemMb = 5 * 1024;
+        Store.Save(member);
+        var child = RunningUnadmitted("nested000001", member.Id, 1024);
+        RunningUnadmitted("nested000002", child.Id, 1024);
+        Assert.Equal(5 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
+    /// <summary>
+    /// A drop-in named with a line break and one named with a backslash and an n are two files: escaped alike, they read as one file
+    /// declaring its block twice, which refused the config.
+    /// </summary>
+    [UnixFact("file names with a line break and a backslash")]
+    public void DropInsWhoseNamesEscapeAlike_AreTwoFiles()
+    {
+        _home.WriteFile("tman.kdl", Queue);
+        Directory.CreateDirectory(Path.Combine(_home.Path, "tman.d"));
+        File.WriteAllText(Path.Combine(_home.Path, "tman.d", "a\nb.kdl"), "user-reserve { cores 1; mem 1g }\n");
+        File.WriteAllText(Path.Combine(_home.Path, "tman.d", "a\\nb.kdl"), "user-reserve { cores 2; mem 2g }\n");
+        Assert.Equal(new UserReserve(2, 2 * 1024), Config.MachineUserReserve());
+        Assert.Contains(Config.MachineConfigErrors(), e => e.Contains("user-reserve") && e.Contains("strictest"));
+    }
+
     /// <summary>size.learned is the caller's word about the run it labels, so it is not passed down: a job's own runs are booked by their history.</summary>
     [UnixFact("runs a real tman apphost")]
     public async Task SizeLearned_IsNotInheritedByTheRunsARunStarts()

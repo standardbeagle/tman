@@ -1,5 +1,5 @@
 #!/bin/sh
-# class-ceiling-passes.kdl, class-ceiling-children.kdl and class-ceiling-config.kdl, each rule put back as the code had it before the reviews of #113: every
+# class-ceiling-passes, -children, -config, -charge and -tree.kdl, each rule put back as the code had it before the reviews of #113: every
 # variant must fail statewalk check on the invariant (or the deadlock) that rule now keeps out. And first, each protected model must
 # pass with every action reachable: an action no reachable state enables is a guard that contradicts itself, and a model whose bad
 # states nothing can reach proves nothing (the second review found all four of the first version's invariants vacuous so).
@@ -8,7 +8,7 @@ here=$(dirname "$0")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
-for m in class-ceiling-passes class-ceiling-children class-ceiling-config class-ceiling-charge; do
+for m in class-ceiling-passes class-ceiling-children class-ceiling-config class-ceiling-charge class-ceiling-tree; do
   if ! out=$(statewalk check "$here/$m.kdl" --out "$tmp/out-$m" 2>&1); then
     echo "class-ceiling-passes-unprotected: $m: the protected model fails check:" >&2; printf '%s\n' "$out" >&2; failed=1
   elif printf '%s' "$out" | grep -q 'no reachable state enables'; then
@@ -104,4 +104,19 @@ variant class-ceiling-charge need-zero-at-ceiling no-admission-past-ceiling \
 variant class-ceiling-charge booked-lockless locked-charge-stands \
   'requires "q2 is Idle"' \
   'requires "r is Waits"'
+# the parent rule as 33a9f98 had it: only an admitted parent books its nested run, so b, under a running a, matched the hold by its labels
+# and was charged beside a's tree, which already holds it
+variant class-ceiling-tree tree-counted-twice full-means-full \
+  'requires "1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 > 4"' \
+  'requires "1 + count(TreeChild, Running) + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 > 4"' \
+  'requires "1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "tellX"' \
+  'requires "1 + count(TreeChild, Running) + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "tellX"'
 exit $failed

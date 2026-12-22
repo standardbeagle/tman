@@ -1,0 +1,76 @@
+// Nested work inside running work, charged once. A run's measured use is its whole tree (Runner), so a run nested in it is in that
+// measure already: the class charges it with its parent, whether the parent was admitted by a pass or started on a booking (running,
+// never admitted). The re-review of #113 at 33a9f98 found nested runs of a running parent charged twice: only an admitted parent booked its
+// nested run, so the nested run fell through to the hold's labels and was charged beside its parent's tree. An over-charge is not a
+// safety fault; it holds a member for room the class has. So the invariant is on a pass's verdict: told full is full.
+//
+// Ceiling 4: a member hold booking 1 whose work is a run a of its task, step and run (started on the hold's booking, running and
+// never admitted), taking 1 unit; a runs `tman run` as b (TMAN_RUN_ID = a), which takes 1 more inside a's tree, so a's measured use
+// is 2 while b runs. Members p1, p2 of 1 come and go, and a member x of 1 is judged: admitted when have + 1 <= 4, told the class is full
+// otherwise. b is a's work, in a's tree: charged once, within a's measure. The verdict stands until the next pass.
+model "class-ceiling-tree"
+fixture "ci-class-tree"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "TreeChild" {
+    state "Waits" initial=#true terminal=#true observe="b: not started"
+    state "Running" terminal=#true observe="running inside a's tree: a's measured use is 2"
+    instance "b"
+    action "startB" environment=#true description="a starts b" {
+        requires "not (x is ToldFull)"
+        move from="Waits" to="Running"
+        roles "work"
+    }
+    action "endsB" environment=#true description="b ends" {
+        requires "not (x is ToldFull)"
+        move from="Running" to="Waits"
+        roles "work"
+    }
+}
+
+machine "TreeMember" {
+    state "Waits" initial=#true terminal=#true observe="a member of 1"
+    state "Admitted" terminal=#true observe="admitted"
+    instance "p1"
+    instance "p2"
+    action "admitP" description="have + 1 <= 4" {
+        requires "not (x is ToldFull) and 1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsP" environment=#true description="it ends" {
+        requires "not (x is ToldFull)"
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Judged" {
+    state "Waits" initial=#true terminal=#true observe="x: a member of 1, waiting"
+    state "Admitted" terminal=#true observe="admitted"
+    state "ToldFull" terminal=#true observe="told the class is at its ceiling"
+    instance "x"
+    // have: the hold's group at the larger of its booking (1) and its work's measure (a's tree, 1 + b), and p1, p2
+    action "admitX" description="have + 1 <= 4" {
+        requires "1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "tellX" description="have + 1 > 4" {
+        requires "1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 > 4"
+        move from="Waits" to="ToldFull"
+        roles "pass"
+    }
+    action "againX" environment=#true description="the next pass judges it again" {
+        move from="ToldFull" to="Waits"
+        roles "work"
+    }
+    action "endsX" environment=#true description="it ends" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+// a member told the class is full is one the class has no room for: what is really taken (a's tree, p1, p2) leaves none
+invariant "full-means-full" "not (x is ToldFull and 1 + count(TreeChild, Running) + count(TreeMember, Admitted) + 1 <= 4)"
