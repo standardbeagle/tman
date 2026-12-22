@@ -19,7 +19,8 @@
 // again; one admitted run that ends; measured admission, off or with a room the waiter fits only without the server; an earlier waiter (none,
 // a run that ends, or a hold or service the server's booking keeps out); a later run, ending before or after the admitted one; a later hold
 // that fits, and would take room the waiter needs.
-// Not modelled: the projections' arithmetic and the budgets (HoldUsageTests, BackfillTests), and a prediction that is wrong: a run let past
+// Not modelled: an earlier starving run that itself needs the idle run's memory or slot. It keeps its place, so a later one waits with it
+// (docs/design/scheduling.md, section 3). Nor the projections' arithmetic and the budgets (HoldUsageTests, BackfillTests), and a prediction that is wrong: a run let past
 // ends before what it was let past for.
 model "starving-beside-idle-run"
 fixture "none"

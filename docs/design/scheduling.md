@@ -225,8 +225,10 @@ Every policy below applies one of these.
   The rule and every projection of a start (by the bookings, by the measured room, in the report) ask that
   one question (`StartsBesideIdle`): where they differ, later runs pass the waiter for as long as the idle
   run lasts, or none passes at all. An idle run of another queue that also books a slot here is judged as
-  in its own queue. A starving run that needs the idle run's memory or slot waits for it to end. So does a starving hold or
-  service, being charged the idle run's booking; for them it is projected to stay, so one that fits only
+  in its own queue. A starving run that needs the idle run's memory or slot waits for it to end. It keeps its place in
+  line meanwhile, so a later starving run that only this rule could start waits with it, until the earlier one's queue
+  timeout at the latest: a known limit, as it was before 0.28.7. A starving hold or
+  service waits for it too, being charged the idle run's booking; for them it is projected to stay, so one that fits only
   after it has ended keeps no place in line (§8, exclusion (a)). An exclusive run waits until its own
   bound. Model `starving-beside-idle-run.kdl`. Time the pressure gate held the line does
   not count (`InLine`).

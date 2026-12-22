@@ -271,7 +271,7 @@ internal static class HoldUsage
         if (hold.OwnerPid is not null && Due(hold, now, MinGap)) Sample(hold, now);
     }
 
-    static bool Due(RunRecord r, DateTime now, TimeSpan gap) => r.UsageAtUtc is not { } at || now - at >= gap;
+    static bool Due(RunRecord r, DateTime now, TimeSpan gap) => r.UsageAtUtc is not { } at || Due(at, now, gap);
 
     /// <summary>Folds one reading of the owner's tree into <paramref name="r"/>; false when the owner is gone or unreadable.</summary>
     internal static bool Sample(RunRecord r, DateTime now)

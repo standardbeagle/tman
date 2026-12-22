@@ -737,6 +737,8 @@ public static class Admission
         // one-core runs would have gone on waiting for the server to end. Its memory and slots are not lent: a run that does not fit beside them waits
         bool NothingEnds(RunRecord w) => onlyUndrainable
             || (!Undrainable(w) && admitted.All(r => Undrainable(r) || IdleRun(r, Clock.UtcNow)) && StartsBesideIdle(w, admitted, queue));
+        // While the peer surface is busy, or the bookings are past the budget, the rule does not start it either, and no projection says when it
+        // will: it then has no projected start, and nothing passes it on one, as in a queue of holds alone
         bool StarvationStarts(RunRecord w) => StarvesPastHolds(w) && !queue.PeerBusy && NothingEnds(w);
         bool OverBudget(RunRecord w)
         {

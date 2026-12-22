@@ -29,8 +29,7 @@ starts='"kind is Ends and fin is Ended and srv in (Idle, IdleAgain) and ahead in
 # before 0.28.7: a starving run waits for every admitted run that is no hold or service, an idle server included
 variant idle-run-waited-for 'deadlock|NoDeadlock' 'fin is Ended and srv in (Idle, IdleAgain)' 'fin is Ended and not (srv in (Idle, Working, IdleAgain))'
 # an earlier hold or service that the server's booking keeps out holds its place against the run the rule would start
-variant kept-out-waiter-ahead 'deadlock|NoDeadlock' "$starts" '"kind is Ends and fin is Ended and srv in (Idle, IdleAgain) and ahead in (Nobody, RunEnded)' \
-  'state "KeptOut" terminal=#true' 'state "KeptOut"'
+variant kept-out-waiter-ahead 'deadlock|NoDeadlock' "$starts" '"kind is Ends and fin is Ended and srv in (Idle, IdleAgain) and ahead in (Nobody, RunEnded)'
 variant two-past-the-budget one-run-past-the-budget "$starts" '"kind is Ends and fin is Ended and srv in (Idle, IdleAgain) and ahead in (Nobody, KeptOut, RunRuns, RunEnded)'
 # started whatever its memory: two hung 6 GB tests in an 8 GB queue
 variant memory-not-asked memory-is-never-lent "$starts" '"kind in (Ends, TooLarge) and fin is Ended and srv in (Idle, IdleAgain) and ahead in (Nobody, KeptOut, RunEnded)'

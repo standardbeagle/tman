@@ -608,7 +608,8 @@ public class HoldUsageTests : IDisposable
     public void TheQueueReport_GivesNoStartDaysAway_ForARunNoBusyRunHoldsUp()
     {
         RunRecord[] admitted = [IdleServer(), Agents(1.15)];
-        var snap = QueueReport.Take(TwoCores, [.. admitted, Waits("first", 3), Waits("second", 2), Waits("w", 1)], null, null, DateTime.UtcNow);
+        // the two ahead leave no room for w until the server has ended, so a projection that counts on its end finds that end
+        var snap = QueueReport.Take(TwoCores, [.. admitted, Waits("first", 3, 1, 4000), Waits("second", 2, 1, 4000), Waits("w", 1)], null, null, DateTime.UtcNow);
         using var json = System.Text.Json.JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), DateTime.UtcNow));
         var w = json.RootElement.GetProperty("queues")[0].GetProperty("waiting").EnumerateArray().Single(r => r.GetProperty("id").GetString() == "w");
         Assert.Equal(System.Text.Json.JsonValueKind.Null, w.GetProperty("predictedStartAt").ValueKind);
@@ -705,6 +706,10 @@ public class HoldUsageTests : IDisposable
         Assert.Equal(1, calls);
         HoldUsage.SampleDetached([server]);
         Assert.Equal(1, calls);                                            // and then it is not due again
+        var own = IdleServer();                                            // a foreground hold reads its own work by the same rule
+        (own.Hold, own.OwnerPid, own.UsageAtUtc) = (true, Environment.ProcessId, ahead);
+        HoldUsage.SampleOwn(own);
+        Assert.Equal(2, calls);
     }
 
     [Fact]
