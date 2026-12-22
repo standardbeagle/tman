@@ -104,6 +104,14 @@ internal static class HoldUsage
     internal static readonly TimeSpan IdleAfter = TimeSpan.FromHours(2);
     /// <summary>A reading older than this says nothing about now.</summary>
     internal static readonly TimeSpan IdleFresh = TimeSpan.FromMinutes(10);
+    /// <summary>
+    /// How far ahead of a pass's clock a reading may lie: another tman takes one while the pass runs. One further ahead is from before the clock
+    /// was set back, and says nothing until it is taken anew: trusted, it kept a server idle, and the sweep asleep, for as long as the clock went back.
+    /// </summary>
+    internal static readonly TimeSpan ClockSlack = TimeSpan.FromMinutes(1);
+    static bool Fresh(DateTime at, DateTime now) => now - at <= IdleFresh && at - now <= ClockSlack;
+    /// <summary>Whether something last done at <paramref name="last"/> and done again after <paramref name="gap"/> is due.</summary>
+    static bool Due(DateTime last, DateTime now, TimeSpan gap) => now - last >= gap || last - now > ClockSlack;
 
     /// <summary>
     /// Since when an admitted run, or the work behind an admitted hold, has used no CPU, once that is <see cref="IdleAfter"/> or more; null
@@ -120,7 +128,7 @@ internal static class HoldUsage
         if (r.AdmittedUtc is not { } admitted || r.IsFinished || SampledPid(r) is null || Capacity.RunsOnPeer(r)) return null;
         if (!r.Hold && (now - admitted < IdleAfter || !RunsLend())) return null;   // nearly every run: answered without reading a file
         var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
-        return u is { UsageAtUtc: { } at, UsageBusyUtc: { } busy } && now - at <= IdleFresh && now - busy >= IdleAfter ? busy : null;
+        return u is { UsageAtUtc: { } at, UsageBusyUtc: { } busy } && Fresh(at, now) && now - busy >= IdleAfter ? busy : null;
     }
 
     /// <summary>
@@ -151,7 +159,7 @@ internal static class HoldUsage
     /// tman, still beating, never read any use of it. Without both (no scope, another system, an older record) it waits the two hours.
     /// </summary>
     static bool MeasuredQuiet(RunRecord r, DateTime now) =>
-        !r.Hold && r.AdmittedUtc is { } admitted && now - admitted >= IdleAfter && r is { PeakCores: 0, CurrentCores: 0 } && now - r.HeartbeatUtc <= IdleFresh
+        !r.Hold && r.AdmittedUtc is { } admitted && now - admitted >= IdleAfter && r is { PeakCores: 0, CurrentCores: 0 } && Fresh(r.HeartbeatUtc, now)
         && SampledPid(r) is { } pid && ScopeCpuSeconds(pid, r.Id) is { } used && used < IdleCores * IdleAfter.TotalSeconds;
 
     /// <summary>How long a hold's highest memory has not risen before nothing more of its booking is taken to be on its way.</summary>
@@ -164,7 +172,7 @@ internal static class HoldUsage
     {
         if (!r.Hold || r.AdmittedUtc is null || r.OwnerPid is null || Capacity.RunsOnPeer(r)) return false;
         var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
-        return u is { PeakMemMb: > 0, UsageAtUtc: { } at, UsagePeakUtc: { } rose } && now - at <= IdleFresh && now - rose >= LevelAfter;
+        return u is { PeakMemMb: > 0, UsageAtUtc: { } at, UsagePeakUtc: { } rose } && Fresh(at, now) && now - rose >= LevelAfter;
     }
 
     /// <summary>
@@ -176,7 +184,7 @@ internal static class HoldUsage
         var now = DateTime.UtcNow;
         try
         {
-            if (!File.Exists(OrphanMarker) || now - File.GetLastWriteTimeUtc(OrphanMarker) >= OrphanGap)
+            if (!File.Exists(OrphanMarker) || Due(File.GetLastWriteTimeUtc(OrphanMarker), now, OrphanGap))
             {
                 File.WriteAllBytes(OrphanMarker, []);
                 RemoveOrphans();
@@ -187,7 +195,7 @@ internal static class HoldUsage
             // last tried, not last read: work that cannot be read would otherwise be first in every sweep and could fill all its places
             static DateTime? Tried(RunRecord? side) => side is null ? null : side.SampleTriedUtc > side.UsageAtUtc || side.UsageAtUtc is null ? side.SampleTriedUtc : side.UsageAtUtc;
             var due = live.Where(r => Swept(r, now)).Select(r => (r, side: ReadSide(r.Id, out var there), there))
-                .Where(x => !x.there && (Tried(x.side) is not { } at || now - at >= (x.r.Hold ? MinGap : RunGap)))
+                .Where(x => !x.there && (Tried(x.side) is not { } at || Due(at, now, x.r.Hold ? MinGap : RunGap)))
                 .OrderBy(x => Tried(x.side) ?? DateTime.MinValue).Take(PerSweep).ToList();
             foreach (var (swept, side, _) in due)
             {
@@ -204,7 +212,7 @@ internal static class HoldUsage
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or KnownError) { /* a reading that cannot be stored is lost, never fatal */ }
     }
 
-    static bool SweepDue(DateTime now) => !File.Exists(Marker) || now - File.GetLastWriteTimeUtc(Marker) >= SweepGap;
+    static bool SweepDue(DateTime now) => !File.Exists(Marker) || Due(File.GetLastWriteTimeUtc(Marker), now, SweepGap);
 
     /// <summary>
     /// <see cref="SampleDetached"/> for a caller that has no records at hand and comes back for as long as it lives: a waiter's pass, `tman watch`.

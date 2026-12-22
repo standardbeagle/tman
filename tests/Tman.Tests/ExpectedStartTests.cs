@@ -19,7 +19,7 @@ public class ExpectedStartTests
     };
 
     static double? Minutes(Measured.Room room, RunRecord run, RunRecord[] waiting, params RunRecord[] admitted) =>
-        Measured.ExpectedStart(room, run, waiting, admitted, Now) is { } at ? (at - Now).TotalMinutes : null;
+        Measured.ExpectedStart(room, run, waiting, admitted, new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now) is { } at ? (at - Now).TotalMinutes : null;
 
     [Fact]
     public void ARunThatFitsNowStartsNow() => Assert.Equal(0, Minutes(Room(4, 4096), Run("r", 4, 4096), []));

@@ -103,7 +103,7 @@ public static class QueueReport
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, now), capped);
+            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped);
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
@@ -256,7 +256,7 @@ public static class QueueReport
                     var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
                     JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, now) : null, now);
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, q.Queue, now) : null, now);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);

@@ -3,18 +3,24 @@
 // (hold-idle.kdl), and it is not enough for the waiter.
 //
 // The rule (Admission.Admits, since 0.28.7). A run that ends starts beside idle runs as it does beside holds and services: once no other
-// run is admitted, one at a time past the budget, and only if its memory fits beside theirs, since memory is never lent. A hold or a
-// service does not: it stays, so it is charged the idle run's booking, and nothing starts it while that run lasts (its queue timeout ends
-// it). So it keeps no place in line, not against a run and not against a later hold (StartReachable). A later run passes a waiter that can
-// start only if it ends before the admitted run that waiter waits for; an idle run's end is no such moment (StartEta).
+// run is admitted, one at a time past the budget, and only if its memory and its slots fit beside theirs, which are never lent
+// (StartsBesideIdle). A hold or a service does not: it stays, so it is charged the idle run's booking, and nothing starts it while that run
+// lasts (its queue timeout ends it). So it keeps no place in line, not against a run and not against a later hold (StartReachable).
+// A later run passes a waiter only if it ends before what that waiter waits for. That is the admitted run; the idle run too, days away, for a
+// waiter that needs its memory or its slot; and never the idle run for one the rule starts beside it. Both projections say so, the bookings'
+// (Admission.StartEta) and the measured room's (Measured.StartEta).
 //
-// statewalk check has no liveness. The server here never ends, and wakes once at most, so a rule that waits for it to end leaves a world
-// with no step: a deadlock. The waiter is given back only where no rule could start it: a timeout of one that could would hide the wait.
+// Nothing here is a witness: each bad state is reached by the pass's own actions when a guard is wrong. A later run that should not have
+// passed runs on after the admitted one has ended, and the waiter waits for it (an invariant). One that should have passed, or a hold behind
+// a waiter nothing can start, waits for good. statewalk check has no liveness, so that must be a world with no step, a deadlock: the server
+// never ends, it wakes once at most, and a waiter's queue timeout, which would hide the wait, comes only when nobody waits behind it.
 //
-// Checked: the waiter (a run that ends, one too large in memory, a hold or a service); the server, idle, woken, idle again; one admitted run
-// that ends; an earlier waiter (none, a run that ends, or a hold or service the server's booking keeps out); a later run, ending before or
-// after the admitted one; a later hold that fits.
-// Not modelled: the projections' arithmetic and the budgets (HoldUsageTests, BackfillTests).
+// Checked: the waiter (a run that ends; one that needs the idle run's memory, or its slot; a hold or a service); the server, idle, woken, idle
+// again; one admitted run that ends; measured admission, off or with a room the waiter fits only without the server; an earlier waiter (none,
+// a run that ends, or a hold or service the server's booking keeps out); a later run, ending before or after the admitted one; a later hold
+// that fits, and would take room the waiter needs.
+// Not modelled: the projections' arithmetic and the budgets (HoldUsageTests, BackfillTests), and a prediction that is wrong: a run let past
+// ends before what it was let past for.
 model "starving-beside-idle-run"
 fixture "none"
 actor "pass" role="pass"
@@ -24,6 +30,7 @@ machine "Kind" {
     state "Unset" initial=#true
     state "Ends" terminal=#true observe="a run that ends; its memory fits"
     state "TooLarge" terminal=#true observe="a run that ends; its memory does not fit beside the idle run's"
+    state "NeedsSlot" terminal=#true observe="a run that ends; the idle run holds the slot it needs"
     state "Stays" terminal=#true observe="a hold or a service"
     instance "kind"
     action "isRun" environment=#true {
@@ -32,6 +39,10 @@ machine "Kind" {
     }
     action "isTooLarge" environment=#true {
         move from="Unset" to="TooLarge"
+        roles "work"
+    }
+    action "isShortOfASlot" environment=#true {
+        move from="Unset" to="NeedsSlot"
         roles "work"
     }
     action "isHoldOrService" environment=#true {
@@ -50,7 +61,23 @@ machine "Server" {
         roles "work"
     }
     action "quietAgain" environment=#true {
+        requires "not (p is RunsWhileItWorks)"
         move from="Working" to="IdleAgain"
+        roles "work"
+    }
+}
+
+machine "MeasuredRoom" {
+    state "Unset" initial=#true
+    state "Off" terminal=#true observe="the bookings alone decide"
+    state "Short" terminal=#true observe="measured admission: the waiter fits the room the machine has only once the server's memory is back"
+    instance "room"
+    action "isOff" environment=#true {
+        move from="Unset" to="Off"
+        roles "work"
+    }
+    action "isShort" environment=#true {
+        move from="Unset" to="Short"
         roles "work"
     }
 }
@@ -60,6 +87,7 @@ machine "Admitted" {
     state "Ended" terminal=#true
     instance "fin"
     action "admittedEnds" environment=#true {
+        requires "not (p is RunsFirst)"
         move from="Runs" to="Ended"
         roles "work"
     }
@@ -86,7 +114,7 @@ machine "Ahead" {
         roles "work"
     }
     action "aheadStarts" {
-        requires "fin is Ended and srv in (Idle, IdleAgain) and not (w is Started)"
+        requires "fin is Ended and srv in (Idle, IdleAgain) and not (w is Started) and not (p in (RunsFirst, RunsWhileItWorks, RunsOn))"
         move from="RunWaits" to="RunRuns"
         roles "pass"
     }
@@ -103,7 +131,7 @@ machine "Waiter" {
     state "GivenBack" terminal=#true observe="its queue timeout ended it, or the hung run's own timeout freed its memory"
     instance "w"
     action "starts" {
-        requires "kind is Ends and fin is Ended and srv in (Idle, IdleAgain) and ahead in (Nobody, KeptOut, RunEnded)" // protects: the starvation rule
+        requires "kind is Ends and fin is Ended and srv in (Idle, IdleAgain) and ahead in (Nobody, KeptOut, RunEnded) and not (p in (RunsFirst, RunsWhileItWorks, RunsOn))" // protects: the starvation rule
         move from="Waits" to="Started"
         roles "pass"
     }
@@ -111,8 +139,8 @@ machine "Waiter" {
         move from="Started" to="Ended"
         roles "work"
     }
-    action "givenBack" environment=#true description="only what no rule starts beside the idle run" {
-        requires "kind in (TooLarge, Stays)"
+    action "givenBack" environment=#true description="only what no rule starts beside the idle run, and only once nobody it should let pass is behind it" {
+        requires "kind in (TooLarge, NeedsSlot, Stays) and not (p in (EndsFirst, EndsLater)) and not (kind is Stays and h is Behind)"
         move from="Waits" to="GivenBack"
         roles "work"
     }
@@ -121,9 +149,11 @@ machine "Waiter" {
 machine "LaterRun" {
     state "Unset" initial=#true
     state "EndsFirst" observe="waits behind the waiter; would end before the admitted run does"
-    state "EndsLater" observe="waits behind the waiter; would end after it"
-    state "Passed" terminal=#true observe="admitted, and no delay to the waiter"
-    state "Harmful" terminal=#true observe="admitted while the waiter could start sooner without it"
+    state "EndsLater" observe="waits behind the waiter; would end after it, and long before the server's projected end"
+    state "RunsFirst" observe="admitted; the admitted run ends after it"
+    state "RunsWhileItWorks" observe="admitted while the server worked; the server is quiet for two hours after it"
+    state "RunsOn" observe="admitted; nothing says it ends before anything else"
+    state "Done" terminal=#true
     instance "p"
     action "endsFirst" environment=#true {
         move from="Unset" to="EndsFirst"
@@ -134,43 +164,55 @@ machine "LaterRun" {
         roles "work"
     }
     action "passesEndingFirst" {
-        requires "w in (Started, Ended, GivenBack) or fin is Runs"
-        move from="EndsFirst" to="Passed"
+        requires "w is Waits and fin is Runs"
+        move from="EndsFirst" to="RunsFirst"
         roles "pass"
     }
-    action "passesAfterIt" {
-        requires "w in (Started, Ended, GivenBack)"
-        move from="EndsFirst" to="Passed"
-        move from="EndsLater" to="Passed"
+    action "passesWhileTheServerWorks" description="a working server is projected to end as any run past its history: every waiter that needs its cores waits for that" {
+        requires "w is Waits and srv is Working"
+        move from="EndsFirst" to="RunsWhileItWorks"
+        move from="EndsLater" to="RunsWhileItWorks"
         roles "pass"
     }
-    action "passesOnTheServersEnd" description="admitted because the waiter's start was taken to be the idle server's end, days away" {
-        requires "kind is Ends and w is Waits and not (kind is Ends)" // protects: an idle run's end is not projected
-        move from="EndsFirst" to="Harmful"
-        move from="EndsLater" to="Harmful"
+    action "passesByTheBookings" description="the waiter is projected to start when the idle run ends, or keeps no place" {
+        requires "kind in (TooLarge, NeedsSlot, Stays) and ahead in (Nobody, KeptOut, RunEnded)" // protects: Admission.StartEta
+        move from="EndsFirst" to="RunsOn"
+        move from="EndsLater" to="RunsOn"
         roles "pass"
+    }
+    action "passesByTheMeasuredRoom" description="the waiter is projected to fit the measured room when the idle run ends" {
+        requires "room is Short and kind in (TooLarge, NeedsSlot) and ahead in (Nobody, KeptOut, RunEnded)" // protects: Measured.StartEta
+        move from="EndsFirst" to="RunsOn"
+        move from="EndsLater" to="RunsOn"
+        roles "pass"
+    }
+    action "startsAfterIt" {
+        requires "w in (Started, Ended, GivenBack) and ahead in (Nobody, KeptOut, RunEnded)"
+        move from="EndsFirst" to="RunsOn"
+        move from="EndsLater" to="RunsOn"
+        roles "pass"
+    }
+    action "laterEnds" environment=#true {
+        move from="RunsFirst" to="Done"
+        move from="RunsWhileItWorks" to="Done"
+        move from="RunsOn" to="Done"
+        roles "work"
     }
 }
 
 machine "LaterHold" {
-    state "Behind" initial=#true observe="a later hold that fits now"
+    state "Behind" initial=#true observe="a later hold that fits now, and would take room the waiter needs"
     state "Passed" terminal=#true
-    state "Starved" terminal=#true observe="witness: it waits on a waiter that nothing can start"
     instance "h"
     action "holdPasses" {
         requires "w in (Started, Ended, GivenBack) or kind is Stays" // protects: a waiter nothing can start keeps no place
         move from="Behind" to="Passed"
         roles "pass"
     }
-    action "holdWaitsOnTheKeptOut" environment=#true description="witness: only a rule that keeps it waiting enables this" {
-        requires "kind is Stays and w is Waits and not (w in (Started, Ended, GivenBack) or kind is Stays)"
-        move from="Behind" to="Starved"
-        roles "work"
-    }
 }
 
 invariant "one-run-past-the-budget" "not (w is Started) or not (ahead is RunRuns)"
 invariant "memory-is-never-lent" "not (kind is TooLarge) or w in (Waits, GivenBack)"
+invariant "a-slot-is-never-lent" "not (kind is NeedsSlot) or w in (Waits, GivenBack)"
 invariant "nothing-that-stays-starts-past-the-budget" "not (kind is Stays) or w in (Waits, GivenBack)"
-invariant "no-later-run-delays-the-waiter" "not (p is Harmful)"
-invariant "no-hold-waits-on-a-waiter-that-never-starts" "not (h is Starved)"
+invariant "no-later-run-delays-the-waiter" "not (p is RunsOn and fin is Ended and (ahead is RunWaits or (kind is Ends and w is Waits)))"

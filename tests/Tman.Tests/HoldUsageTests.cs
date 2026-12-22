@@ -211,6 +211,7 @@ public class HoldUsageTests : IDisposable
         Assert.False(IdleAtOnce("burst", 25, r => r.PeakCores = 0.1));    // little in all, and its own tman saw it at work
         Assert.False(IdleAtOnce("unread", 25, r => r.CurrentCores = null));
         Assert.False(IdleAtOnce("silent", 25, r => r.HeartbeatUtc = DateTime.UtcNow.AddMinutes(-11)));   // its tman stopped reading it
+        Assert.False(IdleAtOnce("clock", 25, r => r.HeartbeatUtc = DateTime.UtcNow.AddMinutes(11)));     // read before the clock was set back
         Assert.False(IdleAtOnce("young", 1, r => r.AdmittedUtc = DateTime.UtcNow.AddMinutes(-110)));
     }
 
@@ -554,8 +555,8 @@ public class HoldUsageTests : IDisposable
 
     static readonly NamedQueue TwoCores = new("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024);
 
-    static bool Starts(RunRecord w, RunRecord[] admitted, RunRecord[]? line = null, bool measured = false) =>
-        Admission.Admits(w, TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? _ => true : null);
+    static bool Starts(RunRecord w, RunRecord[] admitted, RunRecord[]? line = null, bool measured = false, NamedQueue? queue = null) =>
+        Admission.Admits(w, queue ?? TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? _ => true : null);
 
     /// <summary>A hold or a service is charged the idle server's booking, so neither can start while it lasts: the line does not wait for them.</summary>
     [Fact]
@@ -607,7 +608,7 @@ public class HoldUsageTests : IDisposable
     public void TheQueueReport_GivesNoStartDaysAway_ForARunNoBusyRunHoldsUp()
     {
         RunRecord[] admitted = [IdleServer(), Agents(1.15)];
-        var snap = QueueReport.Take(TwoCores, [.. admitted, Waits("w", 1)], null, null, DateTime.UtcNow);
+        var snap = QueueReport.Take(TwoCores, [.. admitted, Waits("first", 3), Waits("second", 2), Waits("w", 1)], null, null, DateTime.UtcNow);
         using var json = System.Text.Json.JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), DateTime.UtcNow));
         var w = json.RootElement.GetProperty("queues")[0].GetProperty("waiting").EnumerateArray().Single(r => r.GetProperty("id").GetString() == "w");
         Assert.Equal(System.Text.Json.JsonValueKind.Null, w.GetProperty("predictedStartAt").ValueKind);
@@ -622,6 +623,88 @@ public class HoldUsageTests : IDisposable
         Assert.False(Starts(large, admitted));
         // it waits for the idle run to end, which a hung test does: projected as any run past its history
         Assert.True(Admission.StartEta(Admission.CostOf(large), [admitted[0]], null, TwoCores, DateTime.UtcNow, out _, out _, waiter: large) > DateTime.UtcNow.AddHours(1));
+    }
+
+    /// <summary>An idle server's slot is not lent, so the rule does not start the waiter beside it, and no projection may say it does.</summary>
+    [Fact]
+    public void ARunWaitingForTheSlotAnIdleRunHolds_IsProjectedToWaitForItsEnd()
+    {
+        var one = TwoCores with { Slots = 1 };
+        var server = IdleServer();
+        server.AdmittedSlots = 1;
+        RunRecord[] admitted = [server, Agents(0.2)];
+        var head = Waits("head", 20, 1, 512, r => r.AdmittedSlots = 1);
+        Assert.False(Starts(head, admitted, queue: one));
+        Assert.True(Admission.StartEta(Admission.CostOf(head), [.. admitted], null, one, DateTime.UtcNow, out _, out _, waiter: head) > DateTime.UtcNow.AddHours(1));
+        // a run that ends long before the server does, and takes no slot, passes it
+        var later = Waits("later", 1, 0.5, 512, r => r.Prediction = new() { WallSeconds = 60, MedianWallSeconds = 60 });
+        Assert.True(Starts(later, admitted, [head], queue: one));
+        // the measured room is closed to it as long
+        var room = new Measured.Room { FreeCores = 2, FreeMemMb = 100 };
+        server.CurrentMemMb = 2000;
+        Assert.True(Measured.StartEta(room, head, null, admitted, one, DateTime.UtcNow) > DateTime.UtcNow.AddHours(1));
+        Assert.True(Measured.ExpectedStart(room, head, [head], admitted, one, DateTime.UtcNow) > DateTime.UtcNow.AddHours(1));
+    }
+
+    /// <summary>By the measured room too an idle server's end, days away, is not when a run starts that the starvation rule starts beside it.</summary>
+    [Fact]
+    public void TheMeasuredRoom_ProjectsNoStartAtAnIdleRunsEnd()
+    {
+        var server = IdleServer();
+        server.CurrentMemMb = 2000;                                        // what it would give back lets the head in
+        var now = DateTime.UtcNow;
+        var room = new Measured.Room { FreeCores = 2, FreeMemMb = 100 };
+        RunRecord[] admitted = [server, Agents(1.15)];
+        var head = Waits("head", 10);
+        Assert.Null(Measured.StartEta(room, head, null, admitted, TwoCores, now));
+        var later = Waits("later", 1, 0.2, 64, r => r.Prediction = new() { WallSeconds = 600, MedianWallSeconds = 600 });
+        Assert.False(Admission.KeepsTheHeadsStart(later, head, [.. admitted], null, TwoCores, now, (h, beside) => Measured.StartEta(room, h, beside, admitted, TwoCores, now)));
+        // for the report, behind others too
+        RunRecord[] line = [Waits("a", 12, 1, 512, r => r.Prediction = later.Prediction), Waits("b", 11, 1, 512, r => r.Prediction = later.Prediction), head];
+        Assert.All(line, w => Assert.Null(Measured.ExpectedStart(room, w, line, admitted, TwoCores, now)));
+        // a busy run in the way ends first, whatever the idle one's age
+        var busy = Waits("busy", 30, 0.2, 1000, r => (r.State, r.AdmittedUtc, r.CurrentCores, r.CurrentMemMb, r.Prediction) =
+            (RunState.Running, now.AddMinutes(-2), 0.2, 1000, new History.Prediction { WallSeconds = 300, MedianWallSeconds = 300 }));
+        Assert.InRange(Measured.StartEta(room, head, null, [server, busy], TwoCores, now)!.Value, now, now.AddMinutes(4));
+        // one whose memory does not fit beside the idle run waits for its end
+        var large = Waits("large", 10, 1, 7900);
+        room.FreeMemMb = 7000;
+        Assert.True(Measured.StartEta(room, large, null, admitted, TwoCores, now) > now.AddHours(1));
+    }
+
+    /// <summary>`--also-queue`: an idle server booking a slot here is as idle here as in its own queue.</summary>
+    [Fact]
+    public void AnIdleRunOfAnotherQueue_IsNotWaitedForInTheQueueItAlsoBooks()
+    {
+        var server = IdleServer();
+        (server.Queue, server.AlsoQueues) = ("web", [new AlsoQueue { Name = "default" }]);
+        Store.Save(server);
+        var agents = Agents(1.15);
+        var here = Admission.AdmittedRuns("default", [server, agents]);
+        Assert.Equal(2, here.Count);
+        Assert.True(Starts(Waits("w", 10), [.. here]));
+        var working = Server("s2");
+        (working.Queue, working.AlsoQueues) = ("web", [new AlsoQueue { Name = "default" }]);
+        Store.Save(working);
+        Assert.False(Starts(Waits("w", 10), [.. Admission.AdmittedRuns("default", [working, agents])]));   // that one ends
+    }
+
+    /// <summary>A clock set back leaves readings and marks in the future: they are taken anew, not trusted until the clock has caught up.</summary>
+    [Fact]
+    public void AReadingFromTheFuture_ProvesNothing_AndIsTakenAgain()
+    {
+        var server = IdleServer();
+        Assert.NotNull(HoldUsage.IdleSince(server, DateTime.UtcNow.AddSeconds(-30)));      // another tman's sweep during this pass
+        Assert.Null(HoldUsage.IdleSince(server, DateTime.UtcNow.AddMinutes(-5)));
+        var calls = 0;
+        HoldUsage.Sampler = _ => { calls++; return Tree(2_500, 20); };
+        var ahead = DateTime.UtcNow.AddHours(1);
+        File.WriteAllText(Side(server), System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(Side(server)), "\"at\":\"[^\"]*\"", $"\"at\":\"{ahead:o}\""));
+        File.SetLastWriteTimeUtc(Store.MarkerPath("hold-usage.swept"), ahead);
+        HoldUsage.SampleDetached([server]);
+        Assert.Equal(1, calls);
+        HoldUsage.SampleDetached([server]);
+        Assert.Equal(1, calls);                                            // and then it is not due again
     }
 
     [Fact]

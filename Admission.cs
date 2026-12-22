@@ -363,6 +363,8 @@ public static class Admission
         copy.PeakCores = 0;
         copy.Exclusive = false;
         copy.Reserve = false;
+        // asked of the run itself: the copy books no cores, so nothing would sample it, and it would pass for work that may end soon
+        copy.IdleJudged = (HoldUsage.IdleSince(r, Clock.UtcNow), true);
         return copy;
     }
 
@@ -732,9 +734,9 @@ public static class Admission
         // an idle run is nothing to wait for either: a server started without --service never ends, and nobody knows which run is one. So a
         // starving run that ends starts beside it too. Not one that stays: it is charged the idle run's booking (ChargeFor). The hub,
         // 2026-12-22: an idle web server's core lent, ten agent sessions booked 1.0 of the 2 cores and a status display 0.05, and four
-        // one-core runs would have gone on waiting for the server to end. Its memory is not lent: a run that does not fit beside it waits
+        // one-core runs would have gone on waiting for the server to end. Its memory and slots are not lent: a run that does not fit beside them waits
         bool NothingEnds(RunRecord w) => onlyUndrainable
-            || (!Undrainable(w) && admitted.All(r => Undrainable(r) || IdleRun(r, Clock.UtcNow)) && MemoryFits(CostOf(w), ChargesFor(w), queue));
+            || (!Undrainable(w) && admitted.All(r => Undrainable(r) || IdleRun(r, Clock.UtcNow)) && StartsBesideIdle(w, admitted, queue));
         bool StarvationStarts(RunRecord w) => StarvesPastHolds(w) && !queue.PeerBusy && NothingEnds(w);
         bool OverBudget(RunRecord w)
         {
@@ -935,8 +937,18 @@ public static class Admission
     internal static bool EndsFor(RunRecord? waiter, RunRecord run, DateTime now) =>
         Projected(run) && !(waiter is not null && Undrainable(waiter) && IdleRun(run, now));
 
-    /// <summary>Whether <paramref name="need"/>'s memory fits the budget beside <paramref name="beside"/>, whatever the cores.</summary>
-    static bool MemoryFits(AdmissionCost need, IEnumerable<AdmissionCost> beside, NamedQueue queue) => need.MemMb + beside.Sum(c => c.MemMb) <= queue.MemMb;
+    /// <summary>
+    /// Whether the starvation rule could start <paramref name="waiter"/>, a run that ends, with nothing but <paramref name="beside"/> admitted, idle runs
+    /// among it: its memory and its slots fit beside theirs, which an idle run does not lend, whatever the cores. The rule
+    /// (<see cref="Admits"/>) and both projections ask this one question: a projection that waits for an idle run the rule does not wait for lets
+    /// every later run pass until that run ends, and one that does not wait for an idle run the rule needs gone lets none pass.
+    /// </summary>
+    internal static bool StartsBesideIdle(RunRecord waiter, IEnumerable<RunRecord> beside, NamedQueue queue)
+    {
+        var charges = beside.Select(r => ChargeFor(waiter, r)).ToList();
+        var need = CostOf(waiter);
+        return need.MemMb + charges.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, charges.Sum(c => c.Slots), queue);
+    }
 
     /// <summary>The rule of 0.27.1 (<see cref="PredictedEnd"/>); off only in a replay that compares it with the rule before.</summary>
     internal static bool UnknownTakesItsAge = true;
@@ -1296,7 +1308,7 @@ public static class Admission
     /// <paramref name="fits"/> says whether the projection saw it fit, rather than only run out of finite
     /// runs to end — in which case the ETA is the last of their ends, a floor under the real start.
     /// <paramref name="waiter"/> is the run it is asked for, where that decides what an idle run is charged (<see cref="ChargeFor"/>) and
-    /// whether it is waited for: not by a hold or a service (<see cref="EndsFor"/>), and by a run that ends only for its memory, since the
+    /// whether it is waited for: not by a hold or a service (<see cref="EndsFor"/>), and by a run that ends only for its memory or a slot, since the
     /// starvation rule starts that run beside idle ones. Projected to end at its age again, days away, an idle server let every run with
     /// a history pass such a waiter, and the rule never came to start it.
     /// </summary>
@@ -1322,7 +1334,7 @@ public static class Admission
         var last = now;
         foreach (var (run, end, idle) in finite)
         {
-            if (idle && waiter is not null && MemoryFits(need, remaining.Select(r => ChargeFor(waiter, r)), queue))
+            if (idle && waiter is not null && StartsBesideIdle(waiter, remaining, queue))
                 return waitingOn.Count == 0 ? null : last;
             if (end is not { } e)
             {
