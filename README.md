@@ -710,8 +710,9 @@ class "ci" {
 }
 ```
 
-A run or hold belongs to the class when its labels match every `match-label` pair. **What its admitted members are charged never
-passes the ceiling by an admission**: a member that would take it over waits, even when the host has room, and says so —
+A run or hold belongs to the class when its labels match every `match-label` pair. **No member is admitted that would take what the
+class is charged past its ceiling** (the one exception is work an admitted member books, below): a member that would waits, even when
+the host has room, and says so —
 `class 'ci' is at its memory ceiling: 20.0GB of 24.0GB held, and this needs 6.0GB; it waits whatever room the host has` on the
 waiter's stderr, as `waitingOn` in `tman queue --json`, `waitingForClass` in `tman list --json`, and under `tman list`.
 
@@ -731,7 +732,8 @@ waiter's stderr, as `waitingOn` in `tman queue --json`, `waitingForClass` in `tm
   admitted hold, and a run carrying every label of an admitted member hold (a CI job's own `tman run`, which inherits its hold's
   labels) wait for nothing the class has: their booker waits on them. They are charged with their booker, as above. A hold is never
   another run's work, retries of the same job included: each is charged its booking. Labels are the caller's word: a process of the
-  same user that sets a hold's labels skips the class's wait (never its charge, nor the host's room).
+  same user that sets a hold's labels skips the class's wait, and is charged within the hold's booking until the hold's work takes more
+  than that (never the host's room).
 - **Every door.** The ceiling holds a member on the light lane, under `tman start-now`, under measured admission and under CPU-capped
   admission too.
 - **Members are counted in every queue.** A pass whose line holds a member judges it under one more lock, so two queues' passes cannot

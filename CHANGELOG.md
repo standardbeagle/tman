@@ -14,9 +14,9 @@ below 1.0, behavior changes land in minor releases.
 - **A memory ceiling for a class of runs: `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }`.** A CI runner's jobs run in a
   systemd slice with a `MemoryMax` of its own, while their holds were admitted against the whole host: tman could admit more CI holds
   than the slice can hold (build3: booked CI-hold memory p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds over
-  16 GB). A run or hold whose labels match every `match-label` pair is a member, and no admission takes what the class's admitted
-  members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`: a member that would
-  waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
+  16 GB). A run or hold whose labels match every `match-label` pair is a member, and no member is admitted that would take what the
+  class's members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`, work an
+  admitted member books excepted: a member that would waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
   in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
   it, joint (`--also-queue`) members included: it neither drains the queue nor holds its reservation. Inside the class, a member that
   has waited past `backfill-until` keeps its room against later members in every queue. Work an admitted member books (a nested run, or a CI job's own `tman run`
