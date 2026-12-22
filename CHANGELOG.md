@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-22
+
 ### Added
 
 - CPU-capped admission: a run whose memory fits, but which waits only on cores, starts at the cores that are free, held to them by a
