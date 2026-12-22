@@ -211,7 +211,12 @@ public static class Config
     }
 
     /// <summary>The first line of the text <see cref="ReadMachineText"/> gives when there are drop-ins: one text that names every file it holds.</summary>
-    const string BundleHeader = "//tman-machine-config 2";
+    const string BundleHeader = "//tman-machine-config 3";
+    /// <summary>
+    /// The first line of a bundle as builds before format 3 wrote it (never released): the same, but a name's backslashes were escaped
+    /// without being decoded, or not escaped at all, so its names are read as written.
+    /// </summary>
+    const string BundleHeaderV2 = "//tman-machine-config 2";
     /// <summary>
     /// The first line of a bundle as the first builds with drop-ins wrote it (never released), where each file followed a bare marker line.
     /// A file's own line that looked like the marker split it, the rest read as the file the line named; a last good copy kept by such a
@@ -239,9 +244,9 @@ public static class Config
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { continue; }
             if (!text.EndsWith('\n')) text += "\n";
             // the text's length says where it ends: a line of the file's own is never read as the next file's marker
-            // a line break in a file's name would split its marker line and refuse the whole config: the name is written escaped (it
-            // only names the file in errors and reports)
-            sb.Append(BundleSource).Append(text.Length).Append(' ').Append(file.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r")).Append('\n').Append(text);
+            // a line break in a file's name would split its marker line and refuse the whole config: the name is written escaped
+            // (EscapeSourceName) and read back as it is on disk (UnescapeSourceName)
+            sb.Append(BundleSource).Append(text.Length).Append(' ').Append(EscapeSourceName(file)).Append('\n').Append(text);
         }
         return sb.ToString();
     }
@@ -272,10 +277,36 @@ public static class Config
         return string.Join(";", parts);
     }
 
+    /// <summary>A file's name for its bundle marker line: a backslash, a line feed and a carriage return each written as a backslash and a letter.</summary>
+    static string EscapeSourceName(string name) => name.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r");
+
+    /// <summary>
+    /// The name <see cref="EscapeSourceName"/> wrote, as it is on disk. Null for a sequence it never writes: a bundle that holds one does
+    /// not read back.
+    /// </summary>
+    static string? UnescapeSourceName(string escaped)
+    {
+        var sb = new System.Text.StringBuilder(escaped.Length);
+        for (var i = 0; i < escaped.Length; i++)
+        {
+            if (escaped[i] != '\\') { sb.Append(escaped[i]); continue; }
+            if (++i == escaped.Length) return null;
+            switch (escaped[i])
+            {
+                case '\\': sb.Append('\\'); break;
+                case 'n': sb.Append('\n'); break;
+                case 'r': sb.Append('\r'); break;
+                default: return null;
+            }
+        }
+        return sb.ToString();
+    }
+
     /// <summary>The text's files and their texts: one, the main file, unless it is a bundle (<see cref="ReadMachineText"/>).</summary>
     static List<(string Path, string Text)> Sources(string text, string path)
     {
-        if (text.StartsWith(BundleHeader + "\n", StringComparison.Ordinal))
+        var escaped = text.StartsWith(BundleHeader + "\n", StringComparison.Ordinal);
+        if (escaped || text.StartsWith(BundleHeaderV2 + "\n", StringComparison.Ordinal))
         {
             var files = new List<(string Path, string Text)>();
             var at = BundleHeader.Length + 1;
@@ -287,9 +318,10 @@ public static class Config
                 if (eol < 0 || !line.StartsWith(BundleSource, StringComparison.Ordinal) || space < 0
                     || !int.TryParse(line.AsSpan(BundleSource.Length, space - BundleSource.Length), System.Globalization.NumberStyles.None,
                         System.Globalization.CultureInfo.InvariantCulture, out var length)
-                    || length > text.Length - eol - 1)
+                    || length > text.Length - eol - 1
+                    || (escaped ? UnescapeSourceName(line[(space + 1)..]) : line[(space + 1)..]) is not { } name)
                     throw new FormatException($"{path}: a machine config bundle that does not read back");
-                files.Add((line[(space + 1)..], text.Substring(eol + 1, length)));
+                files.Add((name, text.Substring(eol + 1, length)));
                 at = eol + 1 + length;
             }
             return files;

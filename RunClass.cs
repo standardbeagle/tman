@@ -24,9 +24,10 @@ namespace Tman;
 /// <item>Within its class a member keeps its room once it has waited past the queue's backfill-until: a later member, in any queue, waits
 /// when taking its need would leave that member no room (have + need(it) + need(later) > ceiling), so a large member is not passed for ever
 /// by small ones, nor by another queue's members while its own queue's pass has yet to come.</item>
-/// <item>A run another admitted member books (<see cref="BookedBy"/>: its parent, the hold of the same work, or a member hold whose labels
-/// it inherited) is never held, since its booker waits on it, and is charged with its booker: a parent's tree counts its nested runs, and a
-/// hold is charged the larger of its booking and what its work takes. A hold is never booked. A member that books no memory is held like
+/// <item>A run a member books (<see cref="BookedBy"/>: its parent, admitted or running, whose tree the class charges; the admitted hold
+/// of the same work; or an admitted member hold whose labels it inherited) is never held, since its booker waits on it, and is charged with
+/// its booker: a tree is charged the larger of its parent's measure and what its nested runs are charged, and a hold the larger of its
+/// booking and what its work takes. A hold is never booked. A member that books no memory is held like
 /// any other.</item>
 /// <item>Members are counted across every queue; a pass whose line holds a member judges it under the machine-wide class lock, so two
 /// queues' passes cannot each admit into the same room. A member's end wakes every queue (<see cref="WakeOnMemberEnd"/>), so a member
@@ -40,20 +41,23 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     public bool Member(RunRecord r) => Labels.Match(r.Labels, MatchLabels);
 
     /// <summary>
-    /// True when <paramref name="r"/> is a member, or work an admitted member books: a pass that admits either changes what the class
+    /// True when <paramref name="r"/> is a member, or work a member books (<see cref="BookedBy"/>): a pass that admits either changes what the class
     /// is charged, so it takes the class lock (Arbiter).
     /// </summary>
     internal bool Concerns(RunRecord r, IEnumerable<RunRecord> all) => Member(r) || BookedBy(r, all) is not null;
 
-    /// <summary>What a waiting member needs of the class: its booking, never more than the whole ceiling; nothing when an admitted run books it.</summary>
+    /// <summary>What a waiting member needs of the class: its booking, never more than the whole ceiling; nothing when a run books it (<see cref="BookedBy"/>).</summary>
     public long NeedMb(RunRecord waiter, IEnumerable<RunRecord> all) =>
         BookedBy(waiter, all) is not null ? 0 : Math.Min(Admission.CostOf(waiter).MemMb, CeilingMb);
 
     /// <summary>
-    /// What the class's members are charged now, admitted or running, in every queue. A member no admitted run books is charged what admission
-    /// charges it (its booking or its measured use, the larger), never more than the whole ceiling. Work an admitted run books
-    /// (<see cref="BookedBy"/>) is charged with its booker: a run's nested runs are in its own tree, so its measured use counts them
-    /// already; a hold's work runs outside the hold (its own process does nothing), so a hold is charged the larger of its booking and
+    /// What the class's members are charged now, admitted or running, in every queue. A member nothing books is charged what admission
+    /// charges it (its booking or its measured use, the larger) or what its nested runs are charged, the larger, never more than the whole
+    /// ceiling. Work a run books (<see cref="BookedBy"/>) is charged with its booker. A run's nested runs are in its own tree, so its
+    /// measure counts them, but a measure can lag (a run not sampled yet, a tree sampler that failed) and work started on a booking has
+    /// no booking of its own: a tree is charged the larger of its parent's charge and the sum of its nested runs' (charged its parent's
+    /// measure alone, a nested run measured at its full size under an unsampled parent counted nowhere, the re-review of #113 at
+    /// 62c4c18). A hold's work runs outside the hold (its own process does nothing), so a hold is charged the larger of its booking and
     /// what its work charges, together. Charging the work nothing, and the hold its booking, counted a job's run grown past its hold's
     /// booking nowhere (the re-review of #113).
     /// </summary>
@@ -64,18 +68,37 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         var charged = new List<RunRecord>();
         // admitted, or running without an admission: a run of an admitted hold's task, step and run (Admission.HoldOfSameWork) and a nested
         // run start on their booker's booking with no pass, so they are never admitted; counting only admitted work charged them to nobody
-        foreach (var r in records.Where(Takes))
+        var live = records.Where(Takes).ToList();
+        var bookers = new Dictionary<string, RunRecord?>(StringComparer.Ordinal);
+        foreach (var r in live) bookers.TryAdd(r.Id, BookedBy(r, records));
+        // the nested runs each run's tree holds: those its parent books (a hold's go to its work instead)
+        var nested = new Dictionary<string, List<RunRecord>>(StringComparer.Ordinal);
+        foreach (var r in live)
+            if (bookers.GetValueOrDefault(r.Id) is { Hold: false } p && p.Id == r.ParentId)
+                (nested.TryGetValue(p.Id, out var list) ? list : nested[p.Id] = []).Add(r);
+        var trees = new Dictionary<string, long>(StringComparer.Ordinal);
+        var path = new HashSet<string>(StringComparer.Ordinal);
+        long Tree(RunRecord r)
         {
-            var booker = BookedBy(r, records);
-            if (booker is null) { if (Member(r)) charged.Add(r); }
-            else if (booker.Hold) work[booker.Id] = work.GetValueOrDefault(booker.Id) + Admission.ChargeOf(r).MemMb;
+            if (trees.TryGetValue(r.Id, out var known)) return known;
+            if (!path.Add(r.Id)) return 0;   // a parent cycle: a corrupt store, counted once
+            var children = nested.TryGetValue(r.Id, out var c) ? c.Sum(Tree) : 0;
+            path.Remove(r.Id);
+            return trees[r.Id] = Math.Max(Admission.ChargeOf(r).MemMb, children);
         }
-        return charged.Sum(m => Math.Min(Math.Max(Admission.ChargeOf(m).MemMb, work.GetValueOrDefault(m.Id)), CeilingMb));
+        foreach (var r in live)
+        {
+            var booker = bookers.GetValueOrDefault(r.Id);
+            if (booker is null) { if (Member(r)) charged.Add(r); }
+            else if (booker.Hold) work[booker.Id] = work.GetValueOrDefault(booker.Id) + Tree(r);
+        }
+        return charged.Sum(m => Math.Min(Math.Max(Tree(m), work.GetValueOrDefault(m.Id)), CeilingMb));
     }
 
     /// <summary>
-    /// The admitted member of this class whose booking covers <paramref name="r"/>, or null: its parent (TMAN_RUN_ID: a nested run, in
-    /// its parent's tree); the hold of the same work (<see cref="Admission.HoldOfSameWork"/>'s task, step and run labels); or a member
+    /// The run whose booking covers <paramref name="r"/> (a member of this class, or work one books), or null: its parent, admitted or
+    /// running (TMAN_RUN_ID: a nested run, in its parent's tree), when the class charges the parent's tree, at any depth; the admitted hold
+    /// of the same work (<see cref="Admission.HoldOfSameWork"/>'s task, step and run labels); or an admitted member
     /// hold whose every label <paramref name="r"/> carries, when the hold's labels name more than the class does (a CI job's own `tman
     /// run` inherits its hold's labels through TMAN_LABELS and queues as an ordinary member, with no parent id). Such a run is its
     /// booker's work: it is charged with its booker (<see cref="HeldMb"/>) and never held, since its booker waits on it. A hold is never
@@ -85,23 +108,45 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     /// wait, and is charged within the hold's booking until the hold's work takes more than that; never the host's room
     /// (docs/design/scheduling.md §6.1, C8).
     /// </summary>
-    internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all) => BookedBy(r, all, 0);
-
-    RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all, int depth)
+    internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all)
     {
         if (r.Hold) return null;
         // its parent, admitted or running (a run started on its booker's booking is running and never admitted), when the parent's tree
         // is charged to this class: the parent is a member, or work a member books. Its memory is in that tree's measure; matched by its
         // labels instead, it was charged a second time beside it (the re-review of #113 at 33a9f98)
-        if (r.ParentId is { Length: > 0 } parent && all.FirstOrDefault(o => o.Id == parent && Takes(o)) is { } p && ChargedHere(p, all, depth)) return p;
+        if (LiveParent(r, all) is { } p && ChargedHere(p, all)) return p;
+        return BookedByLabels(r, all);
+    }
+
+    /// <summary>The admitted member hold whose work <paramref name="r"/> is by its labels: the hold of the same work, or one whose labels it inherited.</summary>
+    RunRecord? BookedByLabels(RunRecord r, IEnumerable<RunRecord> all)
+    {
         if (r.Labels is not { Count: > 0 } labels) return null;
         if (Admission.HoldOfSameWork(r.Queue ?? "", labels, all.Where(o => o.Id != r.Id)) is { } same && Member(same)) return same;
         return all.FirstOrDefault(h => h.Id != r.Id && h is { Hold: true } && IsAdmitted(h) && Member(h) && IsWorkOf(labels, h.Labels!));
     }
 
-    /// <summary>True when <paramref name="r"/>'s tree is charged to this class: it is a member, or work a member books. Bounded, as a chain of parent ids is data.</summary>
-    bool ChargedHere(RunRecord r, IEnumerable<RunRecord> all, int depth) =>
-        Member(r) || (depth < 16 && BookedBy(r, all, depth + 1) is not null);
+    /// <summary>
+    /// True when <paramref name="r"/>'s tree is charged to this class: it, or a live ancestor whose tree holds it, is a member or work
+    /// a member's labels book. Walked to the top of the chain, so a member nested at any depth is booked (a walk 16 deep judged a member
+    /// below that as a newcomer, held while its ancestors waited on it). A chain that loops (a corrupt store: a parent id names a run
+    /// started after it) stops where it repeats, and is charged to nobody past that point.
+    /// </summary>
+    bool ChargedHere(RunRecord r, IEnumerable<RunRecord> all)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (RunRecord? x = r; x is not null && seen.Add(x.Id); x = LiveParent(x, all))
+        {
+            if (Member(x)) return true;
+            if (x.Hold) return false;   // a hold is never booked, so a tree under a hold of another class is not this class's
+            if (BookedByLabels(x, all) is not null) return true;
+        }
+        return false;
+    }
+
+    /// <summary><paramref name="r"/>'s parent (TMAN_RUN_ID) when it is admitted or running, else null.</summary>
+    static RunRecord? LiveParent(RunRecord r, IEnumerable<RunRecord> all) =>
+        r.ParentId is { Length: > 0 } parent ? all.FirstOrDefault(o => o.Id == parent && Takes(o)) : null;
 
     /// <summary>Admitted, or running without an admission (work started on its booker's booking): what takes memory now.</summary>
     static bool Takes(RunRecord r) => IsAdmitted(r) || r is { State: RunState.Running, AdmittedUtc: null };
