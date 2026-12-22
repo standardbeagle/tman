@@ -213,9 +213,9 @@ public static class Config
     /// <summary>The first line of the text <see cref="ReadMachineText"/> gives when there are drop-ins: one text that names every file it holds.</summary>
     const string BundleHeader = "//tman-machine-config 2";
     /// <summary>
-    /// The first line of a bundle as tman 0.28.2 wrote it, where each file followed a bare marker line. A file's own line that looked like
-    /// the marker split it, the rest read as the file the line named; a copy kept from then (<see cref="LiveQueue.RememberGood"/>) is
-    /// still read.
+    /// The first line of a bundle as the first builds with drop-ins wrote it (never released), where each file followed a bare marker line.
+    /// A file's own line that looked like the marker split it, the rest read as the file the line named; a last good copy kept by such a
+    /// build (<see cref="LiveQueue.RememberGood"/>) is still read.
     /// </summary>
     const string BundleHeaderV1 = "//tman-machine-config 1";
     /// <summary>The line before each file's text in that bundle, followed by the length of the text in characters and the file's path.</summary>
