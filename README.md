@@ -700,6 +700,73 @@ The override is the escape hatch for a run that genuinely belongs on the machine
 variable `override-env` names set to `1`, it is held to nothing but its own caps, says so on stderr,
 and is appended to `~/.tman/ceiling-overrides.jsonl` (time, command, args, cwd, agent session).
 
+### Drop-in config files (`tman.d`)
+
+tman also reads every `~/.tman/tman.d/*.kdl` (under `TMAN_HOME`, beside the machine config), in file-name order, after
+`tman.kdl`, as more of the same config. A tool that owns one part of the machine's setup writes its own file there instead of
+editing the one the person at the machine edits: the CI runner's hooks keep their `class "ci"` in `tman.d/ci.kdl`. Only files
+ending in `.kdl` are read (not `.kdl~` or a dotfile), and a drop-in works with no `tman.kdl` at all.
+
+A top-level declaration made in two files (`queue "compile"`, or a block such as `scheduler`) is **applied from neither**: which
+copy won would be an accident of file names. A queue so declared is undeclared, and its runs refuse to start. A limit is different:
+a `class`, `user-reserve` or `run-ceiling` in two files **binds at its strictest**, since a limit applied from neither is no limit.
+Every copy of a class applies, each a ceiling of its own; the reserve takes the larger of each field and the run ceiling the lower.
+Either way it is a config error naming both files, said on stderr
+(`tman: config error: queue "compile" is declared in ~/.tman/tman.kdl and in ~/.tman/tman.d/ci.kdl; neither copy is applied until one
+of them is removed`), on the first lines of `tman queue`, and in `tman queue --json`'s `configErrors`. Everything else in both files
+still applies. Two copies in one file are refused, as they always were. A waiter re-reads the drop-ins as it re-reads `tman.kdl`, at
+its next attempt (an edit of a drop-in wakes no waiter at once: the 10 s re-check sees it).
+
+### Classes of runs: a memory ceiling
+
+A CI runner's jobs run inside a systemd slice with a `MemoryMax` of its own, while their holds are admitted against the whole
+host's budget: tman could admit more CI holds than the slice can hold (on build3, booked CI-hold memory is 6.0 GB at the median,
+10.5 GB at p90, 21 GB at p99 and 27.8 GB at most; 91 of 3,767 holds, 2.4%, booked over 16 GB). A **class** gives such work a ceiling
+of its own:
+
+```kdl
+// ~/.tman/tman.d/ci.kdl
+class "ci" {
+    match-label "kind" "ci"      // one or more: a member carries every pair
+    mem-ceiling "24576M"         // a size (24576M, 24g) or a share of the host ("40%"), as a queue's mem
+}
+```
+
+A run or hold belongs to the class when its labels match every `match-label` pair. **No member is admitted that would take what the
+class is charged past its ceiling** (the one exception is work a member books, below): a member that would waits, even when
+the host has room, and says so —
+`class 'ci' is at its memory ceiling: 20.0GB of 24.0GB held, and this needs 6.0GB; it waits whatever room the host has` on the
+waiter's stderr, as `waitingOn` in `tman queue --json`, `waitingForClass` in `tman list --json`, and under `tman list`.
+
+- **The charge.** A member is charged what admission charges it everywhere else (`charged` in `tman queue --json`): the larger of its
+  booking and what its tree uses now, so a run that outgrew its booking holds the class at what it really takes. A hold has no tree
+  of its own (its work runs outside it), so it is charged together with its work: the larger of its booking and what the runs it
+  books take (below). A member that books no memory and that nothing books is charged only what it is measured using, which for a
+  hold is nothing; give a class's holds a `--mem`. A waiter needs its booking. Both are cut to the ceiling: a member larger than the whole ceiling starts alone, charged as all of it (the queue's
+  lone-run rule). Growth after admission can take the charge past the ceiling; nothing more of the class is admitted until it is back
+  under. A hold of work already running (`--running`) is admitted as the queue admits it, and counts.
+- **Non-members are unaffected**, and are never held behind a member its class keeps out: such a member is ahead of nobody outside
+  the class. It does not drain the queue past `backfill-until`, does not hold the queue's reservation, and keeps no place ahead of a
+  non-member, a member that also books another queue (`--also-queue`) included. Within the class, a member that has waited past
+  `backfill-until` keeps its room: a later member, in any queue, waits when taking its need would leave that member none, so a large
+  member is not passed for ever by small ones.
+- **Work a member books is never held.** A nested run of an admitted member (`TMAN_RUN_ID`), a run of the same task, step and run as an
+  admitted hold, and a run carrying every label of an admitted member hold (a CI job's own `tman run`, which inherits its hold's
+  labels) wait for nothing the class has: their booker waits on them. They are charged with their booker, as above. A hold is never
+  another run's work, retries of the same job included: each is charged its booking. Labels are the caller's word: a process of the
+  same user that sets a hold's labels skips the class's wait, and is charged within the hold's booking until the hold's work takes more
+  than that (never the host's room).
+- **Every door.** The ceiling holds a member on the light lane, under `tman start-now`, under measured admission and under CPU-capped
+  admission too.
+- **Members are counted in every queue.** A pass whose line holds a member judges it under one more lock, so two queues' passes cannot
+  each admit a member into the same room; a pass with no member in line does not wait for it. A member's end wakes every queue.
+- Membership is by labels, and `TMAN_LABELS` hands a run's labels to everything it starts (all but `size.learned`, which speaks only
+  for the run it labels): the job's own `tman run`s are members too, and the hold's work (above).
+
+`tman queue` says per class `class "ci": ceiling 24.0GB; held 20.0GB; 1 waiting on the ceiling`, and `tman queue --json` carries
+`classes`: `[{"name": "ci", "ceilingMb": 24576, "heldMb": 20480, "waiting": 1, "source": "~/.tman/tman.d/ci.kdl"}]` (`waiting`: members the class holds now; a hold of running work is never one; `source`: the file that declared it, which tells two copies apart).
+docs/design/scheduling.md §6 has the rules beside backfill and reservations; the models are `tests/Statewalk/models/class-ceiling.kdl` (what a class guarantees), `class-ceiling-passes.kdl` (how the passes keep it), `class-ceiling-charge.kdl` and `class-ceiling-tree.kdl` (what it charges), `class-ceiling-children.kdl` (booked work, as deadlock freedom) and `class-ceiling-config.kdl` (a class in two files).
+
 ### A struggling machine
 
 A machine that waits on its own memory, or switches between threads more than it works, gets slower with every job
@@ -972,6 +1039,12 @@ A hold whose work has used no CPU for two hours (under 2% of a core in every sam
 next in line can have them, until a sample shows CPU again. `tman queue --json` says since when in its `idleSince`. tman must be
 able to see the work for that: a hold labelled `on=peer`, one with no owner pid and one without a fresh sample keep their whole
 booking.
+
+A CI job's hold (labels `kind=ci` and `agent=ci:<runner>:<repo>:<workflow>/<job>`) is taken by measured admission at what that job's
+past holds used (p90 peak × 1.25), not at its booking. A caller that sized the hold from its own history already says so with the label
+**`size.learned=1`** (the CI hooks' hold-size.py sets it; a hold left at the hook's default carries no label): tman then takes the booking
+as given and does not size it again from the job's history, so two learners do not stack. The job's past durations still project when
+the hold ends, and what the hold used is still recorded in the job's history, so a hold that later loses the label is sized from it.
 
 A `--wait` hold can change owner without being given back. A supervisor replaced by a successor
 while the work it booked keeps running — a daemon's live upgrade that hands its terminals to the
@@ -1586,7 +1659,9 @@ before it starts the next thing:
 }
 ```
 
-Added under the same schema: `host.userReserve` (`{cores, memMb}` or `null`) and `host.physical`
+Added under the same schema: `configErrors` (strings: declarations made in two config files, applied from neither, see
+[Drop-in config files](#drop-in-config-files-tmand)) and `classes` (`[{name, ceilingMb, heldMb, waiting}]`, see
+[Classes of runs](#classes-of-runs-a-memory-ceiling)); `waitingForClass` on each run in `tman list --json`. Also under it: `host.userReserve` (`{cores, memMb}` or `null`) and `host.physical`
 (`null`, or `{name, cores, memMb, share, peerStore, peer: {reachable, booked, vmMemMb, error} | null,
 surface}` — see [One machine, two surfaces](#one-machine-two-surfaces-wsl-and-windows)); each queue's
 `declaredBudget`; `slots` in `budget`, `declaredBudget`, `defaultCost`, `booked`, `free` and `probe`

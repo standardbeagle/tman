@@ -902,6 +902,8 @@ public static class Store
         {
             TouchQueue(Admission.QueueKey(queue));
             foreach (var also in r.AlsoQueues ?? []) TouchQueue(Admission.QueueKey(also.Name));
+            // a member of a class leaves room a member waiting in another queue may need
+            RunClass.WakeOnMemberEnd(r);
         }
         // landed live first, archived second: a crash in between leaves the finished
         // record live, where the next sweep moves it, and never a live copy older than

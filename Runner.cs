@@ -214,7 +214,14 @@ public static class Runner
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
-        if (record.Labels is { Count: > 0 } labels) psi.Environment[Labels.EnvVar] = Labels.Format(labels);
+        // but not size.learned: it is the caller's word about the run it labels, and a child carrying it was booked at the queue's default
+        // instead of its own history (Admission.Uncapped)
+        if (record.Labels is { Count: > 0 } labels)
+        {
+            var passed = labels.Where(kv => kv.Key != History.SizeLearnedLabel).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+            if (passed.Count > 0) psi.Environment[Labels.EnvVar] = Labels.Format(passed);
+            else psi.Environment.Remove(Labels.EnvVar);
+        }
 
         // Ctrl+C reaches the child through the terminal at the same moment it reaches tman. Killing
         // the tree from here and letting the loop read whatever exit code the child chose would let

@@ -52,6 +52,9 @@ internal sealed class LiveQueue
     /// <summary>The line priority read with <see cref="Queue"/>: one reading for the whole pass, so a sort cannot see two configs.</summary>
     public QueuePriority? Priority { get; private set; }
 
+    /// <summary>The classes of runs read with <see cref="Queue"/> (<see cref="RunClass"/>): the ceilings this pass holds members to.</summary>
+    public IReadOnlyList<RunClass> Classes { get; private set; } = [];
+
     /// <summary>
     /// Follows <paramref name="joined"/>, the definition the caller read when the run joined. It
     /// stands until the file's bytes change from what they are now: the caller may have adjusted it
@@ -72,14 +75,17 @@ internal sealed class LiveQueue
             Reserve = machine.Reserve;
             Physical = machine.Physical;
             Priority = machine.Priority;
+            Classes = machine.Classes ?? [];
         }
         catch (FormatException e) { _pending = Say(e.Message); }
     }
 
     /// <summary>A follower that starts from a definition already read, without reading the file again.</summary>
-    LiveQueue(NamedQueue queue, UserReserve? reserve, PhysicalHost? physical, byte[]? seen, QueuePriority? priority = null)
+    LiveQueue(NamedQueue queue, UserReserve? reserve, PhysicalHost? physical, byte[]? seen, QueuePriority? priority = null,
+        IReadOnlyList<RunClass>? classes = null)
     {
         Priority = priority;
+        Classes = classes ?? [];
         Queue = queue;
         _timeout = queue.Timeout;
         _path = Config.MachineConfigPath;
@@ -99,14 +105,14 @@ internal sealed class LiveQueue
     /// </summary>
     public static LiveQueue? ForArbiter(string queueName)
     {
-        foreach (var bytes in new[] { ReadQuietly(Config.MachineConfigPath), ReadQuietly(LastGoodPath(queueName)) })
+        foreach (var bytes in new[] { ReadConfigQuietly(), ReadQuietly(LastGoodPath(queueName)) })
         {
             if (bytes is null) continue;
             Config.MachineConfig machine;
             try { machine = Config.ParseMachine(Text(bytes), Config.MachineConfigPath); }
             catch (FormatException) { continue; }
             if (!machine.Queues.TryGetValue(queueName, out var queue)) continue;
-            return new LiveQueue(queue, machine.Reserve, machine.Physical, bytes, machine.Priority);
+            return new LiveQueue(queue, machine.Reserve, machine.Physical, bytes, machine.Priority, machine.Classes);
         }
         return null;
     }
@@ -120,7 +126,7 @@ internal sealed class LiveQueue
     /// </summary>
     public static void RememberGood(string queueName)
     {
-        var bytes = ReadQuietly(Config.MachineConfigPath);
+        var bytes = ReadConfigQuietly();
         if (bytes is null) return;
         var kept = LastGoodPath(queueName);
         if (ReadQuietly(kept) is { } old && old.AsSpan().SequenceEqual(bytes)) return;
@@ -141,6 +147,13 @@ internal sealed class LiveQueue
     /// <summary>Where <paramref name="queueName"/>'s last good machine config is kept, beside its gate.</summary>
     static string LastGoodPath(string queueName) =>
         Store.MarkerPath(RunKey.LockStem(Admission.QueueKey(queueName)) + "-gate.kdl");
+
+    /// <summary>The machine config's bytes, drop-ins included (<see cref="Config.ReadMachineBytes"/>); null when it cannot be read.</summary>
+    static byte[]? ReadConfigQuietly()
+    {
+        try { return Config.ReadMachineBytes(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     static byte[]? ReadQuietly(string path)
     {
@@ -184,6 +197,7 @@ internal sealed class LiveQueue
         Reserve = machine.Reserve;
         Physical = machine.Physical;
         Priority = machine.Priority;
+        Classes = machine.Classes ?? [];
         _said = null;
         return SameBudget(was, fresh)
             ? null
@@ -200,7 +214,7 @@ internal sealed class LiveQueue
     /// <summary>The file's bytes (null when it is absent), or why it could not be read.</summary>
     (byte[]? Bytes, string? Problem) Read()
     {
-        try { return (File.ReadAllBytes(_path), null); }
+        try { return (Config.ReadMachineBytes(), null); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return (null, null); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

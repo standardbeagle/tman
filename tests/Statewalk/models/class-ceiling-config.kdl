@@ -1,0 +1,82 @@
+// A limit declared in the machine config's main file and in a drop-in (`tman.d/*.kdl`): which copy applies (Config.ParseMachine). A
+// CI hook owns its drop-in's `class "ci"`, and someone may also write one in tman.kdl. A queue declared twice is applied from neither,
+// and its runs refuse to start: that fails closed. A limit applied from neither was no limit: every member was admitted on the host's
+// room alone (the second review of #113). A limit in two files now binds at its strictest: every copy of a class applies.
+//
+// The files change only while the config is stale (an edit is read by the next pass), so what a reading applied is judged against
+// the files it read. INV: a ceiling declared in either file is applied by every reading of them.
+model "class-ceiling-config"
+fixture "machine-config"
+actor "reader" role="reader"
+actor "user" role="user"
+
+machine "MainFile" {
+    state "Without" initial=#true terminal=#true observe="tman.kdl declares no class"
+    state "Declares" terminal=#true observe="tman.kdl declares class \"ci\""
+    instance "main"
+    action "writeMain" description="someone writes the class into tman.kdl" {
+        requires "cfg is Stale"
+        move from="Without" to="Declares"
+        roles "user"
+    }
+    action "dropMain" description="and removes it" {
+        requires "cfg is Stale"
+        move from="Declares" to="Without"
+        roles "user"
+    }
+}
+
+machine "DropIn" {
+    state "Without" initial=#true terminal=#true observe="no drop-in declares a class"
+    state "Declares" terminal=#true observe="the CI hook's tman.d/ci.kdl declares class \"ci\""
+    instance "dropin"
+    action "writeDropIn" description="the CI hook writes its drop-in" {
+        requires "cfg is Stale"
+        move from="Without" to="Declares"
+        roles "user"
+    }
+    action "dropDropIn" description="and removes it" {
+        requires "cfg is Stale"
+        move from="Declares" to="Without"
+        roles "user"
+    }
+}
+
+machine "Reading" {
+    state "Stale" initial=#true terminal=#true observe="the files changed since the last reading"
+    state "NoCeiling" terminal=#true observe="read: no class applies"
+    state "OneCopy" terminal=#true observe="read: the one copy applies"
+    state "Strictest" terminal=#true observe="read: both copies apply, the stricter binding"
+    instance "cfg"
+    action "readNone" description="neither file declares it" {
+        requires "main is Without and dropin is Without"
+        move from="Stale" to="NoCeiling"
+        roles "reader"
+    }
+    action "readOne" description="one file declares it" {
+        requires "(main is Declares and dropin is Without) or (main is Without and dropin is Declares)"
+        move from="Stale" to="OneCopy"
+        roles "reader"
+    }
+    // the rule for a limit in two files: every copy applies
+    action "readBoth" description="both files declare it" {
+        requires "main is Declares and dropin is Declares"
+        move from="Stale" to="Strictest"
+        roles "reader"
+    }
+    action "edited" description="a file is edited" {
+        move from="NoCeiling" to="Stale"
+        roles "user"
+    }
+    action "editedOne" description="a file is edited" {
+        move from="OneCopy" to="Stale"
+        roles "user"
+    }
+    action "editedBoth" description="a file is edited" {
+        move from="Strictest" to="Stale"
+        roles "user"
+    }
+}
+
+// a ceiling a file declares is applied by every reading of the files
+invariant "declared-limit-applies" "not (cfg is NoCeiling and (main is Declares or dropin is Declares))"

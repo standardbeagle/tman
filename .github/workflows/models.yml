@@ -95,7 +95,7 @@ jobs:
                 tests/Statewalk/*.md) ;;
                 Admission.cs|Arbiter.cs|Measured.cs|LightLane.cs|Pressure.cs|Watcher.cs|Capacity.cs|Seams.cs|\
                 History.cs|HistoryKey.cs|WorkIdentity.cs|Sizing.cs|Labels.cs|Config.cs|Host.cs|HostLoad.cs|\
-                LiveQueue.cs|QueuePriority.cs|QueueReport.cs|JsonReport.cs|BookingLimits.cs|HoldUsage.cs|HoldTransfer.cs|\
+                LiveQueue.cs|QueuePriority.cs|QueueReport.cs|JsonReport.cs|BookingLimits.cs|HoldUsage.cs|HoldTransfer.cs|RunClass.cs|\
                 Store.cs|Reaper.cs|tests/Statewalk/*|docs/state/*|testwalk.kdl|.github/workflows/models.yml) admission=true ;;
               esac
             done <<< "$files"

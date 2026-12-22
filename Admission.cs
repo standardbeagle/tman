@@ -154,6 +154,10 @@ public static class Admission
         // the work's own history first (History.Predict): the declared cost is a floor under it
         var predicted = History.Predict(record.Labels, record.Group, record);
         record.Prediction = predicted ?? record.Prediction;
+        // its caller learned its size (size.learned=1): the booking as given, never raised by history. A prediction with no cores
+        // used to fall through to the group's history below, which could book it above what its caller said
+        if (History.SizeLearned(record))
+            return new AdmissionCost(aliasCores is > 0 ? aliasCores.Value : queue.DefaultCores, aliasMemMb is > 0 ? aliasMemMb.Value : queue.DefaultMemMb);
         if (predicted is { Cores: > 0 })
         {
             var pc = Math.Max(predicted.Cores, aliasCores ?? 0);
@@ -889,8 +893,11 @@ public static class Admission
     internal static TimeSpan DefaultBackfillUntil => StarvationBound * 3;
 
     /// <summary>The bound in force in <paramref name="queue"/>. Never under <see cref="StarvationBound"/>, which is what it was.</summary>
-    internal static TimeSpan BackfillUntil(NamedQueue queue) =>
-        (queue.BackfillUntil ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
+    internal static TimeSpan BackfillUntil(NamedQueue queue) => BackfillUntil(queue.BackfillUntil);
+
+    /// <summary>The bound for a machine whose `scheduler { backfill-until }` says <paramref name="declared"/> (null: it does not say).</summary>
+    internal static TimeSpan BackfillUntil(TimeSpan? declared) =>
+        (declared ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
 
     /// <summary>
     /// True when <paramref name="run"/> has waited so long that no later run starts ahead of it unless it would end first. An

@@ -586,6 +586,9 @@ public static partial class Program
             Console.WriteLine(
                 $"run {r.Id} also books {string.Join(", ", r.AlsoQueues!.Select(a => $"{a.Slots} slot(s) of '{a.Name}'"))}" +
                 (r.AdmittedUtc is null && r.Waiting?.AlsoQueue is { } waitsFor ? $"; waiting for a slot of '{waitsFor}'" : r.AdmittedUtc is null ? "; admitted in all of its queues at once or not at all" : ""));
+        // a run its class's memory ceiling keeps waiting says which class and why, since the host may have room
+        foreach (var r in runs.Where(r => r is { IsFinished: false, AdmittedUtc: null } && r.Waiting?.Class is not null && r.Waiting.Gate is not null))
+            Console.WriteLine($"run {r.Id} waits on its class: {r.Waiting!.Gate}");
         if (PressureState.Current(now) is { } pressure && QueueReport.GateLines(pressure) is { Length: > 0 } gates) Console.WriteLine(gates);
         // a queue draining for a reservation says so under the list: its waiters are not stuck, they
         // are held behind the reserver until the runs it waits on end
@@ -1138,12 +1141,18 @@ public static partial class Program
         // 2026-12-05). A periodic `tman queue` on such a surface keeps the reading fresh.
         if (surface.Physical is not null) HostLoad.Publish(all, now, surface.Peer?.Reachable ?? false);
         var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now, slots, surface)).ToList();
+        // the classes of runs and their ceilings, judged as a pass judges them (a class drains past the machine's backfill-until)
+        var classes = RunClass.Report(Config.MachineClasses(), all, now, Admission.BackfillUntil(Config.MachineSwitches().BackfillUntil));
+        var errors = Config.MachineConfigErrors();
         if (args.Switches.Contains("--json"))
-            Console.WriteLine(QueueReport.Json(snapshots, args.Filter, now, surface));
+            Console.WriteLine(QueueReport.Json(snapshots, args.Filter, now, surface, classes, errors));
         else if (snapshots.Count == 0)
+        {
+            foreach (var e in errors) Console.WriteLine($"config error: {e}");
             Console.WriteLine($"no queues declared in {Config.MachineConfigPath}");
+        }
         else
-            Console.WriteLine(QueueReport.Text(snapshots, args.Filter, now));
+            Console.WriteLine(QueueReport.Text(snapshots, args.Filter, now, classes, errors));
         return 0;
     }
 
