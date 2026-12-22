@@ -177,7 +177,7 @@ Every policy below applies one of these.
 | 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
-| 6 | HOL / backfill | H1–H4 | INV-S2, backfill.kdl's three | `backfill.kdl` | short-run-pass, projection-error | 1 |
+| 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
 | 7 | Admission / overcommit | A1–A6 | INV-A1..A4 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
@@ -593,6 +593,7 @@ pass an earlier waiter:
 | drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start, **or** the drainer's projected start (booked and measured) is no later with the passer running for ever | `BackfillEndsFirst`, `KeepsTheHeadsStart` |
 | exclusive, before `S0` | any finite run that fits | `Admits`, exclusive branch |
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
+| held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work a member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
 
 Earlier passers count as staying for ever (`PassedIt`), so two passers cannot each spend the same gap.
 This is the strongest guarantee tman gives, and statewalk checks it: `backfill.kdl`
@@ -651,6 +652,192 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
   against 0.28. Without the cutoff the sim is expected to show the starvation the replay notes predict.
   **projection-error**: the same with every run's real duration drawn at its p99. Pass if every drainer
   still starts within one pass of `max(C, T_pre)`.
+
+### 6.1 A class's memory ceiling
+
+**Owner:** tman (`RunClass`, `Arbiter.Pass`). **Why.** A CI runner's jobs run in a systemd slice whose `MemoryMax` is the slice's,
+and their holds were admitted against the whole host: tman could admit more CI holds than the slice can hold, and the kernel then
+chose which job lost. Booked CI-hold memory on build3: p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds (2.4%)
+booked over 16 GB. `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }` (usually in a `tman.d` drop-in) declares it.
+
+**Policy.**
+- **C1. The charge.** A member's charge in its class is what admission charges it everywhere (`Admission.ChargeOf`): the larger of
+  its booking and its measured use now, cut to the ceiling. Measured use is in because the slice holds real pages, not bookings: a
+  member over its booking takes that much of the slice. A waiter needs its booking, cut to the ceiling, never its prediction: the
+  ceiling is a hard limit, and the measured room's margin is the queue's, not the slice's. A member larger than the ceiling therefore
+  starts alone, charged as all of it (the lone-run rule of a queue). A hold is measured nothing (its process does nothing; its work
+  runs outside it, `HoldUsageTests`), so a hold is charged with the work it books (C8). A member that books no memory and that nothing
+  books is charged only its measured use: for a hold, nothing, for as long as it lives. It is still held by a full class (C8).
+- **C2. Every door.** A member that would take the class past its ceiling is not admitted by the line, the light lane, `start-now`,
+  measured admission or CPU-capped admission (C6). A hold of running work is admitted as the queue admits it (its work is there already, §5) and counts.
+- **C3. No head-of-line blocking.** A member its class holds is ahead of nobody outside the class: it is left out of the line other
+  waiters are judged against, exactly as a waiter blocked only by another queue's slot is (`BlockedByAlsoQueue`). So it neither
+  drains the queue past `B` nor holds the queue's reservation (`--reserve`: it is not stamped the holder, and no note names it), and
+  keeps no place ahead of a non-member. Draining or reserving the queue for it would idle the host for a limit that is not the
+  queue's: only members leaving the class frees its room. Each pass finds the held members over the WHOLE line, every queue's,
+  before it judges any (`RunClass.HeldWaiters`): a joint member its own queue's pass leaves to the joint pass is held all the same.
+- **C4. Starvation inside the class.** Before `B` a later member that fits passes a held one (backfill inside the class, no
+  projection). Once a member has waited past `B` (the queue's `backfill-until`), the class keeps its room: a later member, in any
+  queue, waits when taking its need would leave the past-`B` member none (have + need(past-`B`) + need(later) > ceiling), whether the
+  past-`B` member fits now or not; a later member that leaves it room still passes. Non-members still pass (C3). The room is kept
+  until the past-`B` member is admitted: its own queue's budget, not the class, may be what holds it then, and the class waits for
+  that too (the queue's own starvation bound, §3, is what ends that wait). There is no ends-first or fits-beside pass inside the
+  class past `B`: the class's room comes back only as members end, and nothing projects that today.
+- **C5. One lock across queues, taken where it is needed.** Members may wait in different queues, and a pass holds only its own
+  queues' gates, so a pass whose line holds a member, or work a member books (`RunClass.Concerns`: its admission raises the booker's
+  charge, member or not), takes one lock more (`classes`), after the gates: two passes cannot each admit into the same room, nor one
+  raise the charge another pass has read. A pass whose line holds none admits none and takes no lock (it used to take it for every pass, so
+  every queue on the machine waited on every other's). A member that joins after that look is left to the pass its joining wakes.
+- **C6. CPU-capped admission (§5 I5).** A member its class holds is not started capped either: the cap is one more door and C2
+  closes it. A capped member books its memory in full, so its class charge is what it would be uncapped, and raising a capped run
+  toward its prediction raises its cores only, never its charge in a class.
+- **C7. Wakes.** A member's end wakes every queue (`RunClass.WakeOnMemberEnd`), not just its own: the room it leaves may be what a
+  member in another queue waits for, and that queue otherwise passed only on its backstop.
+- **C8. Work a member books.** A run a member, or work one books, books (`RunClass.BookedBy`) is never held, by the ceiling or by the
+  drain: its booker waits on it, so holding it held the booker, and with it the room everyone waits for, for ever. Its booker is its
+  parent (`TMAN_RUN_ID`), admitted or running, when the parent's tree is charged to the class (it or a live ancestor is a member, or
+  work a member's labels book; the chain is walked to its top, so a member nested at any depth is booked), the admitted hold of the same work (`task`/`step`/`run`), or an admitted member hold whose every label it carries
+  when the hold's labels name more than the class does. That last is how a CI job's own `tman run` arrives: it inherits its hold's
+  labels through `TMAN_LABELS`, has no run id, and queues as an ordinary member. A nested run booking only another queue's slot
+  arrives as the first, at need 0. Booked work is charged with its booker (`RunClass.HeldMb`). A nested run is in its parent's
+  tree, so the parent's measured use counts it; but a measure lags (a run not sampled yet, a tree sampler that failed) and work started
+  on a booking has no booking of its own, so a tree is charged the larger of its parent's charge and the sum of its nested runs'
+  charges. A run whose parent chain loops (a corrupt store) books nothing by its parent: each run in it is charged as unbooked, an
+  over-count rather than a loop charged to nobody. A hold's work is not in the hold's tree, so a hold is charged the larger of its
+  booking and what its work charges, admitted or merely running: a run of the hold's task, step and run, and a nested run, start on
+  their booker's booking with no pass (`Program.GatedRun`: `booked`), so they are never admitted, and counting only admitted work
+  charged them to nobody (found checking the fourth review). A hold is never booked: an admitted hold is the hold of its own work, and a retry of a job books
+  its own room.
+  Three rules this replaced, each wrong:
+  - The first keyed the exemption on the parent id, which a queued run never carries, so it reached nothing.
+  - The second (535addf) charged booked work nothing and let every run of need 0 pass. So:
+    - an admitted hold of a job was the hold of its own work, and it and its retries were charged nothing;
+    - a job's run grown past its hold's booking was counted nowhere;
+    - a member booking no memory passed a full class.
+  The models are `class-ceiling-children.kdl` (liveness) and `class-ceiling-charge.kdl` (the charge).
+  **Trust boundary.** Labels are the caller's word: a process of the same user that sets an admitted hold's labels is taken as the
+  hold's work. It skips the class's wait, and never the host's room. Its charge is the hold's: until the hold's work takes more than
+  the hold's booking, it costs the class nothing more.
+  Matching the hold's process tree instead is not possible: the CI hook takes the hold, and the job's runs are not its descendants.
+- **C9. A limit in two files** (`tman.d`) binds at its strictest: every copy of a class applies, each a ceiling of its own; the
+  user's reserve is the larger of each field; the run ceiling the lower. It is a config error all the same (stderr, `tman queue`,
+  `configErrors`). Applied from neither, as any other duplicate is, a limit vanished: the hook's drop-in plus a hand edit of
+  `tman.kdl` admitted every member on the host's room alone. A duplicated queue fails closed (its runs refuse to start); a
+  duplicated switch, priority, `limits`, `physical-host` or `cgroup` reverts to its default.
+
+**Invariants.** `INV-C1 class-charge-within-ceiling`: no admission of a member takes the class's charge past its ceiling. Growth after
+admission can, and so can work a member books (C8); then no member that needs anything is admitted until the charge is
+back under, and none that needs nothing until it is below the ceiling. The charge is cut to the ceiling per member, so a class past it
+reads exactly at it: a member of need 0 was let through there. `INV-C2 nonmember-not-held-by-class`: a non-member
+waits only for its queue's own rules, never for a member its class holds, joint or not. `INV-C3 past-b-member-keeps-its-room`: no
+pass, in any queue, admits a member into the room a past-`B` member needs. `INV-C4 held-member-holds-no-reservation`. The class never
+holds work a member books (`class-ceiling-children.kdl`: no deadlock), and charges it with its booker
+(`class-ceiling-charge.kdl`: `holds-within-ceiling`, `booked-work-counted`, `no-admission-past-ceiling`).
+
+**Falls short.** Booked work is admitted past the ceiling if its booker's booking is too small for it. Holding it would hold its
+booker for ever, so the class charges it and holds everything else instead. A member's ceiling wait counts toward its queue's
+starvation bound like any wait. A member booking no memory is charged only its measured use (C1).
+
+**Verified by.** Model `class-ceiling.kdl` for what a class guarantees (check and TLC; `class-ceiling-unprotected.sh` takes out the
+ceiling check and the no-head-of-line rule, and each must fail its invariant). For how the code keeps it,
+`class-ceiling-passes.kdl` (the passes), `class-ceiling-children.kdl` (liveness, as deadlock freedom) and `class-ceiling-config.kdl`
+(a limit in two files), all check and TLC. `class-ceiling-passes-unprotected.sh` first refuses any of the three with an action no
+reachable state enables, then puts back each rule the reviews of #113 found broken; each variant must fail: `cross-queue-drain`,
+`joint-unjudged`, `held-reserver`, `job-run-drained`, `zero-need-held`, `limit-dropped`, and against `class-ceiling-charge.kdl`
+`self-booked`, `overage-dropped`, `direct-work-uncharged`, `need-zero-exempt`, `need-zero-at-ceiling`, `booked-lockless`, and against
+`class-ceiling-tree.kdl` `tree-counted-twice` (`full-means-full`) and `unsampled-parent` (`room-means-room`).
+`ClassCeilingTests` covers:
+- the charge, the lone member, and a member over its booking;
+- the drain past `B` in one queue and across two, and the wake;
+- the joint member and the reservation;
+- a job's own run and a nested slot run, both started through the real `tman` binary;
+- a nested run's charge (under admitted and under running work, a member's grandchild, under a parent not sampled yet or measured
+  below it), a member nested 20 deep, a hold's grown work and work started on its booking, holds of one job and their retries, and a member
+  booking no memory under a class past and exactly at its ceiling;
+- a limit in two files, two copies of a class in the report, a drop-in line like the bundle's file marker, and a drop-in named
+  with a line break beside one named with a backslash and an n, a backslash in a drop-in's name, and a bundle's Windows path read
+  back as it is on disk;
+- the class lock, busy and not, for a line with a member and one with booked work only;
+- not tested: the per-admission re-read of the charge (`HeldMb`, O(n²) in the live records per class), cheap at a machine's tens to
+  hundreds of records;
+- start-now, the light lane, CPU-capped admission, and a member past the starvation bound;
+- a size.learned booking and its not being passed down, and the report.
+
+The pages under `docs/state/` are generated from the seven models.
+
+**Not checked, and why.** Some things are left unchecked:
+- statewalk 1.3.1 checks safety and deadlocks only. "The past-`B` member is eventually admitted" is checked as the safety property
+  that an owed member always fits (`owed-member-fits`), so its queue's next pass, which every member's end now wakes, admits it.
+  Liveness that is a deadlock (a child holding its parent) is checked as deadlock freedom in a finite model.
+- Two passes of two queues are not run concurrently in a test: the `classes` lock (C5) serializes them, and the busy-gate test pins
+  that a pass with a member in its line takes the lock.
+- A pass with no member in its line reads the class charge unlocked. Only its non-members' view of which members are held depends
+  on that read, and the next pass corrects it.
+- The reservation holder is stamped from the charge at the start of the pass. A member that pass admits can leave a stamped reserver
+  held; it is then left out of the line (C3) from the next pass on. The stamp's lapse clock runs meanwhile.
+- A drop-in rewritten in place (truncate, then write) can be read empty for a moment, which reads as the class removed. Write a
+  drop-in by rename, as the CI hooks do. A drop-in that fails to parse keeps the last good config for the arbiter (`LiveQueue.ForArbiter`).
+- A member's end wakes every queue again each time its finished record is saved again: a spurious pass, harmless.
+- A parent cycle in the store (a parent id naming a run that names it back) books nothing by its parent, so each member in it is
+  charged as unbooked: the class over-counts. Tman never writes one; only a corrupt store holds it.
+- A pass takes the class lock only when its line holds a member or booked work as it reads the store. A waiter that becomes booked
+  after that read (its hold admitted by another queue's pass a moment later) is skipped by this pass and judged by the next one,
+  which its queue's own events or the 10 s backstop bring. Nothing wakes its queue on the admission that books it.
+
+**Why the first model missed them.** The review of #113 found the code broke C3, C4 and INV-C2 while `class-ceiling.kdl` passed,
+and it could not have failed. Its guards were its invariants written another way (`admitOther` required only that the queue had
+room, which is INV-C2's own statement), so every invariant held by construction, and the unprotected variants proved only that
+deleting a guard deletes the guarantee. And it had one queue and one pass that saw every waiter, so the three things the bugs were
+made of were not in it: a pass that does not judge a waiter it sees (a joint member), a second queue whose pass comes first, and a
+reservation chosen before the class was judged. `class-ceiling-passes.kdl` is written the other way round, and that is the lesson
+for every model here: **a guard is the code's rule, as the code computes it (here the class arithmetic, unit for unit), and an
+invariant is the requirement**. A model whose guards restate its invariants checks nothing; a model without the code's sources of
+difference (each queue's own pass, waiters a pass skips, an order of steps) cannot see the bugs that live there.
+
+The second version still checked nothing, and the second review found out why: its four invariants were vacuous. Each bad state had
+an action of its own whose guard was the rule AND its negation (`have + 3 <= 3 and have + 3 > 3`), so no protected world reached it,
+and statewalk said as much ("no reachable state enables"). The variants failed only because they rewrote the contradiction away:
+guards restating invariants again, one level down. The rule now is that **the bad state must be reachable by actions that do not
+mention it**, and the rule's guard alone keeps it out:
+- an owed past-`B` member, reached when room comes back, whatever the passes do;
+- a verdict that stands until the next change wakes the next pass;
+- a deadlock that a finite model reaches on its own.
+
+And **a protected model with an unreachable action fails**: the unprotected script now refuses one before it runs any variant. Each
+variant puts back the OLD rule, so each is a bug the code actually had.
+
+The third version missed the two holes its own fix made, because it modelled what holding does and never what charging does.
+`class-ceiling-children.kdl` had the booked run's charge out of the state altogether: nothing in it took memory, so "charged nothing"
+could not be wrong there. And every booker in it ended only after its run, so each rule's fallback branch (the run once its booker
+is gone) was written and never reached. That is the reachability rule one level down: **every branch of a guard must be reached, not
+only every action**. And a model must **carry the quantity its invariant is about**, here what members really take, beside what the
+rule computes from it. `class-ceiling-charge.kdl` does: each charge is judged against the members' real use, a hold's work grows
+past its booking, holds of one job retry, and a member books nothing. The children model now has bookers that end before their runs.
+
+The fourth version (b596795) missed three more, each a quantity or an actor the model left out:
+- the charge is cut to the ceiling per member, so a class past it reads exactly at it, and a member of need 0 passed there (`have +
+  0 > ceiling` is false at equality). The model grew its member from below the ceiling straight past it, never to exactly it, so the
+  boundary was never judged. **Put each guard's boundary value in the model, not only both sides of it.**
+- a run admitted outside any pass (booked work starts on its booker's booking) is running but never admitted. The model had only
+  pass-admitted work, so "counted only if admitted" could not be wrong there. **Model every way a state is entered, not the usual one.**
+- a pass that admits work a member books changes the charge but took no lock. The model had one pass. **Where a rule reads shared
+  state under a lock, model a second actor that writes it.**
+
+The fifth version (33a9f98) charged a run nested in running work twice: only an admitted parent booked its nested run, and the
+fourth version's fix made running-but-unadmitted work count. The charge model had work and its booker, never work nested in work, and
+its invariants bounded only under-charging, so an over-charge could not fail anything. `class-ceiling-tree.kdl` checks the other
+side: a pass that tells a member the class is full is right (`full-means-full`). **When a quantity can be wrong both ways, bound both
+ways**, and **when a fix widens what a predicate admits (admitted, now also running), re-check every rule that reads the narrower
+one**.
+
+The sixth version (62c4c18) charged such a tree only its parent's measure, so a nested run measured at its full size under a parent
+not sampled yet was charged nothing, and the bundle escaped a backslash it never decoded. That model's tell-full guard was the exact
+negation of its one invariant, so it passed by construction and bound only one side. The lesson was written down without being
+applied. `class-ceiling-tree.kdl` now gives the parent its own measure (unsampled, small, big) and states each side as its own
+invariant over what is measured: `room-means-room` (admitted means everything measured fits) and `full-means-full`. **An invariant
+written as the negation of a guard checks nothing: state it over the quantities the guard is meant to stand for**, and **a value
+that is written encoded is read through its decoder, tested by round-trip**. Its own text claimed a parent cycle was "charged once" with no test behind it; it was charged
+nothing (each run's booker the other). **A claim in a comment is a test not yet written.**
 
 ---
 
@@ -792,6 +979,7 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | Nested runs | no own booking | broken: a nested run books nothing; it runs on its parent's booking (`NestedAsk`) | — | deadlock-free, except the next row |
 | Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
 | A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken by the starvation rule: a starving waiter starts beside holds, and holds drain nothing (`Admits`) | live, but the work waits up to `S0` behind its own booking |
+| A class member's own work (§6.1) | the class's ceiling | **present**: a member hold books, its job's run (inheriting its labels) or a nested run waits in a class it fills | broken: the class neither holds nor charges work an admitted run books (`RunClass.BookedBy`), nor a run of need 0. The starvation rule does NOT break it, unlike the row above: the class judges before `Admits`, and nothing passes a ceiling | live (`class-ceiling-children.kdl`, as deadlock freedom); work the hold's labels do not name (a run that drops them) still waits on its hold's room |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
 | BeagleTerm leases (whole machine) | yes | a lease holder may then wait in that machine's tman queue | not modelled | **unknown**: bounded by the 2-min TTL only if the holder stops renewing |
 | testwalk batch holds | yes | first hold waits; extras use `AdmitsNow` and a 10 s wait, so no blocking wait while holding (`SlotCapacity`) | — | safe on one machine |
@@ -1660,6 +1848,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 22 | A hold whose remote owner died books memory for ever | leaked bookings; `INV-D3` cannot hold | D7: owner lease plus local evidence the work is gone | tman | |
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |
+| 25 | CI holds admitted against the whole host while their jobs run in a slice with a smaller `MemoryMax` | the slice's kernel ends a job tman admitted; 2.4% of CI holds book over 16 GB | a class with a memory ceiling (§6.1, C1–C9), with a `tman.d` drop-in for the CI hooks to own | tman, dev-setup | yes, closed by the class ceiling |
 
 ---
 

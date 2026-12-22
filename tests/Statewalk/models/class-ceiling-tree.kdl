@@ -1,0 +1,101 @@
+// Nested work inside running work, charged once and in full. A run's measured use is its whole tree (Runner), so a run nested in it is in
+// that measure already: the class charges it with its parent, whether the parent was admitted by a pass or started on a booking (running,
+// never admitted). The re-review of #113 at 33a9f98 found nested runs of a running parent charged twice: only an admitted parent booked
+// its nested run, so it fell through to the hold's labels and was charged beside its parent's tree. The re-review at 62c4c18 found the
+// other side: a parent started on a booking has no booking of its own, so its tree was charged only what its parent last measured, and a
+// parent not sampled yet (or whose tree sampler failed) left a nested run measured at its full size charged nothing. A tree is charged the
+// larger of its parent's measure and what its nested runs are charged. Both sides are bound: a pass that admits has room for everything
+// measured (room-means-room), and a pass that says full is full (full-means-full).
+//
+// Ceiling 4: a member hold booking 1 whose work is a run a of its task, step and run (started on the hold's booking, running and never
+// admitted); a runs `tman run` as b (TMAN_RUN_ID = a), which measures 3 when it runs. a's own use is too small to count; its measure is
+// its tree's: unsampled (no measure), Small (sampled without b) or Big (sampled with b; a later sample after b ends finds it Small). The
+// hold's group is charged its booking (1) or, when a is Big or b runs, 3. Members p1, p2 of 1 come and go, and a member x of 1 is
+// judged: admitted when the class has room for it, told the class is full otherwise. The verdict stands until the next pass.
+model "class-ceiling-tree"
+fixture "ci-class-tree"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "TreeChild" {
+    state "Waits" initial=#true terminal=#true observe="b: not started"
+    state "Running" terminal=#true observe="running inside a's tree, measured at 3"
+    instance "b"
+    action "startB" environment=#true description="a starts b" {
+        requires "x is Waits"
+        move from="Waits" to="Running"
+        roles "work"
+    }
+    action "endsB" environment=#true description="b ends" {
+        requires "x is Waits"
+        move from="Running" to="Waits"
+        roles "work"
+    }
+}
+
+machine "TreeParent" {
+    state "Unsampled" initial=#true terminal=#true observe="a: no measure yet (or its tree sampler failed)"
+    state "Small" terminal=#true observe="a's tree measured without b"
+    state "Big" terminal=#true observe="a's tree measured with b: 3"
+    instance "a"
+    action "sampleSmall" environment=#true description="a's tree is sampled while b does not run" {
+        requires "x is Waits and not (b is Running)"
+        move from="Unsampled" to="Small"
+        move from="Big" to="Small"
+        roles "work"
+    }
+    action "sampleBig" environment=#true description="a's tree is sampled while b runs" {
+        requires "x is Waits and b is Running"
+        move from="Unsampled" to="Big"
+        move from="Small" to="Big"
+        roles "work"
+    }
+}
+
+machine "TreeMember" {
+    state "Waits" initial=#true terminal=#true observe="a member of 1"
+    state "Admitted" terminal=#true observe="admitted"
+    instance "p1"
+    instance "p2"
+    action "admitP" description="the class has room for it" {
+        requires "x is Waits and (((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 <= 4) or (not (a is Big or b is Running) and 1 + count(TreeMember, Admitted) + 1 <= 4))"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsP" environment=#true description="it ends" {
+        requires "x is Waits"
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+machine "Judged" {
+    state "Waits" initial=#true terminal=#true observe="x: a member of 1, waiting"
+    state "Admitted" terminal=#true observe="admitted"
+    state "ToldFull" terminal=#true observe="told the class is at its ceiling"
+    instance "x"
+    // the hold's group is charged the larger of its booking (1) and its work's tree: the larger of a's measure and b's charge
+    action "admitX" description="the class has room for it" {
+        requires "((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 <= 4) or (not (a is Big or b is Running) and 1 + count(TreeMember, Admitted) + 1 <= 4)"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "tellX" description="the class has no room for it" {
+        requires "((a is Big or b is Running) and 3 + count(TreeMember, Admitted) + 1 > 4) or (not (a is Big or b is Running) and 1 + count(TreeMember, Admitted) + 1 > 4)"
+        move from="Waits" to="ToldFull"
+        roles "pass"
+    }
+    action "againX" environment=#true description="the next pass judges it again" {
+        move from="ToldFull" to="Waits"
+        roles "work"
+    }
+    action "endsX" environment=#true description="it ends" {
+        move from="Admitted" to="Waits"
+        roles "work"
+    }
+}
+
+// a member admitted is one the class has room for beside everything measured: the hold's booking, b's measure, a's measure, p1, p2
+invariant "room-means-room" "not (x is Admitted and 1 + count(TreeMember, Admitted) + 1 > 4) and not (x is Admitted and b is Running and 3 + count(TreeMember, Admitted) + 1 > 4) and not (x is Admitted and a is Big and 3 + count(TreeMember, Admitted) + 1 > 4)"
+// a member told the class is full is one the class has no room for: what is measured leaves none
+invariant "full-means-full" "not (x is ToldFull and 3 + count(TreeMember, Admitted) + 1 <= 4) and not (x is ToldFull and not (b is Running) and not (a is Big) and 1 + count(TreeMember, Admitted) + 1 <= 4)"

@@ -107,8 +107,10 @@ public static class QueueReport
     }
 
     /// <summary>`tman queue --json`. Entries are filtered by <paramref name="filter"/>; the totals never are.</summary>
+    /// <param name="classes">Each class of runs and its memory ceiling (<see cref="RunClass.Report"/>); none when null.</param>
+    /// <param name="configErrors">Declarations the machine config refused without refusing the file (<see cref="Config.MachineConfigErrors"/>).</param>
     public static string Json(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now,
-        Capacity.Surface? surface = null) =>
+        Capacity.Surface? surface = null, IReadOnlyList<RunClass.Snapshot>? classes = null, IReadOnlyList<string>? configErrors = null) =>
         JsonReport.Document(w =>
         {
             // this machine's clock: every *At below is in it, and has an *InSeconds beside it relative to this (N5)
@@ -121,6 +123,23 @@ public static class QueueReport
             Physical(w, surface);
             Pressure(w, now);
             w.WriteEndObject();
+            w.WriteStartArray("configErrors");
+            foreach (var e in configErrors ?? []) w.WriteStringValue(e);
+            w.WriteEndArray();
+            // a class's ceiling counts its members in every queue, so it is the machine's, beside the queues
+            w.WriteStartArray("classes");
+            foreach (var c in classes ?? [])
+            {
+                w.WriteStartObject();
+                w.WriteString("name", c.Name);
+                w.WriteNumber("ceilingMb", c.CeilingMb);
+                w.WriteNumber("heldMb", c.HeldMb);
+                w.WriteNumber("waiting", c.Waiting);
+                // two files may declare the class: each copy applies, and is told apart by the file it came from
+                if (c.Source is not null) w.WriteString("source", c.Source);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
             w.WriteStartArray("queues");
             foreach (var q in queues)
             {
@@ -253,10 +272,14 @@ public static class QueueReport
         });
 
     /// <summary>`tman queue`: one block per queue, the totals line first.</summary>
-    public static string Text(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now)
+    public static string Text(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now,
+        IReadOnlyList<RunClass.Snapshot>? classes = null, IReadOnlyList<string>? configErrors = null)
     {
         var sb = new StringBuilder();
+        foreach (var e in configErrors ?? []) sb.AppendLine($"config error: {e}");
         if (PressureState.Current(now) is { } pressure && GateLines(pressure) is { Length: > 0 } gates) sb.AppendLine(gates);
+        foreach (var c in classes ?? [])
+            sb.AppendLine($"class \"{c.Name}\": ceiling {Canon.Mem(c.CeilingMb)}; held {Canon.Mem(c.HeldMb)}; {c.Waiting} waiting on the ceiling");
         foreach (var q in queues)
         {
             if (sb.Length > 0) sb.AppendLine();

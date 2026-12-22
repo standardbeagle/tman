@@ -46,6 +46,22 @@ public sealed record RunCeiling(
     /// <c>mem</c> is required — a ceiling with no memory figure is not the ceiling this exists for; the
     /// rest are optional, and the service figures default to the run figures.
     /// </summary>
+    /// <summary>
+    /// This ceiling and <paramref name="other"/> as one, each figure the lower: the machine's ceiling declared in two config files binds
+    /// at its strictest (<see cref="Config.ParseMachine"/>). A cores figure one copy leaves unset (no cores ceiling) is the other's. The
+    /// service figures are compared as each copy resolved them: a copy that names none has its run figures there (<see cref="Read"/>). The override variable
+    /// is kept only when both copies name the same one, so a copy that has none is not escaped by the other's; the advice is the first's.
+    /// </summary>
+    internal RunCeiling Stricter(RunCeiling other)
+    {
+        static double? Lower(double? a, double? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
+        return new RunCeiling(
+            Math.Min(MemMb, other.MemMb), Lower(Cores, other.Cores),
+            Math.Min(ServiceMemMb, other.ServiceMemMb), Lower(ServiceCores, other.ServiceCores),
+            OverrideEnv == other.OverrideEnv ? OverrideEnv : null,
+            Advice ?? other.Advice);
+    }
+
     internal static RunCeiling Read(KdlNode n, string where, Func<KdlNode, string, double> parseCores,
         Func<KdlNode, string, long> parseMem)
     {
