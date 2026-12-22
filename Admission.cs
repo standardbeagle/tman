@@ -722,7 +722,7 @@ public static class Admission
         bool StartsBesideHolds(RunRecord w) =>
             (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(CostOf(w)) && candidateKeepsTheBudget;
         // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
-        // (only services, holds no history ends and outside load left), or, for a run the starvation or exclusive rule starts, what is
+        // (only services and holds no history ends left: outside load is not counted, since it ends on its own clock), or, for a run the starvation or exclusive rule starts, what is
         // left keeps the bookings within the budget and its slots free; a hold, past the bound, starts on an empty queue. A waiter
         // nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with room for it
         // (design §8, INV-D3)
@@ -772,7 +772,7 @@ public static class Admission
             var position = Position(candidate, all);
             // a hold taken by an admitted run's own work (a CI job's step, a tman run's child: RunRecord.WithinRun) keeps no place in
             // line: that run may be waiting on it, and a waiter ahead may be waiting for that run to end. Room is all it waits for
-            if (position is > 1 && !(candidate.Hold && candidate.WithinRun is not null))
+            if (position is > 1 && !TakenByAdmittedWork(candidate, all))
             {
                 // a run keeps its place only ahead of waiters it could delay. An exclusive waiter
                 // waits for finite runs to drain, not for room, so judging a newcomer against its
@@ -931,6 +931,21 @@ public static class Admission
     /// <summary>The bound for a machine whose `scheduler { backfill-until }` says <paramref name="declared"/> (null: it does not say).</summary>
     internal static TimeSpan BackfillUntil(TimeSpan? declared) =>
         (declared ?? DefaultBackfillUntil) is var t && t > StarvationBound ? t : StarvationBound;
+
+    /// <summary>
+    /// True when hold <paramref name="hold"/> was taken by an admitted run's own work (<see cref="RunRecord.WithinRun"/>): the run its
+    /// TMAN_RUN_ID names is admitted, or running, among <paramref name="all"/>, or is the peer surface's (<c>peer:&lt;id&gt;</c>, a Windows CI
+    /// job's steps: that run is in the peer's store, which a pass does not read). A TMAN_RUN_ID that names no such run (a stale
+    /// environment, an id no record has: the CI hooks once wrote <c>ci-&lt;runner&gt;</c>) makes the hold no run's work, nothing can be waiting
+    /// on it, and it keeps its place like any hold; taken at its word, it passed every waiter for as long as that environment lasted.
+    /// </summary>
+    internal static bool TakenByAdmittedWork(RunRecord hold, IEnumerable<RunRecord> all) =>
+        hold is { Hold: true, WithinRun: { Length: > 0 } id }
+        && (id.StartsWith(PeerRunPrefix, StringComparison.Ordinal)
+            || all.Any(r => r.Id == id && !r.IsFinished && (r.AdmittedUtc is not null || r.State == RunState.Running)));
+
+    /// <summary>The TMAN_RUN_ID prefix a peer surface's run carries on this one (a Windows CI job's steps: <c>peer:&lt;its hold's id&gt;</c>).</summary>
+    internal const string PeerRunPrefix = "peer:";
 
     /// <summary>
     /// True when <paramref name="run"/> has waited so long that no later run starts ahead of it unless it would end first. An
