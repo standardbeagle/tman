@@ -40,7 +40,7 @@ below 1.0, behavior changes land in minor releases.
   `outerId` names the hold. A parent still queued, or an id no live record has, nests nothing: the run books as its own and
   says `parent-not-admitted` or `unknown-parent`. A parent with no queue nests its children only from inside its own memory
   scope, which holds the whole tree to its ceiling; with no scope (no limit, no systemd user session, Windows) its children
-  book as their own (`parent-unbounded`). `peer:<id>` names a record of the physical-host peer surface (a Windows CI step under
+  book as their own (`parent-unbounded`), and wait for no `max-parallel` slot, which that parent may be holding. `peer:<id>` names a record of the physical-host peer surface (a Windows CI step under
   its job's hold in WSL): it is read from the peer's store and judged the same way, and a peer that cannot be asked nests
   nothing. Before, any value nested, a made-up one included, and skipped every
   queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must

@@ -455,7 +455,10 @@ public static partial class Program
             }
             // bucket first, then queue: a run held up in its own project must not sit on a slot of
             // a queue other projects are waiting for. A light run (LightLane) claims none: its lane has its own limit
-            if (!booked && caps.MaxParallel is { } maxPar && maxPar > 0 && !LightLane.SkipsBucket(record, queue))
+            // nor does the work of a live run that books nothing and has no scope: that run may hold a slot of the same bucket, and keeps
+            // it until this work ends, so this would wait for its own parent
+            if (!booked && nesting.Kind != Nesting.Kind.UnboundedParent && caps.MaxParallel is { } maxPar && maxPar > 0
+                && !LightLane.SkipsBucket(record, queue))
             {
                 slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
                 if (slotFile is null) return Runner.ExitCodeFor(record);

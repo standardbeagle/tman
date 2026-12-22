@@ -593,7 +593,7 @@ for agent holds.
     on the physical-host peer naming `peer:<hold>`; and it refuses when the peer's store does not
     answer within 10 s, since that work cannot be shown absent (a peer store with no `runs/` directory
     has had no tman run there, and has no work). The release and a run about to nest each write
-    before they read: the release marks the hold releasing (`runs/<id>.releasing`) and then looks; the
+    before they read: the release marks the hold releasing (`runs/<id>.<nonce>.releasing`) and then looks; the
     run writes its starting mark and then looks at the hold again (`Nesting.VerifyParentStillHolds`),
     stopping with `parent-released` (exit 75) if it is going. A run under `peer:<hold>` looks in the
     peer's store, for the hold's release mark and its record, and a peer that does not answer stops
