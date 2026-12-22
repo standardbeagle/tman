@@ -1054,7 +1054,7 @@ A hold whose work has used no CPU for two hours (under 2% of a core in every sam
 next in line can have them, until a sample shows CPU again. The same goes for a run, `--service` or not: a web server nobody has
 asked for anything keeps its memory and slots, not its cores. An idle run's cores go only to runs that end, never to a hold or a service:
 those would still be there when it works again, and a queue over its budget with nothing in it to wait for admits nobody. Past the starvation
-bound a run that ends does not wait for an idle run to end either, if its memory fits beside it: like holds and services, it may never do
+bound a run that ends does not wait for an idle run to end either, if its memory and slots fit beside it: like holds and services, it may never do
 so. Runs give up cores only
 on Linux, where the host's measured load still charges what a run started outside its own process tree. `tman queue` says so on its line, and `tman queue --json` says since
 when in `idleSince`. The two hours are measured, never assumed: a run older than the tman that first samples it waits them out, unless the

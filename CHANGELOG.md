@@ -21,10 +21,14 @@ below 1.0, behavior changes land in minor releases.
   only there does the host's measured load charge what a run started outside its own process tree. Model: `tests/Statewalk/models/hold-idle.kdl`.
 - **A starving run no longer waits for an idle run to end.** Past the starvation bound a run starts beside holds and services, one at a time past the
   budget, but it waited for every other admitted run, a server started without `--service` included. On the hub that server's core alone was not
-  enough: eleven small holds and services booked the other one, so four one-core runs would have waited on. A starving run still waits when it needs the idle run's memory, and a starving hold or service
-  always does. Such a hold or service keeps no place in line meanwhile, so what fits starts past it. Model:
+  enough: eleven small holds and services booked the other one, so four one-core runs would have waited on. A starving run still waits when it needs the idle run's memory or slot, and a starving hold or service
+  always does. An idle server that books a slot of this queue with `--also-queue` counts the same. Such a hold or service keeps no place in line meanwhile, so what fits starts past it. Model:
   `tests/Statewalk/models/starving-beside-idle-run.kdl`.
 - **A starving run that fits the measured room starts on it, as one that is not starving does.** Past the bound only the bookings were asked.
+- **An idle server's end, days away, is no longer a start time.** `predictedStartAt` and `expectedStartAt` gave a waiting run of `true` a start on
+  25 December, and a run that ended sooner could pass a starving one by the same estimate. Both now leave out an idle run that is not waited for.
+- **A reading from the future is not trusted.** After the clock was set back, samples and sweep marks kept their old times, so a server could stay idle and
+  unsampled until the clock had caught up. One more than a minute ahead is now taken again.
 - **Idle means under 2% of a core, as written.** A sample's cores were rounded to a tenth before they were compared, so a hold whose work used up to 5%
   counted as idle and lost its cores.
 - **A long gap between two samples hides no work.** CPU used in it was averaged over the whole gap, so a minute of work in five hours read as idle. It now

@@ -221,8 +221,11 @@ Every policy below applies one of these.
 - *Starvation bound.* Past 5 min of line time a waiter starts as soon as no finite run is admitted,
   even beside holds, services and outside load, one admission past the budget
   (`Admits`, `StarvationStarts`). A run idle for 2 h (A1) is not waited for either, by a waiter that ends
-  and whose memory fits beside it: a server started without `--service` never ends, and nothing says so.
-  A starving run that needs the idle run's memory waits for it to end. So does a starving hold or
+  and whose memory and slots fit beside it: a server started without `--service` never ends, and nothing says so.
+  The rule and every projection of a start (by the bookings, by the measured room, in the report) ask that
+  one question (`StartsBesideIdle`): where they differ, later runs pass the waiter for as long as the idle
+  run lasts, or none passes at all. An idle run of another queue that also books a slot here is judged as
+  in its own queue. A starving run that needs the idle run's memory or slot waits for it to end. So does a starving hold or
   service, being charged the idle run's booking; for them it is projected to stay, so one that fits only
   after it has ended keeps no place in line (§8, exclusion (a)). An exclusive run waits until its own
   bound. Model `starving-beside-idle-run.kdl`. Time the pressure gate held the line does
@@ -1088,7 +1091,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     since neither compresses. What tman has no sample of is never idle. Work outside a run's process tree (containers, a build server) is not in
     its samples, so runs lend only where the host's load is measured (Linux): it is charged there as unattributed load, after the user's
     reserve has taken what fits in it. CPU used in a gap between samples counts as if used in 10 min; quiet from before the first sample counts only where the
-    kernel's count for the run's scope and its own tman's readings both prove it. Model `hold-idle.kdl`.
+    kernel's count for the run's scope and its own tman's readings both prove it. A reading from more than a minute in the future, left by a
+    clock that was set back, proves nothing and is taken again. Model `hold-idle.kdl`.
 - **A2. Memory: admit on prediction plus margin, never on hope.** Measured admission stays guarded by
   the floor. The margin is tuned only by the state review, within [0.05, 0.30], at most 20% a step
   (`review_subjects/fleet.py`).
