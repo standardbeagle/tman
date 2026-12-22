@@ -5,7 +5,7 @@
 // Only a hold that tman measures can be idle. Work on the other surface of the machine (on=peer), a hold with no owner pid, and one
 // whose last sample is over ten minutes old show nothing, and nothing seen is not nothing done: they keep their whole booking.
 //
-// A run is held to the same rule, service or not (since 0.28.6): a web server that had used 25 CPU-seconds in 69 hours kept one of a queue's two
+// A run is held to the same rule, service or not (since 0.28.7): a web server that had used 25 CPU-seconds in 69 hours kept one of a queue's two
 // cores while four runs waited. The sweep samples it, not its own tman, and a run nothing has sampled is charged its booking. A run older
 // than the sweep that first reads it is idle at once only when the kernel's count for its scope and its own tman's readings prove the two hours.
 //
@@ -13,8 +13,7 @@
 // over its budget once the run works again, with nothing in it to wait for, and over its budget it admits nobody. A hold's cores still go to
 // anything, as since 0.27: work under a hold is tman's to charge only as long as its owner keeps the hold.
 //
-// A run past the starvation bound does not wait for an idle run to end either, as it waits for no hold or service ("Starver"): a server
-// started without --service never ends, and what it lends may be less than the run needs. One run at a time starts so.
+// What a waiter past the starvation bound does when the lent cores are not enough: starving-beside-idle-run.kdl.
 //
 // hold-idle-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
 //
@@ -189,7 +188,7 @@ machine "Run" {
     }
     action "serverStarts" environment=#true {
         move from="Ended" to="Young"
-        requires "borrower is Absent and starver is Waiting"
+        requires "borrower is Absent"
         roles "process"
         set "share" "1"
         add "q.charged" "1"
@@ -205,13 +204,13 @@ machine "Borrower" {
 
     action "runStarts" {
         move from="Absent" to="RunRunning"
-        requires "server in (Idle, Ended) and starver is Waiting" // protects: one run past the budget at a time
+        requires "server in (Idle, Ended)"
         roles "process"
         set "cores" "1"
     }
     action "serviceOrHoldStarts" {
         move from="Absent" to="StaysRunning"
-        requires "server is Ended and starver is Waiting" // protects: an idle run's cores go only to work that ends
+        requires "server is Ended" // protects: an idle run's cores go only to work that ends
         roles "process"
         set "cores" "1"
     }
@@ -223,30 +222,6 @@ machine "Borrower" {
     }
 }
 
-machine "Starver" {
-    state "Waiting" observe="a run past the starvation bound, too large for what is free even with the server's core lent; the rest is held by holds"
-    state "Running" observe="admitted by the starvation rule: the one run past the budget"
-    state "Stuck" terminal=#true observe="witness: it waits for an idle run to end, and a server never does"
-    instance "starver"
-
-    action "starverStarts" {
-        move from="Waiting" to="Running"
-        requires "server in (Idle, Ended) and borrower is Absent"
-        roles "process"
-    }
-    action "starverWaitsOnIdleWork" environment=#true description="witness: only a rule that waits for idle work to end enables this" {
-        move from="Waiting" to="Stuck"
-        requires "server is Idle and borrower is Absent and not (server in (Idle, Ended) and borrower is Absent)"
-        roles "process"
-    }
-    action "starverEnds" {
-        move from="Running" to="Waiting"
-        roles "process"
-    }
-}
-
-invariant "nobody-waits-for-idle-work-to-end" "not (starver is Stuck)"
-invariant "one-run-past-the-budget" "not (starver is Running) or borrower is Absent"
 invariant "an-over-budget-queue-drains" "server.share + borrower.cores <= 1 or borrower is RunRunning"
 invariant "the-queue-is-charged-the-sum" "q.charged == measured.cores + peer.cores + server.share"
 invariant "an-idle-run-keeps-no-cores" "server in (Young, YoungQuiet, Working, Unseen, UnseenQuiet, Ended) or server.share == 0"

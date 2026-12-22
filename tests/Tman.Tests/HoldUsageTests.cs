@@ -522,6 +522,124 @@ public class HoldUsageTests : IDisposable
         Assert.False(Admits(Waiter("w", 10), first));                  // one past the budget at a time
     }
 
+    static RunRecord Waits(string id, double minutes, double cores = 1, long memMb = 512, Action<RunRecord>? change = null)
+    {
+        var w = new RunRecord
+        {
+            Id = id, Command = "true", Args = [], State = RunState.Queued, Queue = "default", Cwd = "/tmp",
+            QueuedUtc = DateTime.UtcNow.AddMinutes(-minutes), AdmittedCores = cores, AdmittedMemMb = memMb, RunnerPid = Environment.ProcessId,
+        };
+        change?.Invoke(w);
+        return w;
+    }
+
+    static RunRecord Agents(double cores)
+    {
+        var h = Hold("agents");
+        (h.Queue, h.AdmittedCores, h.AdmittedMemMb, h.OwnerPid) = ("default", cores, 64, null);
+        Store.Save(h);
+        return h;
+    }
+
+    RunRecord IdleServer(long memMb = 512)
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var server = Server();
+        server.AdmittedMemMb = memMb;
+        Store.Save(server);
+        SweptQuietFor(server, 3);
+        Assert.NotNull(HoldUsage.IdleSince(server, DateTime.UtcNow));
+        return server;
+    }
+
+    static readonly NamedQueue TwoCores = new("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024);
+
+    static bool Starts(RunRecord w, RunRecord[] admitted, RunRecord[]? line = null, bool measured = false) =>
+        Admission.Admits(w, TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? _ => true : null);
+
+    /// <summary>A hold or a service is charged the idle server's booking, so neither can start while it lasts: the line does not wait for them.</summary>
+    [Fact]
+    public void AHoldOrServiceThatAnIdleRunKeepsOut_KeepsNoPlaceInLine()
+    {
+        RunRecord[] admitted = [IdleServer(), Agents(1.15)];
+        var starving = Waits("w", 10);
+        Assert.True(Starts(starving, admitted));
+        Assert.True(Starts(starving, admitted, [Waits("hold", 20, 0.1, 64, r => r.Hold = true)]));
+        Assert.True(Starts(starving, admitted, [Waits("service", 20, 1, 512, r => r.Service = true)]));
+        Assert.False(Starts(starving, admitted, [Waits("run", 20)]));      // one that can start keeps its place
+
+        admitted = [IdleServer(), Agents(0.2)];
+        var big = Waits("hold", 20, 1, 512, r => r.Hold = true);
+        var service = Waits("service", 20, 1, 512, r => r.Service = true);
+        Assert.False(Starts(big, admitted));
+        Assert.False(Starts(service, admitted));
+        Assert.True(Starts(Waits("later", 1, 0.1, 64, r => r.Hold = true), admitted, [big]));      // INV-D3
+        Assert.True(Starts(Waits("later", 1, 0.1, 64, r => r.Hold = true), admitted, [service]));
+        Assert.True(Starts(Waits("later", 1, 0.5), admitted, [service]));
+        // the server works: it may end, and both keep their places as before
+        var working = Server("s2");
+        Store.Save(working);
+        Assert.False(Starts(Waits("later", 1, 0.1, 64, r => r.Hold = true), [working, admitted[1]], [big]));
+    }
+
+    /// <summary>Projected to end at its age again, the server was days from it, and every run with a history ended first.</summary>
+    [Fact]
+    public void RunsThatEndSooner_DoNotPassAStarvingRunForAsLongAsAnIdleRunLasts()
+    {
+        var server = IdleServer();
+        var running = Waits("running", 30, 0.2, 512, r => (r.State, r.AdmittedUtc, r.Prediction) =
+            (RunState.Running, DateTime.UtcNow.AddMinutes(-1), new History.Prediction { WallSeconds = 180, MedianWallSeconds = 180 }));
+        RunRecord[] admitted = [server, Agents(0.9), running];
+        var head = Waits("head", 20, 1.2);
+        RunRecord Later(double seconds) => Waits("later", 1, 0.2, 512, r => r.Prediction = new() { WallSeconds = seconds, MedianWallSeconds = seconds });
+        Assert.False(Starts(head, admitted));
+        Assert.False(Starts(Later(600), admitted, [head]));                // it would run on past the moment the head can start
+        Assert.True(Starts(Later(60), admitted, [head]));
+        var eta = Admission.StartEta(Admission.CostOf(head), [.. admitted], null, TwoCores, DateTime.UtcNow, out var on, out var fits, waiter: head);
+        Assert.InRange(eta!.Value, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(3));
+        Assert.Equal(["running"], on.Select(r => r.Id));
+        Assert.False(fits);
+        Assert.True(Starts(head, [server, admitted[1]]));                  // and then it does start
+    }
+
+    /// <summary>The hub, 2026-12-22: `tman queue --json` gave four runs of `true` a start on 25 December, when an idle web server was projected to end.</summary>
+    [Fact]
+    public void TheQueueReport_GivesNoStartDaysAway_ForARunNoBusyRunHoldsUp()
+    {
+        RunRecord[] admitted = [IdleServer(), Agents(1.15)];
+        var snap = QueueReport.Take(TwoCores, [.. admitted, Waits("w", 1)], null, null, DateTime.UtcNow);
+        using var json = System.Text.Json.JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), DateTime.UtcNow));
+        var w = json.RootElement.GetProperty("queues")[0].GetProperty("waiting").EnumerateArray().Single(r => r.GetProperty("id").GetString() == "w");
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, w.GetProperty("predictedStartAt").ValueKind);
+    }
+
+    [Fact]
+    public void AStarvingRunWaitsForTheMemoryAnIdleRunHolds()
+    {
+        RunRecord[] admitted = [IdleServer(6000), Agents(1.5)];
+        Assert.True(Starts(Waits("w", 10, 1, 2000), admitted));
+        var large = Waits("w", 10, 1, 4000);
+        Assert.False(Starts(large, admitted));
+        // it waits for the idle run to end, which a hung test does: projected as any run past its history
+        Assert.True(Admission.StartEta(Admission.CostOf(large), [admitted[0]], null, TwoCores, DateTime.UtcNow, out _, out _, waiter: large) > DateTime.UtcNow.AddHours(1));
+    }
+
+    [Fact]
+    public void AStarvingRunThatFitsTheMeasuredRoom_StartsAsOneThatIsNotStarvingDoes()
+    {
+        RunRecord[] admitted = [Agents(2.5)];                              // the bookings are past the budget
+        Assert.True(Starts(Waits("w", 1), admitted, measured: true));
+        Assert.True(Starts(Waits("w", 10), admitted, measured: true));
+        Assert.False(Starts(Waits("w", 10), admitted));
+    }
+
+    [Fact]
+    public void ASweepWithNothingDue_IsStillASweep()
+    {
+        HoldUsage.SampleLive();
+        Assert.True(File.Exists(Store.MarkerPath("hold-usage.swept")));    // or every pass would read the whole store again
+    }
+
     [Fact]
     public void AWaitersPassSamples_WithNobodyRunningATmanCommand()
     {

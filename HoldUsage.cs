@@ -182,13 +182,13 @@ internal static class HoldUsage
                 RemoveOrphans();
             }
             if (!SweepDue(now)) return;
+            // also when nothing turns out to be due: whoever comes by next would read the whole store again to find that out (SampleLive)
+            File.WriteAllBytes(Marker, []);
             // last tried, not last read: work that cannot be read would otherwise be first in every sweep and could fill all its places
             static DateTime? Tried(RunRecord? side) => side is null ? null : side.SampleTriedUtc > side.UsageAtUtc || side.UsageAtUtc is null ? side.SampleTriedUtc : side.UsageAtUtc;
             var due = live.Where(r => Swept(r, now)).Select(r => (r, side: ReadSide(r.Id, out var there), there))
                 .Where(x => !x.there && (Tried(x.side) is not { } at || now - at >= (x.r.Hold ? MinGap : RunGap)))
                 .OrderBy(x => Tried(x.side) ?? DateTime.MinValue).Take(PerSweep).ToList();
-            if (due.Count == 0) return;
-            File.WriteAllBytes(Marker, []);
             foreach (var (swept, side, _) in due)
             {
                 var u = side ?? new RunRecord { Id = swept.Id, Command = "hold", Args = [] };

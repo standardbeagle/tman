@@ -235,7 +235,7 @@ public static class Measured
             (cores, mem) = (cores - b.Cores, mem - b.MemMb);
         }
         var at = now;
-        foreach (var (run, end) in admitted.Where(r => Admission.Projected(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
+        foreach (var (run, end) in admitted.Where(r => Admission.EndsFor(head, r, now) && !Admission.PassedIt(r, head, queue, now)).Select(r => (Run: r, End: Admission.PredictedEnd(r, now))).OrderBy(e => e.End ?? DateTime.MaxValue))
         {
             if (need.MemMb <= mem && need.Cores <= cores + 1e-9) return at;
             if (end is not { } e) return null;
@@ -259,7 +259,7 @@ public static class Measured
         var need = CandidateCost(run, Admission.CostOf(run));
         var (cores, mem) = (room.FreeCores, room.FreeMemMb);
         var ends = new List<(DateTime At, double Cores, long MemMb)>();
-        foreach (var r in admitted.Where(Admission.Projected))
+        foreach (var r in admitted.Where(r => Admission.EndsFor(run, r, now)))
             ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + ToComeMb(r, now)));
         foreach (var w in waiting.Where(w => w.Id != run.Id))
         {
