@@ -324,15 +324,40 @@ public class HoldTransferTests : IDisposable
         Assert.Equal(1, refused.Exit);
         Assert.Contains("peer:" + step.Id, refused.Err);
 
+        // the store itself gone (a stopped VM's mount): its work cannot be shown absent, and --force is named as the way through
         File.Delete(Path.Combine(peerRuns, step.Id + ".json"));
         Directory.Delete(peerRuns);
+        Directory.Delete(peer.Path);
         var unread = await Tman("release", id);
         Assert.Equal(1, unread.Exit);
         Assert.Contains("peer", unread.Err);
+        Assert.Contains("--force", unread.Err);
         Assert.Equal("running", (await Run(id)).GetProperty("state").GetString());
 
         Directory.CreateDirectory(peerRuns);
         Assert.Equal(0, (await Tman("release", id)).Exit);
+    }
+
+    // review of #97 (5): a configured peer where no tman has run yet has no runs directory, and that blocked every release for good
+    [Fact]
+    public async Task APeerStoreWithNoRunsDirectory_HasNoWork_AndTheHoldIsReleased()
+    {
+        using var peer = new TempDir();
+        _home.WriteFile("tman.kdl", $$"""
+            queue "agents" {
+                slots 1
+                queue-timeout "2m"
+            }
+            physical-host "box" {
+                cores 64
+                mem "64g"
+                peer "{{peer.Path.Replace("\\", "/")}}"
+            }
+            """);
+        var id = await HoldFor(Owner());
+        var released = await Tman("release", id);
+        Assert.True(released.Exit == 0, released.Err);
+        Assert.Equal("exited", (await Run(id)).GetProperty("state").GetString());
     }
 }
 

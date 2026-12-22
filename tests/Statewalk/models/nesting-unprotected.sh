@@ -86,10 +86,22 @@ variant leftover-mark a-dead-runners-mark-stops-no-child \
   'requires "sp in (Gone, DiedStarting)" bound=#true' 'requires "sp is Gone" bound=#true'
 # review of #97 (4): the release read only saved records, and a run whose record was not saved yet nested under a released hold
 variant release-reads-no-marks a-released-hold-pays-for-nothing-running \
-  'requires "rk in (Asked, Decided, Stopped, Done)"' 'requires "rk in (Asked, Decided, Marked, Verified, Stopped, Done)"'
+  'requires "rk in (Asked, Decided, Stopped, Done) and rp in (Asked, Decided, Stopped, Done)"' \
+  'requires "rk in (Asked, Decided, Marked, Verified, Stopped, Done) and rp in (Asked, Decided, Marked, Verified, Stopped, Done)"'
 # review of #97 (4): the run decided once and never looked at the hold again after it marked its start
 variant run-looks-once a-released-hold-pays-for-nothing-running \
-  "to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh is Live\" bound=#true" "to=\"Verified\"${nl}        roles \"runner\""
+  "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead)\" bound=#true" \
+  "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\""
+# review of #97 (5): a run under `peer:<hold>` never looked at the hold again after it marked its start
+variant peer-run-looks-once a-peer-run-of-a-released-hold-is-not-running \
+  "PeerParentGoing): the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead)\" bound=#true" \
+  "PeerParentGoing): the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\""
+# review of #97 (5): a release mark named no releaser, so one a killed release left stopped every run under the hold for its life
+variant releasing-mark-outlives-releaser a-dead-releaser-stops-no-run \
+  "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh in (Live, ReleaserDead)\" bound=#true" \
+  "no live process is releasing it: the run starts its command\" {${nl}        move from=\"Marked\" to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh is Live\" bound=#true" \
+  "or is gone: parent-released, the mark taken back\" {${nl}        move from=\"Marked\" to=\"Stopped\"${nl}        roles \"runner\"${nl}        requires \"rh in (Releasing, Released)\" bound=#true" \
+  "or is gone: parent-released, the mark taken back\" {${nl}        move from=\"Marked\" to=\"Stopped\"${nl}        roles \"runner\"${nl}        requires \"rh in (Releasing, Released, ReleaserDead)\" bound=#true"
 model=$here/nesting.kdl
 # review of #97 (4): the release asked State != Queued, and read a hold admitted but not saved Running as one still in line
 variant release-admitted-unsaved a-nested-run-is-paid-for \

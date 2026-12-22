@@ -806,4 +806,91 @@ public class NestingRunTests : IDisposable
         // four ended ancestors at ParentSaveWait (2 s) each took 8 s; one shared wait takes 2 s
         Assert.True(took.Elapsed < TimeSpan.FromSeconds(5), $"took {took.Elapsed}");
     }
+
+    void PeerHold(string peerStore, string id)
+    {
+        var me = ProcUtil.OwnStart();
+        var hold = new RunRecord
+        {
+            Id = id, Command = "hold", Args = [], State = RunState.Running, Queue = "default", Hold = true,
+            AdmittedUtc = DateTime.UtcNow, AdmittedCores = 4, AdmittedMemMb = 8192,
+            QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            Pid = 1, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks, RunnerPid = 1, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        Directory.CreateDirectory(Path.Combine(peerStore, "runs"));
+        File.WriteAllText(Path.Combine(peerStore, "runs", id + ".json"),
+            System.Text.Json.JsonSerializer.Serialize(hold, RunRecordJsonContext.Default.RunRecord));
+    }
+
+    // review of #97 (5): a run under `peer:<hold>` never looked at the hold again after its mark, so it raced the peer's release
+    [UnixFact("runs the true binary")]
+    public async Task ARunUnderAPeerHoldBeingReleased_StopsAsAnInfrastructureFault()
+    {
+        using var peer = new TempDir();
+        PeerConfig(peer.Path);
+        PeerHold(peer.Path, "0123456789abcdef");
+        File.WriteAllText(Path.Combine(peer.Path, "runs", "0123456789abcdef.releasing"), "");
+        var e = await Assert.ThrowsAsync<KnownError>(() => Run("peer:0123456789abcdef"));
+        Assert.Equal(Runner.ExitStoppedByTman, e.ExitCode);
+        Assert.Contains("parent-released", e.Message);
+    }
+
+    // review of #97 (5): a release killed mid-scan left its mark, and every run under the live hold stopped for the hold's life
+    [UnixFact("runs the true binary")]
+    public async Task AReleaseMarkWhoseReleaserDied_StopsNoRun_AndTheSweepRemovesIt()
+    {
+        LiveParent.Save("00000000000000a2", cores: 2, memMb: 2048, hold: true, queue: "q");
+        var (pid, utc, ticks) = GonePid();
+        var mark = Path.Combine(_home.Path, "runs", "00000000000000a2.releasing");
+        File.WriteAllText(mark, $"pid={pid}\nstart={utc.Ticks}\nticks={ticks}\n");
+        var (exit, err, mine) = await Run("00000000000000a2");
+        Assert.True(exit == 0, err);
+        Assert.Equal("00000000000000a2", mine.ParentId);
+        Reaper.Sweep(TimeSpan.FromDays(1), quiet: true);
+        Assert.False(File.Exists(mark));
+    }
+
+    // review of #97 (5): a mark naming this process's pid was taken as live without its start, though a runner that died may
+    // have left that pid to this process
+    [Fact]
+    public async Task AMarkNamingThisPidWithAnotherStart_IsNoStartUnderWay()
+    {
+        var id = RunRecord.NewId();
+        var me = ProcUtil.OwnStart();
+        WriteMark(_home.Path, id, Environment.ProcessId, me.Utc - TimeSpan.FromHours(1), me.Ticks is { } t ? t - 1000 : null);
+        var found = await Task.Run(() => Nesting.LoadLive(id, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(1500)))
+            .WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Null(found);
+    }
+
+    // review of #97 (5): a mark that could not be written was ignored, and a run nested under a hold whose release could not see it
+    [Fact]
+    public void AStartingMarkThatCannotBeWritten_RefusesTheRun()
+    {
+        var id = RunRecord.NewId();
+        Directory.CreateDirectory(MarkPath(_home.Path, id));
+        // by reflection, so the same test compiles against the code before the fix, whose MarkStarting had no way to refuse
+        var mark = typeof(Store).GetMethod(nameof(Store.MarkStarting), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        object?[] args = mark.GetParameters().Length == 4 ? [id, "00000000000000a3", null, true] : [id, "00000000000000a3", null];
+        var e = Assert.Throws<System.Reflection.TargetInvocationException>(() => mark.Invoke(null, args));
+        Assert.IsType<KnownError>(e.InnerException);
+    }
+
+    // review of #97 (5): the runner rewrote its mark in place, truncate then write, and a release scanning in between read a mark
+    // naming no parent. Written whole, a reader always finds the parent
+    [Fact]
+    public async Task AStartingMarkRewritten_IsNeverReadWithoutItsParent()
+    {
+        var id = RunRecord.NewId();
+        Directory.CreateDirectory(Path.Combine(_home.Path, "runs"));
+        Store.MarkStarting(id, "00000000000000a4");
+        using var stop = new CancellationTokenSource();
+        var writer = Task.Run(() => { while (!stop.IsCancellationRequested) Store.MarkStarting(id, "00000000000000a4"); });
+        var missed = 0;
+        for (var i = 0; i < 3000; i++)
+            if (!Store.StartingUnder("00000000000000a4").Contains(id)) missed++;
+        stop.Cancel();
+        await writer.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(0, missed);
+    }
 }
