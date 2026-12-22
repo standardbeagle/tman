@@ -33,6 +33,19 @@ below 1.0, behavior changes land in minor releases.
   so two learners do not stack; its job's durations still project its end, and its use is still recorded in the job's history. It is
   not passed down through `TMAN_LABELS`: the runs a job starts are booked by their own history.
 
+### Fixed
+
+- **max-cpu never culls unless asked to.** max-cpu is a limit the kernel holds; where no quota can be set (macOS, no user manager, no
+  delegated cpu controller, or a run nested in a tman run's memory scope, which it may not leave and in which a scope cannot be made)
+  0.28.2 fell back to culling a tree that stayed above it. On beagle-ab2 (2026-12-22) a `.tman.kdl` alias with `defaults { max-cpu 98 }`,
+  nested in fleet-run's scope, was culled at exit 126 for using the cores it had, at least 12 runs in an evening. Now tman says once
+  that the limit cannot be held here and the run goes on (`CpuHold.Unheld`); only `--max-cpu-action kill` culls.
+- **A nested run ended by a limit tells its outer run why.** A cull (126), max-time (124) or stall (125) in a nested tman run reached
+  its outer run only as the exit, which its outcome read as `tool-missing`. The nested run now writes its cause (`limit-cpu`,
+  `limit-mem`, `limit-max-time`, `limit-stall`, `limit-culled`) to the exit hint file its outer run gave it, and the outer run's
+  outcome is `infra-failed` with that cause, on the matching exit only. Only the outer run's own hint file in this store is written.
+  Model: `tests/Statewalk/models/max-cpu-hold.kdl`; new outcome vectors in `outcome-vectors.json`.
+
 ## [0.28.2] - 2026-12-22
 
 ### Added

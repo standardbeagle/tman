@@ -75,6 +75,31 @@ public static class Runner
     /// </summary>
     public const string ExitHintEnvVar = "TMAN_EXIT_HINT_FILE";
 
+    /// <summary>
+    /// A nested run ended by one of tman's own limits says so to the run it is nested in, through the exit hint file that run gave it
+    /// (<see cref="ExitHintEnvVar"/>, in this environment): the outer run sees only the exit (126 for a cull, 124, 125), which says
+    /// nothing of why, and its outcome was <c>tool-missing</c> or, read by fleet-run off a grandchild, <c>exit-unknown</c> (beagle-ab2,
+    /// 2026-12-22). The word is this run's own outcome cause (<c>limit-cpu</c>, <c>limit-mem</c>, …), which
+    /// <see cref="RunOutcome.Classify"/> takes on the matching exit. Only a hint file of this store's own runs is written: the path
+    /// comes from the environment, and tman writes nowhere an environment variable alone names.
+    /// </summary>
+    internal static void TellParentWhyItEnded(RunRecord record)
+    {
+        if (Environment.GetEnvironmentVariable(ParentIdEnvVar) is not { Length: > 0 } parent) return;
+        if (Environment.GetEnvironmentVariable(ExitHintEnvVar) is not { Length: > 0 } path) return;
+        if (RunOutcome.Of(record) is not { Cause: { } cause } || !RunOutcome.LimitHints.Contains(cause)) return;
+        if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(Store.ExitHintPathFor(parent)), StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine($"tman: not telling the outer run why this one ended: its exit hint file is not run {parent}'s in this store");
+            return;
+        }
+        try { File.WriteAllText(path, cause); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"tman: could not tell the outer run why this one ended ({e.Message}); its outcome reads only the exit");
+        }
+    }
+
     const int MonitorTickMs = 1000;
     /// <summary>How often a capped run looks for a grant a pass raised (<see cref="Arbiter.RaisedGrant"/>): a read of its own record.</summary>
     static readonly TimeSpan GrantLookEvery = TimeSpan.FromSeconds(5);
@@ -473,8 +498,8 @@ public static class Runner
                 { killReason = $"no output or activity for {st} (tree: {treeDiag})"; killState = RunState.Stalled; }
                 else if (caps.MaxMemMb is { } mm && memMb > mm)
                 { killReason = $"tree memory {memMb}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
-                // a limit the kernel holds is the point of max-cpu: the tree is throttled, never culled
-                else if (caps.MaxCpuPct is { } mc && !confinement.HoldsCpu)
+                // max-cpu is a limit the kernel holds, or none where it cannot: only `max-cpu-action kill` culls (CpuHold.Unheld)
+                else if (caps.MaxCpuPct is { } mc && caps.KillsOnCpu() && !confinement.HoldsCpu)
                 {
                     cpuBreaches = cpuPct > mc ? cpuBreaches + 1 : 0;
                     if (cpuBreaches >= CpuBreachLimit)
@@ -599,6 +624,7 @@ public static class Runner
                 record.State = killState;
                 record.KillReason = killReason;
                 if (killState == RunState.Culled) record.CulledBy = culledBy;
+                TellParentWhyItEnded(record);
             }
             else if (TryReadExitCode(proc) is { } exitCode)
             {

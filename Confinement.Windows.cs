@@ -98,7 +98,7 @@ public sealed partial class Confinement
     /// <summary>
     /// The child could not join a job carrying a CPU rate cap — a job nested in one whose limits
     /// conflict with it can be refused. max-cpu is not worth the run: the cap is taken off, the
-    /// child joins with the other limits, and max-cpu is culled on instead. False when there was no
+    /// child joins with the other limits, and the run goes on without max-cpu (never culled on it). False when there was no
     /// cap to take off, or the child still cannot join.
     /// </summary>
     [SupportedOSPlatform("windows")]
@@ -110,9 +110,7 @@ public sealed partial class Confinement
         if (!SetInformationJobObject(_job, JobObjectCpuRateControlInformationClass, ref off, Marshal.SizeOf<JobObjectCpuRateControlInformation>())
             || !AssignProcessToJobObject(_job, proc.Handle))
             return false;
-        _cpuHold = CpuHold.Sampled;
-        Console.Error.WriteLine(
-            $"tman: max-cpu cannot be held by the job ({new Win32Exception(error).Message}); culling a tree that stays above it instead");
+        SayUnheld($"the job cannot carry it: {new Win32Exception(error).Message}");
         return true;
     }
 

@@ -1,0 +1,127 @@
+// How a run's max-cpu is held, and when tman may cull on it (Confinement, CpuHold; Runner's cull). max-cpu is a LIMIT by default: the
+// kernel throttles the tree to it (a systemd scope's CPUQuota, a delegated cgroup's cpu.max, an enclosing cgroup, a Windows job). Where no
+// quota can be set (macOS; no user manager; a run nested in a tman run's memory scope, which it may not leave) tman 0.28.2 fell back to
+// sampling and culling — and on beagle-ab2 (2026-12-22) a .tman.kdl alias with `max-cpu 98`, nested in fleet-run's scope, was culled at
+// exit 126 for using the cores it had, its outer run recorded as `tool-missing` and fleet-run's as `exit-unknown`. Now:
+// - a limit that cannot be held is said once and the run goes on (CpuHold.Unheld); only `max-cpu-action kill` culls (CpuHold.Sampled);
+// - a nested run ended by a limit writes its cause to the exit hint file its outer run gave it before it exits
+//   (Runner.TellParentWhyItEnded), and the outer run's outcome names the limit (Outcome.Classify), not the bare exit.
+//
+// Checked: one run "run" with its action "act" (Limit, or Kill asked for), how it is held "hold", whether its tree is above max-cpu
+// "tree" (the environment moves it), the exit hint "hint" and the outer run's record "outer".
+// Not modelled: the quota arithmetic and which machines can set one (ConfinementTests), the three-sample window (a cull needs the tree
+// above; how long is RunnerTests'), memory and time limits (the same hint path, LimitHintTests).
+// Each protection was checked taken out, and fails (tests/Statewalk/models/max-cpu-hold-unprotected.sh).
+model "max-cpu-hold"
+fixture "one-nested-run"
+actor "tman" role="tman"
+actor "work" role="work"
+
+machine "Action" {
+    state "Limit" initial=#true terminal=#true observe="max-cpu-action limit, the default: throttle, never kill"
+    state "Kill" terminal=#true observe="max-cpu-action kill: cull a tree that stays above max-cpu"
+    instance "act"
+    action "asksKill" environment=#true description="the caller passes --max-cpu-action kill" {
+        requires "hold is Pending"
+        move from="Limit" to="Kill"
+        roles "work"
+    }
+}
+
+machine "Hold" {
+    state "Pending" initial=#true observe="the run is being placed"
+    state "Kernel" terminal=#true observe="a quota holds the tree: scope, cgroup, enclosing or job"
+    state "Unheld" terminal=#true observe="no quota can be set here: said once, the run goes on without it"
+    state "Sampled" terminal=#true observe="max-cpu-action kill: tman samples the tree and culls above max-cpu"
+    instance "hold"
+    action "quotaSet" description="a scope, leaf, enclosing cgroup or job takes the quota" {
+        requires "act is Limit"
+        move from="Pending" to="Kernel"
+        roles "tman"
+    }
+    action "noQuota" description="macOS, no user manager, no delegated cpu controller, or nested in a tman memory scope" {
+        requires "act is Limit"
+        move from="Pending" to="Unheld"
+        roles "tman"
+    }
+    action "samples" {
+        requires "act is Kill"
+        move from="Pending" to="Sampled"
+        roles "tman"
+    }
+}
+
+machine "Tree" {
+    state "Below" initial=#true terminal=#true observe="the tree uses less than max-cpu"
+    state "Above" terminal=#true observe="the tree uses more than max-cpu"
+    instance "tree"
+    action "busy" environment=#true {
+        requires "run is Running"
+        move from="Below" to="Above"
+        roles "work"
+    }
+    action "idle" environment=#true {
+        requires "run is Running"
+        move from="Above" to="Below"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Pending" initial=#true observe="being placed"
+    state "Running" observe="its tree runs"
+    state "Culling" observe="tman has killed the tree and is ending the run"
+    state "Done" terminal=#true observe="its command exited"
+    state "Culled" terminal=#true observe="ended by tman's cull, exit 126"
+    instance "run"
+    action "starts" {
+        requires "not (hold is Pending)"
+        move from="Pending" to="Running"
+        roles "tman"
+    }
+    action "cull" description="three samples above max-cpu, on a tree tman samples" {
+        requires "tree is Above and hold is Sampled"
+        move from="Running" to="Culling"
+        roles "tman"
+    }
+    action "exitsCulled" description="the runner exits 126 once its record, and its outer run's hint, are written" {
+        requires "hint is Written"
+        move from="Culling" to="Culled"
+        roles "tman"
+    }
+    action "finishes" environment=#true {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "Hint" {
+    state "Absent" initial=#true terminal=#true observe="the outer run's exit hint file holds nothing"
+    state "Written" terminal=#true observe="the nested run wrote its limit cause (limit-cpu) to it"
+    instance "hint"
+    action "tell" description="Runner.TellParentWhyItEnded" {
+        requires "run is Culling"
+        move from="Absent" to="Written"
+        roles "tman"
+    }
+}
+
+machine "Outer" {
+    state "Waits" initial=#true terminal=#true observe="the outer run waits for its command"
+    state "ByHint" terminal=#true observe="recorded by the hint: infra-failed / limit-cpu"
+    state "ByExit" terminal=#true observe="recorded by the exit alone: 0, or 126 read as tool-missing"
+    instance "outer"
+    action "recordsByHint" {
+        requires "hint is Written and (run is Done or run is Culled)"
+        move from="Waits" to="ByHint"
+        roles "tman"
+    }
+    action "recordsByExit" {
+        requires "hint is Absent and (run is Done or run is Culled)"
+        move from="Waits" to="ByExit"
+        roles "tman"
+    }
+}
+
+invariant "a-limit-is-never-culled" "not (run in (Culling, Culled) and act is Limit)"
+invariant "a-cull-is-named-to-the-outer-run" "not (outer is ByExit and run is Culled)"
