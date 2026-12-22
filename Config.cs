@@ -241,7 +241,7 @@ public static class Config
             // the text's length says where it ends: a line of the file's own is never read as the next file's marker
             // a line break in a file's name would split its marker line and refuse the whole config: the name is written escaped (it
             // only names the file in errors and reports)
-            sb.Append(BundleSource).Append(text.Length).Append(' ').Append(file.Replace("\n", "\\n").Replace("\r", "\\r")).Append('\n').Append(text);
+            sb.Append(BundleSource).Append(text.Length).Append(' ').Append(file.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r")).Append('\n').Append(text);
         }
         return sb.ToString();
     }

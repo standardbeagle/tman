@@ -50,7 +50,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         BookedBy(waiter, all) is not null ? 0 : Math.Min(Admission.CostOf(waiter).MemMb, CeilingMb);
 
     /// <summary>
-    /// What the class's admitted members are charged now, in every queue. A member no admitted run books is charged what admission
+    /// What the class's members are charged now, admitted or running, in every queue. A member no admitted run books is charged what admission
     /// charges it (its booking or its measured use, the larger), never more than the whole ceiling. Work an admitted run books
     /// (<see cref="BookedBy"/>) is charged with its booker: a run's nested runs are in its own tree, so its measured use counts them
     /// already; a hold's work runs outside the hold (its own process does nothing), so a hold is charged the larger of its booking and
@@ -64,7 +64,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         var charged = new List<RunRecord>();
         // admitted, or running without an admission: a run of an admitted hold's task, step and run (Admission.HoldOfSameWork) and a nested
         // run start on their booker's booking with no pass, so they are never admitted; counting only admitted work charged them to nobody
-        foreach (var r in records.Where(r => IsAdmitted(r) || r is { State: RunState.Running, AdmittedUtc: null }))
+        foreach (var r in records.Where(Takes))
         {
             var booker = BookedBy(r, records);
             if (booker is null) { if (Member(r)) charged.Add(r); }
@@ -85,14 +85,26 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     /// wait, and is charged within the hold's booking until the hold's work takes more than that; never the host's room
     /// (docs/design/scheduling.md §6.1, C8).
     /// </summary>
-    internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all)
+    internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all) => BookedBy(r, all, 0);
+
+    RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all, int depth)
     {
         if (r.Hold) return null;
-        if (r.ParentId is { Length: > 0 } parent && all.FirstOrDefault(o => o.Id == parent && IsAdmitted(o)) is { } p && Member(p)) return p;
+        // its parent, admitted or running (a run started on its booker's booking is running and never admitted), when the parent's tree
+        // is charged to this class: the parent is a member, or work a member books. Its memory is in that tree's measure; matched by its
+        // labels instead, it was charged a second time beside it (the re-review of #113 at 33a9f98)
+        if (r.ParentId is { Length: > 0 } parent && all.FirstOrDefault(o => o.Id == parent && Takes(o)) is { } p && ChargedHere(p, all, depth)) return p;
         if (r.Labels is not { Count: > 0 } labels) return null;
         if (Admission.HoldOfSameWork(r.Queue ?? "", labels, all.Where(o => o.Id != r.Id)) is { } same && Member(same)) return same;
         return all.FirstOrDefault(h => h.Id != r.Id && h is { Hold: true } && IsAdmitted(h) && Member(h) && IsWorkOf(labels, h.Labels!));
     }
+
+    /// <summary>True when <paramref name="r"/>'s tree is charged to this class: it is a member, or work a member books. Bounded, as a chain of parent ids is data.</summary>
+    bool ChargedHere(RunRecord r, IEnumerable<RunRecord> all, int depth) =>
+        Member(r) || (depth < 16 && BookedBy(r, all, depth + 1) is not null);
+
+    /// <summary>Admitted, or running without an admission (work started on its booker's booking): what takes memory now.</summary>
+    static bool Takes(RunRecord r) => IsAdmitted(r) || r is { State: RunState.Running, AdmittedUtc: null };
 
     bool IsWorkOf(IReadOnlyDictionary<string, string> labels, IReadOnlyDictionary<string, string> held)
     {
