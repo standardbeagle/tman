@@ -44,7 +44,9 @@ below 1.0, behavior changes land in minor releases.
   its outer run only as the exit, which its outcome read as `tool-missing`. The nested run now writes its cause (`limit-cpu`,
   `limit-mem`, `limit-max-time`, `limit-stall`, `limit-culled`) to the exit hint file its outer run gave it, and the outer run's
   outcome is `infra-failed` with that cause, on the matching exit only. Only the outer run's own hint file in this store is written.
-  Model: `tests/Statewalk/models/max-cpu-hold.kdl`; new outcome vectors in `outcome-vectors.json`.
+  The word names the nested run (`limit-cpu-<id>`), and the outer run takes it only from a run nested in it that ended by that cause
+  within 10s of its own end, so a stale one (a tolerated limit, then an unrelated exit 125) cannot turn a real failure into an infra
+  fault. An outer run ended that way passes the cause on, so three deep the top run names it too. Model: `tests/Statewalk/models/max-cpu-hold.kdl`; new outcome vectors in `outcome-vectors.json`.
 
 ## [0.28.2] - 2026-12-22
 

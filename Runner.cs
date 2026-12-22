@@ -76,6 +76,36 @@ public static class Runner
     public const string ExitHintEnvVar = "TMAN_EXIT_HINT_FILE";
 
     /// <summary>
+    /// How soon after a nested run's limit word was written the outer run must end for the word to count: a word from a nested run that
+    /// ended a while before (<c>tman run --stall 5m -- probe || true</c>, then a later step exits 125) is not why the outer run ended.
+    /// </summary>
+    internal static readonly TimeSpan LimitHintFreshFor = TimeSpan.FromSeconds(10);
+
+    static readonly System.Text.RegularExpressions.Regex LimitHintWord =
+        new(@"^(limit-[a-z-]+)-([0-9a-f]{" + RunRecord.IdLength + "})$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The exit hint left for <paramref name="outer"/>, removed as it is read. A program's own word is taken as it is. A limit word a nested
+    /// run wrote (<c>&lt;cause&gt;-&lt;its id&gt;</c>, <see cref="TellParentWhyItEnded"/>) is taken as its cause only when that run is nested in this
+    /// one, ended by that cause, and wrote it within <see cref="LimitHintFreshFor"/> of now; otherwise it is dropped, and said.
+    /// </summary>
+    internal static string? TakeExitHintFor(RunRecord outer, DateTime nowUtc)
+    {
+        var hint = Store.TakeExitHint(outer.Id, out DateTime? writtenUtc);
+        if (hint is null || LimitHintWord.Match(hint) is not { Success: true } m) return hint;
+        var (cause, id) = (m.Groups[1].Value, m.Groups[2].Value);
+        if (!RunOutcome.LimitHints.Contains(cause)) return hint;
+        string? why =
+            Store.Load(id) is not { } nested || nested.ParentId != outer.Id ? $"run {id} is not nested in this one"
+            : RunOutcome.Of(nested)?.Cause != cause ? $"run {id} did not end by {cause}"
+            : writtenUtc is not { } at || nowUtc - at > LimitHintFreshFor ? $"run {id} ended more than {LimitHintFreshFor.TotalSeconds:0}s before this one did"
+            : null;
+        if (why is null) return cause;
+        Console.Error.WriteLine($"tman: this run's outcome does not take {cause} from a nested run: {why}, so it is not why this one ended");
+        return null;
+    }
+
+    /// <summary>
     /// A nested run ended by one of tman's own limits says so to the run it is nested in, through the exit hint file that run gave it
     /// (<see cref="ExitHintEnvVar"/>, in this environment): the outer run sees only the exit (126 for a cull, 124, 125), which says
     /// nothing of why, and its outcome was <c>tool-missing</c> or, read by fleet-run off a grandchild, <c>exit-unknown</c> (beagle-ab2,
@@ -93,7 +123,7 @@ public static class Runner
             Console.Error.WriteLine($"tman: not telling the outer run why this one ended: its exit hint file is not run {parent}'s in this store");
             return;
         }
-        try { File.WriteAllText(path, cause); }
+        try { File.WriteAllText(path, $"{cause}-{record.Id}"); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"tman: could not tell the outer run why this one ended ({e.Message}); its outcome reads only the exit");
@@ -630,7 +660,9 @@ public static class Runner
             {
                 record.State = RunState.Exited;
                 record.ExitCode = exitCode;
-                record.ExitHint = Store.TakeExitHint(record.Id);
+                record.ExitHint = TakeExitHintFor(record, DateTime.UtcNow);
+                // ended by a nested run's limit it took: passed on, so a run three deep still names it at the top
+                TellParentWhyItEnded(record);
             }
             else
             {

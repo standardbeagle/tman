@@ -8,10 +8,15 @@ sampling and culling — and on beagle-ab2 (2026-12-22) a .tman.kdl alias with `
 exit 126 for using the cores it had, its outer run recorded as `tool-missing` and fleet-run's as `exit-unknown`. Now:
 - a limit that cannot be held is said once and the run goes on (CpuHold.Unheld); only `max-cpu-action kill` culls (CpuHold.Sampled);
 - a nested run ended by a limit writes its cause to the exit hint file its outer run gave it before it exits
-  (Runner.TellParentWhyItEnded), and the outer run's outcome names the limit (Outcome.Classify), not the bare exit.
+  (Runner.TellParentWhyItEnded), and the outer run's outcome names the limit (Outcome.Classify), not the bare exit;
+- the outer run takes that word only when the nested run is why it ended (Runner.TakeExitHintFor: nested in it, ended by that cause,
+  written within 10s of its end). Review of 0.28.3 (#119): a tolerated limit (`tman run --stall 5m -- probe || true`) followed by an
+  unrelated exit 125 read as limit-stall, a real failure turned into an infra fault — the first model had no later step to show it;
+- an outer run ended by a word it took passes it on, so three deep the top run names it (the first model had one level only).
 
 Checked: one run "run" with its action "act" (Limit, or Kill asked for), how it is held "hold", whether its tree is above max-cpu
-"tree" (the environment moves it), the exit hint "hint" and the outer run's record "outer".
+"tree" (the environment moves it), the exit hint "hint", the outer run's program "step" (it may go on to a later step that fails), the
+outer run's record "outer", the hint it passes up "uphint", the outer runner's exit "outerproc", and the top run's record "top".
 Not modelled: the quota arithmetic and which machines can set one (ConfinementTests), the three-sample window (a cull needs the tree
 above; how long is RunnerTests'), memory and time limits (the same hint path, LimitHintTests).
 Each protection was checked taken out, and fails (tests/Statewalk/models/max-cpu-hold-unprotected.sh).
@@ -78,8 +83,50 @@ stateDiagram-v2
 stateDiagram-v2
     %% max-cpu-hold: machine Outer
     [*] --> Waits
-    Waits --> ByHint : recordsByHint by tman [hint is Written and (run is Done or run is Culled)]
-    Waits --> ByExit : recordsByExit by tman [hint is Absent and (run is Done or run is Culled)]
+    Waits --> ByHint : recordsByHint by tman [hint is Written and step is Nested and (run is Done or run is Culled)]
+    Waits --> ByExit : recordsByExit by tman [(hint is Absent or step is LaterFailed) and (run is Done or run is Culled)]
+    Waits --> [*]
+    ByHint --> [*]
+    ByExit --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% max-cpu-hold: machine Step
+    [*] --> Nested
+    Nested --> LaterFailed : laterStepFails by work [(run is Done or run is Culled) and outer is Waits]
+    Nested --> [*]
+    LaterFailed --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% max-cpu-hold: machine UpHint
+    [*] --> Absent
+    Absent --> Written : passOn by tman [outer is ByHint and outerproc is Running]
+    Absent --> [*]
+    Written --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% max-cpu-hold: machine OuterProc
+    [*] --> Running
+    Running --> Exited : outerExits by tman [not (outer is Waits) and (outer is ByExit or uphint is Written)]
+    Running --> [*]
+    Exited --> [*]
+
+```
+
+```mermaid
+stateDiagram-v2
+    %% max-cpu-hold: machine Top
+    [*] --> Waits
+    Waits --> ByHint : topByHint by tman [uphint is Written and outerproc is Exited]
+    Waits --> ByExit : topByExit by tman [uphint is Absent and outerproc is Exited]
     Waits --> [*]
     ByHint --> [*]
     ByExit --> [*]
@@ -178,18 +225,68 @@ machine Outer (instances outer)
     ByHint [terminal]: recorded by the hint: infra-failed / limit-cpu
     ByExit [terminal]: recorded by the exit alone: 0, or 126 read as tool-missing
   actions:
-    recordsByHint (by tman)
+    recordsByHint (by tman): Runner.TakeExitHintFor: the word is fresh, from the run that ended this one
       moves: Waits -> ByHint
-      requires: hint is Written and (run is Done or run is Culled)
+      requires: hint is Written and step is Nested and (run is Done or run is Culled)
       refusals: (not stated in the model)
       controls: (not stated in the model)
-    recordsByExit (by tman)
+    recordsByExit (by tman): no word, or one the outer run's own later step made stale
       moves: Waits -> ByExit
-      requires: hint is Absent and (run is Done or run is Culled)
+      requires: (hint is Absent or step is LaterFailed) and (run is Done or run is Culled)
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+
+machine Step (instances step)
+  observable states:
+    Nested [terminal]: the outer run's program ends with the nested run's exit
+    LaterFailed [terminal]: it tolerated the nested run's end and a later step failed, past the word's 10s
+  actions:
+    laterStepFails (by work) [environment]
+      moves: Nested -> LaterFailed
+      requires: (run is Done or run is Culled) and outer is Waits
+
+machine UpHint (instances uphint)
+  observable states:
+    Absent [terminal]: the top run's exit hint file holds nothing
+    Written [terminal]: the outer run passed the limit on (limit-cpu-<its id>)
+  actions:
+    passOn (by tman): Runner.TellParentWhyItEnded on the Exited path, after the hint it took
+      moves: Absent -> Written
+      requires: outer is ByHint and outerproc is Running
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+
+machine OuterProc (instances outerproc)
+  observable states:
+    Running [terminal]: the outer runner is still running
+    Exited [terminal]: the outer runner has exited with its program's code
+  actions:
+    outerExits (by tman): the outer runner exits once its record, and any word it passes up, are written
+      moves: Running -> Exited
+      requires: not (outer is Waits) and (outer is ByExit or uphint is Written)
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+
+machine Top (instances top)
+  observable states:
+    Waits [terminal]: the top run (fleet-run's) waits for the outer run
+    ByHint [terminal]: recorded by the word the outer run passed up
+    ByExit [terminal]: recorded by the outer run's exit alone
+  actions:
+    topByHint (by tman)
+      moves: Waits -> ByHint
+      requires: uphint is Written and outerproc is Exited
+      refusals: (not stated in the model)
+      controls: (not stated in the model)
+    topByExit (by tman)
+      moves: Waits -> ByExit
+      requires: uphint is Absent and outerproc is Exited
       refusals: (not stated in the model)
       controls: (not stated in the model)
 
 rules:
   a-limit-is-never-culled: not (run in (Culling, Culled) and act is Limit)
-  a-cull-is-named-to-the-outer-run: not (outer is ByExit and run is Culled)
+  a-cull-is-named-to-the-outer-run: not (outer is ByExit and run is Culled and step is Nested)
+  a-later-failure-keeps-its-own-outcome: not (outer is ByHint and step is LaterFailed)
+  a-cull-is-named-at-the-top: not (top is ByExit and outer is ByHint)
 ```

@@ -46,10 +46,8 @@ public sealed partial class Confinement
             if (SetInformationJobObject(_job, JobObjectCpuRateControlInformationClass, ref rate, Marshal.SizeOf<JobObjectCpuRateControlInformation>()))
                 _cpuHold = CpuHold.Job;
             else
-                // the run is not refused for a limit it asked to be held to: it is culled on, as before
-                Console.Error.WriteLine(
-                    $"tman: max-cpu cannot be held by the job ({new Win32Exception(Marshal.GetLastWin32Error()).Message}); " +
-                    "culling a tree that stays above it instead");
+                // the run is not refused for a limit it asked to be held to, nor culled on it: it goes on without it
+                SayUnheld($"the job cannot carry it: {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
         }
 
         _port = CreateIoCompletionPort(InvalidHandle, IntPtr.Zero, UIntPtr.Zero, 1);

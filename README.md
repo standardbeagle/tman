@@ -1588,7 +1588,13 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   not retry (no label) counts as `queue-timeout`. A program may write one word to the file
   `$TMAN_EXIT_HINT_FILE` names before it exits: `busy` before an exit 75 says the exit is a busy exit by
   design (`cancelled` / `busy` by `owner`), not `tempfail`. tman reads the hint only for an exit the
-  program made, records it as `exitHint`, and removes the file. A hold released with a reason starting
+  program made, records it as `exitHint`, and removes the file. tman writes to that file itself when the
+  run is a nested tman run ended by one of its own limits: `<cause>-<its id>` (`limit-cpu-…`,
+  `limit-mem-…`, `limit-max-time-…`, `limit-stall-…`). The outer run takes the cause, on the exit that
+  limit gives (126, 124, 125), only from a run nested in it that ended that way within 10s of the outer
+  run's own end; a stale one (a tolerated `|| true` limit, then a later failing step) is dropped and
+  said. An outer run ended that way passes the cause on to its own outer run, so a run three deep still
+  names it at the top. A hold released with a reason starting
   `no-room:` (`tman release --reason "no-room: …"`, the CI hook giving up after its whole wait) is
   `infra-failed` / `no-room`, not `passed`.
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,

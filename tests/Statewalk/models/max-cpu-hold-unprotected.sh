@@ -32,4 +32,8 @@ variant unheld-culls a-limit-is-never-culled 'requires "tree is Above and hold i
 # 0.28.2: the nested run exits 126 and tells its outer run nothing
 variant no-hint a-cull-is-named-to-the-outer-run 'requires "hint is Written"
         move from="Culling" to="Culled"' 'move from="Culling" to="Culled"'
+# 0.28.3 before review: the outer run took any limit word in its hint file, however stale
+variant stale-hint-taken a-later-failure-keeps-its-own-outcome 'requires "hint is Written and step is Nested and (run is Done or run is Culled)"' 'requires "hint is Written and (run is Done or run is Culled)"'
+# 0.28.3 before review: only a run ended by its own limit told its outer run; one ended by a word it took passed nothing up
+variant no-pass-on a-cull-is-named-at-the-top 'requires "not (outer is Waits) and (outer is ByExit or uphint is Written)"' 'requires "not (outer is Waits)"'
 exit $failed

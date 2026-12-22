@@ -309,7 +309,7 @@ public sealed partial class Confinement : IDisposable
         if (OperatingSystem.IsMacOS())
             return "limit-cpus and limit-mem cannot be enforced on macOS, which offers an unprivileged " +
                    "process neither CPU affinity nor a memory ceiling for a process tree; " +
-                   "max-mem and max-cpu cull on samples instead";
+                   "max-mem culls on samples instead, and max-cpu goes on without a quota (max-cpu-action kill culls on samples)";
         if (!OperatingSystem.IsLinux() || caps.LimitMemMb is null) return null;
         // a nested run makes no cgroup (see MemScopeEnvVar), so needs nothing to make one with
         if (Environment.GetEnvironmentVariable(MemScopeEnvVar) is { Length: > 0 }) return null;
