@@ -9,6 +9,31 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
+  cores or memory) books its own cores and memory under the run-ceiling, skipping only the hold's slot, and its record's
+  `outerId` names the hold. A parent still queued, or an id no live record has, nests nothing: the run books as its own and
+  says `parent-not-admitted` or `unknown-parent`. A parent with no queue nests its children only from inside its own memory
+  scope, which holds the whole tree to its ceiling; with no scope (no limit, no systemd user session, Windows) its children
+  book as their own (`parent-unbounded`). `peer:<id>` names a record of the physical-host peer surface (a Windows CI step under
+  its job's hold in WSL): it is read from the peer's store and judged the same way, and a peer that cannot be asked nests
+  nothing. Before, any value nested, a made-up one included, and skipped every
+  queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must
+  export its hold's real id first. A slots-only hold's work that needs a slot its hold lacks is refused at once
+  (`nested-needs-slot`), as a nested run is. A run that books as its own under a live parent never books again a
+  slot the parent's tree holds (its main queue or an also-queue), and the tree is walked through `parentId` and
+  `outerId`, so a nested run of a hold's work is refused a slot while the hold keeps another. A parent the arbiter has
+  admitted but whose runner has not saved it `Running` yet is admitted. A memory scope counts only when
+  `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests, and only the memory hierarchy is read
+  (the unified `0::` line or a v1 `memory` line, never `name=systemd`); a run that books as its own drops the variable, so it
+  keeps its own `limit-mem` and the run-ceiling's. A peer record of a schema this tman does not read is named in the
+  `unknown-parent` note. The walk reads each hop where its id lives, so a run under a peer-nested step nests too. A hold that
+  `TMAN_RUN_ID` names decides over work labels that match another hold. An unqueued parent marks itself starting before its
+  record exists (`runs/<id>.starting`), and its child waits for the record rather than book beside it; past 60 s it stops
+  with `parent-unsaved` (exit 75). `tman release` refuses a hold while runs nested under it, or its work, still run. A tree
+  deeper than the walk's 16 records refuses a slot wait rather than guess what the rest holds.
+
 ## [0.28.2] - 2026-12-22
 
 ### Added
@@ -37,28 +62,6 @@ below 1.0, behavior changes land in minor releases.
   the slot and wait for it while the parent kept its own: two parents holding slots A and B, each with a nested run waiting for the
   other's, would wait for ever. A parent holding no slot (a plain booking, a CI job's hold) still lets its nested run book and wait for
   one, which is safe because slot holders wait for nothing (docs/design/scheduling.md §8, D5; gap 10; model `nested-slot.kdl`).
-- `TMAN_RUN_ID` nests a run only under a live parent that books cost. A slots-only hold's work (an agent hold: a slot, no
-  cores or memory) books its own cores and memory under the run-ceiling, skipping only the hold's slot, and its record's
-  `outerId` names the hold. A parent still queued, or an id no live record has, nests nothing: the run books as its own and
-  says `parent-not-admitted` or `unknown-parent`. A parent with no queue nests its children only from inside its own memory
-  scope, which holds the whole tree to its ceiling; with no scope (no limit, no systemd user session, Windows) its children
-  book as their own (`parent-unbounded`). `peer:<id>` names a record of the physical-host peer surface (a Windows CI step under
-  its job's hold in WSL): it is read from the peer's store and judged the same way, and a peer that cannot be asked nests
-  nothing. Before, any value nested, a made-up one included, and skipped every
-  queue, booking and the ceiling. A CI hook or agent that exported a name of its own (dev-setup's `ci-<runner>`) must
-  export its hold's real id first. A slots-only hold's work that needs a slot its hold lacks is refused at once
-  (`nested-needs-slot`), as a nested run is. A run that books as its own under a live parent never books again a
-  slot the parent's tree holds (its main queue or an also-queue), and the tree is walked through `parentId` and
-  `outerId`, so a nested run of a hold's work is refused a slot while the hold keeps another. A parent the arbiter has
-  admitted but whose runner has not saved it `Running` yet is admitted. A memory scope counts only when
-  `/proc/self/cgroup` shows this process in it: `TMAN_MEM_SCOPE` alone no longer nests, and only the memory hierarchy is read
-  (the unified `0::` line or a v1 `memory` line, never `name=systemd`); a run that books as its own drops the variable, so it
-  keeps its own `limit-mem` and the run-ceiling's. A peer record of a schema this tman does not read is named in the
-  `unknown-parent` note. The walk reads each hop where its id lives, so a run under a peer-nested step nests too. A hold that
-  `TMAN_RUN_ID` names decides over work labels that match another hold. An unqueued parent marks itself starting before its
-  record exists (`runs/<id>.starting`), and its child waits for the record rather than book beside it; past 60 s it stops
-  with `parent-unsaved` (exit 75). `tman release` refuses a hold while runs nested under it, or its work, still run. A tree
-  deeper than the walk's 16 records refuses a slot wait rather than guess what the rest holds.
 
 - **The PyPI package is `tman-runner`.** The name `tman` on PyPI belongs to another project, so no release could publish there.
   Install with `uv tool install tman-runner` or `pipx install tman-runner`; the command is still `tman`. npm and the PowerShell
