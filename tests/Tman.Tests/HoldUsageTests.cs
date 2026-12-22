@@ -569,17 +569,17 @@ public class HoldUsageTests : IDisposable
         Assert.False(Starts(starving, admitted, [Waits("run", 20)]));      // one that can start keeps its place
 
         admitted = [IdleServer(), Agents(0.2)];
-        var big = Waits("hold", 20, 1, 512, r => r.Hold = true);
-        var service = Waits("service", 20, 1, 512, r => r.Service = true);
+        var big = Waits("hold", 20, 1.5, 512, r => r.Hold = true);
+        var service = Waits("service", 20, 1.5, 512, r => r.Service = true);
         Assert.False(Starts(big, admitted));
         Assert.False(Starts(service, admitted));
-        Assert.True(Starts(Waits("later", 1, 0.1, 64, r => r.Hold = true), admitted, [big]));      // INV-D3
-        Assert.True(Starts(Waits("later", 1, 0.1, 64, r => r.Hold = true), admitted, [service]));
+        Assert.True(Starts(Waits("later", 1, 0.5, 64, r => r.Hold = true), admitted, [big]));      // INV-D3
+        Assert.True(Starts(Waits("later", 1, 0.5, 64, r => r.Hold = true), admitted, [service]));
         Assert.True(Starts(Waits("later", 1, 0.5), admitted, [service]));
-        // the server works: it may end, and both keep their places as before
+        // the server works: it may end, and the hold keeps its place against one that would delay it
         var working = Server("s2");
         Store.Save(working);
-        Assert.False(Starts(Waits("later", 1, 0.1, 64, r => r.Hold = true), [working, admitted[1]], [big]));
+        Assert.False(Starts(Waits("later", 1, 0.5, 64, r => r.Hold = true), [working, admitted[1]], [big]));
     }
 
     /// <summary>Projected to end at its age again, the server was days from it, and every run with a history ended first.</summary>
