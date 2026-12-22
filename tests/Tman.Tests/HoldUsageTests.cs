@@ -491,6 +491,38 @@ public class HoldUsageTests : IDisposable
     }
 
     [Fact]
+    public void AStarvingRunThatEnds_DoesNotWaitForAnIdleRunToEnd_ThoughItDoesNotFitOnTheCoresLent()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var queue = new NamedQueue("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024);
+        var server = Server();
+        var sessions = Enumerable.Range(0, 11).Select(i => { var h = Hold($"agent{i:00}"); h.Queue = "default"; h.AdmittedCores = 0.1; h.AdmittedMemMb = 64; h.OwnerPid = null; return h; }).ToList();
+        RunRecord Waiter(string id, double minutes) => new()
+        {
+            Id = id, Command = "true", Args = [], State = RunState.Queued, Queue = "default", Cwd = "/tmp",
+            QueuedUtc = DateTime.UtcNow.AddMinutes(-minutes), AdmittedCores = 1, AdmittedMemMb = 512, RunnerPid = Environment.ProcessId,
+        };
+        bool Admits(RunRecord w, params RunRecord[] more)
+        {
+            var all = new List<RunRecord>([server, .. sessions, .. more, w]);
+            return Admission.Admits(w, queue, Admission.CostOf(w), false, all, [server, .. sessions, .. more], null);
+        }
+        foreach (var r in sessions.Append(server)) Store.Save(r);
+        Assert.False(Admits(Waiter("w", 10)));                         // the server works, as far as anybody measured: it may end
+        SweptQuietFor(server, 3);
+        Assert.NotNull(HoldUsage.IdleSince(server, DateTime.UtcNow));
+        Assert.True(Admits(Waiter("w", 10)));
+        Assert.False(Admits(Waiter("w", 1)));                          // 0.9 cores free, and not past the bound
+        var service = Waiter("w", 10);
+        service.Service = true;
+        Assert.False(Admits(service));                                 // it would keep the queue past its budget once the server works
+        var first = Waiter("first", 10);
+        first.State = RunState.Running;
+        first.AdmittedUtc = DateTime.UtcNow;
+        Assert.False(Admits(Waiter("w", 10), first));                  // one past the budget at a time
+    }
+
+    [Fact]
     public void AWaitersPassSamples_WithNobodyRunningATmanCommand()
     {
         _home.WriteFile("tman.kdl", """queue "default" { cores 2; mem "4g" }""");

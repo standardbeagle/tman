@@ -729,7 +729,12 @@ public static class Admission
         // queue already over its budget. One copy, because whether a hold keeps its place behind a waiter is judged by what this rule
         // (or the exclusive rule, the same past the budget) needs of the queue (StartsBesideHolds below)
         bool StarvesPastHolds(RunRecord w) => Starving(w) && (!w.Hold || admitted.Count == 0);
-        bool StarvationStarts(RunRecord w) => onlyUndrainable && StarvesPastHolds(w) && !queue.PeerBusy;
+        // an idle run is nothing to wait for either: a server started without --service never ends, and nobody knows which run is one. So a
+        // starving run that ends starts beside it too. Not one that stays: it is charged the idle run's booking (ChargeFor). The hub,
+        // 2026-12-22: an idle web server's core lent, ten agent sessions booked 1.0 of the 2 cores and a status display 0.05, and four
+        // one-core runs would have gone on waiting for the server to end
+        bool NothingEnds(RunRecord w) => onlyUndrainable || (!Undrainable(w) && admitted.All(r => Undrainable(r) || HoldUsage.IdleSince(r, Clock.UtcNow) is not null));
+        bool StarvationStarts(RunRecord w) => StarvesPastHolds(w) && !queue.PeerBusy && NothingEnds(w);
         bool OverBudget(RunRecord w)
         {
             var charged = ChargesFor(w);

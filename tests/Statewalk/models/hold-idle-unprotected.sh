@@ -42,7 +42,20 @@ variant gap-averaged an-idle-run-was-measured 'move from="Unseen" to="Working"
     }
     action "serverReadingBackQuiet"'
 # the cores given to work that stays: the run wakes, the queue is over its budget for good, and nobody is admitted
-variant service-borrows an-over-budget-queue-drains 'requires "server is Ended" // protects: an idle run'"'"'s cores go only to work that ends' 'requires "server in (Idle, Ended)"'
+variant service-borrows an-over-budget-queue-drains 'requires "server is Ended and starver is Waiting" // protects: an idle run'"'"'s cores go only to work that ends' 'requires "server in (Idle, Ended) and starver is Waiting"'
+# as before: a starving run waits for every admitted run that is no hold or service, an idle server included
+variant idle-work-waited-for nobody-waits-for-idle-work-to-end '"server in (Idle, Ended) and borrower is Absent"
+        roles "process"
+    }
+    action "starverWaitsOnIdleWork" environment=#true description="witness: only a rule that waits for idle work to end enables this" {
+        move from="Waiting" to="Stuck"
+        requires "server is Idle and borrower is Absent and not (server in (Idle, Ended) and borrower is Absent)"' '"server is Ended and borrower is Absent"
+        roles "process"
+    }
+    action "starverWaitsOnIdleWork" environment=#true description="witness: only a rule that waits for idle work to end enables this" {
+        move from="Waiting" to="Stuck"
+        requires "server is Idle and borrower is Absent and not (server is Ended and borrower is Absent)"'
+variant two-past-the-budget one-run-past-the-budget 'requires "server in (Idle, Ended) and starver is Waiting" // protects: one run past the budget at a time' 'requires "server in (Idle, Ended)"'
 # a run that wakes is charged in its own line and not in the queue's sum
 variant wakes-unsummed the-queue-is-charged-the-sum 'set "share" "1" // protects: a run that works is charged
         add "q.charged" "1"' 'set "share" "1"'

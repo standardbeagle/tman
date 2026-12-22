@@ -19,6 +19,9 @@ below 1.0, behavior changes land in minor releases.
   kernel's CPU count for its scope and its own tman's readings must both show it did nothing (Linux, a run with its own scope). An idle run's cores go
   only to runs that end: a hold or a service started on them would leave the queue over its budget for good once the run works again. Linux only, since
   only there does the host's measured load charge what a run started outside its own process tree. Model: `tests/Statewalk/models/hold-idle.kdl`.
+- **A starving run no longer waits for an idle run to end.** Past the starvation bound a run starts beside holds and services, one at a time past the
+  budget, but it waited for every other admitted run, a server started without `--service` included. On the hub that server's core alone was not
+  enough: eleven small holds and services booked the other one, so four one-core runs would have waited on. A starving hold or service still waits.
 - **Idle means under 2% of a core, as written.** A sample's cores were rounded to a tenth before they were compared, so a hold whose work used up to 5%
   counted as idle and lost its cores.
 - **A long gap between two samples hides no work.** CPU used in it was averaged over the whole gap, so a minute of work in five hours read as idle. It now

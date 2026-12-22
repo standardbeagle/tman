@@ -220,7 +220,9 @@ Every policy below applies one of these.
   drainer's projected start no later (`KeepsTheHeadsStart`, 0.27).
 - *Starvation bound.* Past 5 min of line time a waiter starts as soon as no finite run is admitted,
   even beside holds, services and outside load, one admission past the budget
-  (`Admits`, the `starving && onlyUndrainable` branch). Time the pressure gate held the line does
+  (`Admits`, `StarvationStarts`). A run idle for 2 h (A1) is not waited for either, by a waiter that ends:
+  a server started without `--service` never ends, and nothing says so. A starving hold or service still
+  waits for it, being charged its booking, and so does an exclusive run until its own bound. Time the pressure gate held the line does
   not count (`InLine`).
 - *Holds behind a starving or exclusive run* (0.28.3). A later hold keeps no place behind a waiter that
   the starvation or exclusive rule starts beside holds whatever they book (`StartsBesideHolds`: an
@@ -1076,6 +1078,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     of a core, the newest under 10 min old) is charged what it uses now, not its cores booked, until a sample shows CPU again. Waking
     never waits and never stops anyone: cores compress, so both run slower until the borrower ends. So an idle *run's* cores go only to work that
     ends: lent to a hold or a service, they would leave the queue over its budget with nothing in it to wait for, and it would admit nobody.
+    What it lends can still be less than a waiter needs, so past the starvation bound a waiter that ends starts beside it (§3).
     Two limits stay: a hold's idle cores go to anything (as since 0.27), so two holds can still do that, and a server started without
     `--service` borrows as a run. Memory and slots stay charged,
     since neither compresses. What tman has no sample of is never idle. Work outside a run's process tree (containers, a build server) is not in
