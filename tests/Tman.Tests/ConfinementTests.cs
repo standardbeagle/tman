@@ -289,6 +289,9 @@ public class ConfinementRunTests : IDisposable
     [MemScopeFact]
     public async Task ANestedRun_StaysInItsParentsScope()
     {
+        // nested for real: TMAN_RUN_ID names a live parent that books cost, as tman sets it for the parent's children
+        LiveParent.Save("0123456789abcdef", cores: 2, memMb: 2048);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "0123456789abcdef");
         Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-outer.scope");
         // no user manager to ask: a nested run must not need one, since it makes no scope
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _home.Path);
@@ -298,6 +301,20 @@ public class ConfinementRunTests : IDisposable
         Assert.True(exit == 0, stderr);
         Assert.Contains("stays in its parent's memory scope tman-outer.scope", stderr);
         Assert.DoesNotContain("/tman-", File.ReadAllText(Path.Combine(_work.Path, "cgroup")));
+    }
+
+    [LinuxFact("refuses limit-mem where no systemd user manager answers")]
+    public async Task AMemoryScopeNamedWithNoParent_IsNotTrusted_AndLimitMemStillNeedsItsOwnScope()
+    {
+        // TMAN_MEM_SCOPE alone is a string any caller can set: a run that books as its own keeps its own limit-mem
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-outer.scope");
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _home.Path);
+
+        var (exit, stderr) = await Tman("run", "--limit-mem", "96m", "--", "true");
+
+        Assert.Equal(Runner.ExitNotFound, exit);
+        Assert.Contains("no systemd user manager is running", stderr);
+        Assert.DoesNotContain("stays in its parent's memory scope", stderr);
     }
 
     [LinuxFact("refuses limit-mem where no systemd user manager answers")]
