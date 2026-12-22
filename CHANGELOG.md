@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-22
+
 ### Added
 
 - CPU-capped admission: a run whose memory fits, but which waits only on cores, starts at the cores that are free, held to them by a
@@ -61,6 +63,24 @@ below 1.0, behavior changes land in minor releases.
 - **The PyPI package is `tman-runner`.** The name `tman` on PyPI belongs to another project, so no release could publish there.
   Install with `uv tool install tman-runner` or `pipx install tman-runner`; the command is still `tman`. npm and the PowerShell
   Gallery keep their names.
+
+- **A run nothing predicts is charged what it has shown, after 5 minutes.** Measured admission charged such a run its booking less its
+  use as memory still to come for its whole life: on build3 (2026-12-21) two runs booked 3 GB each, used 200 MB, and held 5 GB of the
+  room while 22 runs waited. Once it has run `young-charge-after` (5m) it is charged `young-charge-k` (2.5) times the most it has
+  needed so far, never more than its booking, never less than a minute of its growth; a nested run, and a run with no sampler, keep
+  their booking. Fitted from both runners' recorded need curves: of the runs still going at 5 minutes, 0.9% and 0% outgrew 2.5 times
+  what they had needed by then. While measured admission is not off, each such run logs a `young-charge` line to `measured.jsonl` at
+  its end, with `outgrown`, so the miss rate is measured live; records carry `memNeedAtChargeMb`. `young-charge "off"` restores the
+  booking charge, `"observe"` logs only. docs/design/scheduling.md §13 E5a.
+
+### Fixed
+
+- **The test suite runs as no outer tman's run.** A suite started under fleet-run or `tman test` inherited that run's `TMAN_LABELS`,
+  and every run a test started carried them. fleet-run gives a job `prio=1`, which moves a run five minutes up the line, so
+  `NamedQueueRunTests.AFreeAdmission_GoesToTheEarliestWaiter_NotToTheRunThatAskedFirst` saw its run ahead of a waiter it had placed
+  one minute earlier, and failed in every such full run on build3 while hosted CI, which starts the suite as no run, passed. The
+  suite's module initializer now clears what an outer run hands down (`TMAN_RUN_ID`, `TMAN_WRAPPER_RUN`, `TMAN_LABELS`,
+  `TMAN_EXIT_HINT_FILE`, `CLAUDE_CODE_SESSION_ID`), as it already cleared the memory scope; tman itself is unchanged.
 
 ## [0.28.1] - 2026-12-21
 

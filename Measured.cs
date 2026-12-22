@@ -17,7 +17,7 @@ namespace Tman;
 /// a warm run may grow for a minute at its present rate, and may still reach the rest of its predicted peak — from its history's
 /// memory curve (<see cref="History.Prediction.RestPeakMb"/>, the p90 peak of what is left of runs of the same work at the same point)
 /// when there is one, else its whole predicted peak until it has run 1.5 × its median duration. A run with no prediction may still
-/// take its booking. A hold of running work is in use already; one older than <see cref="HoldSettle"/> may grow by a quarter of what it
+/// take its booking until it has run 5 minutes, then 2.5 times the most it has needed so far, if that is less (<see cref="ShownCharge"/>). A hold of running work is in use already; one older than <see cref="HoldSettle"/> may grow by a quarter of what it
 /// booked over what it was measured to use, and one whose memory has been level for <see cref="HoldUsage.LevelAfter"/> by nothing. A CI job's
 /// hold is taken at what that job's past holds used (<see cref="History.PredictJob"/>), not at its booking.
 /// </para>
@@ -61,8 +61,72 @@ public static class Measured
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
         var growth = n + (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
-        var peak = RestPeak(r, age) ?? booked;
+        var peak = RestPeak(r, age) ?? ShownCharge(r, age, n) ?? booked;
         return Math.Max(0, Math.Max(growth, peak) - n);
+    }
+
+    /// <summary>
+    /// What a run nothing predicts may still reach, once it has run <see cref="YoungChargeSettings.After"/> (scheduling.md §13 E5a):
+    /// <see cref="YoungChargeSettings.K"/> times the most it has needed so far, never more than its booking. Null before then, when
+    /// the switch is off, or with nothing measured: it is charged its booking. Two runs on build3 (2026-12-21) booked 3 GB each, used
+    /// 200 MB and held 5 GB of the queue's room for their whole lives. N and k are fitted from recorded need curves: of the runs still
+    /// going at 5 minutes, 0.9% (build3) and 0% (beagle-ab) outgrew 2.5 times what they had needed by then.
+    /// </summary>
+    internal static long? ShownCharge(RunRecord r, TimeSpan age, long needNow)
+    {
+        var yc = YoungCharge();
+        // a nested run is its parent's work, as the floor reads it (Watcher); and with no sampler (samples "off") there is no "most it
+        // has needed so far", only its use now, which a run between two phases can have dropped far below its peak: both keep the booking
+        if (yc.Mode != Config.Switch.On || age < yc.After || r.ParentId is not null || r.MemNeedMb is not { } shown) return null;
+        var seen = Math.Max(shown, needNow);
+        return seen > 0 ? Math.Min(r.AdmittedMemMb ?? 0, Charged(seen, yc.K)) : null;
+    }
+
+    static long Charged(long seen, double k) => (long)Math.Ceiling(k * seen);
+
+    /// <summary>`young-charge "off"`, `young-charge-after 5m`, `young-charge-k 2.5` (scheduling.md §13 E5a).</summary>
+    /// <param name="Mode">On charges it; observe only logs (<see cref="LogYoungCharge"/>) what it would have charged.</param>
+    internal readonly record struct YoungChargeSettings(Config.Switch Mode, TimeSpan After, double K);
+
+    public static readonly TimeSpan DefaultYoungChargeAfter = TimeSpan.FromMinutes(5);
+    public const double DefaultYoungChargeK = 2.5, MinYoungChargeK = 1.0, MaxYoungChargeK = 10.0;
+
+    internal static YoungChargeSettings YoungCharge()
+    {
+        try
+        {
+            var s = Config.MachineSwitches();
+            return new(s.YoungCharge, s.YoungChargeAfter ?? DefaultYoungChargeAfter, s.YoungChargeK ?? DefaultYoungChargeK);
+        }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException)
+        {
+            return new(Config.Switch.On, DefaultYoungChargeAfter, DefaultYoungChargeK);
+        }
+    }
+
+    /// <summary>
+    /// At a run's end, one <c>young-charge</c> line in <c>measured.jsonl</c> for each run E5a charged: what it had needed at
+    /// <see cref="YoungChargeSettings.After"/>, k times that (what it was charged then), its final need, and whether it outgrew it. The
+    /// fit said 0.9%; these lines are how often it really happens, for the weekly review beside shedding's record mode.
+    /// </summary>
+    internal static void LogYoungCharge(RunRecord r, DateTime now)
+    {
+        if (r.Hold || r.ParentId is not null || r.MemNeedAtChargeMb is not { } atN || atN <= 0 || RestPeak(r, TimeSpan.Zero) is not null) return;
+        var yc = YoungCharge();
+        // with measured admission off nothing was charged by what the run had shown: a line would read as a charge that never was
+        if (yc.Mode == Config.Switch.Off || Settings().Mode == Config.Switch.Off) return;
+        var charged = Charged(atN, yc.K);
+        var booked = r.AdmittedMemMb ?? 0;
+        if (booked <= 0 || charged >= booked) return;   // its booking was the smaller figure: E5a never charged it
+        var final = r.MemNeedMb ?? atN;
+        Log("young-charge", r, yc.Mode, null, now, line =>
+        {
+            line["needAtChargeMb"] = atN;
+            line["k"] = yc.K;
+            line["chargedMb"] = charged;
+            line["finalNeedMb"] = final;
+            line["outgrown"] = final > charged;
+        });
     }
 
     /// <summary>

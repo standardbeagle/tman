@@ -13,9 +13,10 @@ static class TmanProcess
     /// <summary>
     /// The environment a supervisor's own run would hand down, removed so the child is a top-level
     /// tman: under `tman test` this suite carries TMAN_RUN_ID, and a child that inherited it would
-    /// read itself as nested and skip its queue.
+    /// read itself as nested and skip its queue. <see cref="AssumeAnIdleHost"/> clears them from the
+    /// suite's own environment too, so a helper that forgets to remove them hands down nothing.
     /// </summary>
-    static readonly string[] Inherited = ["TMAN_RUN_ID", "TMAN_WRAPPER_RUN", "TMAN_LABELS", "TMAN_EXIT_HINT_FILE", "CLAUDE_CODE_SESSION_ID"];
+    internal static readonly string[] Inherited = ["TMAN_RUN_ID", "TMAN_WRAPPER_RUN", "TMAN_LABELS", "TMAN_EXIT_HINT_FILE", "CLAUDE_CODE_SESSION_ID"];
 
     public sealed record Result(int Exit, string Out, string Err);
 

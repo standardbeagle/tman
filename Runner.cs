@@ -584,6 +584,7 @@ public static class Runner
             record.HeartbeatUtc = Utc();
             record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
             samples?.Finish(record);
+            Measured.LogYoungCharge(record, record.HeartbeatUtc);
             BookingLimits.Finish(record);
             record.ThrottledNow = false;
             record.MemThrottledNow = false;
