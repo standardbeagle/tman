@@ -1337,9 +1337,20 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   charged, the floor and the shedding of §7 act, and E4's log records the to-come it outgrew.
 
   Model: `tests/Statewalk/models/young-charge.kdl` (`fresh-charged-its-booking`,
-  `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`), each failing in its unprotected
-  variant (`young-charge-unprotected.sh`). Replay: `tman-replay queue-now` on the moment above. Ships
-  in 0.28.1, ahead of the rest of step 3, because it is the case that needs no history to fix.
+  `a-prediction-is-charged-by-its-curve`, `never-over-its-booking`,
+  `nested-and-unsampled-keep-their-booking`), each failing in its unprotected variant
+  (`young-charge-unprotected.sh`). The first version's model had one kind of run, so it could not tell a
+  nested or unsampled run from a plain one, and the review that found the under-charge found it in the
+  code: a rule that reads a figure some runs do not have (`MemNeedMb` with no sampler) needs each kind of
+  run that lacks it as a state in the model, or the model proves the rule only for the runs that have it. Replay: `tman-replay queue-now` on the moment above. Ships
+  in 0.28.2, ahead of the rest of step 3, because it is the case that needs no history to fix.
+
+  "No prediction" means no memory prediction: a prediction with no memory figure and no curve is charged
+  this way too. A nested run keeps its booking (it is its parent's work, as the floor reads it), and so
+  does a run with no sampler (`samples "off"`), which has no peak so far, only its use now. `observe`
+  logs what it would have charged and charges the booking; every run it served logs a `young-charge`
+  line at its end (`needAtChargeMb`, `k`, `chargedMb`, `finalNeedMb`, `outgrown`) while measured
+  admission is not off, which is how the 0.9% is checked live.
 - **E6. One owner per memory reserve.** The budget is the host's share for tman (set by the machine's
   setup); the measured margin is tman's allowance for prediction error (tuned only by the state
   review, A2); earlyoom is the host's last resort and is set below the floor, so it fires only after
@@ -1645,7 +1656,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 19 | Projection bias unmeasured; sim calibrated on aggregate hours with no held-out week | rules judged on evidence that may not hold per class | E3 per-cohort calibration with a holdout; E4 | tman | |
 | 20 | No submit backpressure | one agent can queue hundreds of runs across the fleet | F3: client-side wait above 16 per repository | fleet-run | |
 | 21 | Young runs are charged their whole predicted peak as memory to come | live: measured free −0.86 GB while the kernel reported 11 GB available, 18 runs waiting (harm between gaps 4 and 5) | E5: charge the quantile of per-run growth from the same tenth | tman | |
-| 21a | A young run with no prediction is charged its whole booking as memory to come, for its whole life | live: two runs booked 3 GB each, used 200 MB, held 5 GB of room while 22 waited (2026-12-21) | E5a: after 5 min, min(booking, 2.5 × its peak so far) | tman | 0.28.1 |
+| 21a | A young run with no prediction is charged its whole booking as memory to come, for its whole life | live: two runs booked 3 GB each, used 200 MB, held 5 GB of room while 22 waited (2026-12-21) | E5a: after 5 min, min(booking, 2.5 × its peak so far) | tman | 0.28.2 |
 | 22 | A hold whose remote owner died books memory for ever | leaked bookings; `INV-D3` cannot hold | D7: owner lease plus local evidence the work is gone | tman | |
 | 23 | `--also-queue` runs can starve on alternating free resources; `exclusive` is only a 5-min preference | a slot user waits indefinitely; an exclusive E2E shares the machine | S2b, S2c | tman | |
 | 24 | A promise and a drainer can each wait for the other | deadlock at the moment | PM3a: older commitment first | tman | |

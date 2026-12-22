@@ -402,13 +402,17 @@ public static class Config
     /// <param name="MeasuredMargin">`measured-margin 0.1`: the share of the budget measured admission keeps free beyond the prediction.</param>
     /// <param name="SizesKinds">`sizes-kinds "test" "build"`: the `kind` labels `sizes "on"` books the size for; every other run
     /// is observed only. Null (no line) is every run, as before.</param>
+    /// <param name="YoungCharge">`young-charge "off"`: a run nothing predicts is charged its booking as memory to come for its whole life, as
+    /// before 0.28.2; on (the default), once it has run <paramref name="YoungChargeAfter"/> (`young-charge-after 5m`), <paramref name="YoungChargeK"/>
+    /// (`young-charge-k 2.5`) times the most it has needed so far, never more than its booking (<see cref="Tman.Measured.ShownCharge"/>).</param>
     /// <param name="Light">`light "beaglectl" "notify-send"`: programs whose runs are tiny control work, started on the light lane
     /// (<see cref="LightLane"/>) past the line and the bookings. Null (no line): only work whose own history is tiny.</param>
     /// <param name="CpuCapped">`cpu-capped "off"`: a run whose memory fits and which waits only on cores no longer starts at the cores that are free,
     /// held to them (<see cref="Admission.CoreCapped"/>). On unless the file says otherwise; observing logs `would-cap` and admits nothing.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
-        Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null, Switch? CpuCapped = null);
+        Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null, Switch? CpuCapped = null,
+        Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -431,7 +435,9 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "measured" or "measured-margin" or "light" or "cpu-capped")) { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured, measured-margin, light and cpu-capped"); continue; }
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "measured" or "measured-margin" or "light"
+                    or "cpu-capped" or "young-charge" or "young-charge-after" or "young-charge-k"))
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured, measured-margin, light, cpu-capped, young-charge, young-charge-after and young-charge-k"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -481,6 +487,24 @@ public static class Config
                 };
                 continue;
             }
+            if (child.Name == "young-charge-k")
+            {
+                switches = switches with
+                {
+                    YoungChargeK = double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var k) && k >= Tman.Measured.MinYoungChargeK && k <= Tman.Measured.MaxYoungChargeK ? k
+                        : throw new FormatException($"{where}: bad young-charge-k \"{value}\": expected a factor from {Tman.Measured.MinYoungChargeK} to {Tman.Measured.MaxYoungChargeK}, such as 2.5"),
+                };
+                continue;
+            }
+            if (child.Name == "young-charge-after")
+            {
+                switches = switches with
+                {
+                    YoungChargeAfter = Caps.ParseDuration(value) is { } t && t >= Tman.Measured.Warmup ? t
+                        : throw new FormatException($"{where}: bad young-charge-after \"{value}\": expected a duration of at least 1m such as 5m"),
+                };
+                continue;
+            }
             if (child.Name == "backfill-until")
             {
                 switches = switches with
@@ -497,6 +521,7 @@ public static class Config
                 "sizes" => switches with { Sizes = Read() },
                 "measured" => switches with { Measured = Read() },
                 "cpu-capped" => switches with { CpuCapped = Read() },
+                "young-charge" => switches with { YoungCharge = Read() },
                 _ => switches with { Floor = Read() },
             };
         }
