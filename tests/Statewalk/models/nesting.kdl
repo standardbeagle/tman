@@ -22,7 +22,12 @@
 //   only an answer from the peer's store can show; no answer, and it books as its own.
 // - `a-peer-nested-steps-run-nests-too`: a run that a peer-nested step starts books as its own (unknown-parent) only
 //   when that step is not nested: its walk reads the step here and crosses to the peer at the step's parent.
-// - a hold is not released while a run nests under it (`releasedWhileNoWorkRuns`), held by `a-nested-run-is-paid-for`.
+// - a hold is not released while a run nests under it (`releasedWhileNoWorkRuns`, and `releasedAdmittedUnsaved` for a hold
+//   admitted and not yet saved Running), held by `a-nested-run-is-paid-for`; nor a peer's hold while a step here nests under it
+//   or this store does not answer (`peerReleased`), held by `a-peer-nested-step-is-paid-for`. A release racing a run that has
+//   not saved its record is nesting-ids.kdl's. Not modelled: a detached hold whose owner process is gone is ended by the
+//   sweep (Reaper.EndIfOwnerGone) whatever runs under it, and `tman release --force` ends one on purpose; both leave the
+//   work running unbooked, and the second says which.
 //
 // Slots (nesting-slots.kdl) and the ids beside the parent's record (nesting-ids.kdl) are their own models: independent of
 // this one, and the product of all three was past what check explores.
@@ -108,6 +113,12 @@ machine "Parent" {
         move from="CostLive" to="Ended"
         roles "runner"
         requires "c in (Asked, Waiting, WaitingNotAdmitted, OwnRun, Done)"
+    }
+    // admission stamps AdmittedUtc before the runner saves Running: the release reads that record as admitted (Nesting.IsAdmitted)
+    action "releasedAdmittedUnsaved" environment=#true description="tman release on the admitted hold not yet saved Running: refused while a nested run is under it" {
+        move from="AdmittedUnsaved" to="Ended"
+        roles "runner"
+        requires "not (c is NestedRun)"
     }
     action "holdReleased" environment=#true description="the slots-only hold is released" {
         move from="SlotsLive" to="Ended"
@@ -209,10 +220,12 @@ machine "PeerParent" {
     state "PeerEnded" terminal=#true observe="the peer store: the hold's record is finished, or gone"
     instance "q"
 
-    action "peerEnds" environment=#true description="the peer's hold ends while no step nests under it" {
+    // the release runs on the hold's surface and reads this one's store for steps naming `peer:<hold>` (Nesting.PeerWorkUnder):
+    // a step nested here refuses it, and so does a store that does not answer, since its steps cannot be shown absent
+    action "peerReleased" environment=#true description="tman release on the peer's hold: no step here nests under it, and this store answered" {
         move from="PeerLive" to="PeerEnded"
         roles "runner"
-        requires "not (d is NestedRun)"
+        requires "not (d is NestedRun) and link is Reachable"
     }
     action "peerEndsWithItsJob" environment=#true description="the peer's hold ends with its job, the nested step with it" {
         move from="PeerLive" to="PeerEnded"

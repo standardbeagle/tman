@@ -274,6 +274,18 @@ public class NestingDecideTests
     public void AScopeIsProvenOnlyByTheMemoryHierarchy(string cgroup, bool proven) =>
         Assert.Equal(proven, Nesting.ProvenScope("tman-abc.scope", cgroup) is not null);
 
+    // review of #97 (4): the scope was matched by its last segment alone, so a directory of that name made anywhere this user may
+    // write (inside another unit's delegated cgroup, or a leaf's name under some other parent) passed for the parent's scope
+    [Theory]
+    [InlineData("tman-abc.scope", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/agent.service/tman-abc.scope\n", false)]
+    [InlineData("tman-abc.scope", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tman-abc.scope\n", true)]
+    [InlineData("/sys/fs/cgroup/tman/run-0123456789abcdef", "0::/elsewhere/run-0123456789abcdef\n", false)]
+    [InlineData("/sys/fs/cgroup/tman/run-0123456789abcdef", "0::/tman/run-0123456789abcdef\n", true)]
+    [InlineData("/sys/fs/cgroup/tman/run-0123456789abcdef", "0::/tman/run-0123456789abcdef/sub\n", true)]
+    [InlineData("/sys/fs/cgroup/tman/run-0123456789abcdef", "0::/tman/run-0123456789abcdef-other\n", false)]
+    public void AScopeIsMatchedByItsWholePath_NeverByItsLastSegment(string scope, string cgroup, bool proven) =>
+        Assert.Equal(proven, Nesting.ProvenScope(scope, cgroup) is not null);
+
     [Fact]
     public void InsideACgroupNamespace_TheScopeCannotBeShown_AndTheNoteSaysSo()
     {
@@ -705,5 +717,93 @@ public class NestingRunTests : IDisposable
             _home.Path, queue: new Program.QueueJoin(Q, false)).WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(0, exit);
         Assert.Null(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar));
+    }
+
+    /// <summary>A pid no process holds any more: a child started and reaped.</summary>
+    static (int Pid, DateTime Utc, long? Ticks) GonePid()
+    {
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("true") { UseShellExecute = false })!;
+        var start = ProcUtil.StartStamp(p);
+        p.WaitForExit();
+        return (p.Id, start.Utc, start.Ticks);
+    }
+
+    static string MarkPath(string home, string id) => Path.Combine(home, "runs", id + ".starting");
+
+    static void WriteMark(string home, string id, int pid, DateTime startUtc, long? ticks, string? parent = null)
+    {
+        Directory.CreateDirectory(Path.Combine(home, "runs"));
+        File.WriteAllText(MarkPath(home, id), $"pid={pid}\nstart={startUtc.Ticks}\nticks={ticks}\nparent={parent}\nouter=\n");
+    }
+
+    // review of #97 (4): a runner that died between its mark and its save left the mark for good, and every child naming its id
+    // waited out ParentStartDeadline and stopped as parent-unsaved: the mark names its runner now, and a dead one starts nothing
+    [UnixFact("starts and reaps the true binary")]
+    public async Task AMarkWhoseRunnerDied_IsNoStartUnderWay_AndTheChildIsNotStopped()
+    {
+        var id = RunRecord.NewId();
+        var (pid, utc, ticks) = GonePid();
+        WriteMark(_home.Path, id, pid, utc, ticks);
+        var found = await Task.Run(() => Nesting.LoadLive(id, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(1500)))
+            .WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Null(found);
+    }
+
+    [Fact]
+    public async Task AnUnnamedMarkOlderThanAStartTakes_IsALeftover_AndTheChildIsNotStopped()
+    {
+        // an older tman's mark names no runner: past the life of a start it is a leftover, not a parent still starting
+        var id = RunRecord.NewId();
+        Directory.CreateDirectory(Path.Combine(_home.Path, "runs"));
+        File.WriteAllText(MarkPath(_home.Path, id), "");
+        File.SetLastWriteTimeUtc(MarkPath(_home.Path, id), DateTime.UtcNow - TimeSpan.FromMinutes(10));
+        var found = await Task.Run(() => Nesting.LoadLive(id, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(1500)))
+            .WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Null(found);
+    }
+
+    [UnixFact("starts and reaps the true binary")]
+    public void TheSweep_RemovesAMarkWhoseRunnerDied_AndKeepsOneWhoseRunnerLives()
+    {
+        var dead = RunRecord.NewId();
+        var (pid, utc, ticks) = GonePid();
+        WriteMark(_home.Path, dead, pid, utc, ticks);
+        var live = RunRecord.NewId();
+        var me = ProcUtil.OwnStart();
+        WriteMark(_home.Path, live, Environment.ProcessId, me.Utc, me.Ticks);
+        Reaper.Sweep(TimeSpan.FromDays(1), quiet: true);
+        Assert.False(File.Exists(MarkPath(_home.Path, dead)));
+        Assert.True(File.Exists(MarkPath(_home.Path, live)));
+    }
+
+    // review of #97 (4): a run decided it nests, then its hold was released before the run's record was saved, and it ran with
+    // nothing paying for it. The run marks itself and looks again; a release under way stops it
+    [UnixFact("runs the true binary")]
+    public async Task ARunAboutToNestUnderAHoldBeingReleased_StopsAsAnInfrastructureFault()
+    {
+        LiveParent.Save("hold00000000a1", cores: 2, memMb: 2048, hold: true, queue: "q");
+        File.WriteAllText(Path.Combine(_home.Path, "runs", "hold00000000a1.releasing"), "");
+        var e = await Assert.ThrowsAsync<KnownError>(() => Run("hold00000000a1"));
+        Assert.Equal(Runner.ExitStoppedByTman, e.ExitCode);
+        Assert.Contains("parent-released", e.Message);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.starting"));
+    }
+
+    // review of #97 (4): the slot walk paid ParentSaveWait for every ancestor that had ended and been compacted (an issued id
+    // with no record): the short waits of one walk now end together
+    [Fact]
+    public async Task TheSlotWalk_PaysTheShortWaitOnce_NotOncePerEndedAncestor()
+    {
+        string Gone() => RunRecord.NewId();
+        var top = LiveParent.Save(RunRecord.NewId(), hold: true, queue: "q");
+        top.ParentId = Gone(); top.OuterId = Gone(); Store.Save(top);
+        var mid = LiveParent.Save(RunRecord.NewId(), parentId: top.Id);
+        mid.OuterId = Gone(); Store.Save(mid);
+        var low = LiveParent.Save(RunRecord.NewId(), parentId: mid.Id);
+        low.OuterId = Gone(); Store.Save(low);
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        await Task.Run(() => Nesting.HeldAlong(low.Id, Nesting.LoadLive, null, out _)).WaitAsync(TimeSpan.FromSeconds(60));
+        // four ended ancestors at ParentSaveWait (2 s) each took 8 s; one shared wait takes 2 s
+        Assert.True(took.Elapsed < TimeSpan.FromSeconds(5), $"took {took.Elapsed}");
     }
 }

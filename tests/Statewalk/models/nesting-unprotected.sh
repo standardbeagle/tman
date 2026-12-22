@@ -69,7 +69,7 @@ variant release-under-work a-nested-run-is-paid-for \
 model=$here/nesting-ids.kdl
 # review of #97 (3): a parent that saved its record late (past ParentSaveWait) read as unknown, and its child booked beside it
 variant parent-saved-late a-starting-parents-child-never-books-beside-it \
-  'requires "sp is Gone" bound=#true' 'requires "sp in (Gone, Starting)" bound=#true'
+  'requires "sp in (Gone, DiedStarting)" bound=#true' 'requires "sp in (Gone, DiedStarting, Starting)" bound=#true'
 model=$here/nesting.kdl
 # review of #97 (3): the walk read every hop where the first one lived, so a run under a peer-nested step found no parent
 variant peer-hop a-peer-nested-steps-run-nests-too \
@@ -79,4 +79,23 @@ model=$here/nesting-ids.kdl
 variant labels-override the-named-hold-decides \
   'requires "nh is Absent and mh is CostHold" bound=#true' \
   'requires "(nh is Absent and mh is CostHold) or (nh is SlotsOnly and mh in (CostHold, SlotsOnly))" bound=#true'
+model=$here/nesting-ids.kdl
+# review of #97 (4): a starting mark said nothing of its runner, so one left by a runner that died stopped every child naming it
+variant leftover-mark a-dead-runners-mark-stops-no-child \
+  'requires "sp is Starting" bound=#true' 'requires "sp in (Starting, DiedStarting)" bound=#true' \
+  'requires "sp in (Gone, DiedStarting)" bound=#true' 'requires "sp is Gone" bound=#true'
+# review of #97 (4): the release read only saved records, and a run whose record was not saved yet nested under a released hold
+variant release-reads-no-marks a-released-hold-pays-for-nothing-running \
+  'requires "rk in (Asked, Decided, Stopped, Done)"' 'requires "rk in (Asked, Decided, Marked, Verified, Stopped, Done)"'
+# review of #97 (4): the run decided once and never looked at the hold again after it marked its start
+variant run-looks-once a-released-hold-pays-for-nothing-running \
+  "to=\"Verified\"${nl}        roles \"runner\"${nl}        requires \"rh is Live\" bound=#true" "to=\"Verified\"${nl}        roles \"runner\""
+model=$here/nesting.kdl
+# review of #97 (4): the release asked State != Queued, and read a hold admitted but not saved Running as one still in line
+variant release-admitted-unsaved a-nested-run-is-paid-for \
+  "from=\"AdmittedUnsaved\" to=\"Ended\"${nl}        roles \"runner\"${nl}        requires \"not (c is NestedRun)\"" \
+  "from=\"AdmittedUnsaved\" to=\"Ended\"${nl}        roles \"runner\""
+# review of #97 (4): the release never read the peer's store, where the steps nested under `peer:<hold>` are recorded
+variant release-peer-unread a-peer-nested-step-is-paid-for \
+  "${nl}        requires \"not (d is NestedRun) and link is Reachable\"" ""
 exit $failed
