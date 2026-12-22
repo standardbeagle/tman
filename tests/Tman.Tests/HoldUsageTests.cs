@@ -706,7 +706,7 @@ public class HoldUsageTests : IDisposable
         Assert.Equal(1, calls);
         HoldUsage.SampleDetached([server]);
         Assert.Equal(1, calls);                                            // and then it is not due again
-        var own = IdleServer();                                            // a foreground hold reads its own work by the same rule
+        var own = Server("own");                                           // a foreground hold reads its own work by the same rule
         (own.Hold, own.OwnerPid, own.UsageAtUtc) = (true, Environment.ProcessId, ahead);
         HoldUsage.SampleOwn(own);
         Assert.Equal(2, calls);
