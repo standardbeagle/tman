@@ -492,16 +492,50 @@ public class ConfinementRunTests : IDisposable
     }
 
     [LinuxFact("needs a Linux host to reach the no-user-manager fallback")]
-    public async Task MaxCpu_WithNoUserManager_CullsInstead_AndSaysSo()
+    public async Task MaxCpu_WithNoUserManager_GoesOnWithoutIt_SaysSoOnce_AndIsNeverCulled()
     {
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _home.Path);
 
-        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--", .. BusyFor(30)]);
+        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--", .. BusyFor(5)]);
 
-        // unless the suite itself runs under a quota of a fifth of a core, nothing holds the loop
+        // timeout's own 124: the loop ran its whole time above the limit. 0.28.2 culled it at 126 (CpuHold.Unheld)
+        AssertWentOnUnheld(exit, stderr);
+    }
+
+    [LinuxFact("needs a Linux host to place a nested run")]
+    public async Task MaxCpu_NestedInAParentsMemoryScope_GoesOnWithoutIt_AndIsNeverCulled()
+    {
+        // beagle-ab2, 2026-12-22: a .tman.kdl alias with max-cpu 98, run nested in fleet-run's tman memory scope, was culled at exit
+        // 126 for using the cores it had. A nested run may not leave its parent's scope, and a scope cannot be made inside one
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-0123456789abcdef.scope");
+
+        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--", .. BusyFor(5)]);
+
+        AssertWentOnUnheld(exit, stderr);
+        Assert.Contains("may not leave", stderr);
+    }
+
+    [LinuxFact("needs a Linux host to place a nested run")]
+    public async Task MaxCpuActionKill_NestedInAParentsMemoryScope_StillCulls()
+    {
+        Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-0123456789abcdef.scope");
+
+        var (exit, stderr) = await Tman(["run", "--no-queue", "--max-cpu", PctOf(0.2), "--max-cpu-action", "kill", "--", .. BusyFor(30)]);
+
         Assert.True(exit == Runner.ExitCulled, $"exit {exit}: {stderr}");
-        Assert.Contains("culling a tree that stays above it instead", stderr);
-        Assert.Null(Assert.Single(Store.LoadAll()).CpuLimitCores);
+        Assert.Equal("max-cpu", Assert.Single(Store.LoadAll()).CulledBy);
+    }
+
+    void AssertWentOnUnheld(int exit, string stderr)
+    {
+        Assert.True(exit == 124, $"exit {exit}: {stderr}");
+        var record = Assert.Single(Store.LoadAll());
+        Assert.Equal(RunState.Exited, record.State);
+        Assert.Null(record.CulledBy);
+        Assert.Null(record.CpuLimitCores);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(stderr, "cannot be held here"));
+        Assert.Contains("the run goes on without it", stderr);
+        Assert.DoesNotContain("killing pid", stderr);
     }
 
     /// <summary>

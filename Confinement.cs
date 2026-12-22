@@ -27,11 +27,13 @@ namespace Tman;
 /// in the configured cgroup — so the kernel throttles the tree to its share and the run finishes.
 /// A run already inside a cgroup whose quota is at or below it is held by that cgroup and makes
 /// none. On Windows a Job Object CPU rate hard cap. Where no quota can be set (macOS; Linux with no
-/// user manager or delegated cpu controller) it falls back to sampling and culling, and says so.</item>
+/// user manager or delegated cpu controller; a run nested in a tman run's memory scope) it says so once
+/// and the run goes on without it: a limit is never culled on (<see cref="CpuHold.Unheld"/>).</item>
 /// </list>
 /// macOS has neither limit-cpus nor limit-mem, for an unprivileged process, and a run that asks for
 /// either is refused there. A limit someone wrote down is enforced or refused, never quietly left
-/// out — max-cpu included: where it cannot be held, it is culled on.
+/// out — except max-cpu, a limit to throttle by: where it cannot be held it is said, never culled on (only
+/// <c>max-cpu-action kill</c> culls).
 /// </summary>
 public sealed partial class Confinement : IDisposable
 {
@@ -115,7 +117,7 @@ public sealed partial class Confinement : IDisposable
             record.Cpus = cpus;
         }
 
-        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled, _memHighBytes = memHighMb is { } hm ? hm * 1024 * 1024 : null, _bookedMb = bookedMb };
+        var confinement = new Confinement(caps, cpus) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : limitsCpu ? CpuHold.Unheld : CpuHold.Sampled, _memHighBytes = memHighMb is { } hm ? hm * 1024 * 1024 : null, _bookedMb = bookedMb };
         var cores = limitsCpu ? caps.MaxCpuPct!.Value / 100.0 * Host.MachineCpus : (double?)null;
         // a share at or above the whole machine is held by the machine itself
         if (cores >= Host.MachineCpus) { confinement._cpuHold = CpuHold.Machine; cores = null; }
@@ -127,9 +129,7 @@ public sealed partial class Confinement : IDisposable
             confinement.CreateJob();
         }
         else if (cores is not null)
-            Console.Error.WriteLine(
-                $"tman: max-cpu {caps.MaxCpuPct:0.##}% cannot be held on macOS, which offers an unprivileged " +
-                "process no CPU quota for a process tree; culling a tree that stays above it instead");
+            confinement.SayUnheld("macOS offers an unprivileged process no CPU quota for a process tree");
 
         if (confinement._cpuHold is CpuHold.Scope or CpuHold.Cgroup or CpuHold.Enclosing or CpuHold.Job)
         {
@@ -228,9 +228,8 @@ public sealed partial class Confinement : IDisposable
         else if (cores is not null && inParentMemScope is not null)
         {
             // leaving the parent's scope would take the tree out from under its memory limit
-            Console.Error.WriteLine(
-                $"tman: max-cpu {_caps.MaxCpuPct:0.##}% is tighter than the scope this nested run is in " +
-                $"({inParentMemScope}), which it may not leave; culling a tree that stays above it instead");
+            SayUnheld($"it is tighter than the scope this nested run is in ({inParentMemScope}), which it may not leave, " +
+                      "and a scope cannot be made inside another");
             cores = null;
         }
         if (memMb is null && cores is null) return;
@@ -245,7 +244,7 @@ public sealed partial class Confinement : IDisposable
             var cpuRefusal = MemCgroupRefusal(root, own, "cpu");
             if (cores is not null && cpuRefusal is not null)
             {
-                Console.Error.WriteLine($"tman: max-cpu cannot be held here ({cpuRefusal}); culling a tree that stays above it instead");
+                SayUnheld(cpuRefusal);
                 cores = null;
                 if (memMb is null) return;
             }
@@ -261,7 +260,7 @@ public sealed partial class Confinement : IDisposable
         {
             if (cores is not null && SystemdScopeRefusal("cpu") is { } why)
             {
-                Console.Error.WriteLine($"tman: max-cpu cannot be held here ({why}); culling a tree that stays above it instead");
+                SayUnheld(why);
                 cores = null;
                 quota = enclosing.Cpus;
                 if (memMb is null) return;
@@ -275,6 +274,22 @@ public sealed partial class Confinement : IDisposable
         // the run's own cgroup is new: everything it counts is this run's
         if (_cpuHold is CpuHold.Scope or CpuHold.Cgroup) _cpuStatBase = new CpuStat(0, 0);
     }
+
+    /// <summary>
+    /// Says, once, that this run's max-cpu limit cannot be held here and why, and that the run goes on without it. A limit is never
+    /// culled on (<see cref="CpuHold.Unheld"/>); <c>max-cpu-action kill</c> is how to ask for a cull.
+    /// </summary>
+    internal void SayUnheld(string why)
+    {
+        _cpuHold = CpuHold.Unheld;
+        if (_saidUnheld) return;
+        _saidUnheld = true;
+        Console.Error.WriteLine(
+            $"tman: max-cpu {_caps.MaxCpuPct:0.##}% cannot be held here ({why}); the run goes on without it " +
+            "(--max-cpu-action kill culls a tree that stays above it instead)");
+    }
+
+    bool _saidUnheld;
 
     /// <summary>The CPU quota the run's scope carries, own or from the cgroup it leaves; cores.</summary>
     double? _scopeQuotaCores;
@@ -294,7 +309,7 @@ public sealed partial class Confinement : IDisposable
         if (OperatingSystem.IsMacOS())
             return "limit-cpus and limit-mem cannot be enforced on macOS, which offers an unprivileged " +
                    "process neither CPU affinity nor a memory ceiling for a process tree; " +
-                   "max-mem and max-cpu cull on samples instead";
+                   "max-mem culls on samples instead, and max-cpu goes on without a quota (max-cpu-action kill culls on samples)";
         if (!OperatingSystem.IsLinux() || caps.LimitMemMb is null) return null;
         // a nested run makes no cgroup (see MemScopeEnvVar), so needs nothing to make one with
         if (Environment.GetEnvironmentVariable(MemScopeEnvVar) is { Length: > 0 }) return null;

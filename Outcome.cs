@@ -21,6 +21,9 @@ namespace Tman;
 /// carries no such label, so its timeout is the one fault.</item>
 /// <item>an exit hint <c>busy</c> (the program wrote it to <see cref="Runner.ExitHintEnvVar"/>'s file) says its own exit 75 is a
 /// busy exit by design: <c>cancelled</c> / <c>busy</c> by its <c>owner</c>.</item>
+/// <item>an exit hint that names one of tman's own limit causes (<see cref="LimitHints"/>) on the exit tman gives for it (124, 125,
+/// 126): a nested tman run ended by that limit wrote it (<see cref="Runner.TellParentWhyItEnded"/>), so the outer run's outcome is
+/// <c>infra-failed</c> / that cause, not <c>tool-missing</c>.</item>
 /// <item>a release whose reason starts <c>no-room:</c> (the CI hook's give-up after its whole wait) is <c>infra-failed</c> /
 /// <c>no-room</c>: the fleet had no room, once per job.</item>
 /// </list>
@@ -66,6 +69,9 @@ public static class RunOutcome
     public const string QueueTimeoutRetry = "retry";
     /// <summary>The exit hint a program gives for its own busy exit 75.</summary>
     public const string BusyHint = "busy";
+    /// <summary>The causes of a run ended by one of tman's own limits, which a nested run passes to its outer run as an exit hint.</summary>
+    public static readonly IReadOnlySet<string> LimitHints =
+        new HashSet<string>(StringComparer.Ordinal) { "limit-mem", "limit-cpu", "limit-max-time", "limit-stall", "limit-culled" };
     /// <summary>The release reason the CI hook gives when its whole wait found no room.</summary>
     public const string NoRoomReason = "no-room:";
 
@@ -82,6 +88,10 @@ public static class RunOutcome
             return new(Cancelled, "retrying", "relocated");
         if (v is { Outcome: InfraFailed, Cause: "tempfail" } && exitCode == 75 && exitHint == BusyHint)
             return new(Cancelled, "busy", "owner");
+        // the exit tman gives for each limit: a nested run's limit, passed up, on any other exit is not that limit's end
+        if (endReason == "exit" && exitHint is { } h && LimitHints.Contains(h)
+            && exitCode == (h switch { "limit-max-time" => Runner.ExitTimeout, "limit-stall" => Runner.ExitStalled, _ => Runner.ExitCulled }))
+            return new(InfraFailed, h, null);
         return v;
     }
 

@@ -7,8 +7,14 @@ public enum CpuHold
 {
     /// <summary>No max-cpu.</summary>
     None,
-    /// <summary>tman samples the tree and culls it above max-cpu: `max-cpu-action kill`, or no quota can be set here.</summary>
+    /// <summary>tman samples the tree and culls it above max-cpu: `max-cpu-action kill`, and only that.</summary>
     Sampled,
+    /// <summary>
+    /// max-cpu as a limit (the default) where no quota can be set here: said once, and the run goes on without it. Never culled — a
+    /// limit is a promise to throttle, and culling work tman could not throttle broke builds (beagle-ab2, 2026-12-22: a nested run in
+    /// fleet-run's memory scope, max-cpu 98%, culled at exit 126). Only `max-cpu-action kill` culls.
+    /// </summary>
+    Unheld,
     /// <summary>max-cpu is the whole machine or more: nothing to hold, nothing to cull.</summary>
     Machine,
     /// <summary>CPUQuota on the run's own systemd user scope.</summary>
@@ -36,8 +42,8 @@ public sealed partial class Confinement
     internal const long CpuPeriodMicros = 100_000;
 
     /// <summary>
-    /// Whether the kernel (or the machine's size) holds max-cpu, so tman must not cull on it. False
-    /// for <c>max-cpu-action kill</c>, and where no quota could be set — there tman culls as before.
+    /// Whether the kernel (or the machine's size) holds max-cpu. False for <c>max-cpu-action kill</c>, which tman culls on, and where
+    /// no quota could be set (<see cref="CpuHold.Unheld"/>), which goes on without one.
     /// </summary>
     public bool HoldsCpu => _cpuHold is CpuHold.Machine or CpuHold.Scope or CpuHold.Cgroup or CpuHold.Enclosing or CpuHold.Job;
 
