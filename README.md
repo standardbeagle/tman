@@ -444,8 +444,17 @@ queue is the only limit they all share. A machine that declares no `default` que
   the wait (see [Reservations](#reservations)); a run waiting past a bound is admitted next whatever its
   size (a `--reserve` run holds back later arrivals from the moment it joins), so nothing starves: it starts as soon as no ordinary run is
   admitted, even if `tman hold` bookings, service runs or load outside the queue leave it no room.
-  A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an
-  exclusive or a starving waiter, which starts beside holds anyway.
+  A run keeps its place only ahead of waiters it could delay, so a hold is admitted past an exclusive
+  or starving waiter, which starts beside holds anyway, as long as the hold leaves the queue's bookings
+  within its budget; one that would take them past it (or comes while they are past it) keeps its place
+  like any later run. A hold keeps no place behind a waiter that nothing will ever let start, nor
+  behind a waiting hold that load outside the queue keeps out for now, and a hold
+  taken inside an admitted run (its `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in
+  line at all, since that run may be what a waiter ahead waits for (one whose `TMAN_RUN_ID` names no
+  admitted run, a stale environment, keeps its place like any hold).
+  A waiting hold drains nothing for finite runs (its peers' owners may queue theirs behind it), but past
+  `backfill-until` it drains for later holds: one passes it only when its history says it ends before the
+  waiting hold could start, or it fits beside it then.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
@@ -552,7 +561,9 @@ ahead of it only if its history says it ends before the large run could start an
 p90 duration against the time the admitted runs free enough room, each projected to end at its median
 duration from admission (`tman predict` shows both). An admitted run with no history, or past its p90, is
 expected to take its age again (at least 2 minutes), and a CI job's hold to last as long as that job has (its
-p90); other holds and services never end. Past a draining waiter — a reservation or a run past
+p90; for a job on the other surface, `on=peer`, from the wall time of its past holds alone, since its use is
+measured there: its `predicted` object says `wallOnly: true`, with `cores` and `memMb` null, and `tman queue` shows
+its wall time); other holds and services never end. Past a draining waiter — a reservation or a run past
 `backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
 
@@ -1560,7 +1571,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   "runs": [
     {
       "id": "0b2e5ee52c4f3a91", "name": "test", "alias": "test", "parentId": null,
-      "wrapperId": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
+      "wrapperId": null, "withinRun": null, "cwd": "/home/me/proj", "projectRoot": "/home/me/proj", "agentSession": null,
       "command": "/usr/bin/dotnet", "args": ["test"], "pid": 41213, "runnerPid": 41200,
       "state": "exited", "endReason": "exit", "exitCode": 0, "tmanExit": 0,
       "killReason": null, "outcome": "passed", "outcomeCause": null, "cancelledBy": null,
@@ -1622,7 +1633,10 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `parentId` is the run whose tree started this one with `TMAN_RUN_ID` set: nested, the same work,
   booked by the parent (only a live parent that books; see [Nesting needs a live parent that books](#nesting-needs-a-live-parent-that-books)).
   `outerId` is the live run a run's `TMAN_RUN_ID` named that does not book it (a slots-only hold, or an unbooked run with no memory scope): its work, booked by the run itself. Containers the run labels stay up until that outer run ends, as for `parentId`. `wrapperId` is the run that wraps this one without nesting it — see
-  [Wrappers](#wrappers) — and `null` otherwise.
+  [Wrappers](#wrappers) — and `null` otherwise. `withinRun`, on a hold, is the run whose work took it
+  (the `TMAN_RUN_ID` it was taken under: a CI job's later steps carry the job's hold): while that run is
+  admitted (or is the peer's, `peer:<id>`) such a hold keeps no place in line, since that run may be what
+  a waiter ahead waits for. `null` otherwise.
 - `cpuLimit` is what holds the run to max-cpu — see [CPU limits](#cpu-limits) — or `null` when nothing
   does (no max-cpu, `max-cpu-action kill`, or a machine where no quota can be set).
 - `tmanExit` is what that run's `tman` exited with; `exitCode` is the child's own, `null` when it

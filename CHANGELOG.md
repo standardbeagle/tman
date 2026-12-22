@@ -42,6 +42,34 @@ below 1.0, behavior changes land in minor releases.
   scope is matched by its whole path, not its last segment. A tree deeper than the walk's 16 records refuses a slot wait
   rather than guess what the rest holds, and the walk's short waits for ended ancestors end together.
 
+### Fixed
+
+- A hold no longer passes a starving or exclusive run while it holds that run back. A hold kept no place behind any run past the starvation
+  bound, nor behind an exclusive one, on the grounds that such a run starts beside holds whatever they book; but it starts only into a
+  queue under its budget, and holds admitted on the measured room past the budget held it back without end: on beagle-ab (2026-12-21) a
+  4-core build run waited 52 minutes, past the bound from its fifth, while later CI holds were admitted at once. A hold now keeps no place
+  behind such a run only while it leaves the bookings within the budget (`Admission.StartsBesideHolds`); otherwise it is judged like any
+  later run, and past `backfill-until` passes only by ending first or fitting beside it. Two waits that could never end are excluded: a
+  waiter nothing will ever let start keeps no place against a later hold, and a hold taken by an admitted run's own work (`withinRun`,
+  from `TMAN_RUN_ID`, which a CI job's later steps carry) keeps no place in line at all, since that run may be what the waiter waits for;
+  only when that run is admitted or running here, or is the peer's (`peer:<id>`): a `TMAN_RUN_ID` that names no admitted run (a stale
+  environment) keeps its place like any hold. The same holds in the other queues of a joint (`--also-queue`) hold.
+  Why this cannot deadlock: docs/design/scheduling.md §8. Model: `tests/Statewalk/models/starving-beside-holds.kdl`, whose holds now end
+  only once their work has run, so a rule that would close a cycle fails its deadlock check.
+- A waiting hold is no longer passed without end by later holds. A waiting hold drains nothing for finite runs, since its admitted
+  peers' owners may queue theirs behind it; but a later hold passed it too whenever the projection could not say it would still run
+  when the waiting one could start, and with no wall prediction, or beside admitted holds nobody predicts, that was always: on
+  beagle-ab (2026-12-21) a 4-core, 8 GB CI hold waited 45 minutes and was given back `no-room` while later holds were admitted at once.
+  Past `backfill-until` a waiting hold now drains for later holds, as any waiter does: one passes it only by ending first or by fitting
+  beside its projected start. It keeps no place where nothing can start it (its room kept by holds no history ends or by outside
+  load, or larger than the budget while the peer is busy), and a hold an admitted run's work took keeps none in line. Model:
+  `tests/Statewalk/models/hold-starvation-bound.kdl`.
+- A CI job's hold on the other surface (`on=peer`) is predicted its job's wall time, so a short one can pass a waiting hold safely and a
+  waiter behind it has a projected start. Its use is measured on the peer, so only its wall time is filed, under a key of its own
+  (`bucket|ci:<job>|<class>|peer`), once per hold, and only for a hold that was released (one whose owner died or that was killed did not
+  last its job). Its prediction says so: `wallOnly: true` with `cores` and `memMb` null in `--json`, and its wall time in
+  `tman queue`, which showed "predicted 0 cores, 0 B"; before, it was never predicted at all.
+
 ## [0.28.3] - 2026-12-22
 
 ### Added

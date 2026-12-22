@@ -34,6 +34,7 @@ public sealed class RunSummary
     public string? ParentId { get; set; }
     public string? WrapperId { get; set; }
     public string? OuterId { get; set; }
+    public string? WithinRun { get; set; }
     public required string Command { get; set; }
     public required string[] Args { get; set; }
     /// <summary>The first 16 hex digits of the SHA-256 of the full, uncut command line.</summary>
@@ -125,6 +126,7 @@ public sealed class RunSummary
             ParentId = r.ParentId,
             WrapperId = r.WrapperId,
             OuterId = r.OuterId,
+            WithinRun = r.WithinRun,
             Command = Cut(r.Command),
             // whole args are kept when they are short, so a summary of an ordinary run reads as its record does
             Args = argText.Length <= MaxCommandChars ? r.Args : [Cut(argText)],
@@ -215,6 +217,7 @@ public sealed class RunSummary
         ParentId = ParentId,
         WrapperId = WrapperId,
         OuterId = OuterId,
+        WithinRun = WithinRun,
         Command = Command,
         Args = Args,
         State = State,

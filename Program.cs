@@ -717,6 +717,10 @@ public static partial class Program
             Hold = true,
             HeldRunning = running,
             Reserve = reserve,
+            // taken by an admitted run's own work (a CI job's later steps carry the job's hold as TMAN_RUN_ID, a tman run's children
+            // carry that run): it keeps no place in line, since that run may be what a waiter ahead waits for (Admission.Admits).
+            // A hold that should book as its own (fleet-run's) is taken with TMAN_RUN_ID removed
+            WithinRun = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is { Length: > 0 } within ? within : null,
         };
 
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
@@ -1528,6 +1532,7 @@ public static partial class Program
               (r.Exclusive ? ", exclusive" : "") + (r.Service ? ", service" : "") +
               (r.QueuedSeconds is { } qs ? $" (queued {Canon.Duration(TimeSpan.FromSeconds(qs))})" : ""));
         Row("parent", r.ParentId);
+        Row("within", r.WithinRun);
         Row("wrapper", r.WrapperId);
         Row("outer", r.OuterId);
         Row("pid", $"{PidLabel(r)} (runner {r.RunnerPid})");

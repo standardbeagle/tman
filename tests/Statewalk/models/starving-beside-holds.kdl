@@ -1,0 +1,284 @@
+// A finite or exclusive run waits past the starvation bound and past backfill-until; it does not fit beside what is admitted. Later
+// holds would fit now. May they pass it?
+// A hold keeps no place behind a waiter that starts beside holds whatever they book (Admission.StartsBesideHolds): an exclusive run, or
+// a starving finite one. Until 0.28.3 every such waiter counted, though the starvation rule starts it only into a queue under its
+// budget: holds admitted on the measured room past the budget held it back without end (beagle-ab 2026-12-21, a 4-core build run
+// waited 52 minutes, past the bound from its fifth, while later CI holds were admitted at once).
+//
+// The rule now. A later hold keeps no place behind such a waiter while it leaves the bookings within the budget: the waiter then starts
+// beside it as soon as the finite runs end (and, for a starving run, the peer is idle), whatever it books. Otherwise it is judged like
+// any later run: past backfill-until the waiter drains, and the hold passes only by ending first (or fitting beside). Two exceptions,
+// each a wait that could never end: a waiter whose start nothing projected will free (the bookings stay past the budget by work that
+// never ends: services, holds no history ends) keeps no place, and a hold taken by an admitted run's own work (RunRecord.WithinRun,
+// TMAN_RUN_ID) keeps none, for that run may be what the waiter waits on.
+//
+// Every environment move waits on what it really waits on: the admitted finite run ends once the hold its child took has run, the peer's
+// CI job ends once the hold its step took here has run, and an admitted CI hold ends once the hold its job's step took here has run. So a
+// rule that keeps such a hold in line behind the waiter leaves a world with no step: statewalk reports it as a deadlock, which is how
+// check, with no liveness of its own, sees a wait that never ends. The waiter is given back only when nothing can ever start it (its queue
+// timeout ends it); a timeout of a waiter that can still start would hide exactly those cycles. A hold that waits on a waiter that can
+// never start is shown by a witness step (waitsOnADeadWaiter), which only a rule that keeps it waiting enables.
+//
+// A hold is an admitted run's work only when the run its TMAN_RUN_ID names is admitted (or running) here, or is the peer's (peer:<id>):
+// a TMAN_RUN_ID that names no such run (a stale environment, an id no record has: the CI hooks once wrote ci-<runner>) keeps its place
+// like any hold, or it would pass every waiter for as long as the environment lasts (StaleLong).
+//
+// Checked: the waiter (finite or exclusive); one admitted finite run; the peer, busy with a CI job; the budget, under, over until an
+// admitted CI hold ends, or over for good; the three holds of admitted work; two later holds, Small (within what the budget leaves),
+// BigShort (fits only the measured room, ends first), BigLong (neither) or StaleLong (BigLong, under a stale TMAN_RUN_ID).
+// Not modelled: the projections' arithmetic (BackfillTests.cs, StarvingBesideHoldsTests.cs).
+model "starving-beside-holds"
+fixture "starving-past-backfill-until"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Waiter" {
+    state "Waits" initial=#true observe="past the starvation bound and backfill-until; does not fit beside what is admitted"
+    state "Started" terminal=#true observe="admitted"
+    state "GivenBack" terminal=#true observe="its queue timeout ended it: nothing could ever start it"
+    instance "w"
+    action "starts" description="the starvation rule (or the exclusive one): no finite run admitted, the queue under its budget, the peer idle (a starving run)" {
+        requires "not (wk is Unset) and fin is Ended and budget is Under and (peer is Idle or wk is Exclusive)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "givenBack" environment=#true description="only when nothing can start it: a timeout of a waiter that could start would hide a cycle" {
+        requires "budget is OverForGood"
+        move from="Waits" to="GivenBack"
+        roles "work"
+    }
+}
+
+machine "WaiterKind" {
+    state "Unset" initial=#true
+    state "Finite" terminal=#true observe="a starving finite run"
+    state "Exclusive" terminal=#true observe="an exclusive run"
+    instance "wk"
+    action "isFinite" environment=#true {
+        move from="Unset" to="Finite"
+        roles "work"
+    }
+    action "isExclusive" environment=#true {
+        move from="Unset" to="Exclusive"
+        roles "work"
+    }
+}
+
+machine "Finite" {
+    state "Runs" initial=#true observe="an admitted finite run"
+    state "Ended" terminal=#true
+    instance "fin"
+    action "finiteEnds" environment=#true description="once the hold its child took has run" {
+        requires "fw is Done"
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Peer" {
+    state "Busy" initial=#true observe="the other surface runs a CI job"
+    state "Idle" terminal=#true
+    instance "peer"
+    action "peerIdles" environment=#true description="its job ends once the hold its step took here has run" {
+        requires "pw is Done"
+        move from="Busy" to="Idle"
+        roles "work"
+    }
+}
+
+machine "Budget" {
+    state "Unset" initial=#true
+    state "Under" terminal=#true observe="the bookings within the budget"
+    state "OverTillCiEnds" observe="past it, by an admitted CI hold projected to end"
+    state "OverForGood" terminal=#true observe="past it, by work that never ends: a service, a hold no history ends"
+    instance "budget"
+    action "isUnder" environment=#true {
+        move from="Unset" to="Under"
+        roles "work"
+    }
+    action "isOverTillCiEnds" environment=#true {
+        move from="Unset" to="OverTillCiEnds"
+        roles "work"
+    }
+    action "isOverForGood" environment=#true {
+        move from="Unset" to="OverForGood"
+        roles "work"
+    }
+    action "backUnder" environment=#true {
+        requires "ci is Ended"
+        move from="OverTillCiEnds" to="Under"
+        roles "work"
+    }
+}
+
+machine "CiHold" {
+    state "Admitted" initial=#true observe="an admitted CI hold, projected to end"
+    state "Ended" terminal=#true
+    instance "ci"
+    action "ciHoldEnds" environment=#true description="once the hold its job's step took here has run" {
+        requires "cw is Done"
+        move from="Admitted" to="Ended"
+        roles "work"
+    }
+}
+
+machine "FinitesWork" {
+    state "Queued" initial=#true observe="a hold the admitted finite run's child took (TMAN_RUN_ID)"
+    state "Running" observe="admitted"
+    state "Done" terminal=#true
+    instance "fw"
+    action "fwAdmitted" description="the work of an admitted run keeps no place in line (WithinRun)" {
+        requires "fw is Queued"
+        move from="Queued" to="Running"
+        roles "pass"
+    }
+    action "fwEnds" environment=#true {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "PeersWork" {
+    state "Queued" initial=#true observe="a hold the peer's CI job's step took here"
+    state "Running" observe="admitted"
+    state "Done" terminal=#true
+    instance "pw"
+    action "pwAdmitted" description="the work of an admitted run keeps no place in line (WithinRun)" {
+        requires "pw is Queued"
+        move from="Queued" to="Running"
+        roles "pass"
+    }
+    action "pwEnds" environment=#true {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "CiWork" {
+    state "Queued" initial=#true observe="a hold the admitted CI hold's job's step took"
+    state "Running" observe="admitted"
+    state "Done" terminal=#true
+    instance "cw"
+    action "cwAdmitted" description="the work of an admitted run keeps no place in line (WithinRun)" {
+        requires "cw is Queued"
+        move from="Queued" to="Running"
+        roles "pass"
+    }
+    action "cwEnds" environment=#true {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "Later1" {
+    state "Behind" initial=#true observe="a later hold, outside any run; would fit now"
+    state "Passed" observe="admitted, and no delay to the waiter"
+    state "Harmful" observe="admitted while it holds back a waiter that can still start"
+    state "Starved" terminal=#true observe="witness: it waits on a waiter that can never start"
+    state "Done" terminal=#true
+    instance "p1"
+    action "passes1" {
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort) and not (w is Waits and not (budget is OverForGood) and (kind1 is BigLong or kind1 is StaleLong or (kind1 is Small and not (budget is Under))))"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesHarmfully1" {
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort) and (w is Waits and not (budget is OverForGood) and (kind1 is BigLong or kind1 is StaleLong or (kind1 is Small and not (budget is Under))))"
+        move from="Behind" to="Harmful"
+        roles "pass"
+    }
+    action "waitsOnADeadWaiter1" environment=#true description="witness: only a rule that keeps it waiting enables this" {
+        requires "w is Waits and budget is OverForGood and not (w is Started or w is GivenBack or budget is OverForGood or (kind1 is Small and budget is Under) or kind1 is BigShort)"
+        move from="Behind" to="Starved"
+        roles "work"
+    }
+    action "ends1" environment=#true {
+        move from="Passed" to="Done"
+        move from="Harmful" to="Done"
+        roles "work"
+    }
+}
+
+machine "Kind1" {
+    state "Unset" initial=#true
+    state "Small" terminal=#true observe="leaves the bookings within the budget"
+    state "BigShort" terminal=#true observe="fits only the measured room; predicted to end before the waiter could start"
+    state "BigLong" terminal=#true observe="fits only the measured room; not predicted to end first"
+    state "StaleLong" terminal=#true observe="as BigLong, taken under a TMAN_RUN_ID that names no admitted run (a stale environment): no run's work"
+    instance "kind1"
+    action "isSmall1" environment=#true {
+        move from="Unset" to="Small"
+        roles "work"
+    }
+    action "isBigShort1" environment=#true {
+        move from="Unset" to="BigShort"
+        roles "work"
+    }
+    action "isBigLong1" environment=#true {
+        move from="Unset" to="BigLong"
+        roles "work"
+    }
+    action "isStaleLong1" environment=#true {
+        move from="Unset" to="StaleLong"
+        roles "work"
+    }
+}
+
+machine "Later2" {
+    state "Behind" initial=#true observe="a later hold, outside any run; would fit now"
+    state "Passed" observe="admitted, and no delay to the waiter"
+    state "Harmful" observe="admitted while it holds back a waiter that can still start"
+    state "Starved" terminal=#true observe="witness: it waits on a waiter that can never start"
+    state "Done" terminal=#true
+    instance "p2"
+    action "passes2" {
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort) and not (w is Waits and not (budget is OverForGood) and (kind2 is BigLong or kind2 is StaleLong or (kind2 is Small and not (budget is Under))))"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesHarmfully2" {
+        requires "(w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort) and (w is Waits and not (budget is OverForGood) and (kind2 is BigLong or kind2 is StaleLong or (kind2 is Small and not (budget is Under))))"
+        move from="Behind" to="Harmful"
+        roles "pass"
+    }
+    action "waitsOnADeadWaiter2" environment=#true description="witness: only a rule that keeps it waiting enables this" {
+        requires "w is Waits and budget is OverForGood and not (w is Started or w is GivenBack or budget is OverForGood or (kind2 is Small and budget is Under) or kind2 is BigShort)"
+        move from="Behind" to="Starved"
+        roles "work"
+    }
+    action "ends2" environment=#true {
+        move from="Passed" to="Done"
+        move from="Harmful" to="Done"
+        roles "work"
+    }
+}
+
+machine "Kind2" {
+    state "Unset" initial=#true
+    state "Small" terminal=#true observe="leaves the bookings within the budget"
+    state "BigShort" terminal=#true observe="fits only the measured room; predicted to end before the waiter could start"
+    state "BigLong" terminal=#true observe="fits only the measured room; not predicted to end first"
+    state "StaleLong" terminal=#true observe="as BigLong, taken under a TMAN_RUN_ID that names no admitted run (a stale environment): no run's work"
+    instance "kind2"
+    action "isSmall2" environment=#true {
+        move from="Unset" to="Small"
+        roles "work"
+    }
+    action "isBigShort2" environment=#true {
+        move from="Unset" to="BigShort"
+        roles "work"
+    }
+    action "isBigLong2" environment=#true {
+        move from="Unset" to="BigLong"
+        roles "work"
+    }
+    action "isStaleLong2" environment=#true {
+        move from="Unset" to="StaleLong"
+        roles "work"
+    }
+}
+
+// the waiter is not held back without end: no later hold is admitted that delays a waiter which can still start
+invariant "no-later-hold-delays-the-waiter" "not (p1 is Harmful) and not (p2 is Harmful)"
+// INV-D3: no hold that fits waits on a waiter that can never start
+invariant "no-hold-waits-on-a-waiter-that-never-starts" "not (p1 is Starved) and not (p2 is Starved)"
