@@ -211,8 +211,14 @@ public static class Config
     }
 
     /// <summary>The first line of the text <see cref="ReadMachineText"/> gives when there are drop-ins: one text that names every file it holds.</summary>
-    const string BundleHeader = "//tman-machine-config 1";
-    /// <summary>The line before each file's text in that bundle, followed by the file's path.</summary>
+    const string BundleHeader = "//tman-machine-config 2";
+    /// <summary>
+    /// The first line of a bundle as tman 0.28.2 wrote it, where each file followed a bare marker line. A file's own line that looked like
+    /// the marker split it, the rest read as the file the line named; a copy kept from then (<see cref="LiveQueue.RememberGood"/>) is
+    /// still read.
+    /// </summary>
+    const string BundleHeaderV1 = "//tman-machine-config 1";
+    /// <summary>The line before each file's text in that bundle, followed by the length of the text in characters and the file's path.</summary>
     const string BundleSource = "//tman-source ";
 
     /// <summary>
@@ -231,8 +237,9 @@ public static class Config
             string text;
             try { text = File.ReadAllText(file); }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { continue; }
-            sb.Append(BundleSource).Append(file).Append('\n').Append(text);
-            if (!text.EndsWith('\n')) sb.Append('\n');
+            if (!text.EndsWith('\n')) text += "\n";
+            // the text's length says where it ends: a line of the file's own is never read as the next file's marker
+            sb.Append(BundleSource).Append(text.Length).Append(' ').Append(file).Append('\n').Append(text);
         }
         return sb.ToString();
     }
@@ -266,11 +273,30 @@ public static class Config
     /// <summary>The text's files and their texts: one, the main file, unless it is a bundle (<see cref="ReadMachineText"/>).</summary>
     static List<(string Path, string Text)> Sources(string text, string path)
     {
-        if (!text.StartsWith(BundleHeader + "\n", StringComparison.Ordinal)) return [(path, text)];
+        if (text.StartsWith(BundleHeader + "\n", StringComparison.Ordinal))
+        {
+            var files = new List<(string Path, string Text)>();
+            var at = BundleHeader.Length + 1;
+            while (at < text.Length)
+            {
+                var eol = text.IndexOf('\n', at);
+                var line = eol < 0 ? text[at..] : text[at..eol];
+                var space = line.IndexOf(' ', BundleSource.Length);
+                if (eol < 0 || !line.StartsWith(BundleSource, StringComparison.Ordinal) || space < 0
+                    || !int.TryParse(line.AsSpan(BundleSource.Length, space - BundleSource.Length), System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out var length)
+                    || length > text.Length - eol - 1)
+                    throw new FormatException($"{path}: a machine config bundle that does not read back");
+                files.Add((line[(space + 1)..], text.Substring(eol + 1, length)));
+                at = eol + 1 + length;
+            }
+            return files;
+        }
+        if (!text.StartsWith(BundleHeaderV1 + "\n", StringComparison.Ordinal)) return [(path, text)];
         var sources = new List<(string Path, string Text)>();
         string? current = null;
         var body = new System.Text.StringBuilder();
-        foreach (var line in text[(BundleHeader.Length + 1)..].Split('\n'))
+        foreach (var line in text[(BundleHeaderV1.Length + 1)..].Split('\n'))
         {
             if (line.StartsWith(BundleSource, StringComparison.Ordinal))
             {

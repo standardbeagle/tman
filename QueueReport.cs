@@ -135,6 +135,8 @@ public static class QueueReport
                 w.WriteNumber("ceilingMb", c.CeilingMb);
                 w.WriteNumber("heldMb", c.HeldMb);
                 w.WriteNumber("waiting", c.Waiting);
+                // two files may declare the class: each copy applies, and is told apart by the file it came from
+                if (c.Source is not null) w.WriteString("source", c.Source);
                 w.WriteEndObject();
             }
             w.WriteEndArray();

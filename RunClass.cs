@@ -23,54 +23,64 @@ namespace Tman;
 /// <item>Within its class a member keeps its room once it has waited past the queue's backfill-until: a later member, in any queue, waits
 /// when taking its need would leave that member no room (have + need(it) + need(later) > ceiling), so a large member is not passed for ever
 /// by small ones, nor by another queue's members while its own queue's pass has yet to come.</item>
-/// <item>A run another admitted run books (<see cref="BookedBy"/>: its parent, the hold of the same work, or a member hold whose labels it
-/// inherited) needs nothing of the class and is charged nothing in it: its memory is that run's, which waits on it. So is a run that
-/// books no memory (a nested run's slot of another queue). Neither is held by the ceiling or the drain.</item>
+/// <item>A run another admitted member books (<see cref="BookedBy"/>: its parent, the hold of the same work, or a member hold whose labels
+/// it inherited) is never held, since its booker waits on it, and is charged with its booker: a parent's tree counts its nested runs, and a
+/// hold is charged the larger of its booking and what its work takes. A hold is never booked. A member that books no memory is held like
+/// any other.</item>
 /// <item>Members are counted across every queue; a pass whose line holds a member judges it under the machine-wide class lock, so two
 /// queues' passes cannot each admit into the same room. A member's end wakes every queue (<see cref="WakeOnMemberEnd"/>), so a member
 /// waiting in another queue is judged at once, not on its backstop.</item>
 /// </list>
 /// </para>
 /// </summary>
-public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> MatchLabels, long CeilingMb)
+public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> MatchLabels, long CeilingMb, string? Source = null)
 {
     /// <summary>True when <paramref name="r"/> belongs to the class: its labels carry every match-label pair.</summary>
     public bool Member(RunRecord r) => Labels.Match(r.Labels, MatchLabels);
-
-    /// <summary>
-    /// What an admitted member is charged in the class: what admission charges it, never more than the whole ceiling; nothing when
-    /// another admitted run books it (<see cref="BookedBy"/>): its memory is in that run's charge already.
-    /// </summary>
-    public long ChargeMb(RunRecord admitted, IEnumerable<RunRecord> all) =>
-        BookedBy(admitted, all) is not null ? 0 : Math.Min(Admission.ChargeOf(admitted).MemMb, CeilingMb);
 
     /// <summary>What a waiting member needs of the class: its booking, never more than the whole ceiling; nothing when an admitted run books it.</summary>
     public long NeedMb(RunRecord waiter, IEnumerable<RunRecord> all) =>
         BookedBy(waiter, all) is not null ? 0 : Math.Min(Admission.CostOf(waiter).MemMb, CeilingMb);
 
-    /// <summary>What the class's admitted members are charged now, in every queue.</summary>
+    /// <summary>
+    /// What the class's admitted members are charged now, in every queue. A member no admitted run books is charged what admission
+    /// charges it (its booking or its measured use, the larger), never more than the whole ceiling. Work an admitted run books
+    /// (<see cref="BookedBy"/>) is charged with its booker: a run's nested runs are in its own tree, so its measured use counts them
+    /// already; a hold's work runs outside the hold (its own process does nothing), so a hold is charged the larger of its booking and
+    /// what its work charges, together. Charging the work nothing, and the hold its booking, counted a job's run grown past its hold's
+    /// booking nowhere (the re-review of #113).
+    /// </summary>
     public long HeldMb(IEnumerable<RunRecord> all)
     {
         var records = all as IReadOnlyCollection<RunRecord> ?? all.ToList();
-        return records.Where(r => IsAdmitted(r) && Member(r)).Sum(r => ChargeMb(r, records));
+        var work = new Dictionary<string, long>(StringComparer.Ordinal);
+        var charged = new List<RunRecord>();
+        foreach (var r in records.Where(IsAdmitted))
+        {
+            var booker = BookedBy(r, records);
+            if (booker is null) { if (Member(r)) charged.Add(r); }
+            else if (booker.Hold) work[booker.Id] = work.GetValueOrDefault(booker.Id) + Admission.ChargeOf(r).MemMb;
+        }
+        return charged.Sum(m => Math.Min(Math.Max(Admission.ChargeOf(m).MemMb, work.GetValueOrDefault(m.Id)), CeilingMb));
     }
 
     /// <summary>
-    /// The admitted run whose booking already covers <paramref name="r"/>, or null. Its parent (TMAN_RUN_ID: a nested run, in its
-    /// parent's tree and scope); the admitted hold of the same work (<see cref="Admission.HoldOfSameWork"/>'s task, step and run labels);
-    /// or an admitted member hold of this class whose every label <paramref name="r"/> carries, when the hold's labels name more than the
-    /// class does: a CI job's own `tman run` inherits its hold's labels (TMAN_LABELS) and queues as an ordinary member, with no parent
-    /// id. Such a run is the hold's work, booked by the hold: charging it again counts its memory twice, and holding it (by the ceiling
-    /// or by the drain for a past-B member) holds the hold, which waits on it, for ever. A hold labelled with the class's labels alone
-    /// names no work, and books nothing but itself.
+    /// The admitted member of this class whose booking covers <paramref name="r"/>, or null: its parent (TMAN_RUN_ID: a nested run, in
+    /// its parent's tree); the hold of the same work (<see cref="Admission.HoldOfSameWork"/>'s task, step and run labels); or a member
+    /// hold whose every label <paramref name="r"/> carries, when the hold's labels name more than the class does (a CI job's own `tman
+    /// run` inherits its hold's labels through TMAN_LABELS and queues as an ordinary member, with no parent id). Such a run is its
+    /// booker's work: it is charged with its booker (<see cref="HeldMb"/>) and never held, since its booker waits on it. A hold is never
+    /// booked, not even by the hold of its own work: an admitted hold is that hold itself, and a retry of it books its own room (taken
+    /// as booked, every hold of a job was charged nothing, the re-review of #113). A hold labelled with the class's labels alone names no
+    /// work. Labels are the caller's word, so a run of the same user that sets a hold's labels is taken as its work: it skips the class's
+    /// wait, never its charge, and never the host's room (docs/design/scheduling.md §6.1, C8).
     /// </summary>
     internal RunRecord? BookedBy(RunRecord r, IEnumerable<RunRecord> all)
     {
-        if (r.ParentId is { Length: > 0 } parent && all.FirstOrDefault(o => o.Id == parent && IsAdmitted(o)) is { } p) return p;
-        if (r.Labels is not { Count: > 0 } labels) return null;
-        if (Admission.HoldOfSameWork(r.Queue ?? "", labels, all) is { } same) return same;
-        // a hold is never another hold's work: a second hold of the same job (a retry) books its own room
         if (r.Hold) return null;
+        if (r.ParentId is { Length: > 0 } parent && all.FirstOrDefault(o => o.Id == parent && IsAdmitted(o)) is { } p && Member(p)) return p;
+        if (r.Labels is not { Count: > 0 } labels) return null;
+        if (Admission.HoldOfSameWork(r.Queue ?? "", labels, all.Where(o => o.Id != r.Id)) is { } same && Member(same)) return same;
         return all.FirstOrDefault(h => h.Id != r.Id && h is { Hold: true } && IsAdmitted(h) && Member(h) && IsWorkOf(labels, h.Labels!));
     }
 
@@ -135,12 +145,13 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         foreach (var c in classes)
         {
             if (!c.Member(waiter)) continue;
+            // work an admitted member books is never held: what books it waits on it. Held by the ceiling check (have + 0 > ceiling,
+            // the class over it by growth), two nested slot runs each held their parent for ever; held for a past-B member, a job's run
+            // held its hold. It is charged with its booker once admitted (HeldMb). A member that books no memory and that nothing
+            // books is held like any other: need 0 is not a pass (the re-review of #113)
+            if (c.BookedBy(waiter, all) is not null) continue;
             var have = held(c);
             var need = c.NeedMb(waiter, all);
-            // a member that needs nothing of the class (another admitted run books it, or it books a slot and no memory) is not held:
-            // holding it frees nothing, and what books it waits on it. Held by the ceiling check (have + 0 > ceiling, the class over
-            // it by growth), two nested slot runs each held their parent for ever
-            if (need == 0) continue;
             if (have + need > c.CeilingMb)
                 return (c, $"class '{c.Name}' is at its memory ceiling: {Canon.Mem(have)} of {Canon.Mem(c.CeilingMb)} held, " +
                            $"and this needs {Canon.Mem(need)}; it waits whatever room the host has");
@@ -151,7 +162,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
             // held here, it held what books it, the room the drained-for member waits on, for ever
             var drainer = all
                 .Where(o => o.Id != waiter.Id && Judged(o) && c.Member(o) && Before(o, waiter)
-                            && Admission.InLine(o, now) >= drainAfter && c.NeedMb(o, all) is var dn && dn > 0 && have + dn + need > c.CeilingMb)
+                            && Admission.InLine(o, now) >= drainAfter && c.BookedBy(o, all) is null && have + c.NeedMb(o, all) + need > c.CeilingMb)
                 .OrderBy(Admission.LineTime).ThenBy(o => o.Id, StringComparer.Ordinal)
                 .FirstOrDefault();
             if (drainer is not null)
@@ -165,7 +176,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         Admission.LineTime(a) < Admission.LineTime(b) || (Admission.LineTime(a) == Admission.LineTime(b) && string.CompareOrdinal(a.Id, b.Id) < 0);
 
     /// <summary>One class as `tman queue` reports it: its ceiling, what its admitted members are charged, and how many members wait on it.</summary>
-    public sealed record Snapshot(string Name, long CeilingMb, long HeldMb, int Waiting);
+    public sealed record Snapshot(string Name, long CeilingMb, long HeldMb, int Waiting, string? Source = null);
 
     /// <summary>
     /// Each class now, judged as a pass judges it: <see cref="Snapshot.Waiting"/> counts the live waiting members that
@@ -178,7 +189,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         {
             var held = c.HeldMb(all);
             var waiting = all.Count(r => Judged(r) && c.Member(r) && Blocker(r, [c], all, _ => held, now, drainAfter) is not null);
-            result.Add(new Snapshot(c.Name, c.CeilingMb, held, waiting));
+            result.Add(new Snapshot(c.Name, c.CeilingMb, held, waiting, c.Source));
         }
         return result;
     }
@@ -212,6 +223,6 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
         }
         if (match.Count == 0) throw new FormatException($"{where}: needs at least one match-label, or every run would be a member, as in {Example}");
         if (ceiling is null) throw new FormatException($"{where}: needs mem-ceiling, as in {Example}");
-        return new RunClass(name, match, ceiling.Value);
+        return new RunClass(name, match, ceiling.Value, path);
     }
 }

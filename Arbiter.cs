@@ -642,7 +642,8 @@ public static class Arbiter
                 if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
                 admitted.Add(w);
-                foreach (var c in live.Classes.Where(c => c.Member(w))) classHeld[c] += c.ChargeMb(w, all);
+                // re-read whole: a booked run's admission can raise its booker's charge (RunClass.HeldMb), and it may belong to no class itself
+                foreach (var c in live.Classes) classHeld[c] = c.HeldMb(all);
                 any = true;
                 continue;
             }
