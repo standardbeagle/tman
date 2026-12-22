@@ -149,12 +149,15 @@ public sealed class LimitHintTests : IDisposable
     }
 
     [Fact]
-    public void ALimitThatEndedTheWorkOfAnUnbookedRun_IsTaken_ThoughItIsNotNestedInIt()
+    public void ALimitThatEndedTheWorkOfAnUnbookedRun_IsToldAndTaken_ThoughItIsNotNestedInIt()
     {
+        // as Program.GatedRun leaves a run that books as its own: TMAN_RUN_ID cleared, the outer run in OuterId
+        NestUnder(Outer);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
         var work = Ended(RunState.Culled, "max-mem", "memory", parent: null);
         work.OuterId = Outer;
+        Runner.TellParentWhyItEnded(work);
         Store.Save(work);
-        WriteHint($"limit-mem-{Inner}");
 
         Assert.Equal("limit-mem", Runner.TakeExitHintFor(OuterRecord(), DateTime.UtcNow));
     }

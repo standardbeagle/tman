@@ -116,7 +116,8 @@ public static class Runner
     /// </summary>
     internal static void TellParentWhyItEnded(RunRecord record)
     {
-        if (Environment.GetEnvironmentVariable(ParentIdEnvVar) is not { Length: > 0 } parent) return;
+        // a run that books as its own under a live one (Nesting: UnboundedParent, UnderSlotsHold) has TMAN_RUN_ID cleared; its OuterId names that one
+        if ((Environment.GetEnvironmentVariable(ParentIdEnvVar) is { Length: > 0 } id ? id : record.OuterId) is not { Length: > 0 } parent) return;
         if (Environment.GetEnvironmentVariable(ExitHintEnvVar) is not { Length: > 0 } path) return;
         if (RunOutcome.Of(record) is not { Cause: { } cause } || !RunOutcome.LimitHints.Contains(cause)) return;
         if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(Store.ExitHintPathFor(parent)), StringComparison.Ordinal))
