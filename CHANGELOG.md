@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.7] - 2026-12-22
+
 ### Fixed
 
 - **A run that has done nothing for two hours no longer keeps its cores booked.** The rule holds have had since 0.27 now covers every run, `--service` or
