@@ -9,6 +9,14 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run that has done nothing for two hours no longer keeps its cores booked.** The rule holds have had since 0.27 now covers every run, `--service` or
+  not: under 2% of a core in every sample for two hours, and it is charged its memory, its slots and what it uses now, until a sample shows CPU
+  again. On the hub an idle web server held one of the `default` queue's two cores for 69 hours, in which it used 25 CPU-seconds, while four runs waited
+  (2026-12-22). The sweep samples the runs, so one started by an older tman is covered too. `tman queue` says which runs are idle, and
+  `idleSince` in `--json` now covers runs. Model: `tests/Statewalk/models/hold-idle.kdl`.
+
 ## [0.28.5] - 2026-12-22
 
 ### Fixed

@@ -202,7 +202,7 @@ public static class QueueReport
                     w.WriteNumber("cores", Math.Round(charge.Cores, 1));
                     w.WriteNumber("memMb", charge.MemMb);
                     w.WriteEndObject();
-                    // a hold whose work has done nothing for hours: since when; its cores are charged to nobody
+                    // a run, or a hold's work, that has done nothing for hours: since when; its booked cores are charged to nobody
                     JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
                     if (Admission.OverBooking(r) is { } over)
                     {
@@ -311,6 +311,8 @@ public static class QueueReport
                 PredictedLine(sb, r);
                 if (Admission.OverBooking(r) is not null)
                     sb.AppendLine($"  {"",-4}over its booking: uses {Describe(Admission.ChargeOf(r))} of {Describe(Admission.CostOf(r))} booked, and is charged what it uses");
+                if (HoldUsage.IdleSince(r, now) is { } idle)
+                    sb.AppendLine($"  {"",-4}idle for {Canon.Duration(now - idle)}: its booked cores are free for others until it uses CPU again");
                 if (r.MemThrottledNow)
                     sb.AppendLine($"  {"",-4}throttled: held at its memory.high by reclaim, so it runs slowly");
             }

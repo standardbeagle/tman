@@ -63,11 +63,11 @@ public static class Admission
     /// cores and memory each. A run over its booking takes the room it really holds, and the overage is
     /// counted against it rather than as unattributed load, which the user's reserve absorbed first: on
     /// build3 (2026-12-06) one run booked 8G and held 12.9G, and 17 runs queued behind the room it hid.
-    /// A run with no sample yet is charged its booking. Slots are never measured. A hold whose work has used no CPU for two hours is
-    /// charged no cores (<see cref="HoldUsage.IdleSince"/>); its memory and slots stay.
+    /// A run with no sample yet is charged its booking. Slots are never measured. A run, or a hold's work, that has used no CPU for two
+    /// hours is charged what it uses now, not its cores booked (<see cref="HoldUsage.IdleSince"/>); its memory and slots stay.
     /// </summary>
     internal static AdmissionCost ChargeOf(RunRecord r) => new(
-        r.AdmittedCores > 0 && HoldUsage.IdleSince(r, Clock.UtcNow) is not null ? 0 : Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
+        r.AdmittedCores > 0 && HoldUsage.IdleSince(r, Clock.UtcNow) is not null ? r.CurrentCores ?? 0 : Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
         Math.Max(r.AdmittedMemMb ?? 0, r.CurrentMemMb ?? 0),
         r.AdmittedSlots ?? 0);
 

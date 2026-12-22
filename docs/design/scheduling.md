@@ -1072,6 +1072,10 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - **A1. Cores: compress.** Admit on measured cores (with the pressure guard), cap with quotas, and
   let CPU-capped admission start memory-fitting runs. CPU overcommit is acceptable until the
   pressure watcher says thrash (> 2 queued threads per CPU **and** > 3× the usual switches).
+  - *Idle work lends its cores, under booked admission too.* A run or a hold's work that used no CPU for 2 h (every sample under 2%
+    of a core, the newest under 10 min old) is charged what it uses now, not its cores booked, until a sample shows CPU again. Waking
+    never waits and never stops anyone: cores compress, so the worst case is a slower minute for both. Memory and slots stay charged,
+    since neither compresses. What tman cannot see is never idle. Model `hold-idle.kdl`.
 - **A2. Memory: admit on prediction plus margin, never on hope.** Measured admission stays guarded by
   the floor. The margin is tuned only by the state review, within [0.05, 0.30], at most 20% a step
   (`review_subjects/fleet.py`).
@@ -1300,8 +1304,8 @@ fails it (`starving-beside-holds-unprotected.sh`).
 - Sim: **joint-runs** (AlsoQueues across two queues, the replay notes' scenario 5). Pass if no state
   persists in which a waiter fits and nothing is admitted for more than one pass interval.
   **stuck-hold** (a hold whose owner never exits and never uses CPU). Pass if it is flagged
-  `idle-hold` at 2 h, and a hold whose work waits on it is flagged `held-while-waiting` within 10 min. (No rule frees a hold's cores: a hold books work tman did not start, so only its owner
-  or the user ends it. The flag goes to the state review, which asks the owner.)
+  `idle-hold` at 2 h, and a hold whose work waits on it is flagged `held-while-waiting` within 10 min. (No rule ends a hold: it books work tman did not start, so only its owner
+  or the user ends it. The flag goes to the state review, which asks the owner. Its cores are lent while it does nothing: A1.)
 
 ---
 

@@ -109,6 +109,7 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
   statewalk "check" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "check" "tests/Statewalk/models/hold-idle.kdl"
+  build "sh" "tests/Statewalk/models/hold-idle-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   statewalk "check" "tests/Statewalk/models/nesting.kdl"
   statewalk "check" "tests/Statewalk/models/nesting-slots.kdl"

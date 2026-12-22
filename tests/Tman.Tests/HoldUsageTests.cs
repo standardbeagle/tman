@@ -112,6 +112,116 @@ public class HoldUsageTests : IDisposable
         Assert.Null(HoldUsage.IdleSince(h, DateTime.UtcNow));
     }
 
+    /// <summary>A run as its own tman left it: a server admitted <paramref name="hours"/> ago at one core, not marked a service.</summary>
+    static RunRecord Server(string id = "s1", double hours = 69)
+    {
+        var me = ProcUtil.OwnStart();
+        var at = DateTime.UtcNow.AddHours(-hours);
+        return new RunRecord
+        {
+            Id = id, Command = "python3", Args = ["-m", "http.server"], State = RunState.Running, Queue = "default", Cwd = "/tmp",
+            AdmittedCores = 1, AdmittedMemMb = 512, AdmittedUtc = at, QueuedUtc = at, StartedUtc = at, HeartbeatUtc = DateTime.UtcNow,
+            CurrentCores = 0, CurrentMemMb = 20, PeakMemMb = 20,
+            Pid = Environment.ProcessId, ChildStartUtc = me.Utc, ChildStartTicks = me.Ticks,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+    }
+
+    static string Side(RunRecord r) => Store.MarkerPath($"hold-usage.{r.Id}.use");
+
+    /// <summary>Sweeps <paramref name="r"/> once, then dates that sample's last CPU <paramref name="hours"/> back, as hours of quiet samples would.</summary>
+    static void SweptQuietFor(RunRecord r, double hours)
+    {
+        File.Delete(Store.MarkerPath("hold-usage.swept"));
+        HoldUsage.SampleDetached([r]);
+        if (!File.Exists(Side(r))) return;                             // not swept: the caller's assertions say what that costs
+        var busy = DateTime.UtcNow.AddHours(-hours);
+        File.WriteAllText(Side(r), System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(Side(r)), "\"busyAt\":\"[^\"]*\"", $"\"busyAt\":\"{busy:o}\""));
+    }
+
+    [Fact]
+    public void ARunThatDidNothingForTwoHours_LetsAWaiterHaveItsCores_AndIsChargedAgainOnceItWorks()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var server = Server();
+        Store.Save(server);
+        // the hub, 2026-12-22: the server's one core and 0.85 of holds and a service, in a queue of two, and a run asking for one
+        var others = Hold("others");
+        (others.AdmittedCores, others.Detached) = (0.85, false);
+        var queue = new NamedQueue("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024);
+        bool Fits() => Admission.Fits(new Admission.AdmissionCost(1, 512), [Admission.ChargeOf(server), Admission.ChargeOf(others)], queue);
+        HoldUsage.SampleDetached([server]);
+        Assert.Null(HoldUsage.IdleSince(server, DateTime.UtcNow));     // one quiet sample is not two quiet hours
+        Assert.False(Fits());
+        SweptQuietFor(server, 3);
+        Assert.NotNull(HoldUsage.IdleSince(server, DateTime.UtcNow));
+        Assert.Equal(new Admission.AdmissionCost(0, 512), Admission.ChargeOf(server));   // its memory stays charged
+        Assert.True(Fits());
+        // it wakes: charged what it uses at once, and its booking from the sample that shows it
+        server.CurrentCores = 0.6;
+        Assert.Equal(0.6, Admission.ChargeOf(server).Cores);
+        File.WriteAllText(Side(server), System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(Side(server)), "\"at\":\"[^\"]*\"", $"\"at\":\"{DateTime.UtcNow.AddMinutes(-2):o}\""));
+        File.Delete(Store.MarkerPath("hold-usage.swept"));
+        HoldUsage.Sampler = _ => Tree(2_500 + 7_200, 20);              // 72 CPU-seconds in two minutes
+        HoldUsage.SampleDetached([server]);
+        Assert.Null(HoldUsage.IdleSince(server, DateTime.UtcNow));
+        Assert.Equal(1, Admission.ChargeOf(server).Cores);
+        Assert.False(Fits());
+    }
+
+    [Fact]
+    public void ARunIsIdleOnlyWhileASampleSaysSo()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var r = Server();
+        Store.Save(r);                                                 // the store's directory exists from here
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow));          // never sampled
+        SweptQuietFor(r, 3);
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow.AddMinutes(11)));   // no fresh sample
+        r.Labels = new SortedDictionary<string, string> { ["on"] = "peer" };
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow));          // its work runs on the other surface
+        r.Labels = null;
+        Assert.NotNull(HoldUsage.IdleSince(r, DateTime.UtcNow));
+        r.AdmittedUtc = DateTime.UtcNow.AddMinutes(-110);
+        Assert.Null(HoldUsage.IdleSince(r, DateTime.UtcNow));          // not two hours old
+    }
+
+    [Fact]
+    public void ASweepSamplesARunOnceItIsTenMinutesOld_NoOftenerThanEachMinute_AndNeverRewritesItsRecord()
+    {
+        var calls = 0;
+        HoldUsage.Sampler = _ => { calls++; return Tree(100, 20); };
+        var young = Server("young", 0.1);
+        var old = Server("old");
+        var nested = Server("nested");
+        nested.AdmittedCores = 0;                                      // books nothing: nothing to give back
+        foreach (var r in new[] { young, old, nested }) Store.Save(r);
+        var before = File.ReadAllBytes(Store.PathFor("old"));
+        HoldUsage.SampleDetached([young, old, nested]);
+        Assert.Equal(1, calls);
+        Assert.True(File.Exists(Side(old)));
+        File.WriteAllText(Side(old), System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(Side(old)), "\"at\":\"[^\"]*\"", $"\"at\":\"{DateTime.UtcNow.AddSeconds(-30):o}\""));
+        File.Delete(Store.MarkerPath("hold-usage.swept"));
+        HoldUsage.SampleDetached([young, old, nested]);
+        Assert.Equal(1, calls);                                        // a hold would be due after ten seconds
+        Assert.Equal(before, File.ReadAllBytes(Store.PathFor("old")));
+    }
+
+    [Fact]
+    public void ARunThatEnds_TakesItsSideFileWithIt_AndNoneOfItsFigures()
+    {
+        HoldUsage.Sampler = _ => Tree(100, 640);
+        var r = Server();
+        Store.Save(r);
+        HoldUsage.SampleDetached([r]);
+        Assert.True(File.Exists(Side(r)));
+        r.State = RunState.Exited;
+        r.ExitCode = 0;
+        Store.Save(r);
+        Assert.False(File.Exists(Side(r)));
+        Assert.Equal(20, Store.Load(r.Id)!.PeakMemMb);                 // measured by its own tman, not by the sweep
+    }
+
     [Fact]
     public void AnIntervalWhereTheTreesJiffiesFell_AndAnOwnerThatIsGone_ChangeNothing()
     {

@@ -395,7 +395,7 @@ public sealed class RunRecord
     public long? UsageJiffies { get; set; }
     /// <summary>When <see cref="HoldUsage"/> last sampled this hold's owner tree.</summary>
     public DateTime? UsageAtUtc { get; set; }
-    /// <summary>When a sample last showed a hold's work using CPU (its first sample counts): what <see cref="HoldUsage.IdleSince"/> reads.</summary>
+    /// <summary>When a sample last showed a hold's work, or a run, using CPU (its first sample counts): what <see cref="HoldUsage.IdleSince"/> reads.</summary>
     public DateTime? UsageBusyUtc { get; set; }
     /// <summary>When a sample last showed a hold's highest memory rising: what <see cref="HoldUsage.Level"/> reads.</summary>
     public DateTime? UsagePeakUtc { get; set; }

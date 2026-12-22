@@ -15,12 +15,21 @@ namespace Tman;
 /// and at most every <see cref="MinGap"/> per hold, and not more often than <see cref="SweepGap"/> overall (a /proc scan per hold is not free).
 /// A foreground hold reads its own owner in its loop. Coverage is as dense as tman is called, which on a fleet machine is many times a minute.
 /// </para>
+/// <para>
+/// The same sweep reads admitted runs that have been running a while (<see cref="RunAge"/>), every <see cref="RunGap"/>, for one question alone:
+/// has the run done nothing for hours (<see cref="IdleSince"/>)? Its own tman measures everything else about it. The sweep asks, not the run's
+/// tman, because a server lives for days: the tman that started it may be older than this rule, and only the reader can be upgraded.
+/// </para>
 /// </summary>
 internal static class HoldUsage
 {
     internal static readonly TimeSpan MinGap = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan SweepGap = TimeSpan.FromSeconds(5);
     internal const int PerSweep = 8;
+    /// <summary>A run younger than this is not sampled here: most runs end sooner, and it could not be idle yet.</summary>
+    internal static readonly TimeSpan RunAge = TimeSpan.FromMinutes(10);
+    /// <summary>How often a run is sampled here: often enough to be fresh (<see cref="IdleFresh"/>), and seldom beside a hold's.</summary>
+    internal static readonly TimeSpan RunGap = TimeSpan.FromMinutes(1);
 
     /// <summary>Replaced by a test: the sampler of an owner's tree.</summary>
     internal static Func<int, TreeSample?> Sampler = pid => TreeStats.TrySample(pid, out var s) ? s : null;
@@ -78,24 +87,35 @@ internal static class HoldUsage
 
     /// <summary>Work that used less than this share of a core between two samples did nothing.</summary>
     internal const double IdleCores = 0.02;
-    /// <summary>How long a hold's work does nothing before its cores go to others.</summary>
+    /// <summary>How long a hold's work, or a run, does nothing before its cores go to others.</summary>
     internal static readonly TimeSpan IdleAfter = TimeSpan.FromHours(2);
     /// <summary>A reading older than this says nothing about now.</summary>
     internal static readonly TimeSpan IdleFresh = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// Since when the work behind an admitted hold has used no CPU, once that is <see cref="IdleAfter"/> or more; null while it works, and
-    /// null whenever tman cannot tell: work on the peer surface, a hold with no owner pid, no fresh sample. Nothing seen is not nothing done.
-    /// An idle hold is charged its memory and no cores (<see cref="Admission.ChargeOf"/>) until a sample shows CPU again. Work the tree
+    /// Since when an admitted run, or the work behind an admitted hold, has used no CPU, once that is <see cref="IdleAfter"/> or more; null
+    /// while it works, and null whenever tman cannot tell: work on the peer surface, a hold with no owner pid, no fresh sample. Nothing seen is
+    /// not nothing done. Service or not makes no difference: a web server started without `--service` held a core of the hub's two for 69 hours,
+    /// in which it used 25 CPU-seconds, while four runs waited (2026-12-22).
+    /// An idle one is charged its memory and no cores (<see cref="Admission.ChargeOf"/>) until a sample shows CPU again. Work the tree
     /// does not show (a job's containers are dockerd's) is not hidden by that: the host's load that no charge covers is charged as unattributed.
     /// Model: tests/Statewalk/models/hold-idle.kdl.
     /// </summary>
     internal static DateTime? IdleSince(RunRecord r, DateTime now)
     {
-        if (!r.Hold || r.AdmittedUtc is null || r.IsFinished || r.OwnerPid is null || Capacity.RunsOnPeer(r)) return null;
+        if (r.AdmittedUtc is not { } admitted || r.IsFinished || SampledPid(r) is null || Capacity.RunsOnPeer(r)) return null;
+        if (!r.Hold && now - admitted < IdleAfter) return null;   // nearly every run: answered without reading a file
         var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
         return u is { UsageAtUtc: { } at, UsageBusyUtc: { } busy } && now - at <= IdleFresh && now - busy >= IdleAfter ? busy : null;
     }
+
+    /// <summary>The root of the tree sampled for <paramref name="r"/>: a hold's owner, a run's child. Null when there is none to sample.</summary>
+    static int? SampledPid(RunRecord r) => r.Hold ? r.OwnerPid : r is { State: RunState.Running, Pid: > 0, AdmittedCores: > 0 } ? r.Pid : null;
+
+    /// <summary>Whether a sweep samples <paramref name="r"/>: a detached hold, or a run old enough to be asked whether it is idle.</summary>
+    static bool Swept(RunRecord r, DateTime now) =>
+        !r.IsFinished && SampledPid(r) is not null
+        && (r.Hold ? r.Detached : r.AdmittedUtc is { } at && now - at >= RunAge && !Capacity.RunsOnPeer(r));
 
     /// <summary>How long a hold's highest memory has not risen before nothing more of its booking is taken to be on its way.</summary>
     internal static readonly TimeSpan LevelAfter = TimeSpan.FromHours(1);
@@ -111,7 +131,7 @@ internal static class HoldUsage
     }
 
     /// <summary>
-    /// Samples the detached holds of <paramref name="live"/> that are due, oldest reading first, and removes the side files of holds whose
+    /// Samples the detached holds and the long runs of <paramref name="live"/> that are due, oldest reading first, and removes the side files of those whose
     /// live record is gone (ended by a tman that predates this, or a reading that landed just after the hold's end took its file).
     /// </summary>
     internal static void SampleDetached(IEnumerable<RunRecord> live)
@@ -125,14 +145,14 @@ internal static class HoldUsage
                 RemoveOrphans();
             }
             if (File.Exists(Marker) && now - File.GetLastWriteTimeUtc(Marker) < SweepGap) return;
-            var due = live.Where(r => r is { Hold: true, Detached: true, IsFinished: false, OwnerPid: not null }).Select(r => (r, side: ReadSide(r.Id)))
-                .Where(x => x.side is null || Due(x.side, now)).OrderBy(x => x.side?.UsageAtUtc ?? DateTime.MinValue).Take(PerSweep).ToList();
+            var due = live.Where(r => Swept(r, now)).Select(r => (r, side: ReadSide(r.Id)))
+                .Where(x => x.side is null || Due(x.side, now, x.r.Hold ? MinGap : RunGap)).OrderBy(x => x.side?.UsageAtUtc ?? DateTime.MinValue).Take(PerSweep).ToList();
             if (due.Count == 0) return;
             File.WriteAllBytes(Marker, []);
-            foreach (var (hold, side) in due)
+            foreach (var (swept, side) in due)
             {
-                var u = side ?? new RunRecord { Id = hold.Id, Command = "hold", Args = [] };
-                u.OwnerPid = hold.OwnerPid;
+                var u = side ?? new RunRecord { Id = swept.Id, Command = "hold", Args = [] };
+                u.OwnerPid = SampledPid(swept);
                 if (Sample(u, now)) WriteSide(u);
             }
         }
@@ -164,13 +184,14 @@ internal static class HoldUsage
         r.PeakMemMb = u.PeakMemMb; r.PeakCores = u.PeakCores; r.CpuSeconds = u.CpuSeconds;
     }
 
-    /// <summary>After an ended hold's record landed: its side file has nothing more to give.</summary>
+    /// <summary>After an ended hold's or run's record landed: its side file has nothing more to give.</summary>
     internal static void ForgetOnEnd(RunRecord r)
     {
-        if (!r.Hold || !r.IsFinished) return;
+        if (!r.IsFinished) return;
         // a peer job's hold is filed for its wall time alone (History.RecordJob), which needs no reading of its owner here; a finished
         // record can be saved more than once (a release that reports figures saves it again), and RecordJob files each run once
-        if (File.Exists(SideFile(r.Id)) || Capacity.RunsOnPeer(r)) History.RecordJob(r);
+        // (a run files its own history as it ends: nothing of its side file goes there)
+        if (r.Hold && (File.Exists(SideFile(r.Id)) || Capacity.RunsOnPeer(r))) History.RecordJob(r);
         try { File.Delete(SideFile(r.Id)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
@@ -178,10 +199,10 @@ internal static class HoldUsage
     internal static void SampleOwn(RunRecord hold)
     {
         var now = DateTime.UtcNow;
-        if (hold.OwnerPid is not null && Due(hold, now)) Sample(hold, now);
+        if (hold.OwnerPid is not null && Due(hold, now, MinGap)) Sample(hold, now);
     }
 
-    static bool Due(RunRecord r, DateTime now) => r.UsageAtUtc is not { } at || now - at >= MinGap;
+    static bool Due(RunRecord r, DateTime now, TimeSpan gap) => r.UsageAtUtc is not { } at || now - at >= gap;
 
     /// <summary>Folds one reading of the owner's tree into <paramref name="r"/>; false when the owner is gone or unreadable.</summary>
     internal static bool Sample(RunRecord r, DateTime now)
