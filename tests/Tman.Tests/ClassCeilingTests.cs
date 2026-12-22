@@ -616,6 +616,37 @@ public sealed class ClassCeilingTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs whose parent ids name each other (a corrupt store) are charged as unbooked: each one's booker was the other, a non-hold, so
+    /// neither was charged and the class under-counted (the re-review of #113 at 32449b0).
+    /// </summary>
+    [Fact]
+    public void RunsNamingEachOtherAsParent_AreChargedAsUnbooked()
+    {
+        RunningUnadmitted("cycle0000001", "cycle0000002", 3 * 1024);
+        RunningUnadmitted("cycle0000002", "cycle0000001", 2 * 1024, kind: null);
+        Assert.Equal(3 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
+    /// <summary>A bundle of format 2 (never released) is read with its names as they were written: it did not decode them.</summary>
+    [Fact]
+    public void AFormat2Bundle_IsReadWithItsNamesAsWritten()
+    {
+        const string name = @"C:\\Users\\me\\tman.d\\ci.kdl";
+        var bundle = $"//tman-machine-config 2\n//tman-source {Ci.Length} {name}\n{Ci}";
+        Assert.Equal(name, Assert.Single(Config.ParseMachine(bundle, "/x/tman.kdl").Classes!).Source);
+    }
+
+    /// <summary>A format-3 bundle whose name holds an escape its writer never makes, or ends in a lone backslash, does not read back.</summary>
+    [Theory]
+    [InlineData(@"/x/tman.d/a\xb.kdl")]
+    [InlineData(@"/x/tman.d/ab.kdl\")]
+    public void AFormat3BundleWithABadEscape_IsRefused(string written)
+    {
+        var bundle = $"//tman-machine-config 3\n//tman-source {Ci.Length} {written}\n{Ci}";
+        Assert.Throws<FormatException>(() => Config.ParseMachine(bundle, "/x/tman.kdl"));
+    }
+
     /// <summary>size.learned is the caller's word about the run it labels, so it is not passed down: a job's own runs are booked by their history.</summary>
     [UnixFact("runs a real tman apphost")]
     public async Task SizeLearned_IsNotInheritedByTheRunsARunStarts()
