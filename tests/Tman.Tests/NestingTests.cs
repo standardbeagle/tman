@@ -164,11 +164,22 @@ public class NestingDecideTests
     [InlineData("")]
     [InlineData("tman-other.scope")]    // another run's scope is no bound on this one's tree
     [InlineData("tman-pp.scope")]
-    public void AnUnbookedRunWithNoScopeOfItsOwn_IsNoParent_ItsChildBooksAsItsOwn(string? scope)
+    public void ARunThatJoinedNoQueue_WithNoScopeOfItsOwn_NestsItsChild(string? scope)
     {
+        // 0.28.4 queued the child, which `--no-queue` on the child would have avoided: refusing it protected nothing, and bt-e2e's servers
+        // waited behind the room its own reservation held
         var v = Nesting.Decide("p", Store(Rec("p")), scope);
+        Assert.True(v.Nested);
+        Assert.Null(Nesting.Note(v, "p"));
+        Assert.True(Nesting.Decide("c", Store(Rec("c", parent: "p"), Rec("p")), scope).Nested);
+    }
+
+    [Fact]
+    public void ARunInAQueueThatBooksNoCoresOrMemory_IsNoParent()
+    {
+        // it did join a queue, for a slot alone: its child's cores and memory are booked by nobody
+        var v = Nesting.Decide("p", Store(Rec("p", queue: "a")));
         Assert.Equal(Nesting.Kind.UnboundedParent, v.Kind);
-        Assert.False(v.Nested);
         Assert.Contains("parent-unbounded", Nesting.Note(v, "p"));
     }
 
@@ -619,14 +630,49 @@ public class NestingRunTests : IDisposable
     [UnixFact("runs the true binary")]
     public async Task AMemoryScopeNamedOnlyInTheEnvironment_IsNotTheParentsScope()
     {
-        // TMAN_MEM_SCOPE is a string anyone can set: this process is not in tman-<id>.scope, so the unbooked parent covers nothing
+        // TMAN_MEM_SCOPE is a string anyone can set: this process is not in tman-<id>.scope, so the run is that parent's work, which joined
+        // no queue, and not one its scope holds: the name goes, or the run's own limit-mem would be left to a scope it is not in
         LiveParent.Save("parent00000005", cores: 0, memMb: 0, queue: null);
         Environment.SetEnvironmentVariable(Confinement.MemScopeEnvVar, "tman-parent00000005.scope");
         var (exit, err, mine) = await Run("parent00000005");
         Assert.True(exit == 0, err);
-        Assert.Contains("parent-unbounded", err);
-        Assert.Equal("q", mine.Queue);
-        Assert.Null(mine.ParentId);
+        Assert.Equal("parent00000005", mine.ParentId);
+        Assert.Null(mine.Queue);
+        Assert.Null(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar));
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task AStepInsideARunThatChoseNoQueue_WaitsForNothing_ThoughTheQueueIsFull()
+    {
+        // bt-e2e on Windows (2026-12-22): the run joins no queue, since its room is a hold on the other surface, and that room is what fills
+        // the queue its frontend then waited in
+        LiveParent.Save("fills000000001", cores: 4, memMb: 4096, queue: "q");
+        LiveParent.Save("e2erun00000001", cores: 0, memMb: 0, queue: null);
+        var (exit, err, mine) = await Run("e2erun00000001");
+        Assert.True(exit == 0, $"exit {exit}: {err}");
+        Assert.Equal("e2erun00000001", mine.ParentId);
+        Assert.Null(mine.Queue);
+        // and one inside that step the same
+        LiveParent.Save("step0000000009", cores: 0, memMb: 0, queue: null, parentId: "e2erun00000001");
+        Store.Remove(mine.Id);
+        (exit, err, mine) = await Run("step0000000009");
+        Assert.True(exit == 0, $"exit {exit}: {err}");
+        Assert.Null(mine.Queue);
+    }
+
+    [UnixFact("runs the true binary")]
+    public async Task APeerThatAnswersLate_IsAskedAgain_AndTheStepNests()
+    {
+        // the store is not there at the first look (a distro waking, a share that failed) and is a second later
+        using var where = new TempDir();
+        var peer = Path.Combine(where.Path, "late");
+        PeerConfig(peer);
+        var late = Task.Run(async () => { await Task.Delay(400); PeerRecord(peer, "0123456789abcdea", RunRecord.CurrentSchema, RunState.Running); });
+        var (exit, err, mine) = await Run("peer:0123456789abcdea");
+        await late;
+        Assert.True(exit == 0, err);
+        Assert.Equal("peer:0123456789abcdea", mine.ParentId);
+        Assert.Null(mine.Queue);
     }
 
     [UnixFact("runs the true binary")]

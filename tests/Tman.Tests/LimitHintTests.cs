@@ -205,8 +205,7 @@ public sealed class LimitHintTests : IDisposable
         var runs = Store.LoadAll();
         var topRecord = Assert.Single(runs, r => r.Name == "top");
         var middle = Assert.Single(runs, r => r.Name == "middle");
-        // top books nothing and has no scope, so middle does not nest under it: it is named as top's work (Nesting.Kind.UnboundedParent)
-        Assert.Equal(topRecord.Id, middle.ParentId ?? middle.OuterId);
+        Assert.Equal(topRecord.Id, middle.ParentId);
         Assert.Equal("limit-max-time", RunOutcome.Of(middle)?.Cause);
         Assert.Equal("limit-max-time", RunOutcome.Of(topRecord)?.Cause);
     }

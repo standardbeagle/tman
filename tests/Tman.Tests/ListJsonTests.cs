@@ -94,8 +94,8 @@ public class ListJsonTests : IDisposable
     [UnixFact("runs sh through the built tman")]
     public async Task ARunInsideItsOwnUnbookedParent_NeverWaitsForTheParallelSlotTheParentHolds()
     {
-        // the parent books nothing and has no scope, so the child does not nest under it (Kind.UnboundedParent); it is still the parent's
-        // work, and the parent keeps the one slot of their bucket until the child ends. The bucket is the command (sh) and the directory:
+        // the parent joined no queue, so the child nests under it and joins none either (Kind.UnderUnqueued): it is the parent's work, and the
+        // parent keeps the one slot of their bucket until the child ends. The bucket is the command (sh) and the directory:
         // no --name, since a second run of a live name is refused before it gets to a slot
         string[] run = ["run", "--no-queue", "--max-parallel", "1", "--queue-timeout", "5s", "--"];
         var inner = $"\"$TMAN_BIN\" \"$TMAN_DLL\" {string.Join(' ', run)} sh -c true";
@@ -110,7 +110,7 @@ public class ListJsonTests : IDisposable
 
         var runs = await Runs("--all");
         Assert.Equal(2, runs.Count);
-        Assert.True(runs.Count(r => !IsNull(r, "outerId")) == 1, $"no run names its outer: {string.Join('\n', runs)}\n{ran.Err}");
+        Assert.True(runs.Count(r => !IsNull(r, "parentId")) == 1, $"no run names its parent: {string.Join('\n', runs)}\n{ran.Err}");
     }
 
     [UnixFact("runs true through the built tman")]

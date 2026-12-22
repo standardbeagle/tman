@@ -240,16 +240,30 @@ public class RunCeilingTests : IDisposable
     }
 
     [UnixFact("drives `tman run -- tman run -- true`")]
-    public async Task AnUnqueuedParentWithNoScope_HoldsNothing_SoItsChildIsARunOfItsOwn()
+    public async Task AnUnqueuedParentWithNoScope_NestsItsChild()
     {
-        // no ceiling and no limit: the outer run makes no scope, so nothing would bound a tree nested under it
+        // no ceiling and no limit: the outer run makes no scope. It joined no queue, and its child joins none either
         var tman = Path.Combine(AppContext.BaseDirectory, "tman");
 
         var (exit, stderr) = await Tman("run", "--", tman, "run", "--", "true");
 
         Assert.True(exit == 0, stderr);
-        Assert.Equal(2, Store.LoadAll().Count);
-        Assert.All(Store.LoadAll(), r => Assert.Null(r.ParentId));
+        var outer = Assert.Single(Store.LoadAll(), r => r.ParentId is null);
+        Assert.Equal(outer.Id, Assert.Single(Store.LoadAll(), r => r.Id != outer.Id).ParentId);
+    }
+
+    [UnixFact("drives a run whose parent joined no queue")]
+    public async Task AChildOfARunThatJoinedNoQueue_AndHasNoScope_KeepsTheCeiling()
+    {
+        // the parent's scope does not hold it (here there is none), so the machine's ceiling is its own to keep
+        Ceiling("cores 2");
+        LiveParent.Save("outer00000000a1", cores: 0, memMb: 0, queue: null);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "outer00000000a1");
+        var (exit, stderr) = await Tman("run", "--", "true");
+        Assert.True(exit == 0, stderr);
+        var mine = Assert.Single(Store.LoadAll(), r => r.Id != "outer00000000a1");
+        Assert.Equal("outer00000000a1", mine.ParentId);
+        Assert.NotNull(mine.Ceiling);
     }
 
     [MemScopeFact]

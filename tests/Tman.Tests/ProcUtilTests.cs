@@ -20,6 +20,69 @@ public class ProcUtilTests
         Assert.Equal(ProcessIdentity.NotMine, ProcUtil.Identify(4, DateTime.UtcNow, null));
     }
 
+    /// <summary>
+    /// A live child this user may not open, as an elevated run is to a tman that is not elevated: its access list is emptied, so Windows
+    /// refuses to open it just as it refuses there. The handle held from its start still ends it. The debug privilege, which opens any
+    /// process whatever its access list and which CI's shell hands down, is given up first: a tman that is not elevated never has it.
+    /// </summary>
+    internal static Process StartUnopenable()
+    {
+        GiveUpDebugPrivilege();
+        var p = Process.Start(new ProcessStartInfo("ping", "-n 120 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+        var nobody = new System.Security.AccessControl.RawSecurityDescriptor("D:P");
+        var bytes = new byte[nobody.BinaryLength];
+        nobody.GetBinaryForm(bytes, 0);
+        if (!SetKernelObjectSecurity(p.SafeHandle, 4 /* DACL */, bytes)) throw new Win32Exception();
+        using var again = Process.GetProcessById(p.Id);
+        Assert.Throws<Win32Exception>(() => again.SafeHandle);   // the premise: Windows does refuse
+        return p;
+    }
+
+    static void GiveUpDebugPrivilege()
+    {
+        using var self = Process.GetCurrentProcess();
+        if (!OpenProcessToken(self.SafeHandle, 0x28 /* adjust privileges, query */, out var token)) throw new Win32Exception();
+        using (token)
+        {
+            var off = new OnePrivilege { Count = 1, Attributes = 0 };
+            if (!LookupPrivilegeValueW(null, "SeDebugPrivilege", out off.Luid)) throw new Win32Exception();
+            if (!AdjustTokenPrivileges(token, false, ref off, 0, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+        }
+    }
+
+    /// <summary>TOKEN_PRIVILEGES with one entry: a count, a LUID (two 32-bit halves, so 4-byte aligned) and its attributes.</summary>
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 4)]
+    struct OnePrivilege { public uint Count; public long Luid; public uint Attributes; }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(Microsoft.Win32.SafeHandles.SafeProcessHandle process, uint access, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool LookupPrivilegeValueW(string? system, string name, out long luid);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token, bool disableAll, ref OnePrivilege to, int length, IntPtr previous, IntPtr needed);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeProcessHandle handle, int info, byte[] descriptor);
+
+    [WindowsFact("only Windows refuses to open a process of the same user")]
+    public void ALiveProcessThatMayNotBeOpened_IsToldByItsStart()
+    {
+        using var p = StartUnopenable();
+        try
+        {
+            var start = p.StartTime.ToUniversalTime();
+            Assert.Equal(ProcessIdentity.Mine, ProcUtil.Identify(p.Id, start, null));
+            // another process has the pid now: still told apart
+            Assert.Equal(ProcessIdentity.NotMine, ProcUtil.Identify(p.Id, start - TimeSpan.FromHours(1), null));
+            // it cannot be ended from here, and that is said, not taken for done
+            Assert.False(ProcUtil.KillTree(p.Id, start, null));
+        }
+        finally { p.Kill(); p.WaitForExit(10_000); }
+        Assert.Equal(ProcessIdentity.Gone, ProcUtil.Identify(p.Id, DateTime.UtcNow, null));
+    }
+
     [Fact]
     public void Identify_ThisProcessAtItsRecordedStart_IsMine()
     {
