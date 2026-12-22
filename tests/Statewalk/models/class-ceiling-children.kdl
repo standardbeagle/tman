@@ -1,16 +1,23 @@
 // A class's ceiling and its drain against the work an admitted member already booked: liveness, checked as deadlock freedom. Every
-// state but the end is non-terminal, and nothing arrives again, so a world where nothing can move before every run has ended is a
-// deadlock statewalk reports: the run its admitted parent waits on is held by the class, and the parent never ends.
+// state but an end is non-terminal, and nothing arrives again, so a world where nothing can move before every run has ended is a
+// deadlock statewalk reports: the run its admitted booker waits on is held by the class, and the booker never ends.
 //
-// Class E, ceiling 3 units: an admitted member hold p of 2 whose job starts a run j of 1 that inherits the hold's labels (TMAN_LABELS:
-// kind=ci and the job's identity), queued as an ordinary member with no parent id; and a member hold h of 2 waiting past
-// backfill-until. j is p's work, which p books: the class neither charges nor holds it (RunClass.BookedBy). Held for h, as it was, j
-// waits on h, h waits on p's room, and p waits on j.
-// Class F, ceiling 3: two admitted members g1 and g2 of 2 each, together over the ceiling by growth, each waiting on its own nested
-// run (TMAN_RUN_ID) that books a slot of another queue at no memory (need 0). A run of need 0 frees nothing by waiting, and its memory
-// is in its parent's tree, which is charged already: the class neither holds nor charges it. Held by the ceiling check (have + 0 >
-// ceiling), as it was, both waited for ever.
-// class-ceiling-children-unprotected.sh puts each rule back as the code had it; each variant must deadlock.
+// Each rule has two branches, and both are reached: while its booker is admitted a run is its booker's work, neither held nor charged
+// on its own (RunClass.BookedBy); once its booker is gone (a hold cancelled before its job's run started) it is an ordinary member,
+// held by the ceiling and the drain like any other. The re-review of #113 found the first version reached only the first branch: no
+// booker could end before its run, so the fallback was never judged.
+//
+// Class E, ceiling 3 units: an admitted member hold p of 2 whose job starts a run j of 1 that inherits the hold's labels (TMAN_LABELS),
+// queued as an ordinary member with no parent id; and a member hold h of 2 waiting past backfill-until. Held for h, as it was, j waits
+// on h, h on p's room, p on j.
+// Class E2, ceiling 3: a member hold q of 2 that may be cancelled before its job's run jq starts, and another member hold o of 2. With q
+// gone, jq is an ordinary member of 1 the ceiling holds while o is admitted.
+// Class F, ceiling 3: two admitted members g1 and g2 of 2 each, together over the ceiling by growth, each waiting on its own nested run
+// (TMAN_RUN_ID) that books a slot of another queue at no memory. Held by the ceiling check (have + 0 > ceiling), as it was, both waited
+// for ever.
+// Class F2, ceiling 3: a member gc of 2 that may be cancelled before its nested run kc starts, and a member om grown to 4 units. With gc
+// gone, kc books no memory and no admitted run books it: the ceiling holds it (have 4 + 0 > 3) until om ends.
+// class-ceiling-passes-unprotected.sh puts each rule back as the code had it; each variant must deadlock.
 model "class-ceiling-children"
 fixture "ci-class-children"
 actor "pass" role="pass"
@@ -31,11 +38,11 @@ machine "Hold" {
 
 machine "JobRun" {
     state "Waits" initial=#true observe="j: 1 unit, a member by the labels it inherited, p's work by the same labels"
-    state "Admitted" observe="admitted, charged nothing while p books it"
+    state "Admitted" observe="admitted, charged in p's booking while p books it"
     state "Done" terminal=#true observe="ended"
     instance "j"
-    // the class's rule for j: booked by its admitted hold (p is Running), it needs nothing of the class and is neither held by the
-    // ceiling nor drained for; otherwise the ceiling (have + 1 <= 3) and the drain for h (have + 2 + 1 > 3 holds it)
+    // the class's rule for j: booked by its admitted hold (p is Running), it is not held; otherwise the ceiling (have + 1 <= 3) and the
+    // drain for h (have + 2 + 1 > 3 holds it)
     action "admitJ" description="j's pass" {
         requires "p is Running or (count(Hold, Running) + count(Hold, Running) + 1 <= 3 and not (h is PastB and count(Hold, Running) + count(Hold, Running) + 2 + 1 > 3))"
         move from="Waits" to="Admitted"
@@ -51,25 +58,83 @@ machine "PastHold" {
     state "PastB" initial=#true observe="h: a member hold of 2 units, waiting past backfill-until"
     state "Admitted" terminal=#true observe="admitted"
     instance "h"
-    action "admitH" description="have + 2 <= 3; j charges nothing while p books it" {
+    action "admitH" description="have + 2 <= 3; j is charged within p's booking" {
         requires "count(Hold, Running) + count(Hold, Running) + 2 <= 3"
         move from="PastB" to="Admitted"
         roles "pass"
     }
 }
 
+// ---- Class E2: the same run after its hold is gone
+
+machine "QHold" {
+    state "Running" initial=#true observe="admitted, 2 units; its job is about to start jq"
+    state "Cancelled" terminal=#true observe="cancelled before jq started"
+    state "Done" terminal=#true observe="its job ended"
+    instance "q"
+    action "cancelQ" environment=#true description="the hold is cancelled before its job's run starts" {
+        requires "jq is Waits"
+        move from="Running" to="Cancelled"
+        roles "work"
+    }
+    action "endsQ" environment=#true description="its job ends once jq has" {
+        requires "jq is Done"
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "QJobRun" {
+    state "Waits" initial=#true observe="jq: 1 unit, a member by the labels it inherited"
+    state "Admitted" observe="admitted"
+    state "Done" terminal=#true observe="ended"
+    instance "jq"
+    // booked while q is admitted; an ordinary member once q is gone: have (o's 2) + 1 <= 3
+    action "admitJQ" description="jq's pass" {
+        requires "q is Running or count(OHold, Admitted) + count(OHold, Admitted) + 1 <= 3"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsJQ" environment=#true description="jq ends" {
+        move from="Admitted" to="Done"
+        roles "work"
+    }
+}
+
+machine "OHold" {
+    state "Waits" initial=#true observe="o: a member hold of 2 units"
+    state "Admitted" observe="admitted"
+    state "Done" terminal=#true observe="ended"
+    instance "o"
+    // have: q's 2 while it runs (jq within it); jq's own 1 once q is gone
+    action "admitO" description="have + 2 <= 3" {
+        requires "(q is Running and 2 + 2 <= 3) or (not (q is Running) and jq is Admitted and 1 + 2 <= 3) or (not (q is Running) and not (jq is Admitted) and 0 + 2 <= 3)"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsO" environment=#true description="o ends" {
+        move from="Admitted" to="Done"
+        roles "work"
+    }
+}
+
 // ---- Class F: nested runs of need 0 under members over the ceiling by growth
 
-machine "Grown" {
-    state "Running" initial=#true observe="admitted, charged 2 units (grown: the two together are over the ceiling); waits on its nested run"
+machine "Parent1" {
+    state "Running" initial=#true observe="g1: admitted, charged 2 units (with g2 over the ceiling by growth); waits on its nested run"
     state "Done" terminal=#true observe="ended"
     instance "g1"
-    instance "g2"
     action "endsG1" environment=#true description="g1 ends once its nested run has" {
         requires "k1 is Done"
         move from="Running" to="Done"
         roles "work"
     }
+}
+
+machine "Parent2" {
+    state "Running" initial=#true observe="g2: admitted, charged 2 units; waits on its nested run"
+    state "Done" terminal=#true observe="ended"
+    instance "g2"
     action "endsG2" environment=#true description="g2 ends once its nested run has" {
         requires "k2 is Done"
         move from="Running" to="Done"
@@ -77,25 +142,79 @@ machine "Grown" {
     }
 }
 
-// what the nested runs need of the class: a slot of another queue and no memory (Program.cs books it at AdmissionCost(0, 0, slots))
-machine "Need" {
-    state "Zero" initial=#true terminal=#true observe="the nested runs need 0 of the class"
-    instance "need"
-}
-
-machine "Nested" {
-    state "Waits" initial=#true observe="a nested run booking a slot of another queue at need 0, a member by the labels it inherited"
-    state "Admitted" observe="admitted, charged nothing: its memory is its parent's"
+machine "Child1" {
+    state "Waits" initial=#true observe="k1: a nested run of g1 booking a slot of another queue at no memory"
+    state "Admitted" observe="admitted: its memory is in g1's tree"
     state "Done" terminal=#true observe="ended"
     instance "k1"
-    instance "k2"
-    // the class's rule: a run whose need is 0 is not held (nothing to hold); otherwise have + need <= 3
-    action "admitK" description="its pass" {
-        requires "need is Zero or count(Grown, Running) + count(Grown, Running) + 0 <= 3"
+    // booked by its admitted parent: not held; otherwise have + 0 <= 3
+    action "admitK1" description="its pass" {
+        requires "g1 is Running or count(Parent1, Running) + count(Parent1, Running) + count(Parent2, Running) + count(Parent2, Running) + 0 <= 3"
         move from="Waits" to="Admitted"
         roles "pass"
     }
-    action "endsK" environment=#true description="it ends" {
+    action "endsK1" environment=#true description="it ends" {
+        move from="Admitted" to="Done"
+        roles "work"
+    }
+}
+
+machine "Child2" {
+    state "Waits" initial=#true observe="k2: a nested run of g2 booking a slot of another queue at no memory"
+    state "Admitted" observe="admitted: its memory is in g2's tree"
+    state "Done" terminal=#true observe="ended"
+    instance "k2"
+    action "admitK2" description="its pass" {
+        requires "g2 is Running or count(Parent1, Running) + count(Parent1, Running) + count(Parent2, Running) + count(Parent2, Running) + 0 <= 3"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsK2" environment=#true description="it ends" {
+        move from="Admitted" to="Done"
+        roles "work"
+    }
+}
+
+// ---- Class F2: a need-0 run whose parent is gone is held by the ceiling like any member
+
+machine "CParent" {
+    state "Running" initial=#true observe="gc: admitted, 2 units"
+    state "Cancelled" terminal=#true observe="cancelled before its nested run started"
+    state "Done" terminal=#true observe="ended"
+    instance "gc"
+    action "cancelGC" environment=#true description="cancelled before its nested run starts" {
+        requires "kc is Waits"
+        move from="Running" to="Cancelled"
+        roles "work"
+    }
+    action "endsGC" environment=#true description="ends once kc has" {
+        requires "kc is Done"
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "OverMember" {
+    state "Running" initial=#true observe="om: an admitted member grown to 4 units"
+    state "Done" terminal=#true observe="ended"
+    instance "om"
+    action "endsOM" environment=#true description="om ends" {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+machine "CChild" {
+    state "Waits" initial=#true observe="kc: gc's nested run, booking a slot and no memory"
+    state "Admitted" observe="admitted"
+    state "Done" terminal=#true observe="ended"
+    instance "kc"
+    action "admitKC" description="its pass: booked while gc runs; otherwise have + 0 <= 3" {
+        requires "gc is Running or count(CParent, Running) + count(CParent, Running) + count(OverMember, Running) + count(OverMember, Running) + count(OverMember, Running) + count(OverMember, Running) + 0 <= 3"
+        move from="Waits" to="Admitted"
+        roles "pass"
+    }
+    action "endsKC" environment=#true description="it ends" {
         move from="Admitted" to="Done"
         roles "work"
     }

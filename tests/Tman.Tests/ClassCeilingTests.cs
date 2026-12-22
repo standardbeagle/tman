@@ -366,6 +366,121 @@ public sealed class ClassCeilingTests : IDisposable
         return (proc, proc.StandardError.ReadToEndAsync());
     }
 
+    static RunRecord Labelled(RunRecord r, params (string Key, string Value)[] labels)
+    {
+        foreach (var (k, v) in labels) r.Labels![k] = v;
+        Store.Save(r);
+        return r;
+    }
+
+    /// <summary>
+    /// An admitted hold of a CI job (task, step and run labels) is charged its booking, and a retry of it waits on the ceiling: the hold
+    /// of the same work was the hold itself, which charged every such hold nothing and let its retries need nothing.
+    /// Model: class-ceiling-charge.kdl, self-booked.
+    /// </summary>
+    [Fact]
+    public void HoldsOfOneJob_AreEachChargedTheirBooking_AndARetryWaitsOnTheCeiling()
+    {
+        var job = new[] { ("task", "build"), ("step", "compile"), ("run", "r17") };
+        Labelled(Rec("taskhold0001", 4 * 1024, admitted: true, hold: true), job);
+        Labelled(Rec("taskhold0002", 4 * 1024, admitted: true, hold: true), job);
+        var retry = Labelled(Rec("taskhold0003", 4 * 1024, admitted: false, hold: true), job);
+        var ci = Assert.Single(Config.MachineClasses());
+        Assert.Equal(8 * 1024, ci.HeldMb(Store.LoadLive()));
+        Pass();
+        Assert.Null(Reload(retry).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(retry).Waiting?.Gate);
+    }
+
+    /// <summary>
+    /// A run its hold books is charged with its hold: the two together at the larger of the hold's booking and what its runs take. The
+    /// run was charged nothing and the hold only its booking, so a job's run grown past its hold's booking was counted nowhere, and the
+    /// class admitted more beside it. Model: class-ceiling-charge.kdl, overage-dropped.
+    /// </summary>
+    [Fact]
+    public void AHoldsWorkGrownPastItsBooking_IsCharged_AndAnotherMemberWaits()
+    {
+        var hold = Labelled(Rec("jobhold00001", 2 * 1024, admitted: true, hold: true), ("agent", "ci:r1:acme/app:Checks/frontend"));
+        var run = Labelled(Rec("jobrun000001", 1024, admitted: true), ("agent", "ci:r1:acme/app:Checks/frontend"));
+        run.CurrentMemMb = 7 * 1024;
+        Store.Save(run);
+        var ci = Assert.Single(Config.MachineClasses());
+        Assert.Equal(7 * 1024, ci.HeldMb(Store.LoadLive()));
+        var w = Rec("member000001", 2 * 1024, admitted: false);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.NotNull(Reload(hold).AdmittedUtc);
+    }
+
+    /// <summary>
+    /// A member that books no memory, and that no admitted run books, is held by a class already past its ceiling: a need of 0 was let
+    /// through whatever the class held. Model: class-ceiling-charge.kdl, need-zero-exempt.
+    /// </summary>
+    [Fact]
+    public void AMemberBookingNoMemory_IsHeldByAClassPastItsCeiling()
+    {
+        Rec("member000001", 5 * 1024, admitted: true);
+        Rec("member000002", 5 * 1024, admitted: true);   // 10g of an 8g ceiling: each grew after its admission
+        var w = Rec("zero00000001", 0, admitted: false);
+        Pass();
+        Assert.Null(Reload(w).AdmittedUtc);
+        Assert.Contains("class 'ci'", Reload(w).Waiting?.Gate);
+    }
+
+    /// <summary>size.learned is the caller's word about the run it labels, so it is not passed down: a job's own runs are booked by their history.</summary>
+    [UnixFact("runs a real tman apphost")]
+    public async Task SizeLearned_IsNotInheritedByTheRunsARunStarts()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 16; mem \"64g\" }\n");
+        var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "tman"))
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = _home.Path,
+        };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment["TMAN_HOST_LOAD"] = "off";
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        psi.Environment.Remove(Labels.EnvVar);
+        foreach (var a in new[] { "run", "--queue", "q", "--label", "kind=ci", "--label", History.SizeLearnedLabel + "=1", "--", "sh", "-c", "printf '%s' \"$" + Labels.EnvVar + "\"" })
+            psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEndAsync();
+        var stderr = proc.StandardError.ReadToEndAsync();
+        try
+        {
+            Assert.True(proc.WaitForExit(40_000), "the run did not finish");
+            Assert.True(proc.ExitCode == 0, await stderr);
+            var passed = await stdout.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains("kind=ci", passed);
+            Assert.DoesNotContain(History.SizeLearnedLabel, passed);
+        }
+        finally { Finish(proc); }
+    }
+
+    /// <summary>Two copies of a class are told apart in the report by the file each came from.</summary>
+    [Fact]
+    public async Task TwoCopiesOfAClass_AreReportedWithTheFileEachCameFrom()
+    {
+        _home.WriteFile("tman.kdl", Queue + "class \"ci\" { match-label \"kind\" \"ci\"; mem-ceiling \"6g\" }\n");
+        var dropIn = _home.WriteFile(Path.Combine("tman.d", "ci.kdl"), Ci);
+        var classes = (await Queues()).GetProperty("classes").EnumerateArray().ToList();
+        Assert.Equal(2, classes.Count);
+        Assert.Contains(classes, c => c.GetProperty("source").GetString() == Path.Combine(_home.Path, "tman.kdl"));
+        Assert.Contains(classes, c => c.GetProperty("source").GetString() == dropIn);
+    }
+
+    /// <summary>
+    /// A drop-in whose text has a line like the bundle's file marker is read as one file: split there, the rest of it was read as the
+    /// file the line names, so a queue it shares with tman.kdl read as declared twice in tman.kdl and refused the whole config.
+    /// </summary>
+    [Fact]
+    public void ADropInLineLikeTheBundlesMarker_DoesNotSplitIt()
+    {
+        var main = _home.WriteFile("tman.kdl", Queue + "queue \"keep\" { cores 1; mem 1g }\n");
+        var dropIn = _home.WriteFile(Path.Combine("tman.d", "ci.kdl"), "//tman-source " + main + "\nqueue \"keep\" { cores 2; mem 2g }\n" + Ci);
+        Assert.Contains(Config.MachineConfigErrors(), e => e.Contains(dropIn) && e.Contains("queue \"keep\""));
+        Assert.Equal(8 * 1024, Assert.Single(Config.MachineClasses()).CeilingMb);
+    }
+
     static void Finish(Process proc)
     {
         if (!proc.HasExited) { try { proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }

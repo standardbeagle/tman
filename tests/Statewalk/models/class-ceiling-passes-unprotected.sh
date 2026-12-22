@@ -8,7 +8,7 @@ here=$(dirname "$0")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failed=0
-for m in class-ceiling-passes class-ceiling-children class-ceiling-config; do
+for m in class-ceiling-passes class-ceiling-children class-ceiling-config class-ceiling-charge; do
   if ! out=$(statewalk check "$here/$m.kdl" --out "$tmp/out-$m" 2>&1); then
     echo "class-ceiling-passes-unprotected: $m: the protected model fails check:" >&2; printf '%s\n' "$out" >&2; failed=1
   elif printf '%s' "$out" | grep -q 'no reachable state enables'; then
@@ -66,10 +66,25 @@ variant class-ceiling-children job-run-drained deadlock \
   'requires "('
 # a nested run of need 0 under members over the ceiling by growth: held by the ceiling check (have + 0 > ceiling), as it was
 variant class-ceiling-children zero-need-held deadlock \
-  'requires "need is Zero or ' \
+  'requires "g1 is Running or ' \
+  'requires "' \
+  'requires "g2 is Running or ' \
   'requires "'
 # a limit in two files as it was: applied from neither
 variant class-ceiling-config limit-dropped declared-limit-applies \
   'move from="Stale" to="Strictest"' \
   'move from="Stale" to="NoCeiling"'
+# the charge as 535addf had it: an admitted hold of a job (task, step, run) was the hold of its own work, so it and every retry of it
+# was charged nothing and needed nothing
+variant class-ceiling-charge self-booked holds-within-ceiling \
+  'requires "count(TaskHold, Admitted) + count(TaskHold, Admitted) + 2 <= 4"' \
+  'requires "count(TaskHold, Admitted) > 0 or 0 + 2 <= 4"'
+# a run its hold books was charged nothing, and the hold only its booking: growth past the booking was counted nowhere
+variant class-ceiling-charge overage-dropped booked-work-counted \
+  'requires "(c is Small and count(Member, Admitted) + 1 + 1 <= 4) or (c is Grown and count(Member, Admitted) + 3 + 1 <= 4)"' \
+  'requires "count(Member, Admitted) + 1 + 1 <= 4"'
+# a member of need 0 was never held, booked by another run or not
+variant class-ceiling-charge need-zero-exempt no-admission-past-ceiling \
+  'requires "(w is Small and 2 + 0 <= 4) or (w is Big and 5 + 0 <= 4)"' \
+  'requires "w is Small or w is Big"'
 exit $failed
