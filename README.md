@@ -1053,7 +1053,8 @@ once no work runs under it (or with `--force`); both touch nothing else, and the
 A hold whose work has used no CPU for two hours (under 2% of a core in every sample) is charged its memory and no cores, so the
 next in line can have them, until a sample shows CPU again. The same goes for a run, `--service` or not: a web server nobody has
 asked for anything keeps its memory and slots, not its cores. `tman queue` says so on its line, and `tman queue --json` says since
-when in `idleSince`. tman must be able to see the work for that: a hold labelled `on=peer`, one with no owner pid and one without a fresh sample keep their whole
+when in `idleSince`. The two hours are measured, never assumed: a run older than the tman that first samples it waits them out, unless the
+kernel's CPU count for its own scope and its own tman's readings both show that it did nothing. tman must be able to see the work for that: a hold labelled `on=peer`, one with no owner pid and one without a fresh sample keep their whole
 booking.
 
 A CI job's hold (labels `kind=ci` and `agent=ci:<runner>:<repo>:<workflow>/<job>`) is taken by measured admission at what that job's

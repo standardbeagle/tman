@@ -31,4 +31,6 @@ variant wakes-uncharged a-working-run-is-charged 'set "share" "1" // protects: a
 variant unseen-is-idle an-unseen-run-is-charged 'set "share" "1" // protects: nothing seen is not nothing done' 'set "share" "0"'
 # idle before anything sampled it: a run asleep in its first minutes would lose its booking
 variant idle-when-young an-unseen-run-is-charged 'move from="Young" to="Working"' 'move from="Young" to="Young" { set "share" "0"; }'
+# idle at the first reading, with nothing that measured its two hours: a guess
+variant idle-unmeasured an-idle-run-was-measured 'move from="Young" to="Working"' 'move from="Young" to="Idle" { set "share" "0"; add "q.charged" "-1"; }'
 exit $failed

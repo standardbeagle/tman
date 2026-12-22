@@ -90,6 +90,26 @@ public sealed partial class Confinement
         return nr is { } n && usec is { } u ? new CpuStat(n, u) : null;
     }
 
+    /// <summary>
+    /// CPU seconds the kernel has counted in the scope run <paramref name="id"/> made for its tree, since the scope was made and with the CPU of
+    /// processes that ended; null when <paramref name="pid"/> is not in that scope (none was made, or not Linux).
+    /// </summary>
+    internal static double? ScopeCpuSeconds(int pid, string id)
+    {
+        if (!OperatingSystem.IsLinux() || ScopeDirOf(pid, $"tman-{id}.scope") is not { } dir) return null;
+        try { return ParseUsageSeconds(File.ReadAllText(Path.Combine(dir, "cpu.stat"))); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>A cpu.stat body's <c>usage_usec</c> in seconds; null when it carries none.</summary>
+    internal static double? ParseUsageSeconds(string text)
+    {
+        foreach (var line in text.Split('\n'))
+            if (line.Split(' ') is ["usage_usec", var v] && long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var usec))
+                return usec / 1e6;
+        return null;
+    }
+
     static CpuStat? ReadCpuStat(string dir)
     {
         try { return ParseCpuStat(File.ReadAllText(Path.Combine(dir, "cpu.stat"))); }

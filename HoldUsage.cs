@@ -34,6 +34,9 @@ internal static class HoldUsage
     /// <summary>Replaced by a test: the sampler of an owner's tree.</summary>
     internal static Func<int, TreeSample?> Sampler = pid => TreeStats.TrySample(pid, out var s) ? s : null;
 
+    /// <summary>Replaced by a test: what the kernel counted in a run's own scope.</summary>
+    internal static Func<int, string, double?> ScopeCpuSeconds = Confinement.ScopeCpuSeconds;
+
     static string Marker => Store.MarkerPath("hold-usage.swept");
 
     /// <summary>How often a sweep looks for side files whose hold is gone: a listing of the store's directory, so not on every command.</summary>
@@ -117,6 +120,16 @@ internal static class HoldUsage
         !r.IsFinished && SampledPid(r) is not null
         && (r.Hold ? r.Detached : r.AdmittedUtc is { } at && now - at >= RunAge && !Capacity.RunsOnPeer(r));
 
+    /// <summary>
+    /// True when figures measured before the first sweep read <paramref name="r"/> prove it did nothing for the last <see cref="IdleAfter"/>, so
+    /// that a server two days old needs no two more hours after an upgrade. Two measurements must agree: the kernel's count for the run's own
+    /// scope, over its whole life and with every process that ended, is less than <see cref="IdleCores"/> of those two hours alone; and its own
+    /// tman, still beating, never read any use of it. Without both (no scope, another system, an older record) it waits the two hours.
+    /// </summary>
+    static bool MeasuredQuiet(RunRecord r, DateTime now) =>
+        !r.Hold && r.AdmittedUtc is { } admitted && now - admitted >= IdleAfter && r is { PeakCores: 0, CurrentCores: 0 } && now - r.HeartbeatUtc <= IdleFresh
+        && SampledPid(r) is { } pid && ScopeCpuSeconds(pid, r.Id) is { } used && used < IdleCores * IdleAfter.TotalSeconds;
+
     /// <summary>How long a hold's highest memory has not risen before nothing more of its booking is taken to be on its way.</summary>
     internal static readonly TimeSpan LevelAfter = TimeSpan.FromHours(1);
     internal const double LevelWithin = 0.05;
@@ -153,6 +166,7 @@ internal static class HoldUsage
             {
                 var u = side ?? new RunRecord { Id = swept.Id, Command = "hold", Args = [] };
                 u.OwnerPid = SampledPid(swept);
+                if (side is null && MeasuredQuiet(swept, now)) u.UsageBusyUtc = now - IdleAfter;
                 if (Sample(u, now)) WriteSide(u);
             }
         }
@@ -219,7 +233,8 @@ internal static class HoldUsage
             {
                 if (cores > r.PeakCores) r.PeakCores = cores;
                 r.CpuSeconds += (s.CpuJiffies - before) / 100.0;
-                if (cores >= IdleCores) r.UsageBusyUtc = now;
+                // not `cores`, which is rounded to a tenth: anything under 0.05 of a core read as nothing
+                if ((s.CpuJiffies - before) / 100.0 >= IdleCores * (now - at).TotalSeconds) r.UsageBusyUtc = now;
             }
             else r.UsageBusyUtc = now;   // the tree changed: something happened
         }

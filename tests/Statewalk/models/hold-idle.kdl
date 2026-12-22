@@ -6,7 +6,8 @@
 // whose last sample is over ten minutes old show nothing, and nothing seen is not nothing done: they keep their whole booking.
 //
 // A run is held to the same rule, service or not (since 0.28.6): a web server that had used 25 CPU-seconds in 69 hours kept one of a queue's two
-// cores while four runs waited. The sweep samples it, not its own tman, and a run nothing has sampled is charged its booking.
+// cores while four runs waited. The sweep samples it, not its own tman, and a run nothing has sampled is charged its booking. A run older
+// than the sweep that first reads it is idle at once only when the kernel's count for its scope and its own tman's readings prove the two hours.
 //
 // hold-idle-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
 //
@@ -88,28 +89,49 @@ machine "Run" {
     state "Idle" observe="idleSince set: every sample for two hours showed under 2% of a core, and the newest is under ten minutes old"
     state "Unseen" observe="idleSince null: no fresh sample"
     state "Ended"
+    state "YoungQuiet" observe="idleSince null: no sweep has read it yet, and its scope's cpu.stat and its record's PeakCores show it did nothing"
     field "share" type="int" initial=1 bound=1 observe="charged.cores of its line in tman queue --json: 1 its booking, 0 nothing"
+    field "proven" type="int" initial=0 bound=1 observe="1 while two hours of quiet have been measured, by samples or by the kernel's count"
     instance "server" initial="Young"
 
+    action "olderTmanMeasuredIt" environment=#true description="it runs on for two hours under a tman without this rule, and does nothing" {
+        move from="Young" to="YoungQuiet"
+        roles "process"
+        set "proven" "1"
+    }
+    action "worksBeforeTheFirstSample" environment=#true {
+        move from="YoungQuiet" to="Young"
+        roles "process"
+        set "proven" "0"
+    }
     action "firstSample" {
         move from="Young" to="Working"
         roles "process"
     }
+    action "firstSampleOfAQuietOne" description="its two quiet hours are already measured: its cores are given up at once" {
+        move from="YoungQuiet" to="Idle"
+        roles "process"
+        set "share" "0"
+        add "q.charged" "-1"
+    }
     action "serverQuietTwoHours" description="two hours of samples without CPU: its cores are given up" {
         move from="Working" to="Idle"
         roles "process"
+        set "proven" "1"
         set "share" "0" // protects: an idle run lends its cores
         add "q.charged" "-1"
     }
     action "serverWakes" description="a sample shows CPU: charged its booking again" {
         move from="Idle" to="Working"
         roles "process"
+        set "proven" "0"
         set "share" "1" // protects: a run that works is charged
         add "q.charged" "1"
     }
     action "serverReadingLost" environment=#true {
         move from="Working" to="Unseen"
         move from="Idle" to="Unseen" {
+            set "proven" "0"
             set "share" "1" // protects: nothing seen is not nothing done
             add "q.charged" "1"
         }
@@ -124,6 +146,11 @@ machine "Run" {
             set "share" "0"
             add "q.charged" "-1"
         }
+        move from="YoungQuiet" to="Ended" {
+            set "proven" "0"
+            set "share" "0"
+            add "q.charged" "-1"
+        }
         move from="Working" to="Ended" {
             set "share" "0"
             add "q.charged" "-1"
@@ -132,7 +159,9 @@ machine "Run" {
             set "share" "0"
             add "q.charged" "-1"
         }
-        move from="Idle" to="Ended"
+        move from="Idle" to="Ended" {
+            set "proven" "0"
+        }
         roles "process"
     }
     action "serverStarts" environment=#true {
@@ -143,9 +172,10 @@ machine "Run" {
     }
 }
 
-invariant "an-idle-run-keeps-no-cores" "server in (Young, Working, Unseen, Ended) or server.share == 0"
-invariant "a-working-run-is-charged" "server in (Young, Idle, Unseen, Ended) or server.share == 1"
+invariant "an-idle-run-keeps-no-cores" "server in (Young, YoungQuiet, Working, Unseen, Ended) or server.share == 0"
+invariant "a-working-run-is-charged" "server in (Young, YoungQuiet, Idle, Unseen, Ended) or server.share == 1"
 invariant "an-unseen-run-is-charged" "server in (Working, Idle, Ended) or server.share == 1"
+invariant "an-idle-run-was-measured" "server in (Young, YoungQuiet, Working, Unseen, Ended) or server.proven == 1"
 invariant "an-idle-hold-keeps-no-cores" "measured in (Working, Unseen, Elsewhere, Ended) or measured.cores == 0"
 invariant "a-working-hold-is-charged" "measured in (Idle, Unseen, Elsewhere, Ended) or measured.cores == 1"
 invariant "unseen-work-is-charged" "(measured in (Working, Idle, Elsewhere, Ended) or measured.cores == 1) and (peer is EndedElsewhere or peer.cores == 1)"

@@ -15,7 +15,10 @@ below 1.0, behavior changes land in minor releases.
   not: under 2% of a core in every sample for two hours, and it is charged its memory, its slots and what it uses now, until a sample shows CPU
   again. On the hub an idle web server held one of the `default` queue's two cores for 69 hours, in which it used 25 CPU-seconds, while four runs waited
   (2026-12-22). The sweep samples the runs, so one started by an older tman is covered too. `tman queue` says which runs are idle, and
-  `idleSince` in `--json` now covers runs. Model: `tests/Statewalk/models/hold-idle.kdl`.
+  `idleSince` in `--json` now covers runs. A server that already ran when tman was upgraded needs no two more hours where its past is measured: the
+  kernel's CPU count for its scope and its own tman's readings must both show it did nothing (Linux, a run with its own scope). Model: `tests/Statewalk/models/hold-idle.kdl`.
+- **Idle means under 2% of a core, as written.** A sample's cores were rounded to a tenth before they were compared, so a hold whose work used up to 5%
+  counted as idle and lost its cores.
 
 ## [0.28.5] - 2026-12-22
 

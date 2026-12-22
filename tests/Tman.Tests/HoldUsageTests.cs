@@ -10,6 +10,7 @@ public class HoldUsageTests : IDisposable
     readonly TempDir _home = new();
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
     readonly Func<int, TreeSample?> _prevSampler = HoldUsage.Sampler;
+    readonly Func<int, string, double?> _prevScope = HoldUsage.ScopeCpuSeconds;
     static readonly DateTime T0 = new(2027, 1, 15, 7, 0, 0, DateTimeKind.Utc);
 
     public HoldUsageTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
@@ -17,6 +18,7 @@ public class HoldUsageTests : IDisposable
     public void Dispose()
     {
         HoldUsage.Sampler = _prevSampler;
+        HoldUsage.ScopeCpuSeconds = _prevScope;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _home.Dispose();
     }
@@ -79,6 +81,14 @@ public class HoldUsageTests : IDisposable
     }
 
     [Fact]
+    public void WorkThatUsesFourPercentOfACore_IsNotIdle()
+    {
+        var r = Hold();
+        Assert.Null(HoldUsage.IdleSince(r, SampleFor(r, 180, m => 1_000 + m * 240)));    // 2.4 CPU-seconds a minute, a tenth of a core once rounded: 0
+        Assert.Equal(0, r.PeakCores);
+    }
+
+    [Fact]
     public void WorkTmanCannotSee_IsNeverIdle()
     {
         var r = Hold();
@@ -132,6 +142,7 @@ public class HoldUsageTests : IDisposable
     /// <summary>Sweeps <paramref name="r"/> once, then dates that sample's last CPU <paramref name="hours"/> back, as hours of quiet samples would.</summary>
     static void SweptQuietFor(RunRecord r, double hours)
     {
+        HoldUsage.ScopeCpuSeconds = (_, _) => null;
         File.Delete(Store.MarkerPath("hold-usage.swept"));
         HoldUsage.SampleDetached([r]);
         if (!File.Exists(Side(r))) return;                             // not swept: the caller's assertions say what that costs
@@ -143,6 +154,7 @@ public class HoldUsageTests : IDisposable
     public void ARunThatDidNothingForTwoHours_LetsAWaiterHaveItsCores_AndIsChargedAgainOnceItWorks()
     {
         HoldUsage.Sampler = _ => Tree(2_500, 20);
+        HoldUsage.ScopeCpuSeconds = (_, _) => null;
         var server = Server();
         Store.Save(server);
         // the hub, 2026-12-22: the server's one core and 0.85 of holds and a service, in a queue of two, and a run asking for one
@@ -167,6 +179,41 @@ public class HoldUsageTests : IDisposable
         Assert.Null(HoldUsage.IdleSince(server, DateTime.UtcNow));
         Assert.Equal(1, Admission.ChargeOf(server).Cores);
         Assert.False(Fits());
+    }
+
+    /// <summary>The hub's web server the moment tman is upgraded: 25 CPU-seconds in 69 hours, by the kernel and by its own tman. No two more hours.</summary>
+    [Fact]
+    public void ARunMeasuredQuietBeforeTheFirstSweep_IsIdleAtOnce_AndOnlyWhenBothMeasurementsSaySo()
+    {
+        HoldUsage.Sampler = _ => Tree(2_500, 20);
+        var used = new Dictionary<string, double?>();
+        HoldUsage.ScopeCpuSeconds = (_, id) => used[id];
+        bool IdleAtOnce(string id, double? kernel, Action<RunRecord>? change = null)
+        {
+            var r = Server(id);
+            change?.Invoke(r);
+            used[id] = kernel;
+            Store.Save(r);
+            File.Delete(Store.MarkerPath("hold-usage.swept"));
+            HoldUsage.SampleDetached([r]);
+            Assert.True(File.Exists(Side(r)));
+            return HoldUsage.IdleSince(r, DateTime.UtcNow) is not null;
+        }
+        Assert.True(IdleAtOnce("web", 25.26));
+        Assert.False(IdleAtOnce("no-scope", null));                       // nothing measured it whole: two hours of samples decide
+        Assert.False(IdleAtOnce("worked", 145));                          // more than 2% of a core, had it all been in the last two hours
+        Assert.False(IdleAtOnce("burst", 25, r => r.PeakCores = 0.1));    // little in all, and its own tman saw it at work
+        Assert.False(IdleAtOnce("unread", 25, r => r.CurrentCores = null));
+        Assert.False(IdleAtOnce("silent", 25, r => r.HeartbeatUtc = DateTime.UtcNow.AddMinutes(-11)));   // its tman stopped reading it
+        Assert.False(IdleAtOnce("young", 1, r => r.AdmittedUtc = DateTime.UtcNow.AddMinutes(-110)));
+    }
+
+    [Fact]
+    public void TheKernelsCountOfAScope_IsReadFromCpuStat_AndOnlyForAProcessInIt()
+    {
+        Assert.Equal(25.264071, Confinement.ParseUsageSeconds("usage_usec 25264071\nuser_usec 1\nsystem_usec 2\n"));
+        Assert.Null(Confinement.ParseUsageSeconds("nr_throttled 3\n"));
+        Assert.Null(Confinement.ScopeCpuSeconds(Environment.ProcessId, "no-such-run"));
     }
 
     [Fact]
