@@ -15,13 +15,13 @@ below 1.0, behavior changes land in minor releases.
   systemd slice with a `MemoryMax` of its own, while their holds were admitted against the whole host: tman could admit more CI holds
   than the slice can hold (build3: booked CI-hold memory p50 6.0 GB, p90 10.5 GB, p99 21 GB, max 27.8 GB; 91 of 3,767 holds over
   16 GB). A run or hold whose labels match every `match-label` pair is a member, and no member is admitted that would take what the
-  class's members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`, work an
-  admitted member books excepted: a member that would waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
+  class's members are charged (each its booking or its measured use, the larger, cut to the ceiling) past `mem-ceiling`, work a
+  member books excepted: a member that would waits, even when the host has room, saying which class and ceiling (its stderr, `waitingOn` in `tman queue --json`, `waitingForClass`
   in `tman list --json`, a line under `tman list`). Non-members are unaffected, and a member its class holds is ahead of nobody outside
   it, joint (`--also-queue`) members included: it neither drains the queue nor holds its reservation. Inside the class, a member that
-  has waited past `backfill-until` keeps its room against later members in every queue. Work an admitted member books (a nested run, or a CI job's own `tman run`
-  inheriting its hold's labels) is never held by the class, and is charged with its booker: a hold at the larger of its booking and
-  what its work takes. A hold is never booked, retries of one job included. A
+  has waited past `backfill-until` keeps its room against later members in every queue. Work a member books (a nested run at any depth, or a CI job's own `tman run`
+  inheriting its hold's labels) is never held by the class, and is charged with its booker: a run's tree at the larger of its own
+  measure and what its nested runs are charged, and a hold at the larger of its booking and what its work takes. A hold is never booked, retries of one job included. A
   member's end wakes every queue, and only a pass with a member in its line takes the class lock. `tman queue --json` reports
   `classes: [{name, ceilingMb, heldMb, waiting, source}]`, and `tman queue` a line per class. Models: `class-ceiling.kdl`,
   `class-ceiling-passes.kdl`, `class-ceiling-charge.kdl`, `class-ceiling-tree.kdl`, `class-ceiling-children.kdl` and `class-ceiling-config.kdl` under `tests/Statewalk/models/`, each with

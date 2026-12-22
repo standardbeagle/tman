@@ -711,7 +711,7 @@ class "ci" {
 ```
 
 A run or hold belongs to the class when its labels match every `match-label` pair. **No member is admitted that would take what the
-class is charged past its ceiling** (the one exception is work an admitted member books, below): a member that would waits, even when
+class is charged past its ceiling** (the one exception is work a member books, below): a member that would waits, even when
 the host has room, and says so —
 `class 'ci' is at its memory ceiling: 20.0GB of 24.0GB held, and this needs 6.0GB; it waits whatever room the host has` on the
 waiter's stderr, as `waitingOn` in `tman queue --json`, `waitingForClass` in `tman list --json`, and under `tman list`.

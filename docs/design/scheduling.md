@@ -593,7 +593,7 @@ pass an earlier waiter:
 | drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start, **or** the drainer's projected start (booked and measured) is no later with the passer running for ever | `BackfillEndsFirst`, `KeepsTheHeadsStart` |
 | exclusive, before `S0` | any finite run that fits | `Admits`, exclusive branch |
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
-| held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work an admitted member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
+| held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work a member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
 
 Earlier passers count as staying for ever (`PassedIt`), so two passers cannot each spend the same gap.
 This is the strongest guarantee tman gives, and statewalk checks it: `backfill.kdl`
@@ -702,7 +702,8 @@ booked over 16 GB. `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }` (
   arrives as the first, at need 0. Booked work is charged with its booker (`RunClass.HeldMb`). A nested run is in its parent's
   tree, so the parent's measured use counts it; but a measure lags (a run not sampled yet, a tree sampler that failed) and work started
   on a booking has no booking of its own, so a tree is charged the larger of its parent's charge and the sum of its nested runs'
-  charges. A parent cycle (a corrupt store) is charged once, where the walk finds it repeat. A hold's work is not in the hold's tree, so a hold is charged the larger of its
+  charges. A run whose parent chain loops (a corrupt store) books nothing by its parent: each run in it is charged as unbooked, an
+  over-count rather than a loop charged to nobody. A hold's work is not in the hold's tree, so a hold is charged the larger of its
   booking and what its work charges, admitted or merely running: a run of the hold's task, step and run, and a nested run, start on
   their booker's booking with no pass (`Program.GatedRun`: `booked`), so they are never admitted, and counting only admitted work
   charged them to nobody (found checking the fourth review). A hold is never booked: an admitted hold is the hold of its own work, and a retry of a job books
@@ -725,12 +726,12 @@ booked over 16 GB. `class "ci" { match-label "kind" "ci"; mem-ceiling "24g" }` (
   duplicated switch, priority, `limits`, `physical-host` or `cgroup` reverts to its default.
 
 **Invariants.** `INV-C1 class-charge-within-ceiling`: no admission of a member takes the class's charge past its ceiling. Growth after
-admission can, and so can work an admitted member books (C8); then no member that needs anything is admitted until the charge is
+admission can, and so can work a member books (C8); then no member that needs anything is admitted until the charge is
 back under, and none that needs nothing until it is below the ceiling. The charge is cut to the ceiling per member, so a class past it
 reads exactly at it: a member of need 0 was let through there. `INV-C2 nonmember-not-held-by-class`: a non-member
 waits only for its queue's own rules, never for a member its class holds, joint or not. `INV-C3 past-b-member-keeps-its-room`: no
 pass, in any queue, admits a member into the room a past-`B` member needs. `INV-C4 held-member-holds-no-reservation`. The class never
-holds work an admitted member books (`class-ceiling-children.kdl`: no deadlock), and charges it with its booker
+holds work a member books (`class-ceiling-children.kdl`: no deadlock), and charges it with its booker
 (`class-ceiling-charge.kdl`: `holds-within-ceiling`, `booked-work-counted`, `no-admission-past-ceiling`).
 
 **Falls short.** Booked work is admitted past the ceiling if its booker's booking is too small for it. Holding it would hold its
@@ -777,8 +778,8 @@ The pages under `docs/state/` are generated from the seven models.
 - A drop-in rewritten in place (truncate, then write) can be read empty for a moment, which reads as the class removed. Write a
   drop-in by rename, as the CI hooks do. A drop-in that fails to parse keeps the last good config for the arbiter (`LiveQueue.ForArbiter`).
 - A member's end wakes every queue again each time its finished record is saved again: a spurious pass, harmless.
-- A parent cycle in the store (a parent id naming a run that names it back) is charged once and books nothing past where the walk finds
-  it repeat. Tman never writes one; only a corrupt store holds it.
+- A parent cycle in the store (a parent id naming a run that names it back) books nothing by its parent, so each member in it is
+  charged as unbooked: the class over-counts. Tman never writes one; only a corrupt store holds it.
 - A pass takes the class lock only when its line holds a member or booked work as it reads the store. A waiter that becomes booked
   after that read (its hold admitted by another queue's pass a moment later) is skipped by this pass and judged by the next one,
   which its queue's own events or the 10 s backstop bring. Nothing wakes its queue on the admission that books it.
@@ -835,7 +836,8 @@ negation of its one invariant, so it passed by construction and bound only one s
 applied. `class-ceiling-tree.kdl` now gives the parent its own measure (unsampled, small, big) and states each side as its own
 invariant over what is measured: `room-means-room` (admitted means everything measured fits) and `full-means-full`. **An invariant
 written as the negation of a guard checks nothing: state it over the quantities the guard is meant to stand for**, and **a value
-that is written encoded is read through its decoder, tested by round-trip**.
+that is written encoded is read through its decoder, tested by round-trip**. Its own text claimed a parent cycle was "charged once" with no test behind it; it was charged
+nothing (each run's booker the other). **A claim in a comment is a test not yet written.**
 
 ---
 
