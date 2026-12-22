@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.6] - 2026-12-22
+
 ### Fixed
 
 - **A Windows run started by a scheduled task nests under its hold in WSL again.** Windows refuses `\\wsl.localhost` to a task that runs
