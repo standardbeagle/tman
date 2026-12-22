@@ -161,9 +161,47 @@ internal static class Nesting
 
     static RunRecord? ReadPeer(string id, out string? miss)
     {
-        miss = null;
         if (!IsRecordId(id)) { miss = "not a record id"; return null; }
         if (Config.MachinePhysicalHost()?.Peer is not { } store) { miss = "no physical-host peer is configured"; return null; }
+        return ReadPeer(store, id, WslPeer.Read, out miss);
+    }
+
+    /// <summary>The record from <paramref name="store"/>, or through <paramref name="insideWsl"/> when the store's path gives no answer.</summary>
+    internal static RunRecord? ReadPeer(string store, string id, Func<string, string, WslPeer.Answer?> insideWsl, out string? miss)
+    {
+        var record = ReadPeerFile(store, id, out miss);
+        if (miss is not null)
+        {
+            // no answer from the path. A WSL store may still answer inside its distro (a scheduled task has no share)
+            var inside = insideWsl(store, id);
+            if (inside is not { Miss: null })
+            {
+                PeerUnanswered = true;
+                if (inside is not null) miss = $"{miss}; {inside.Miss}";
+                return null;
+            }
+            miss = null;
+            // its release looks here for this run's own mark, and may have looked already
+            if (inside.Releasing) { miss = "the peer's run is being released"; return null; }
+            record = inside.Record;
+        }
+        if (record is not { } r) { miss = "the peer store has no such record"; return null; }
+        // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
+        // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
+        if (r.Schema is not (RunRecord.CurrentSchema or RunRecord.JointWaitingSchema))
+        {
+            miss = $"the peer's record is schema {r.Schema} and this tman reads {RunRecord.CurrentSchema} (run the same tman on both surfaces)";
+            return null;
+        }
+        if (r.IsFinished) { miss = "the peer's run has ended"; return null; }
+        if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) { miss = "the peer's run has not beaten its heartbeat lately"; return null; }
+        return r;
+    }
+
+    /// <summary>The record's file, or null when the store answered that it has none; <paramref name="miss"/> when it did not answer.</summary>
+    static RunRecord? ReadPeerFile(string store, string id, out string? miss)
+    {
+        miss = null;
         var read = Task.Run(() =>
         {
             try
@@ -177,26 +215,12 @@ internal static class Nesting
         });
         try
         {
-            if (!read.Wait(Capacity.PeerTimeout))
-            {
-                PeerUnanswered = true;
-                miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}";
-                return null;
-            }
-            if (!read.Result.Answered) { PeerUnanswered = true; miss = "the peer store could not be read"; return null; }
-            if (read.Result.Record is not { } r) { miss = "the peer store has no such record"; return null; }
-            // a record another tman version wrote may mean something else by its fields: never read as proof, and said so
-            // a joint waiter is saved as its own schema while it waits (Store), and it is a queued parent: read, and judged not admitted
-            if (r.Schema is not (RunRecord.CurrentSchema or RunRecord.JointWaitingSchema))
-            {
-                miss = $"the peer's record is schema {r.Schema} and this tman reads {RunRecord.CurrentSchema} (run the same tman on both surfaces)";
-                return null;
-            }
-            if (r.IsFinished) { miss = "the peer's run has ended"; return null; }
-            if (!r.Hold && Clock.UtcNow - r.HeartbeatUtc > Capacity.PeerStale) { miss = "the peer's run has not beaten its heartbeat lately"; return null; }
-            return r;
+            if (!read.Wait(Capacity.PeerTimeout)) miss = $"the peer store did not answer within {Canon.Duration(Capacity.PeerTimeout)}";
+            else if (!read.Result.Answered) miss = "the peer store could not be read";
+            else return read.Result.Record;
         }
-        catch (AggregateException) { PeerUnanswered = true; miss = "the peer store could not be read"; return null; }
+        catch (AggregateException) { miss = "the peer store could not be read"; }
+        return null;
     }
 
     /// <summary>
@@ -442,7 +466,7 @@ internal static class Nesting
         });
         try
         {
-            if (read.Wait(Capacity.PeerTimeout * 2)) { answered = read.Result.Answered; return read.Result.Going; }
+            if (read.Wait(Capacity.PeerTimeout * 2 + WslPeer.Budget)) { answered = read.Result.Answered; return read.Result.Going; }
             answered = false;
             return "cannot be shown live: the peer store did not answer in time";
         }
