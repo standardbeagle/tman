@@ -1,0 +1,119 @@
+// A hold whose memory the machine could never give, not even idle (MachineMemory.Ceiling, Admission.ClaimAdmission; scheduling.md S2a, INV-A8).
+//
+// The rule. Where the machine keeps one memory account, no rule starts work past what it leaves (the lone-run rule included), so a hold above
+// the most it could ever give (the machine less the user's reserve and the VM) would wait out its queue timeout. It is refused with that reason.
+// A run is cut to that most instead, and starts alone. What is only taken now is waited for: other work and the user's programs end.
+// A VM size that is unknown or old (the VM may have been started again with another) refuses nobody; the size becoming known is judged by the
+// next look. A hold of work that already runs is never refused.
+//
+// A wait that never ends must be a world with no step (statewalk check has no liveness): the queue timeout is not modelled.
+// Assumed: Windows itself fits in the user's reserve. Where it holds more with every program closed, work between what is then left and the most
+// there is still waits out its timeout, since nothing says what of that memory never comes back.
+// Not modelled: the figures (MachineMemoryTests), and work the account does not judge.
+model "too-large"
+fixture "none"
+actor "tman" role="tman"
+actor "work" role="work"
+
+machine "Need" {
+    state "Unset" initial=#true
+    state "Possible" terminal=#true observe="at most what the idle machine gives"
+    state "TooLarge" terminal=#true observe="more than that"
+    instance "need"
+    action "needPossible" environment=#true {
+        move from="Unset" to="Possible"
+        roles "work"
+    }
+    action "needTooLarge" environment=#true {
+        move from="Unset" to="TooLarge"
+        roles "work"
+    }
+}
+
+machine "Kind" {
+    state "Unset" initial=#true
+    state "Hold" terminal=#true
+    state "RunningHold" terminal=#true observe="books work that is there whether it is admitted or not"
+    state "Run" terminal=#true
+    instance "kind"
+    action "isHold" environment=#true {
+        move from="Unset" to="Hold"
+        roles "work"
+    }
+    action "isRunningHold" environment=#true {
+        move from="Unset" to="RunningHold"
+        roles "work"
+    }
+    action "isRun" environment=#true {
+        move from="Unset" to="Run"
+        roles "work"
+    }
+}
+
+machine "Size" {
+    state "Unknown" initial=#true observe="the VM's size could not be read yet"
+    state "Known" terminal=#true
+    state "KnownAgain" terminal=#true observe="ages no more: a loop would hide a wait that never ends"
+    state "Old" observe="last reported too long ago: the VM may have another size by now"
+    instance "size"
+    action "sizeRead" environment=#true {
+        move from="Unknown" to="Known"
+        roles "work"
+    }
+    action "sizeAges" environment=#true {
+        requires "not (w is Refused)"
+        move from="Known" to="Old"
+        roles "work"
+    }
+    action "sizeReadAgain" environment=#true {
+        move from="Old" to="KnownAgain"
+        roles "work"
+    }
+}
+
+machine "Others" {
+    state "Busy" initial=#true observe="other work or the user's programs hold the memory now"
+    state "Gone" terminal=#true
+    instance "others"
+    action "othersEnd" environment=#true {
+        move from="Busy" to="Gone"
+        roles "work"
+    }
+}
+
+machine "Waiter" {
+    state "Waits" initial=#true
+    state "Cut" observe="a run, booked at the most the machine could give"
+    state "Started" terminal=#true
+    state "Refused" terminal=#true observe="ended too-large, with what it needs and the most there is"
+    instance "w"
+    action "starts" {
+        requires "need is Possible and others is Gone and size in (Known, KnownAgain) and kind in (Hold, Run)"
+        move from="Waits" to="Started"
+        roles "tman"
+    }
+    action "recorded" {
+        requires "kind is RunningHold and not (need is Unset)"
+        move from="Waits" to="Started"
+        roles "tman"
+    }
+    action "cut" {
+        requires "need is TooLarge and kind is Run and size in (Known, KnownAgain)"
+        move from="Waits" to="Cut"
+        roles "tman"
+    }
+    action "cutStarts" {
+        requires "others is Gone"
+        move from="Cut" to="Started"
+        roles "tman"
+    }
+    action "refused" {
+        requires "need is TooLarge and kind is Hold and size in (Known, KnownAgain)"
+        move from="Waits" to="Refused"
+        roles "tman"
+    }
+}
+
+invariant "only-what-can-never-fit-is-refused" "not (w is Refused) or need is TooLarge and size in (Known, KnownAgain)"
+invariant "a-running-hold-and-a-run-are-never-refused" "not (w is Refused) or kind is Hold"
+invariant "a-hold-never-starts-past-the-machine" "not (w is Started and kind is Hold and need is TooLarge)"

@@ -233,6 +233,7 @@ public sealed class MachineMemoryTests : IDisposable
     public void AWindowsBooking_IsCutToWhatTheMachineCouldEverGive()
     {
         MachineMemory.OnWindows = () => true;
+        Capacity.MeasureWslVmMemMb = () => 2 * Gb;
         var queue = new NamedQueue("default", 64, 30 * Gb, TimeSpan.FromHours(1), 1, 512);
         Assert.Equal(30 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);           // WSL has not said how large its VM is
         HostLoad.Write(Store.Root, new HostLoad.Reading(DateTime.UtcNow, "linux", 0, 0, 0, 0, VmSizeMb: 4 * Gb), HostLoad.PeerFileName);
@@ -241,6 +242,99 @@ public sealed class MachineMemoryTests : IDisposable
         Assert.Equal(26 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);
         Configure("observe");
         Assert.Equal(30 * Gb, Admission.WithinBudget(new(1, 40 * Gb), queue).MemMb);
+    }
+
+    // ---- what can never fit
+
+    /// <summary>Waits in line as `tman hold --wait` and `tman run` do, for at most <paramref name="timeout"/>.</summary>
+    static async Task<(bool Admitted, RunRecord Record)> Claim(string id, long memMb, bool onPeer = true, bool hold = true, bool running = false, double timeout = 1)
+    {
+        var me = ProcUtil.OwnStart();
+        var r = new RunRecord
+        {
+            Id = id, Command = "/bin/sh", Args = [], Group = id, Hold = hold, HeldRunning = running, Cwd = "/tmp",
+            Labels = onPeer ? new() { ["on"] = "peer" } : [], StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+            Pid = Environment.ProcessId, RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        var queue = new NamedQueue("default", 64, 3 * Gb, TimeSpan.FromSeconds(timeout), 1, 512);
+        var admitted = await Admission.ClaimAdmission(r, queue, new(1, memMb, OnPeer: onPeer), false, null, null, default);
+        return (admitted, Store.Load(id)!);
+    }
+
+    /// <summary>32 GB less the user's 6 and the VM's 4 is 22: a Windows job's hold of 23 waited out its queue timeout beside an idle machine.</summary>
+    [Fact]
+    public async Task AHoldLargerThanTheMachineCouldEverGive_IsRefusedAtOnce()
+    {
+        WindowsSays(freeMb: 28 * Gb);
+        var (admitted, r) = await Claim("a001", 23 * Gb);
+        Assert.False(admitted);
+        Assert.Equal("too-large", JsonReport.EndReason(r));
+        Assert.Equal(Runner.ExitStoppedByTman, Runner.ExitCodeFor(r));
+        Assert.Contains("needs 23.0GB", r.KillReason);
+        Assert.Contains("22.0GB", r.KillReason);
+    }
+
+    [Fact]
+    public async Task AHoldThatFitsTheIdleMachine_IsNeverRefusedForItsSize()
+    {
+        WindowsSays(freeMb: 10 * Gb);                      // 4 GB beyond the reserve now, 22 when the user's programs end
+        var (admitted, r) = await Claim("a001", 22 * Gb);
+        Assert.False(admitted);
+        Assert.Equal("queue-timeout", JsonReport.EndReason(r));
+    }
+
+    [Fact]
+    public async Task AHoldOfWorkThatRuns_IsRecordedWhateverItsSize()
+    {
+        WindowsSays(freeMb: 28 * Gb);
+        Assert.True((await Claim("a001", 23 * Gb, running: true)).Admitted);
+    }
+
+    [Theory]
+    [InlineData("on", false)]                              // the VM's size is not known, so neither is what is left beside it
+    [InlineData("observe", true)]                          // the account only records
+    public async Task WhereTheMostIsNotKnown_NothingIsRefusedForItsSize(string mode, bool sizeKnown)
+    {
+        Configure(mode);
+        if (!sizeKnown) MachineMemory.MeasureVmSizeMb = () => null;
+        WindowsSays(freeMb: 28 * Gb);
+        var (_, r) = await Claim("a001", 23 * Gb);
+        Assert.NotEqual("too-large", JsonReport.EndReason(r));
+    }
+
+    /// <summary>Counted by use, the VM's own work is on the account too; counted at its size, the queue alone judges it.</summary>
+    [Fact]
+    public async Task WorkInTheVM_IsRefusedOnlyWhereTheAccountCountsIt()
+    {
+        WindowsSays(freeMb: 28 * Gb);
+        Assert.NotEqual("too-large", JsonReport.EndReason((await Claim("a001", 27 * Gb, onPeer: false)).Record));
+        Configure("on", vm: "use");
+        Assert.Equal("too-large", JsonReport.EndReason((await Claim("a002", 27 * Gb, onPeer: false)).Record));
+    }
+
+    /// <summary>On Windows the VM takes what the account charges for it: nothing while none runs, and an old size is not a size.</summary>
+    [Theory]
+    [InlineData(2, 0, true)]                               // 32 - 6 - 16: the VM runs and said so just now
+    [InlineData(0, 0, false)]                              // WSL was shut down since
+    [InlineData(2, 10, false)]                             // it may have been started again smaller
+    [InlineData(null, 0, false)]                           // whether one runs could not be read
+    public async Task OnWindows_OnlyTheVMsSizeOfNow_RefusesAHold(int? vmHoldsGb, int minutesOld, bool refused)
+    {
+        MachineMemory.OnWindows = () => true;
+        Capacity.MeasureWslVmMemMb = () => vmHoldsGb * Gb;
+        HostLoad.Write(Store.Root, new HostLoad.Reading(DateTime.UtcNow.AddMinutes(-minutesOld), "linux", 0, 0, 0, 0, VmSizeMb: 16 * Gb), HostLoad.PeerFileName);
+        var (_, r) = await Claim("a001", 20 * Gb, onPeer: false);
+        Assert.Equal(refused, JsonReport.EndReason(r) == "too-large");
+    }
+
+    /// <summary>A run books no more than the machine could give (<see cref="Admission.WithinBudget"/>); one that joined before that was known is cut in line.</summary>
+    [Fact]
+    public async Task ARunThatJoinedLarger_IsCutAndStartsAlone()
+    {
+        WindowsSays(freeMb: 30 * Gb);                      // an idle machine: only the VM's 2 GB are taken
+        var (admitted, r) = await Claim("a001", 23 * Gb, hold: false, timeout: 30);
+        Assert.True(admitted);
+        Assert.Equal(22 * Gb, r.AdmittedMemMb);
     }
 
     // ---- the VM counted by its use

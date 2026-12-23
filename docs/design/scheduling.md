@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7 | INV-A1..A7 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7 | INV-A1..A8 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl`, `too-large.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -359,9 +359,14 @@ Every policy below applies one of these.
   no projected start: reason `hold <id>`; any run that fits now is admitted (the head cannot start before
   the hold shrinks, so nothing is taken from it); the state review raises it after `S0`; and `P0`/`C`
   are stamped when the hold's measured use falls enough for a projection.
-- **S2a. Edge rules that keep waits finite.** A run whose prediction exceeds the whole machine budget
-  (and that the lone-run rule cannot take, because it exceeds physical memory) is refused at join with
-  `too-large`, never left to the 8 h timeout. A light run past 4× its p90 keeps its seat but is charged
+- **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
+  does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine
+  less the user's reserve and the VM, not what is free now. A run is booked at that most and starts alone once that much is free; a hold, whose figures are what
+  its owner needs, is refused with `too-large`, what it asks and the most there is (INV-A8). It is asked at join and on every look, since the
+  VM's size or an edit of the config may say so later. A size that is unknown or not fresh refuses nothing (a VM started again smaller counts at its old size for up to the 2 minutes a reading is fresh, as in the account), and a hold of running work is recorded, never refused.
+  A stated limit: what Windows itself holds beyond the user's reserve with every program closed is not known to be permanent, so work between
+  what that leaves and the most still waits out its timeout.
+  Without the account the lone-run rule starts such work alone. A light run past 4× its p90 keeps its seat but is charged
   as an ordinary run from then on, and its key loses the light classification until 3 clean runs. When
   tman is unreachable on the hub, the daemon falls back to counting its own 5 agent slots rather than
   admitting agents without limit; the user's window terminals never wait (F5).
@@ -1236,11 +1241,15 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   ever is a deadlock; `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`).
 - `INV-A7 reserve-only-where-held`: a surface takes the user's memory as covered by the reserve only on a machine of its own or in a VM of twice the reserve or more, and
   then never makes work wait for it (`small-vm-reserve.kdl` `the-vm-holds-what-it-admits`; the waiting is a deadlock).
+- `INV-A8 what-can-never-fit-does-not-wait`: a hold above the most memory the account could ever leave is refused, a run above it is cut to it, and
+  nothing is refused for what is only taken now or for a size that is unknown or old (`too-large.kdl` `only-what-can-never-fit-is-refused`,
+  `a-running-hold-and-a-run-are-never-refused`; the waiting is a deadlock).
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
   the written time, real use, the live figure or the kept room each fail; `peer-never-ends.kdl` (INV-A6), whose variants are in
-  `peer-never-ends-unprotected.sh`; `small-vm-reserve.kdl` (INV-A7), whose two variants fail. Add `memory-shed.kdl`: Floor (Open, Breached),
+  `peer-never-ends-unprotected.sh`; `small-vm-reserve.kdl` (INV-A7), whose two variants fail;
+  `too-large.kdl` (INV-A8), variants in `too-large-unprotected.sh`. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
   `no-victim-is-recorded`.
@@ -2517,6 +2526,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
+| `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
 | `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, `older-commitment-first` | 15 |
 | `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |

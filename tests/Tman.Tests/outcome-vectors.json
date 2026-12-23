@@ -70,6 +70,20 @@
   "cancelledBy": null
  },
  {
+  "name": "hold too large for the machine",
+  "input": {
+   "endReason": "too-large",
+   "started": false,
+   "exitCode": null,
+   "killReason": "too large for this machine: needs 23.0GB, and it can give at most 22.0GB even when idle",
+   "hold": true,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "too-large",
+  "cancelledBy": null
+ },
+ {
   "name": "start failed tool",
   "input": {
    "endReason": "start-failed",
