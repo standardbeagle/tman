@@ -797,7 +797,7 @@ pass an earlier waiter:
 | Earlier waiter | A later run may pass if … | Code |
 |---|---|---|
 | plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start | `BackfillEndsFirst(onlyWhenItFits)` |
-| drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start, **or** the drainer's projected start (booked and measured) is no later with the passer running for ever | `BackfillEndsFirst`, `KeepsTheHeadsStart` |
+| drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start, **or** the drainer's projected start (booked and measured) is no later with the passer running for ever; where runs are capped, for both the start at the cores it asked for and the one at its fewest | `BackfillEndsFirst`, `KeepsTheHeadsStart`, `AtFewestCores` |
 | exclusive, before `S0` | any finite run that fits | `Admits`, exclusive branch |
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
 | held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work a member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
@@ -827,9 +827,16 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
 4. *CPU-capped runs stretch.* A capped run's end is its prediction × predicted ÷ granted cores
    (capped admission branch). It is projected correctly, but a stream of capped passers is slow by
    construction, and each one spends slip.
-5. *"Fits beside" looks at the earlier waiter's full core count only.* `KeepsTheHeadsStart` projects the waiter's start at the cores it asked
-   for. A run that may be started at fewer cores (`CapFloor`) can have an earlier start at those, and a passer can take it away. This breaks
-   the promise to the earlier waiter. **To be fixed** in its own change, with a model whose unprotected variant fails and a replay first.
+5. *"Fits beside" looked at the earlier waiter's full core count only* (to 0.28.8). A run that may be started at fewer cores
+   (`CapFloor`) can have an earlier start at those, and a passer could take it away, which broke the promise to the earlier waiter.
+   **Fixed after 0.28.8:** where runs are capped (`cpu-capped "on"`), a passer is judged against both starts of a drainer, at the cores it
+   asked for and at its fewest (`Admission.AtFewestCores`); each must be kept, by ending before it or by fitting beside it. Model
+   `fewest-cores.kdl`; the variants that look at the full count only, or let a passer end between the two starts, fail. What is kept is the
+   moment of the start, not the size of the grant: `Uncaps` raises that later.
+   Replayed on build3's record, 7 windows of 47 to 105 min on 21 and 22 December: in 5 nothing changes; in the other two the first
+   waiters (47 runs) start 23 min sooner in sum, 12 of them sooner and 5 later (the latest by 15 min: it had been let past another first
+   waiter), all waiters together wait 3 min less, and the longest wait is the same. The replay's own error is larger than that: today's
+   rule replayed gives 27% less to 22% more waiting than was recorded. So this is a rule kept, not a gain claimed.
 6. *A known limit: the projections take holds, the machine's other side and load outside tman to stay as they are.* If a hold is given back
    early, or the other side's work ends, the earlier waiter could have started then, and a run let past by the projection can now delay it.
    Nothing says when these end, and counting them as gone at any moment would let nobody pass (§17.1, "Past a drainer that is itself kept
@@ -855,7 +862,8 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
   that one ordinary projection error does not spend it, and is reviewed with the state review's
   bounded steps. Past `C` the machine is not frozen: fits-beside passes remain.
 
-**Invariants.** `INV-S2 no-pass-after-cutoff`, and the three `backfill.kdl` invariants, kept.
+**Invariants.** `INV-S2 no-pass-after-cutoff`, and the three `backfill.kdl` invariants, kept. `fewest-cores.kdl` states
+`no-passer-takes-the-heads-earliest-start` for a drainer with two possible starts.
 
 **Verified by.**
 - Model: `backfill.kdl` plus the `Cutoff` machine (§3). Add an overrunning passer: after `C`, an
