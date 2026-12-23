@@ -185,7 +185,7 @@ Every policy below applies one of these.
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
-| 11 | Distributed | N1–N9 | INV-N1..N5 | `move.kdl`, `partition.kdl` | burst-after-return, herd, stale-earliest, partition, skew, black-hole | 6, 7, 15 |
+| 11 | Distributed | N1–N10 | INV-N1..N6 | `move.kdl`, `partition.kdl`, `idle-takes.kdl` | burst-after-return, herd, stale-earliest, partition, skew, black-hole | 6, 7, 15 |
 | 12 | Utilisation | W1–W3 | INV-W1 | admission models | pack-vs-spread | 18 |
 | 13 | Prediction | E1–E6 | INV-E1 | `sizes.kdl` | `tman-replay predict`, capped-stretch | 19 |
 | 14 | Observability, control | O1–O5 | INV-O1, O2 | admission models | recorded (reason breakdown), alert-replay | 3, 9, 13 |
@@ -827,6 +827,13 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
 4. *CPU-capped runs stretch.* A capped run's end is its prediction × predicted ÷ granted cores
    (capped admission branch). It is projected correctly, but a stream of capped passers is slow by
    construction, and each one spends slip.
+5. *"Fits beside" looks at the earlier waiter's full core count only.* `KeepsTheHeadsStart` projects the waiter's start at the cores it asked
+   for. A run that may be started at fewer cores (`CapFloor`) can have an earlier start at those, and a passer can take it away. This breaks
+   the promise to the earlier waiter. **To be fixed** in its own change, with a model whose unprotected variant fails and a replay first.
+6. *A known limit: the projections take holds, the machine's other side and load outside tman to stay as they are.* If a hold is given back
+   early, or the other side's work ends, the earlier waiter could have started then, and a run let past by the projection can now delay it.
+   Nothing says when these end, and counting them as gone at any moment would let nobody pass (§17.1, "Past a drainer that is itself kept
+   out"). **Not changed.**
 
 **Policy.**
 - **H1. Keep the per-pass rules; add the cutoff.** Keep `BackfillEndsFirst` and `KeepsTheHeadsStart`
@@ -1634,6 +1641,30 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   in under a tenth of its key's median duration counts as an infra failure for this rule (a broken
   toolchain fails builds fast); the distinct-submitter rule keeps one agent's broken commit from
   demoting a healthy runner for everyone.
+- **N10. An idle machine takes a waiting run. Proposed, not built** (the numbers and the alternatives
+  are in §17.1; nothing here is switched on, and in the replay it adds nothing to the moves of today). Today the waiter asks: N2's re-probe, every 30 to 45 s. Under N10 the taking
+  follows room: when a machine has room its own line does not use, it takes the run, anywhere in the fleet, that
+  has waited longest and that it would admit now. Each machine keeps its own line, its own gate and its own last check:
+  the taker admits the run by its ordinary rules (`Admits`), on its own figures for measured memory and for load nobody
+  booked. fleet-run on the hub drives the exchange and decides nothing.
+  - *Which runs.* A run pinned with `--host` never moves, nor does an admitted run, a hold or a service.
+  - *Its place while it moves.* (1) **Offer:** under home's gate the entry is marked offered. It keeps its place, its age and any room
+    kept for it, and home does not start it while the offer stands (60 s; it lapses by itself). (2) **Book:** the taker books it
+    under its own gate as the newest run there, or refuses. It is never put in the taker's line, so it is behind
+    every run that waits there and passes one only as any later run may (§6): with a reservation or a
+    drainer on the taker it is taken only if it ends before that one's projected start or fits beside it. INV-S2 is
+    therefore the taker's own, unchanged. The booking lapses after 30 s, always before the offer does, and a request that
+    arrives late is refused by `--not-after` (N3). (3) **Hand over:** home writes `moved` in one record write, only
+    while the offer stands. That write is the hand-over; before it the run is home's, after it the taker's. (4) **Start:** the taker
+    starts the run only after `moved`.
+  - *Nothing starves.* A refused or lapsed offer changes nothing at home: the run never left its place. One that was handed over
+    and lost its booking is placed again from the ledger with its age (N4, N6). The taker takes the longest waiter
+    that fits, by line time, so a steady stream of new runs cannot keep an old one from being asked for. A run is taken at most 3 times (N2's
+    limit on moves). A run too big for every idle machine keeps its reservation at home, which no move touches.
+  - *The hub is away.* No more runs are taken. Offers and bookings lapse, each line goes on by itself, and a run
+    handed over is resumed from the ledger. Nothing is lost and nothing starts twice.
+  - *A machine someone is using* is not idle for this rule. For a machine that is not a runner, fleet-run's lending rule decides that
+    (keyboard and mouse, a full-screen program, a terminal typed in), and N10 leaves it as it is.
 
 **Invariants.**
 - `INV-N1 runs-once`: an attempt of an intent is started on at most one machine (`move.kdl` and
@@ -1647,6 +1678,10 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   submit fails at once with `ledger-unavailable`, never runs unrecorded. CI hooks do not submit through
   fleet-run and do not need it.
 - `INV-N5 tombstone-wins`: a submit of an attempt the runner has tombstoned is never admitted.
+- `INV-N6 taken-once` (N10, proposed): a run that is offered is booked on at most one machine and started on at most one; it is
+  started on the taker only after home's record says `moved`; it never passes or delays a run that holds a
+  reservation on the taker; a pinned run is never offered; and it keeps its line age through every
+  outcome of the exchange.
 
 **Verified by.**
 - Models: `move.kdl` with an attempt id, a client crash between submit and acknowledgement, and a
@@ -1654,6 +1689,11 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   links (Up, Down); a queued run during Down, a started run during Down, a client that never returns.
   A submit delayed past a cancel-before-start. Invariants `no-silent-loss`, `runs-once`,
   `ledger-before-submit`, `tombstone-wins`, and `started-run-survives-partition`.
+- Model (N10): `idle-takes.kdl`: home, taker, hub, a run of the taker's own line that holds a reservation, and a hub that may stop at
+  any step for good. Invariants `runs-once`, `booked-on-one-machine`, `a-taken-run-never-delays-a-reservation`,
+  `a-pinned-run-stays`, `age-kept`; a run nobody would start is a deadlock. `idle-takes-unprotected.sh` takes out the
+  offer, the order of the two limits, the late refusal, the wait for `moved`, the reservation check, the pin check, the age, the ledger and the
+  offer's end, one at a time; each variant fails.
 - Sim: **burst-after-return**: take the 32-core runner offline for 2 h at a busy hour, then bring it
   back. Pass if its admissions in the first 5 min follow the ramp, no over-host spike occurs, and the
   waiters on other runners drain within 20 min. **herd**: 10 placers submit the same size at the same
@@ -1684,8 +1724,9 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   | A run that waits only for cores | CPU-capped admission |
   | A draining head | the "fits beside" pass (0.27) |
 
-- Across machines: fleet-run moves a waiter that another runner admits now, and lends an idle owner
-  machine after 2 min (`lend.kdl` `owner-keeps-half`). The state review flags `waiting-with-room`
+- Across machines: fleet-run moves a waiter that another runner admits now (at most 3 times), and lends an idle owner
+  machine that is not a runner after 2 min (`lend.kdl` `owner-keeps-half`; build1, beagle-ab2 and build4-linux
+  are runners since 21 Dec 2026, so no lending limit applies to them). The state review flags `waiting-with-room`
   (10 min while measured room fits) and `idle-while-queued` (another host has 8 GB and 4 cores free
   by measure).
 
@@ -2182,6 +2223,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | **finish-first placement** (dev-setup, uncommitted on `feat/finish-first`) | yes: placement proposes (N1), and the replay says it saves 31 of 108 hours | **Change, then ship after the intent ledger:** herd damping and the target's ETA in the move check (N2), seconds not clock times (N5), black-hole demotion (N9). Keep age on a move (N4, from the ledger) in the same change, which retires `keep_place` |
 | **User spawns start at once** (BeagleTerm branch) | yes: F5 | **Ship** |
 | **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `bounded-partial-gang` and `voided-work-moves` as its model invariants |
+| **Idle machines take waiting runs** (N10) | yes: each machine keeps its line and its last check, and INV-S2 is the taker's own | **Not built, and no reason to yet:** the replay shows no gain over the moves fleet-run makes today (§17.1). First find out why fewer runs move than its rule allows. If N10 is taken up again it needs the intent ledger (N3) and age on a move (N4) |
+| One line for the whole fleet; a head start or an early booking for merge batches; a waiting CI booking that keeps its room; passing a drainer that is itself kept out (#127) | no, or no gain | **Not built.** §17.1 has the numbers and what they do not cover |
 | Freezing, the cross-side gate (earlier proposal) | not yet | **Wait.** Their open problems stand (§2) |
 
 **Order of work.** Each step ships with its model and sim scenario from §18, and states its rollback.
@@ -2219,6 +2262,118 @@ whatever its rank (§17 explains where the order of work departs from the rankin
    and its rollback is that setting.
 
 ---
+
+### 17.1 Considered with numbers, and not built
+
+Replays of 21 to 22 December 2026 (FleetSim, the recorded arrivals and the measured load of the four Linux runners). "±" is the standard error
+over the plays. A figure from one play carries none and is worth less. *Longest* figures in the shifted plays are mostly the order of
+runs changing by chance, so they bound a cost and do not measure it. **All of these are two busy days, not a week.** The merge-batch
+and kept-room rules are measured again once 0.28.8 has run for a few ordinary days; nobody should propose them again before that.
+
+**Merge batches: a head start (A), and a booking made when the batch is built (C).** One runner, 21 Dec 10:00 to
+22 Dec 17:32 UTC, the recorded play and 8 shifted ones, 13 merge jobs.
+
+| | Merge jobs' waits per play | Batch 17 | Longest merge wait | Longest extra wait, another big run | Longest extra wait, a small run |
+|---|---|---|---|---|---|
+| Recorded | 83 min | 33.9 | 33.9 | – | – |
+| Today's rules, replayed | 96 min | 30.0 | 34.0 | – | – |
+| A: 15 min head start | 94 min | 28.4 | 29.3 | 1.9 min | 22 min |
+| C: books when the batch is built | 76 min | 10.6 | 45.6 | 35 min | 103 min |
+| C, one open booking at a time | 111 min | 9.5 | 50.8 | 34 min | 83 min |
+
+A gains nothing (2 of 96 min). C moves the wait: other runs wait about 3.3 h more per play, about 13 runs per play
+more than 5 min longer, and one merge job waits longer than today. *Not covered:* single jobs are not matched well (one waited 15.4 min and none in
+the replay); only the four test shards can gain at all, with a median notice of 7.5 min; 9 of batches 5 to 19 were rebuilt, split or dropped,
+and a booking made for them would have been for nothing. **Not built.**
+
+**A waiting CI booking keeps its room after 15 min.** Today a CI hold past the bound holds back only later holds (`Drains`). The rule would hold back ordinary runs behind it too,
+unless they end before its start or fit beside it. Nine plays each.
+
+| | One runner, 21 Dec 10:00 to 22 Dec 17:32 | Four runners, 21 Dec 06:00 to 22 Dec 22:30 |
+|---|---|---|
+| Merge jobs | 96 → 96 min per play | 12.9 → 11.5 h (−1.4 ± 0.7) |
+| Other CI bookings | 29.7 → 29.9 h (+0.2 ± 0.1) | 110.0 → 112.4 h (+2.4 ± 4.2) |
+| All other runs | 42.4 → 42.9 h (+0.5 ± 0.2) | 404 → 410 h (+6 ± 12); the largest runner alone 211 → 224 h (+13 ± 11) |
+| Longest extra wait, big / small run | 26 / 78 min | 100 / 157 min |
+| Runs waiting > 5 min longer / shorter, per play | 1 / 1 | 399 / 365 |
+
+The jobs it is for gain nothing on their own runner, and what the four runners show is within its error. *Not covered:* single
+bookings are not matched well, and the self-wait below is not in the replay. **Not switched on.**
+
+> **Open concern: a booking that waits on its own work.** A CI booking can wait on work whose owner queues more runs behind that same booking.
+> If the booking then holds those runs back, it waits on itself: they wait for its room, it waits for them (P3, §8). Today it cannot
+> happen, because a CI hold holds back no ordinary run. Any later version of this rule, or of C, must model
+> the case first: the owner's runs behind the booking, a variant that fails without the protection, and what breaks the cycle.
+
+**Past a drainer that is itself kept out (issue #127).** A drainer that fits, but is kept out by an earlier waiter, is projected to start
+"now", so no later run can end before it and the line stands still: on the largest runner on 22 Dec, 18:00:25 to 18:06:04 UTC, nothing started
+while 24 to 28 runs waited. The rule would project the drainer no earlier than the waiter that keeps it out. The *strict* form also never delays
+the first waiter: it relies on no end that is a guess (runs without a history or past their p90, holds, the other side, outside load), and it adds
+two checks, that a plain first waiter keeps its start and that the drainer keeps its earliest start by any rule. The *loose* form takes holds to
+stay and runs without a history to last as long again, asks only the booked room, and leaves both checks out. The records of that runner,
+replayed from three starting points; minutes waited by all runs together:
+
+| Window, UTC | Recorded | Today's rule | Strict | Loose |
+|---|---|---|---|---|
+| 17:25 to 18:15 | 703 | 784 | 847 | 738 |
+| 17:40 to 18:15 | 638 | 682 | 756 | 663 |
+| 17:55 to 18:10 | 365 | 358 | 358 | 303 |
+| Longest time without a start, 17:55 to 18:10 | 339 s | 315 s | 315 s | 135 s |
+
+- *Strict: no benefit.* It let no run through in any window. At 36 to 75% of its tries the run asking had no history, so nothing says when it ends; at nearly all
+  others the first waiter might start at once if a hold were given back or a guessed end came early. The extra waiting is the price of the two
+  checks: in the first window about 52 min for the first waiter's, 11 min for the drainer's. The worst single delay was 21 min, for a small run.
+- *Loose: can delay the first waiter* whenever one of its assumptions is wrong, which no rule here may do (INV-S2). How often that
+  would happen was not measured. Single small runs waited up to 22 min longer.
+- *Limits.* One afternoon on one machine, one replay per window, so no error can be given. The replay of today's rule lies between 7 min below and
+  81 min above the recording, as much as the rules differ from each other. Only "strict lets nobody through" is a firm result.
+
+**Not built,** and the loose form is not run in record-only mode either. What would help is fewer runs without a history and holds that state an
+end.
+
+**One line for the whole fleet, and ways to let idle machines take runs.** Four runners, 21 Dec 06:00 to
+22 Dec 22:30 UTC, the mean of six shifted plays. The other machines run the work 1.7 times slower than the largest runner (from
+the 5 to 11 commands per machine seen on both).
+
+| Hours waited | Small | Big | CI | Total | Small p90 | Big p90 | Longest big wait | Extra running hours |
+|---|---|---|---|---|---|---|---|---|
+| *Runs never move* (each stays where it was recorded; **not** what happens today) | 304 ± 9 | 89 ± 2 | 117 ± 6 | 509 | 20 min | 30 min | 124 ± 10 min | – |
+| **Today: fleet-run's rule since 21 Dec 14:34 UTC** | 195 ± 8 | 81 ± 2 | 116 ± 13 | 392 | 12 | 25 | 113 ± 7 | 12.4 |
+| that rule, asked again every 5 s, moves unlimited | 199 ± 10 | 87 ± 6 | 95 ± 6 | 381 | 12 | 26 | 125 ± 12 | 12.8 |
+| that rule, age kept to the second | 221 ± 9 | 86 ± 4 | 100 ± 3 | 407 | 14 | 26 | 98 ± 8 | 11.8 |
+| that rule and N10 | 205 ± 12 | 83 ± 7 | 110 ± 6 | 397 | 13 | 25 | 105 ± 8 | 11.5 |
+| Idle machines take (N10) | 194 ± 14 | 83 ± 7 | 108 ± 5 | 385 | 12 | 23 | 118 ± 21 | 12.1 |
+| One line for the fleet | 195 ± 6 | 81 ± 5 | 114 ± 14 | 390 | 12 | 23 | 116 ± 5 | 11.2 |
+| Taken only when it finishes earlier there | 189 ± 10 | 79 ± 6 | 102 ± 8 | 370 | 12 | 23 | 125 ± 12 | 7.6 |
+
+- *What to compare with.* fleet-run places a run on any runner that admits it and moves a waiter that another runner admits, asking
+  every 30 to 45 s, at most 3 times. Since build1 and beagle-ab2 became runners (21 Dec 14:34 UTC) that holds for them too, with no lending
+  limit. The first row has none of this. An earlier version of this
+  table called it "today" and showed a gain of about 120 h for N10; that gain is what moving runs at all brings, and fleet-run already moves them.
+- *N10 adds nothing to that rule.* Against it, all runs together wait 5 h more (± 25); taking only, without re-probes, 4 h more (± 23).
+  Costs of adding it: some runs wait 179 h more in all and others 175 h less, mostly the order changing by chance; the longest extra wait is 120 min for a big run and 96 min
+  for a small one. **Not built.** The rule (§11) and its model stay as the design to use if a later measurement gives a reason.
+- *No limit of today's rule costs anything that can be measured.* The limit of 3 moves was reached by 2 runs in six plays, and lifting it changes nothing. Asking every 5 s: −12 ± 23 h. Age kept to the second instead of in steps of 5 min: +15 ± 19 h. **None
+  of them is changed.**
+- *One line for the fleet* is **rejected**. It gains nothing over today's rule, and it needs a coordinator every admission depends on (P2 rules it
+  out), a new answer for a hub that is away, and a second place where a big run's reservation could be broken.
+- *If one is ever built: N10, not "only when it finishes earlier".* The two are within each other's error in every column of waiting. "Finishes
+  earlier" needs three more things to be right: the run's duration, each machine's speed for that work, and the projected start at home (medians
+  5 to 6 min early, "Falls short" 1). Speeds are known for few commands. N10 needs none of them: room now. In the shifted plays its longest
+  big wait is no worse (118 against 125 min). *Against it:* it costs more running time (12.1 against 7.6 h), and in the one play of the arrivals
+  as recorded its longest wait was worse (140 against 95 min).
+
+> **Open question: the rule moves fewer runs than it should.** For the runs that may move and arrived after 21 Dec 14:34 UTC, fleet-run's own rule
+> gives 142 h of waiting per play in the replay, where the same runs really waited 241 h. (Without any move the replay is close to what happened: 248 h
+> against 221 h recorded, for the slightly smaller set it finishes.) The rule places about half of them on another machine
+> than fleet-run did; fleet-run recorded 222 moves in that time. So about 100 h of waiting lie between the rule and what happened, far more than any
+> new rule above would gain. The replay leaves out runs pinned with `--host` (11 of the 167 waits still in the logs, 2 of 25 h, so they do not
+> explain it), what a machine lacks (tags, SDKs), the 2 min before a move to a saturated runner, and bookings cut to fewer cores. fleet-run
+> does not record why a re-probe found no room, so this cannot be settled from the logs. Next: fleet-run logs, per waiting run and machine, each
+> change of the reason it did not move, without changing what it does; the hours are then split by cause over two ordinary days.
+
+*Limits of the four-runner figures.* Two days; build4-linux is missing; waits in the shifted plays differ from the recorded ones by machine (the
+calibration fails for CI bookings on every large runner). The four-runner column of the kept-room table above was replayed without moves.
 
 ## 18. Verification plan
 
@@ -2261,6 +2416,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `drain.kdl` (new) | tman | `drain-admits-nothing`, `drained-only-when-empty`, `promise-moved-or-missed-with-cause` | 10 |
 | `move.kdl` + attempt id, client crash, second-runner retry | dev-setup | `runs-once` (by attempt), `age-kept` | 11 |
 | `partition.kdl` (new): client, ledger, two runners | dev-setup | `no-silent-loss`, `ledger-before-submit`, `started-run-survives-partition` | 11 |
+| `idle-takes.kdl` (N10, design only) | tman | `runs-once`, `booked-on-one-machine`, `a-taken-run-never-delays-a-reservation`, `a-pinned-run-stays`, `age-kept` | 11 |
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
