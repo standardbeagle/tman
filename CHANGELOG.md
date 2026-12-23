@@ -23,6 +23,10 @@ below 1.0, behavior changes land in minor releases.
   the host was not measured, while two CI jobs of WSL held the other 3 cores. The reason now names that work, what it leaves and what the run
   needs, and `tman queue` prints each waiter's reason.
 
+- **The memory floor in a virtual machine smaller than the user's reserve.** The reserve was taken off the VM's own memory, so a 3.9 GB
+  distro on a machine that reserves 6 GB had a limit below zero and a floor that never opened: measured admission would admit nothing
+  there, and every start was logged as "would have waited". The reserve is the machine's, and the other side holds it.
+
 ## [0.28.8] - 2026-12-22
 
 ### Added
