@@ -275,9 +275,10 @@ public static class Capacity
         // alone here, a run is held to what the work there that never ends leaves, not to this queue's budget (Admission.Fits)
         var memLeft = admitted.Count == 0 && !judged.PeerBusy && judged.PeerStays is { } s ? s.NowMb : judged.MemMb;
         var coresLeft = judged.Cores;
-        // on the machine's one account the machine's figures bind too, and alone for work that runs on the other surface (Admission.CoresFit, MemFits)
+        // on the machine's one account the machine's figures bind too, and alone for work that runs on the other surface; its memory binds work in
+        // a VM of a fixed size not at all (Admission.CoresFit, MachineMemFits)
         if (judged.Machine is { } account)
-            (coresLeft, memLeft) = cost.OnPeer ? (account.Cores, account.MemMb) : (Math.Min(coresLeft, account.Cores), Math.Min(memLeft, account.MemMb));
+            (coresLeft, memLeft) = cost.OnPeer ? (account.Cores, account.MemMb) : (Math.Min(coresLeft, account.Cores), account.CountsAll ? Math.Min(memLeft, account.MemMb) : memLeft);
         // what ends first, then the largest, and only a few: the note is one line
         var named = p.Runs?.Where(Books).OrderBy(Admission.NeverEnds).ThenByDescending(r => r.AdmittedCores ?? 0).ThenBy(r => r.Id, StringComparer.Ordinal).Take(3)
             .Select(r => $"{Admission.Who(r)} {r.AdmittedCores ?? 0:0.##}").ToList();

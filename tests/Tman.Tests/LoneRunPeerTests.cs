@@ -308,6 +308,18 @@ public class LoneRunPeerTests : IDisposable
         Assert.Contains($"{Canon.Mem(24 * 1024 - 512)} are left here, and", gate);
     }
 
+    [Theory]
+    [InlineData(true, false, 5)]      // the machine's memory binds this surface's work
+    [InlineData(false, false, 16)]    // work in a VM of a fixed size is bound by the VM's alone
+    [InlineData(false, true, 5)]      // but not work that runs on the other surface
+    public void The_reason_prints_the_memory_of_the_account_only_where_it_binds(bool countsAll, bool onPeer, int gb)
+    {
+        var queue = Six with { MemMb = 16 * 1024 };
+        var judged = queue with { Cores = 3, PeerBusy = true, Machine = new HostAccount(3, 5 * 1024, countsAll) };
+        var gate = Capacity.HeldByPeer(new(4.4, 4 * 1024, OnPeer: onPeer), [], judged, queue, Roomy(CiJob(cores: 3)))!;
+        Assert.Contains($"; 3 cores and {Canon.Mem(gb * 1024)} are left here, and this run needs 4.4", gate);
+    }
+
     [Fact]
     public void A_waiter_that_runs_alone_is_not_said_to_wait_for_the_other_surface()
     {
