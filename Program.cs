@@ -781,7 +781,7 @@ public static partial class Program
             await watcher;
             if (!admitted)
             {
-                if (ownerLeft && !record.KillRequested && !record.QueueTimedOut)
+                if (ownerLeft && !record.KillRequested && !record.QueueTimedOut && !record.TooLarge)
                 {
                     record.KillReason = $"owner pid {owner!.Value.Pid} exited while queued";
                     Store.Save(record);

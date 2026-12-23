@@ -734,7 +734,7 @@ public static class Runner
         record.State switch
         {
             RunState.Exited => record.ExitCode!.Value,
-            RunState.Killed when record.KillRequested || record.QueueTimedOut => ExitStoppedByTman,
+            RunState.Killed when record.KillRequested || record.QueueTimedOut || record.TooLarge => ExitStoppedByTman,
             RunState.StartFailed => ExitNotFound,
             RunState.TimedOut => ExitTimeout,
             RunState.Stalled => ExitStalled,

@@ -591,6 +591,15 @@ public static class Admission
             // wake that follows it; a bad edit is said once and waited through
             if (live.Refresh() is { } note) Console.Error.WriteLine(note);
             queue = live.Queue;
+            // what the machine could never give is not waited for: asked on every wake, since the VM's size or an edit of the file may say
+            // so only later. A run is booked at the most there is, as one that joins now is (WithinBudget); nothing cuts what a hold asks
+            if (!record.HeldRunning && record.AdmittedMemMb > 0 && MachineMemory.Ceiling(cost.OnPeer) is { } most && record.AdmittedMemMb > most.MemMb)
+            {
+                if (record.Hold)
+                    return LeaveQueue(record, TooLarge(cost.MemMb, most.MemMb), tooLargeAfter: Stopwatch.GetElapsedTime(since));
+                Arbiter.SaveOwn(record, own => { if (own.AdmittedUtc is null) own.AdmittedMemMb = most.MemMb; }, mustLand: false);
+                cost = cost with { MemMb = most.MemMb };
+            }
 
             // the joining run passes for the line itself, in this process: it has read the store for
             // its cost already, and a run that fits at once starts without another process. From then
@@ -706,25 +715,31 @@ public static class Admission
 
     /// <summary>
     /// Ends a run that leaves its queue's line before it starts, written under the gate after reading
-    /// what the arbiter last wrote (<see cref="Arbiter.SaveOwn"/>). True only for a queue-timeout that
+    /// what the arbiter last wrote (<see cref="Arbiter.SaveOwn"/>). True only for a queue-timeout or a too-large refusal that
     /// lost the race to an admission: that run starts, as it would have had its last attempt won.
     /// Every other end — a kill, Ctrl+C, a caller gone — ends the run even when a pass admitted it
     /// meanwhile; the finished record gives the admission back.
     /// </summary>
-    static bool LeaveQueue(RunRecord record, string reason, bool killRequested = false, TimeSpan? timedOutAfter = null)
+    static bool LeaveQueue(RunRecord record, string reason, bool killRequested = false, TimeSpan? timedOutAfter = null, TimeSpan? tooLargeAfter = null)
     {
         var admitted = false;
         Arbiter.SaveOwn(record, own =>
         {
-            if (timedOutAfter is not null && own.AdmittedUtc is not null) { admitted = true; return; }
+            if ((timedOutAfter ?? tooLargeAfter) is not null && own.AdmittedUtc is not null) { admitted = true; return; }
             Console.Error.WriteLine($"tman: {reason}");
             if (killRequested) own.EndOnKillRequest(reason);
             else if (timedOutAfter is { } waited) own.EndOnQueueTimeout(reason, waited);
+            else if (tooLargeAfter is { } until) own.EndTooLarge(reason, until);
             else own.EndCancelled(reason);
             own.HeartbeatUtc = Clock.UtcNow;
         }, mustLand: true);
         return admitted;
     }
+
+    /// <summary>What a hold refused for its size is told: what it asks, the most there is and what takes the rest, and what to do.</summary>
+    static string TooLarge(long needMb, long mostMb) =>
+        $"too large for this machine: needs {Canon.Mem(needMb)}, and it can give at most {Canon.Mem(mostMb)} even when idle " +
+        $"({MachineMemory.CeilingLess}); book less, or use a larger machine";
 
     /// <summary>
     /// How long a joining run waits for the gate for its own first pass before it retries at

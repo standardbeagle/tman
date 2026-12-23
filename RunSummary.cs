@@ -90,6 +90,7 @@ public sealed class RunSummary
     public int? TransferredFromPid { get; set; }
     public DateTime? TransferredUtc { get; set; }
     public bool QueueTimedOut { get; set; }
+    public bool TooLarge { get; set; }
     public History.Prediction? Prediction { get; set; }
     public double? CpuLimitCores { get; set; }
     public string? CpuLimitedBy { get; set; }
@@ -178,6 +179,7 @@ public sealed class RunSummary
             TransferredFromPid = r.TransferredFromPid,
             TransferredUtc = r.TransferredUtc,
             QueueTimedOut = r.QueueTimedOut,
+            TooLarge = r.TooLarge,
             Prediction = r.Prediction,
             CpuLimitCores = r.CpuLimitCores,
             CpuLimitedBy = r.CpuLimitedBy,
@@ -268,6 +270,7 @@ public sealed class RunSummary
         TransferredFromPid = TransferredFromPid,
         TransferredUtc = TransferredUtc,
         QueueTimedOut = QueueTimedOut,
+        TooLarge = TooLarge,
         Prediction = Prediction,
         CpuLimitCores = CpuLimitCores,
         CpuLimitedBy = CpuLimitedBy,

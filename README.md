@@ -1075,6 +1075,11 @@ id=$(tman hold --queue agents --pid $agent_pid --label kind=agent --wait)   # bl
 tman release "$id"                                                          # or: the agent exits
 ```
 
+On a machine that keeps one memory account for Windows and WSL (`machine-memory "on"`), a hold that asks for more memory than the
+machine could give even when idle is refused at once (`endReason` `too-large`, exit 75) and says how much there is. A run is booked at
+that most instead, and starts alone once that much is free. Memory Windows itself holds beyond the user's reserve is not counted here:
+work that fits the most but not what Windows leaves waits, and its wait reason says how much is free.
+
 A `--wait` hold needs no tman process: its record names its **owner** — the `--pid` process, else
 the process that ran tman — by pid and start time (start ticks on Linux, the start time elsewhere,
 as `tman probe` compares), and every tman command's sweep gives the booking back once that process
@@ -1633,7 +1638,8 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `state` is `queued` (no child yet; `pid` 0), `running`, or `exited` (over, for any reason).
 - `endReason`, `null` while the run is live: `exit` (the child exited; `exitCode` is its code),
   `max-time`, `stall`, `mem` (max-mem or limit-mem, named in `culledBy`), `cpu` (max-cpu culled it),
-  `queue-timeout`, `cancelled` (ended while still queued, before anything was started for it:
+  `queue-timeout`, `too-large` (a hold refused because it asks for more memory than the machine could
+  ever give, see [Holds](#holds)), `cancelled` (ended while still queued, before anything was started for it:
   `tman kill` or `--replace` on a waiter, Ctrl+C, its caller or its runner gone — nothing ran, so a
   reader counting failures leaves it out; tman before 0.23 reported it as `killed`), `killed`
   (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an exit status nobody read,
@@ -1644,7 +1650,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   the fleet: failing tests, a lint finding or a build error in the code are its result, not a fault.
   `passed` (exit 0, or a hold released); `failed-verdict` (the work's code failed: any other exit of
   1-125 a program made on its own, or testwalk's 1 and 4); `infra-failed` (the fleet's fault: a queue
-  timeout, a cap, a lost or reaped run, a program that could not start or exited 126/127, 75
+  timeout, a hold too large for the machine, a cap, a lost or reaped run, a program that could not start or exited 126/127, 75
   `EX_TEMPFAIL`, 124 `timeout`, 137 `SIGKILL`, or testwalk's 2, 3, 5, 6 and 7); `cancelled` (ended on
   purpose; `cancelledBy` says whose: `owner`, `system` — its caller or runner gone while it waited — or
   `relocated` — fleet-run moved or re-queued it, and the work goes on elsewhere); `unknown` (an exit
@@ -1771,7 +1777,7 @@ always count every admission. A machine with no queues declared reports `"queues
 | 125 | stalled (`--stall`) |
 | 126 | culled (`--max-mem` / `--max-cpu` with `kill` / `--limit-mem`) |
 | 127 | command / config not found; a program that cannot be started is recorded as `startfailed` with the reason, and gets a digest |
-| 75 | stopped by tman, not by the work: killed on request (`tman kill`, or `--replace` by another run; the record says `KillRequested` and the request's reason), or ended by its queue-timeout before its child started (the record says `QueueTimedOut` and `QueuedSeconds`) |
+| 75 | stopped by tman, not by the work: killed on request (`tman kill`, or `--replace` by another run; the record says `KillRequested` and the request's reason), or ended by its queue-timeout before its child started (the record says `QueueTimedOut` and `QueuedSeconds`), or a hold refused as larger than the machine (`TooLarge`) |
 | 130 | killed (dedup refusal, Ctrl+C, exit status unknown) |
 
 tman never reports 0 for a run it did not see finish. A Ctrl+C interrupts the run as a whole, so a

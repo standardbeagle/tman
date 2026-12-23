@@ -296,6 +296,21 @@ public sealed class RunRecord
         QueueTimedOut = true;
         QueuedSeconds = waited.TotalSeconds;
     }
+
+    /// <summary>
+    /// The hold asked for more memory than this machine could ever give, so it was refused rather than left to wait out its queue-timeout.
+    /// Set by <see cref="EndTooLarge"/> only; like a queue-timeout it exits <see cref="Runner.ExitStoppedByTman"/>.
+    /// </summary>
+    public bool TooLarge { get; set; }
+
+    /// <summary>Ends the record as refused for its size, after <paramref name="waited"/> in line.</summary>
+    public void EndTooLarge(string reason, TimeSpan waited)
+    {
+        State = RunState.Killed;
+        KillReason = reason;
+        TooLarge = true;
+        QueuedSeconds = waited.TotalSeconds;
+    }
     /// <summary>The named queue the run joined, from the machine config; null when it named none.</summary>
     public string? Queue { get; set; }
     /// <summary>

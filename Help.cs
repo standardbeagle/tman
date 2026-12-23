@@ -126,7 +126,8 @@ public static class Help
               --json              one JSON document for another program: {"schema": 1, "runs": [...]},
                                   each run's id, name, alias, cwd, pid, labels, state (queued,
                                   running, exited), endReason (exit, max-time, stall, mem, cpu,
-                                  queue-timeout, cancelled, killed, reaped, start-failed),
+                                  queue-timeout, too-large, cancelled, killed, reaped,
+                                  start-failed),
                                   exitCode, tmanExit, queuedAt/admittedAt/startedAt/endedAt,
                                   peakMemMb and cpu; parentId (the run that nested it) and
                                   wrapperId (the run that wraps it un-nested: TMAN_WRAPPER_RUN).

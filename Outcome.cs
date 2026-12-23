@@ -115,6 +115,7 @@ public static class RunOutcome
         switch (endReason)
         {
             case "queue-timeout": return new(InfraFailed, "queue-timeout", null);
+            case "too-large": return new(InfraFailed, "too-large", null);
             case "start-failed":
                 return new(InfraFailed, kr.StartsWith("cannot start", StringComparison.Ordinal) ? "tool-missing" : "start-failed", null);
             case "mem": return new(InfraFailed, "limit-mem", null);
