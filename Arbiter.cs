@@ -467,7 +467,7 @@ public static class Arbiter
         var lightPrograms = LightPrograms();
         // CPU-capped admission (Admission.CoreCapped), where a CPU quota can hold the run to what it is granted
         var capping = Confinement.CanHoldCpuQuota ? CpuCapping(measuredMode) : Config.Switch.Off;
-        effective = effective with { CapsCpu = capping == Config.Switch.On };
+        effective = effective with { CapsCpu = capping == Config.Switch.On, Slowed = pressure?.Slowed == true };
         // design §5 I5: a capped run that blocks a waiter takes the cores that have freed up before anything new is admitted; this
         // pass then judges every waiter against the raised booking. Written under the record lock; its runner takes the grant up
         // (RaisedGrant) and raises its quota. A heartbeat that lands first overwrites it, and the next pass raises it again: the booking
@@ -540,7 +540,7 @@ public static class Arbiter
             // and start-now pass the draining waiters of their own queue, and this one as well
             var kept = working ? [] : machineGate.KeptFrom(w, queueName, all, now);
             var beyond = MachineGate.Less(effective, kept);
-            bool Enters(NamedQueue q, Func<Admission.AdmissionCost, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
+            bool Enters(NamedQueue q, Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
                 Admission.Admits(w, q, cost, w.Exclusive, seen, admitted, outside, fits, start);
             bool LeavesKeptRoom(Admission.AdmissionCost c) => kept.Count == 0 || MachineMemory.Block(c, beyond.Machine, machineTaken) is null;
             // an admitted exclusive run holds the queue until it exits: neither way past the line (the light lane, start-now) starts
@@ -562,7 +562,7 @@ public static class Arbiter
             }
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
-            Func<Admission.AdmissionCost, bool>? fitsRoom = judged is null ? null : c => judged.Fits(c == cost ? real : c);
+            Func<Admission.AdmissionCost, bool, bool>? fitsRoom = judged is null ? null : (c, past) => judged.Fits(c == cost ? real : c, past);
             // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
             Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
             var starts = measuredMode == Config.Switch.On ? startOf : null;
@@ -577,7 +577,9 @@ public static class Arbiter
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
-                if (r0.Fits(real) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective)
+                // by the cores that last, as any start past the bookings (A9)
+                var past = !Admission.CoresFit(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective);
+                if (r0.Fits(real, past) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective)
                     && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective))
                 {
                     forced = true;
@@ -600,17 +602,17 @@ public static class Arbiter
                 var on = measuredMode == Config.Switch.On;
                 return Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside, measuredStart: on ? start : null)
                        || on && open is not null && Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside,
-                           c => open.Fits(c == cost ? real : c), start);
+                           (c, past) => open.Fits(c == cost ? real : c, past), start);
             }
             var keptCores = kept.Sum(k => k.Cores);
             // in the measured room only the kept cores are taken off here: its memory is the machine's, which Less has reduced
-            Func<Admission.AdmissionCost, bool>? fitsBeyond = judged is null || kept.Count == 0 ? fitsRoom
-                : c => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores });
+            Func<Admission.AdmissionCost, bool, bool>? fitsBeyond = judged is null || kept.Count == 0 ? fitsRoom
+                : (c, past) => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores }, past);
             // A waiter ahead that only another line's kept room holds would start in every other respect, so judged without that room it would
             // hold everyone behind it, however small. It is left out there; judged with the kept room taken off it has its place as any
             // waiter that does not fit. One that drains the queue keeps its place in both: nothing says when the kept room comes back
             var ahead = kept.Count == 0 || keptOut.Count == 0 ? seen : seen.Where(o => o.Id == w.Id || !keptOut.Contains(o.Id)).ToList();
-            bool EntersHere(Func<Admission.AdmissionCost, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
+            bool EntersHere(Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
                 Admission.Admits(w, effective, cost, w.Exclusive, ahead, admitted, outside, fits, start);
             bool ByBookings() => EntersHere(start: starts) && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, start: starts));
             bool ByRoom() => fitsRoom is not null && EntersHere(fitsRoom, startOf)
@@ -637,9 +639,9 @@ public static class Arbiter
             double? cappedFrom = null;
             if (!admit && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && capping != Config.Switch.Off
                 && Admission.CoreCapped(w, beyond, cost, seen, admitted, outside,
-                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.FreeCores - keptCores : null,
+                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.LastingCores - keptCores : null,
                     measuredMode == Config.Switch.On && room is not null
-                        ? (cand, c) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }) : null,
+                        ? (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) : null,
                     starts) is { } cap && LeavesKeptRoom(cap.Cost))
             {
                 if (capping == Config.Switch.On)
@@ -762,6 +764,9 @@ public static class Arbiter
             var besideIt = (w.Exclusive ? admitted.Where(Admission.Undrainable) : admitted).Select(Admission.ChargeOf).ToList();
             var heldByPeer = w.Exclusive && Admission.MachineMemFits(cost, Admission.Booked.Of(besideIt), effective) ? null
                 : Capacity.HeldByPeer(cost, besideIt, effective, queue, surface);
+            // a starving run that only the limit on starts past the cores still keeps here (A9)
+            var starvesPastTheCores = !w.Exclusive && Admission.Starving(w) && admitted.All(Admission.Undrainable) && Admission.Position(w, seen) is 1
+                ? Admission.StarvesPastTheCores(w, admitted.Select(r => Admission.ChargeFor(w, r)), effective, now) : null;
             var note = new WaitNote
             {
                 Position = Admission.Position(w, seen),
@@ -780,7 +785,7 @@ public static class Arbiter
                     : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
                     : heldByPeer is not null ? (w.StartNowUtc is null ? "" : "asked to start now, which does not pass it; ") + heldByPeer
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad)).Describe()}"
-                    : null,
+                    : starvesPastTheCores,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
             };
             if (blocked == w.WaitingForOutside && note == w.Waiting && !changed.Contains(w)) continue;

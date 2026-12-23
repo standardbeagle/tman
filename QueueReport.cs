@@ -90,7 +90,7 @@ public static class QueueReport
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
         var capsCpu = Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On;
-        queue = queue with { CapsCpu = capsCpu };
+        queue = queue with { CapsCpu = capsCpu, Slowed = pressure?.Slowed == true };
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
@@ -106,8 +106,8 @@ public static class QueueReport
         double? capped = null;
         if (!admits && !refused && capsCpu
             && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
-                mode == Config.Switch.On && room.Closed is null ? room.FreeCores : null,
-                mode == Config.Switch.On ? (cand, c) => room.Fits(Measured.CandidateCost(cand, c)) : null,
+                mode == Config.Switch.On && room.Closed is null ? room.LastingCores : null,
+                mode == Config.Switch.On ? (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) : null,
                 mode == Config.Switch.On ? startOf : null) is { } cap)
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,

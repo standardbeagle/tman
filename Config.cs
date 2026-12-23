@@ -66,6 +66,12 @@ public sealed record NamedQueue(
     public bool CapsCpu { get; init; }
 
     /// <summary>
+    /// True while the pressure gate calls this side slowed, enforced or not (<see cref="PressureState.Slowed"/>): no start takes the booked
+    /// cores past the limit then, short of a run that has waited past backfill-until (A9). Never declared, as <see cref="CapsCpu"/>.
+    /// </summary>
+    public bool Slowed { get; init; }
+
+    /// <summary>
     /// The machine's own account, where this surface shares the machine with another and judges by it (<see cref="MachineMemory"/>).
     /// Never declared: <see cref="Capacity.Effective"/> sets it. Null: the budget above is the whole judgement, as before 0.28.8.
     /// </summary>

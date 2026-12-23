@@ -95,6 +95,40 @@ public sealed class PressureState
     public long? BookedMb { get; set; }
     public List<Span> Holds { get; set; } = [];
 
+    /// <summary>The cores that were busy, as one reading said.</summary>
+    public sealed record BusyAt(DateTime AtUtc, double Cores);
+
+    /// <summary>
+    /// The readings of the last <see cref="Recent"/>, and the one just before them, oldest first: how busy this side has
+    /// been, not only how busy it is (docs/design/scheduling.md, A9).
+    /// </summary>
+    public List<BusyAt> Busy { get; set; } = [];
+
+    /// <summary>How far back <see cref="BusiestLately"/> looks. A quiet moment between two busy phases is shorter.</summary>
+    public static readonly TimeSpan Recent = TimeSpan.FromSeconds(75);
+
+    /// <summary>The most cores that were busy at any reading kept, which cover the last <see cref="Recent"/>; null while they do not.</summary>
+    internal double? BusiestLately(DateTime now) =>
+        Busy.Count > 0 && Busy[0].AtUtc <= now - Recent && Busy[^1].AtUtc >= now - Fresh
+            ? Busy.Where(b => b.AtUtc <= now).Max(b => (double?)b.Cores)
+            : null;
+
+    /// <summary>Keeps <paramref name="cores"/> as the reading of now, and drops what is no longer needed.</summary>
+    internal void SawBusy(double cores, DateTime now)
+    {
+        Busy.RemoveAll(b => b.AtUtc >= now);
+        if (Busy.Count > 0 && Busy[^1].AtUtc < now - Fresh) Busy.Clear(); // nobody looked in between
+        Busy.Add(new(now, cores));
+        var before = Busy.FindLastIndex(b => b.AtUtc <= now - Recent);
+        if (before > 0) Busy.RemoveRange(0, before);
+    }
+
+    /// <summary>
+    /// The pressure gate calls this side slowed, whether or not it holds the line for it: no start takes the booked cores
+    /// past the limit meanwhile (A9).
+    /// </summary>
+    [JsonIgnore] public bool Slowed => Cpu || Pressure.State == Gate.Phase.Closed;
+
     public const string FileName = "pressure.json";
     static string FilePath => Path.Combine(Store.Root, FileName);
 
@@ -336,6 +370,7 @@ public sealed class Watcher : IDisposable
     {
         (s.AtUtc, s.Memory, s.Cpu, s.Reading) = (now, judge.Memory, judge.Cpu, judge.Last);
         (s.ExpectedMb, s.LimitMb, s.BookedMb) = (expectedMb, limitMb, bookedMb);
+        if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
 

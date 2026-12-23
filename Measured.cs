@@ -211,6 +211,14 @@ public static class Measured
             (room.InUseMb, room.BusyCores) = (Math.Max(0, h.MemMb - room.ReserveMb), Math.Round(Math.Max(0, h.Cores - room.ReserveCores), 2));
             room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
+            if (pressure is null) room.NotLasting = "nobody watches this machine";
+            else if (pressure.Slowed) room.NotLasting = "the pressure gate calls this machine slowed";
+            else if (pressure.BusiestLately(now) is not { } busiest) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
+            else
+            {
+                room.BusiestCores = Math.Round(Math.Max(0, Math.Max(h.Cores, busiest) - room.ReserveCores), 2);
+                room.LastingCores = Math.Round(budget.Cores - room.BusiestCores.Value - room.ToComeCores, 2);
+            }
         }
         room.Closed = host is null ? "this host's use is not measured here"
             : pressure is null ? "no fresh judgement of this machine's pressure (no watcher, or pressure and floor are off)"
@@ -225,17 +233,18 @@ public static class Measured
     /// When <paramref name="head"/> would fit the room the machine really has, with <paramref name="beside"/> admitted and never ending: the
     /// admitted finite runs end in predicted order and give back what they use and may still take. Null when the room is closed, or a run it
     /// must wait for has no predicted end, or only idle runs are left that the starvation rule starts it beside (<see cref="Admission.StartsBesideIdle"/>):
-    /// their end, days away, is not when it starts. As <see cref="Admission.StartEta"/> by the bookings.
+    /// their end, days away, is not when it starts. As <see cref="Admission.StartEta"/> by the bookings. While it would take the booked cores
+    /// past the limit it is judged by the cores that last (<see cref="Room.LastingCores"/>), as the start itself is.
     /// </summary>
     internal static DateTime? StartEta(Room room, RunRecord head, RunRecord? beside, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
     {
         if (room.Closed is not null) return null;
         var need = CandidateCost(head, Admission.CostOf(head));
-        var (cores, mem) = (room.FreeCores, room.FreeMemMb);
+        var (cores, lasting, mem) = (room.FreeCores, room.LastingCores, room.FreeMemMb);
         if (beside is not null)
         {
             var b = CandidateCost(beside, Admission.CostOf(beside));
-            (cores, mem) = (cores - b.Cores, mem - room.MemOf(b));
+            (cores, lasting, mem) = (cores - b.Cores, lasting - b.Cores, mem - room.MemOf(b));
         }
         var at = now;
         var remaining = admitted.ToList();
@@ -244,7 +253,7 @@ public static class Measured
             .OrderBy(e => e.Idle).ThenBy(e => e.End ?? DateTime.MaxValue).ToList();
         if (beside is not null) remaining.Add(beside);
         // the machine both surfaces share must hold it too, by the bookings: the room says nothing of memory outside this kernel
-        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= (PastTheCores(head, remaining, queue) ? lasting : cores) + 1e-9
                        && Admission.MachineMemFits(need, Admission.Booked.Of(remaining.Select(Admission.ChargeOf)), queue);
         foreach (var (run, end, idle) in finite)
         {
@@ -252,12 +261,17 @@ public static class Measured
             if (idle && Admission.StartsBesideIdle(head, remaining, queue)) return null;
             if (end is not { } e) return null;
             mem += room.GivesBackMb(run, now);
-            cores += (run.CurrentCores ?? 0) + ToComeCores(run, now);
+            var back = (run.CurrentCores ?? 0) + ToComeCores(run, now);
+            (cores, lasting) = (cores + back, lasting + back);
             remaining.Remove(run);
             if (e > at) at = e;
         }
         return Fits() ? at : null;
     }
+
+    /// <summary>Whether <paramref name="run"/> takes the booked cores past the limit beside <paramref name="standing"/>, outside load aside (A9).</summary>
+    internal static bool PastTheCores(RunRecord run, IEnumerable<RunRecord> standing, NamedQueue queue) =>
+        !Admission.CoresFit(Admission.CostOf(run), Admission.Booked.Of(standing.Select(r => Admission.ChargeFor(run, r))), queue);
 
     /// <summary>
     /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
@@ -270,23 +284,26 @@ public static class Measured
     {
         if (room.Closed is not null) return null;
         var need = CandidateCost(run, Admission.CostOf(run));
-        var (cores, mem) = (room.FreeCores, room.FreeMemMb);
-        var ends = new List<(DateTime At, double Cores, long MemMb)>();
+        var (cores, lasting, mem) = (room.FreeCores, room.LastingCores, room.FreeMemMb);
+        var ends = new List<(DateTime At, double Cores, long MemMb, RunRecord Run)>();
         var here = admitted.ToList();
+        var standing = here.ToList();
         var pastIdle = Admission.StartsBesideIdle(run, here.Where(r => Admission.IdleRun(r, now) || !Admission.EndsFor(run, r, now)), queue);
         foreach (var r in here.Where(r => Admission.EndsFor(run, r, now) && !(pastIdle && Admission.IdleRun(r, now))))
-            ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), room.GivesBackMb(r, now)));
+            ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), room.GivesBackMb(r, now), r));
         foreach (var w in waiting.Where(w => w.Id != run.Id))
         {
             var c = CandidateCost(w, Admission.CostOf(w));
-            (cores, mem) = (cores - c.Cores, mem - room.MemOf(c));
-            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, room.MemOf(c)));
+            (cores, lasting, mem) = (cores - c.Cores, lasting - c.Cores, mem - room.MemOf(c));
+            standing.Add(w);
+            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, room.MemOf(c), w));
         }
-        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9;
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= (PastTheCores(run, standing, queue) ? lasting : cores) + 1e-9;
         if (Fits()) return now;
-        foreach (var (at, c, m) in ends.OrderBy(e => e.At))
+        foreach (var (at, c, m, ended) in ends.OrderBy(e => e.At))
         {
-            (cores, mem) = (cores + c, mem + m);
+            (cores, lasting, mem) = (cores + c, lasting + c, mem + m);
+            standing.Remove(ended);
             if (Fits()) return at;
         }
         return null;
@@ -317,6 +334,15 @@ public static class Measured
         public double Margin { get; set; }
         public long FreeMemMb { get; set; }
         public double FreeCores { get; set; }
+        /// <summary>The most cores that were busy lately (<see cref="PressureState.Recent"/>), less the reserve's; null when not known.</summary>
+        public double? BusiestCores { get; set; }
+        /// <summary>
+        /// The cores free judged by <see cref="BusiestCores"/>: what a start that takes the booked cores past the limit has to fit, for a
+        /// quiet moment is not free room (A9). Null when there are none to give: see <see cref="NotLasting"/>.
+        /// </summary>
+        public double? LastingCores { get; set; }
+        /// <summary>Why nothing starts past the booked cores now; null when <see cref="LastingCores"/> says how much may.</summary>
+        public string? NotLasting { get; set; }
         /// <summary>Why it admits nothing now; null when it is open.</summary>
         public string? Closed { get; set; }
 
@@ -330,19 +356,26 @@ public static class Measured
         internal long GivesBackMb(RunRecord r, DateTime now) =>
             PeerMemApart && Capacity.RunsOnPeer(r) ? 0 : (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + Measured.ToComeMb(r, now);
 
-        public bool Fits(Admission.AdmissionCost c) => Closed is null && MemOf(c) <= FreeMemMb && c.Cores <= FreeCores + 1e-9;
+        public bool Fits(Admission.AdmissionCost c) => Fits(c, past: false);
+
+        /// <param name="past">The start takes the booked cores past the limit, so only cores that last count (<see cref="LastingCores"/>).</param>
+        public bool Fits(Admission.AdmissionCost c, bool past) =>
+            Closed is null && MemOf(c) <= FreeMemMb && c.Cores <= (past ? LastingCores : FreeCores) + 1e-9;
 
         public void Take(Admission.AdmissionCost c)
         {
             FreeMemMb -= MemOf(c);
             FreeCores = Math.Round(FreeCores - c.Cores, 2);
+            if (LastingCores is { } lasting) LastingCores = Math.Round(lasting - c.Cores, 2);
         }
 
         public string Describe() => Closed is { } why ? $"closed: {why}"
             : $"free {FreeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores, {Canon.Mem(FreeMemMb)} " +
               $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy" +
               (ReserveMb > 0 || ReserveCores > 0 ? $", beyond the user's {Canon.Mem(ReserveMb)}, {ReserveCores.ToString("0.#", CultureInfo.InvariantCulture)} cores in their reserve" : "") + "; " +
-              $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores; margin {Canon.Mem(MarginMb)})";
+              $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores; margin {Canon.Mem(MarginMb)})" +
+              (NotLasting is { } not ? $"; none past the booked cores: {not}"
+                  : LastingCores is { } lasting ? $"; past the booked cores {Math.Max(0, lasting).ToString("0.#", CultureInfo.InvariantCulture)}, for up to {(BusiestCores ?? 0).ToString("0.#", CultureInfo.InvariantCulture)} were busy lately" : "");
 
         public void Write(System.Text.Json.Utf8JsonWriter w)
         {
@@ -350,6 +383,8 @@ public static class Measured
             w.WriteNumber("freeMemMb", FreeMemMb);
             w.WriteNumber("inUseMb", InUseMb);
             w.WriteNumber("busyCores", BusyCores);
+            if (BusiestCores is { } busiest) w.WriteNumber("busiestCores", busiest); else w.WriteNull("busiestCores");
+            if (LastingCores is { } lasting) w.WriteNumber("lastingCores", lasting); else w.WriteNull("lastingCores");
             w.WriteNumber("reserveMb", ReserveMb);
             w.WriteNumber("reserveCores", ReserveCores);
             w.WriteNumber("toComeMb", ToComeMb);
@@ -381,6 +416,7 @@ public static class Measured
         (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
             (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
         (line["busyCores"], line["toComeCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.BudgetCores);
+        (line["busiestCores"], line["lastingCores"]) = (room.BusiestCores, room.LastingCores);
         (line["reserveMb"], line["reserveCores"]) = (room.ReserveMb, room.ReserveCores);
     }
 

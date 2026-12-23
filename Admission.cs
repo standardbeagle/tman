@@ -277,6 +277,36 @@ public static class Admission
         ? booked.Cores + cost.Cores <= queue.Cores
         : booked.Cores + cost.Cores <= machine.Cores && (cost.OnPeer || booked.Cores - booked.PeerCores + cost.Cores <= queue.Cores);
 
+    /// <summary>How far past the core limit the starvation rule may start a run before backfill-until: a quarter of it (A9).</summary>
+    const double StarvingShare = 1.25;
+
+    /// <summary>False only in the replay (tests/Tman.Replay), to compare with the rule before A9.</summary>
+    internal static bool LimitsStarvation = true;
+
+    /// <summary>
+    /// Whether <paramref name="cost"/> leaves the booked cores at most a quarter past the limit. A run that alone books more than that is
+    /// measured against its own booking: it starts once nothing else is booked.
+    /// </summary>
+    internal static bool WithinAQuarter(AdmissionCost cost, Booked booked, NamedQueue queue) => CoresFit(cost, booked, queue with
+    {
+        Cores = Math.Max(StarvingShare * queue.Cores, cost.Cores) + 1e-9,
+        Machine = queue.Machine is { } m ? m with { Cores = Math.Max(StarvingShare * m.Cores, cost.Cores) + 1e-9 } : null,
+    });
+
+    /// <summary>
+    /// Why the starvation rule does not start <paramref name="w"/> past the core limit beside <paramref name="charges"/> yet; null when it
+    /// may. Not while the machine is slowed, and never more than a quarter past the limit, until the run has waited past backfill-until:
+    /// from then on it starts as the rule always did, so neither holds it for ever (docs/design/scheduling.md, A9).
+    /// </summary>
+    internal static string? StarvesPastTheCores(RunRecord w, IEnumerable<AdmissionCost> charges, NamedQueue queue, DateTime now)
+    {
+        var (cost, booked) = (CostOf(w), Booked.Of(charges));
+        if (!LimitsStarvation || CoresFit(cost, booked, queue) || PastBackfill(w, queue, now)) return null;
+        var until = $"it starts once it has waited {Canon.Duration(BackfillUntil(queue))}";
+        if (queue.Slowed) return $"the pressure gate calls this machine slowed, so nothing starts past its cores; {until}";
+        return WithinAQuarter(cost, booked, queue) ? null : $"it would take the booked cores more than a quarter past the limit; {until}";
+    }
+
     /// <summary>
     /// Whether <paramref name="cost"/>'s memory fits beside <paramref name="booked"/>: in the queue's budget, or where the machine keeps
     /// its own account (<see cref="HostAccount"/>), work in the VM in the VM's and work on the other surface in the machine's.
@@ -764,10 +794,11 @@ public static class Admission
     /// </summary>
     internal static bool Admits(
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool>? measured = null,
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool, bool>? measured = null,
         Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
         t_passNote = null;
+        var now = Clock.UtcNow;
         // one list per kind of waiter: an idle run's cores are free for work that ends only (ChargeFor)
         List<AdmissionCost> ChargesFor(RunRecord w) => admitted.Select(r => ChargeFor(w, r)).ToList();
         var costs = ChargesFor(candidate);
@@ -785,17 +816,19 @@ public static class Admission
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
         // or, where measured admission is on, it fits the room the machine really has (Measured): a booking is what a run might
-        // use, and the order, reservation and backfill rules below hold for a run that fits by either
+        // use, and the order, reservation and backfill rules below hold for a run that fits by either. A start that takes the booked cores
+        // past the limit is judged by the cores that last, not by the ones free this moment (A9)
         bool FitsNow(RunRecord w, AdmissionCost c)
         {
-            var beside = costs;
+            var (beside, bookings) = (costs, booked);
             if (Undrainable(w) != Undrainable(candidate))
             {
                 beside = ChargesFor(w);
+                bookings = Booked.Of(beside);
                 if (outside is { } l) beside.Add(l with { Unbooked = true });
             }
             return (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, beside, queue))
-                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && MachineMemFits(c, Booked.Of(costs), queue) && measured?.Invoke(c) == true);
+                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && MachineMemFits(c, Booked.Of(costs), queue) && measured?.Invoke(c, !CoresFit(c, bookings, queue)) == true);
         }
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
@@ -817,7 +850,7 @@ public static class Admission
         // While the peer surface is busy, or the bookings are past the budget, the rule does not start it either, and no projection says when it
         // will: it then has no projected start, and nothing passes it on one, as in a queue of holds alone
         bool StarvationStarts(RunRecord w) => StarvesPastHolds(w) && !queue.PeerBusy && NothingEnds(w)
-            && MemFitsBesideStaying(CostOf(w), Booked.Of(ChargesFor(w)), queue);
+            && MemFitsBesideStaying(CostOf(w), Booked.Of(ChargesFor(w)), queue) && StarvesPastTheCores(w, ChargesFor(w), queue, now) is null;
         bool OverBudget(RunRecord w)
         {
             var charged = Booked.Of(ChargesFor(w));
@@ -834,8 +867,18 @@ public static class Admission
         // some on the measured room past the budget). Whether the peer is busy is not asked: a hold within the budget does not move
         // the run's start, and keeping it waiting for the peer would make a hold the peer's own CI job took here wait on itself
         var candidateKeepsTheBudget = CoresFit(cost, booked, queue) && MemFits(cost, booked, queue);
+        // before backfill-until a starving run starts at most a quarter past the core limit (StarvesPastTheCores), so a hold that takes
+        // that quarter does delay it, and keeps its place behind it
+        bool LeavesTheQuarter(RunRecord w)
+        {
+            if (w.Exclusive || PastBackfill(w, queue, now)) return true;
+            var charges = ChargesFor(w);
+            if (!WithinAQuarter(CostOf(w), Booked.Of(charges), queue)) return true;
+            charges.Add(cost);
+            return WithinAQuarter(CostOf(w), Booked.Of(charges), queue);
+        }
         bool StartsBesideHolds(RunRecord w) =>
-            (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(w, CostOf(w)) && candidateKeepsTheBudget;
+            (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(w, CostOf(w)) && candidateKeepsTheBudget && LeavesTheQuarter(w);
         // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
         // (only services and holds no history ends left), or, for a run the starvation or exclusive rule starts, what is left keeps the
         // bookings within the budget and its slots free. Outside load is not counted against a run: that rule starts it beside outside load.
@@ -845,7 +888,6 @@ public static class Admission
         // now. A waiter nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with
         // room for it (design §8, INV-D3). Judged on every pass: once the load drops, the waiting hold has its place again
         bool StartReachable(RunRecord w) => Admission.StartReachable(w, queue, admitted, outside);
-        var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
         // backfill-until. A reserver whose reservation lapsed is the second kind: it no longer holds the queue, but it drains past
@@ -908,6 +950,10 @@ public static class Admission
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
                 // keeps no place ahead of one
                 if (exclusiveHeld) earlier = earlier.Where(o => o.Hold).ToList();
+                // nor does a hold take the quarter past the core limit that a starving run ahead of it is about to start in (A9). That run
+                // drains nothing before backfill-until, so the rules below would let the hold by. While the peer is busy the starvation rule
+                // does not start it, and the hold may be the peer's own, so then nothing is kept
+                if (candidate.Hold && !queue.PeerBusy && earlier.Any(o => !o.Exclusive && !o.Hold && StarvesPastHolds(o) && !LeavesTheQuarter(o))) return false;
                 if (earlier.Count > 0)
                 {
                     var first = earlier.OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).First();
@@ -1108,7 +1154,7 @@ public static class Admission
         queue.Slots is not null && cost.Slots > 0 && (waiter.AdmittedSlots ?? 0) > 0;
 
     /// <summary>True when <paramref name="run"/> has waited in line past <see cref="StarvationBound"/>.</summary>
-    static bool Starving(RunRecord run) =>
+    internal static bool Starving(RunRecord run) =>
         InLine(run, Clock.UtcNow) >= StarvationBound;
 
     /// <summary>
@@ -1340,7 +1386,7 @@ public static class Admission
     /// </summary>
     internal static (RunRecord Candidate, AdmissionCost Cost)? CoreCapped(RunRecord w, NamedQueue queue, AdmissionCost cost,
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, double? roomFreeCores = null,
-        Func<RunRecord, AdmissionCost, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
+        Func<RunRecord, AdmissionCost, bool, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
         if (!Cappable(w) || cost.Cores <= 0) return null;
         var free = FreeCores(queue, admitted, outside);
@@ -1350,7 +1396,7 @@ public static class Admission
         if (granted >= cost.Cores || granted < CapFloor(cost.Cores) - 1e-9) return null;
         var capped = CappedAt(w, granted, cost.Cores);
         var c = cost with { Cores = granted };
-        Func<AdmissionCost, bool>? fits = measured is null ? null : x => measured(capped, x);
+        Func<AdmissionCost, bool, bool>? fits = measured is null ? null : (x, past) => measured(capped, x, past);
         return Admits(capped, queue, c, false, all, admitted, outside, fits, measuredStart) ? (capped, c) : null;
     }
 

@@ -38,7 +38,7 @@ public sealed class MeasuredTests : IDisposable
         AdmittedCores = cores, AdmittedMemMb = mem, Prediction = p, Arbitrated = true,
     };
 
-    static PressureState Calm() => new() { AtUtc = T0 };
+    static PressureState Calm() => new() { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 0), new(T0, 0)] };
 
     [Fact]
     public void AFreshRun_MayStillTakeItsWholeBooking()

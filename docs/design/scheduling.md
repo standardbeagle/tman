@@ -1162,7 +1162,9 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   booking already is the p90 of mean cores.)
 - **A5. Overcommit alarms only on its effects** (§14): waits, sustained slowdown, or a severe spike.
 - **A9. Past the core limit only on cores that stayed free, and never onto a machine that is already slowed** (concern: admission / overcommit).
-  Three parts, each for starts that take the booked cores past the budget. A start the bookings allow is judged as before.
+  Three parts, each for starts that take the booked cores past the budget. A start the bookings allow is judged as before. A `start-now` is judged by the
+  first two parts like any measured start. Outside A9: exclusive runs (they start beside holds only), a run larger than the whole budget with
+  nothing else booked, and the light lane, which has its own bound.
   - *Free cores are what was left at the busiest of the last 75 s.* The pressure watcher keeps its readings of busy cores (one every 5 s, each the
     mean of 30 s) in its state; busy cores are the highest of those and of the reading now. Fewer than 75 s of readings (a watcher that has just started)
     is not known, and not known is not free: no start past the bookings until the window is full. A run that has just ended still counts for up to
@@ -1176,6 +1178,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     beyond what it waited before, plus the runs let past meanwhile, which §3 already bounds.
   - *Order is untouched.* No part changes a place in line, a drainer's protection (INV-S2) or a head start: each only refuses a start, and the refused
     waiter keeps its place. A later hold that would use up the quarter an earlier starving waiter still fits in keeps its place behind it.
+    That lasts at most until `B`, and does not apply while the peer surface is busy: the rule does not start the waiter then, and the
+    hold may be the peer's own.
   - *Why 75 s.* From the records of 20 to 23 December, of starts past the core limit (worked out from one-minute samples, not a replay). "Full" is the CPU
     full within 10 min of the start; the waits are upper estimates.
 
@@ -1185,12 +1189,17 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     | beagle-ab | 62 | 77% | 27% / 14% | 13 min | 95% | 24% / 33% | not worked out |
     | build3 | 160 | 4% | 14% / 1% | 1 min | 10% | 12% / 1% | not worked out |
 
+    Every run's time lost to a full CPU in the 15 min after such a start, mean with the 5 to 95% range of a resampling: build1 92 s [40, 155] after a refused start and 1 s [−25, 30]
+    after one let in, an effect larger than its error. beagle-ab 123 s [55, 199] and 162 s [46, 304]: no separation. build3 588 s [244, 933] and 305 s [257, 350]: few refused, the ranges touch.
+    So the rule is shown to help on build1, costs build3 almost nothing, and on beagle-ab costs waiting without a shown gain.
+    Runs killed by their own time limit (limits of two hours left out) while measured admission was on, and the time before: beagle-ab 3 of 524 and 0 of 1,056, build1 2 of 262 and 0 of 399,
+    beagle-ab2 2 of 23 and 0 of 479. Not all of them started past the core limit, and the limit of the test suite in four of them was itself short, so this shows a cost of load, not of these starts alone.
     A longer window adds waiting and separates no better. beagle-ab2 had 9 such starts, too few to say.
   - *Why a quarter.* This is a judgement, not a measured threshold: in the records no size of excess separates the starts that hurt from those that did not.
-    The case above was 27% past.
+    The build1 case of 23 December was 27% past.
   - *The gate itself still only records on the runners.* Enforcing it there would hold every start while it is closed, also those within the
     bookings: 30 starts on build1, 17 on beagle-ab2, 10 on build3 and none on beagle-ab in the recorded days, of which 3, 1, 0 and 0 were measured starts past the core limit, plus 6 and 5 starvation starts on
-    build1 and beagle-ab2. The part above stops those 15 and leaves the rest alone. Proposal: do not enforce the gate on the runners now; look again once this part has run for a week.
+    build1 and beagle-ab2. The part above refuses those 15 (a starving one until `B`) and leaves the rest alone. Proposal: do not enforce the gate on the runners now; look again once this part has run for a week.
 - **A7. One account of a machine's memory and cores for both surfaces** (concern: admission / overcommit). `machine-memory "off|observe|on"`
   in `scheduler`; observe is the default where there is a `physical-host` with a peer, and only records where it would decide otherwise.
   - *Who is judged by it.* Work whose memory is Windows': everything Windows' tman runs, and what WSL books for Windows (`on=peer`). It is
@@ -1272,7 +1281,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   then never makes work wait for it (`small-vm-reserve.kdl` `the-vm-holds-what-it-admits`; the waiting is a deadlock).
 - `INV-A9 past-the-cores-only-on-lasting-room`: a start past the core limit fits what the busiest of the last 75 s left, or is a starving waiter's; before `B` no such start
   happens while the machine is slowed, and a starving one stays within 1.25 × the budget; from `B` nothing in A9 holds a starving waiter (`recent-peak.kdl`:
-  `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`; the waiting without the bound is a deadlock).
+  `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter`; the waiting without the bound is a deadlock). Tests: `RecentPeakTests`.
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
@@ -2555,7 +2564,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
-| `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past` | 7 |
+| `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
 | `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, `older-commitment-first` | 15 |
 | `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |

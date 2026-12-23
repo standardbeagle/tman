@@ -94,13 +94,15 @@ public class LoneRunPeerTests : IDisposable
         try
         {
             var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-            var run = Waiter("runreplay001", Big);
+            // past the two cores beside the hold, but by no more than the rule may start it at the bound (A9)
+            Admission.AdmissionCost two = new(2, 1024), half = new(0.5, 1024);
+            var run = Waiter("runreplay001", two);
             run.QueuedUtc = start;
             // a hold it cannot outwait is admitted: only starvation lets a run start beside it
-            var hold = Waiter("holdreplay01", Small, hold: true);
+            var hold = Waiter("holdreplay01", half, hold: true);
             hold.State = RunState.Running;
             hold.AdmittedUtc = start;
-            bool Admits() => Admission.Admits(run, Two, Big, false, [run, hold], [hold], null);
+            bool Admits() => Admission.Admits(run, Two, two, false, [run, hold], [hold], null);
             Clock.Source = () => start + Admission.StarvationBound - TimeSpan.FromSeconds(1);
             Assert.False(Admits());
             Clock.Source = () => start + Admission.StarvationBound;

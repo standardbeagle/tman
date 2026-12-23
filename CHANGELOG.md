@@ -11,6 +11,11 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A quiet moment no longer counts as free cores.** Measured admission started a run past the booked cores on what was free that second, between two busy
+  phases of the runs already there, and the machine was overloaded a minute later. Such a start now has to fit what the busiest moment of the last 75
+  seconds left, nothing starts past the core limit while the pressure gate says slowed, and a run waiting over 5 minutes beside holds goes
+  at most a quarter past it. A run that has waited 15 minutes starts as before, so nothing waits for ever. `tman queue` says which of these holds a
+  run. Design §7 A9, model `tests/Statewalk/models/recent-peak.kdl`.
 - **A run that may start with fewer cores keeps that start too.** Where runs are capped (`cpu-capped "on"`), a later run was let past an earlier waiter
   if it did not delay that waiter's start at the cores it asked for. The waiter could have started sooner on fewer, and the later run could
   take that away. Both starts are kept now. Design §6, model `tests/Statewalk/models/fewest-cores.kdl`.
