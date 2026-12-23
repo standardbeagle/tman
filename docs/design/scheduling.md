@@ -2304,8 +2304,8 @@ the 5 to 11 commands per machine seen on both).
 
 | Hours waited | Small | Big | CI | Total | Small p90 | Big p90 | Longest big wait | Extra running hours |
 |---|---|---|---|---|---|---|---|---|
-| Every run stays where it was recorded | 304 ± 9 | 89 ± 2 | 117 ± 6 | 509 | 20 min | 30 min | 124 ± 10 min | – |
-| **fleet-run's rule since 21 Dec 14:34 UTC** | 195 ± 8 | 81 ± 2 | 116 ± 13 | 392 | 12 | 25 | 113 ± 7 | 12.4 |
+| *Runs never move* (each stays where it was recorded; **not** what happens today) | 304 ± 9 | 89 ± 2 | 117 ± 6 | 509 | 20 min | 30 min | 124 ± 10 min | – |
+| **Today: fleet-run's rule since 21 Dec 14:34 UTC** | 195 ± 8 | 81 ± 2 | 116 ± 13 | 392 | 12 | 25 | 113 ± 7 | 12.4 |
 | that rule, asked again every 5 s, moves unlimited | 199 ± 10 | 87 ± 6 | 95 ± 6 | 381 | 12 | 26 | 125 ± 12 | 12.8 |
 | that rule, age kept to the second | 221 ± 9 | 86 ± 4 | 100 ± 3 | 407 | 14 | 26 | 98 ± 8 | 11.8 |
 | that rule and N10 | 205 ± 12 | 83 ± 7 | 110 ± 6 | 397 | 13 | 25 | 105 ± 8 | 11.5 |
@@ -2315,7 +2315,8 @@ the 5 to 11 commands per machine seen on both).
 
 - *What to compare with.* fleet-run places a run on any runner that admits it and moves a waiter that another runner admits, asking
   every 30 to 45 s, at most 3 times. Since build1 and beagle-ab2 became runners (21 Dec 14:34 UTC) that holds for them too, with no lending
-  limit. The first row has none of this and is not "today".
+  limit. The first row has none of this. An earlier version of this
+  table called it "today" and showed a gain of about 120 h for N10; that gain is what moving runs at all brings, and fleet-run already moves them.
 - *N10 adds nothing to that rule.* Against it, all runs together wait 5 h more (± 25); taking only, without re-probes, 4 h more (± 23).
   Costs of adding it: some runs wait 179 h more in all and others 175 h less, mostly the order changing by chance; the longest extra wait is 120 min for a big run and 96 min
   for a small one. **Not built.** The rule (§11) and its model stay as the design to use if a later measurement gives a reason.
@@ -2335,7 +2336,8 @@ the 5 to 11 commands per machine seen on both).
 > than fleet-run did; fleet-run recorded 222 moves in that time. So about 100 h of waiting lie between the rule and what happened, far more than any
 > new rule above would gain. The replay leaves out runs pinned with `--host` (11 of the 167 waits still in the logs, 2 of 25 h, so they do not
 > explain it), what a machine lacks (tags, SDKs), the 2 min before a move to a saturated runner, and bookings cut to fewer cores. fleet-run
-> does not record why a re-probe found no room, so this cannot be settled from the logs. That is the next thing to measure.
+> does not record why a re-probe found no room, so this cannot be settled from the logs. Next: fleet-run logs, per waiting run and machine, each
+> change of the reason it did not move, without changing what it does; the hours are then split by cause over two ordinary days.
 
 *Limits of the four-runner figures.* Two days; build4-linux is missing; waits in the shifted plays differ from the recorded ones by machine (the
 calibration fails for CI bookings on every large runner). The four-runner column of the kept-room table above was replayed without moves.
