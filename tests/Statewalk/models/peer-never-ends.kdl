@@ -1,0 +1,157 @@
+// A run larger than what the other surface of the machine leaves, beside work there that never ends: a standing container's hold or a service.
+//
+// The rule (Admission.NeverEnds, Capacity.PeerBusy). A run past the budget starts alone on the whole machine: nothing admitted here, and no
+// work on the other surface that ends. Work there that never ends is not waited for. The run is then past the cores only, never past the
+// memory: what that work holds stays held, so a run whose memory does not fit beside it does not start, and no room is kept for it
+// (StartReachable). It never starts in the room kept for an earlier waiter of the other surface (INV-S2).
+//
+// A wait that never ends must be a world with no step (statewalk check has no liveness): the container never ends, and the run is given up
+// only when nothing can start it and nobody waits behind it.
+//
+// Checked: memory that fits beside the container, or not; a container there or none; a job there that ends, or none; a run admitted here; an
+// earlier waiter there that needs the job's room; a later one that the room kept for the run would hold back.
+// Not modelled: the figures (LoneRunPeerTests), the lock both surfaces take and what is free now (machine-memory.kdl), and work labelled a
+// container's that does end: the run then starts beside it as it would beside a standing one.
+model "peer-never-ends"
+fixture "none"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Memory" {
+    state "Unset" initial=#true
+    state "Fits" terminal=#true observe="the run's memory fits beside the container's"
+    state "TooMuch" terminal=#true observe="it fits only a machine without the container"
+    instance "mem"
+    action "memoryFits" environment=#true {
+        move from="Unset" to="Fits"
+        roles "work"
+    }
+    action "memoryTooMuch" environment=#true {
+        move from="Unset" to="TooMuch"
+        roles "work"
+    }
+}
+
+machine "Container" {
+    state "Unset" initial=#true
+    state "Nothing" terminal=#true
+    state "Stands" terminal=#true observe="a hold labelled kind=container, or a service: it never ends"
+    instance "stay"
+    action "noContainer" environment=#true {
+        move from="Unset" to="Nothing"
+        roles "work"
+    }
+    action "aContainer" environment=#true {
+        move from="Unset" to="Stands"
+        roles "work"
+    }
+}
+
+machine "Job" {
+    state "Unset" initial=#true
+    state "Nothing" terminal=#true
+    state "Runs" observe="a CI job's hold, a lease or a run on the other surface"
+    state "Ended" terminal=#true
+    instance "job"
+    action "noJob" environment=#true {
+        move from="Unset" to="Nothing"
+        roles "work"
+    }
+    action "aJob" environment=#true {
+        move from="Unset" to="Runs"
+        roles "work"
+    }
+    action "jobEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Here" {
+    state "Runs" initial=#true observe="a run admitted in the same queue"
+    state "Ended" terminal=#true
+    instance "own"
+    action "ownEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Earlier" {
+    state "Unset" initial=#true
+    state "Nobody" terminal=#true
+    state "Waits" observe="a waiter of the other surface that has waited longer; the machine keeps the job's room for it"
+    state "Runs" observe="admitted"
+    state "Ended" terminal=#true
+    instance "ahead"
+    action "nobodyEarlier" environment=#true {
+        move from="Unset" to="Nobody"
+        roles "work"
+    }
+    action "somebodyEarlier" environment=#true {
+        move from="Unset" to="Waits"
+        roles "work"
+    }
+    action "earlierStarts" {
+        requires "job in (Nothing, Ended) and not (big is Started)"
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+    action "earlierEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="needs more cores than the other surface leaves"
+    state "Started" observe="admitted alone, past the cores"
+    state "Ended" terminal=#true
+    state "GivenUp" terminal=#true observe="its queue timeout ended it"
+    instance "big"
+    action "starts" {
+        requires "(mem is Fits or mem is TooMuch and stay is Nothing) and stay in (Nothing, Stands) and own is Ended and job in (Nothing, Ended) and ahead in (Nobody, Ended) and not (later in (Unset, Runs))"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="Started" to="Ended"
+        roles "work"
+    }
+    action "givenUp" environment=#true description="only what nothing can start, and only once nobody waits behind it" {
+        requires "mem is TooMuch and stay is Stands and not (later in (Unset, Waits))"
+        move from="Waits" to="GivenUp"
+        roles "work"
+    }
+}
+
+machine "Later" {
+    state "Unset" initial=#true
+    state "Nobody" terminal=#true
+    state "Waits" observe="work of the other surface that joined after the run and would take its room"
+    state "Runs" observe="admitted"
+    state "Ended" terminal=#true
+    instance "later"
+    action "nobodyLater" environment=#true {
+        move from="Unset" to="Nobody"
+        roles "work"
+    }
+    action "somebodyLater" environment=#true {
+        move from="Unset" to="Waits"
+        roles "work"
+    }
+    action "laterStarts" {
+        requires "job in (Nothing, Ended) and ahead in (Nobody, Ended) and (big in (Ended, GivenUp) or big is Waits and mem is TooMuch and stay is Stands)" // the room kept for the run
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+    action "laterEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+invariant "past-the-cores-only-alone" "not (big is Started) or not (job is Runs or own is Runs or ahead is Runs or later is Runs)"
+invariant "memory-that-stays-held-is-never-passed" "not (big is Started and mem is TooMuch and stay is Stands)"
+invariant "an-earlier-waiter-keeps-its-room" "not (big is Started and ahead is Waits)"
+invariant "later-work-leaves-the-runs-room" "not (later is Runs and big is Waits and (mem is Fits or stay is Nothing))"
