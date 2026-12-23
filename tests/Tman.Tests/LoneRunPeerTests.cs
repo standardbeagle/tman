@@ -117,4 +117,131 @@ public class LoneRunPeerTests : IDisposable
         Assert.True(Capacity.Effective(Two with { Cores = 8 }, Surface(reachable: true, peerCores: 4)).PeerBusy);
         Assert.False(Capacity.Effective(Two with { Cores = 8 }, Surface(reachable: true)).PeerBusy);
     }
+
+    // ---- work on the other surface that never ends
+
+    static RunRecord Admitted(string id, double cores, long memMb, bool hold = true, bool service = false, params (string Key, string Value)[] labels)
+    {
+        var r = Waiter(id, new(cores, memMb), hold: hold);
+        (r.State, r.AdmittedUtc, r.Service) = (RunState.Running, DateTime.UtcNow, service);
+        r.Labels = new SortedDictionary<string, string>(labels.ToDictionary(l => l.Key, l => l.Value));
+        return r;
+    }
+
+    static RunRecord Container(double cores = 0.25, long memMb = 512) => Admitted("container001", cores, memMb, labels: [("kind", "container")]);
+    static RunRecord CiJob(double cores = 1.5, long memMb = 1024) => Admitted("cijob0000001", cores, memMb, labels: [("on", "peer")]);
+
+    static Capacity.Surface WithRuns(params RunRecord[] runs) => new(new UserReserve(2, 8 * 1024), null,
+        new Capacity.PeerReading("/peer", true, runs.Sum(r => r.AdmittedCores ?? 0), runs.Sum(r => r.AdmittedMemMb ?? 0), null, null, Runs: runs),
+        6 - runs.Sum(r => r.AdmittedCores ?? 0), 8 * 1024 - runs.Sum(r => r.AdmittedMemMb ?? 0));
+
+    static readonly NamedQueue Six = Two with { Cores = 6 };
+
+    [Fact]
+    public void Only_work_that_says_it_never_ends_leaves_the_other_surface_idle()
+    {
+        Assert.False(Capacity.PeerBusy(WithRuns(Container())));
+        Assert.False(Capacity.PeerBusy(WithRuns(Admitted("server000001", 1, 512, hold: false, service: true))));
+        Assert.True(Capacity.PeerBusy(WithRuns(CiJob())));
+        Assert.True(Capacity.PeerBusy(WithRuns(Container(), CiJob())));
+        // a lease or an agent's hold has no predicted end either, and is somebody's work all the same
+        Assert.True(Capacity.PeerBusy(WithRuns(Admitted("lease0000001", 1, 512, labels: [("agent", "a")]))));
+        Assert.True(Capacity.PeerBusy(WithRuns(Admitted("containerrun", 1, 512, hold: false, labels: [("kind", "container")]))), "a run in a container ends");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(null, true)]     // an older tman does not say
+    public void A_peer_known_only_by_its_reading_is_idle_when_it_says_all_of_it_never_ends(bool? neverEnds, bool busy)
+    {
+        var surface = Surface(reachable: true, peerCores: 0.25, peerMem: 512);
+        surface = surface with { Peer = surface.Peer! with { Load = new HostLoad.Reading(DateTime.UtcNow, "linux", 0, 0, 0.25, 512, NeverEnds: neverEnds) } };
+        Assert.Equal(busy, Capacity.PeerBusy(surface));
+        Assert.Equal(!busy, Capacity.Effective(Six, surface).PeerStays);
+    }
+
+    [Fact]
+    public void Beside_a_container_there_a_run_larger_than_what_it_leaves_starts_alone()
+    {
+        var left = Capacity.Effective(Six, WithRuns(Container()));
+        Assert.Equal(5.75, left.Cores);
+        var all = new Admission.AdmissionCost(6, 4096);
+        Assert.True(Admission.Fits(all, [], left));
+        Assert.True(Admission.Fits(new(9, 4096), [], left), "larger than the whole budget too");
+        Assert.True(Admission.FitsBesideOutside(all, new(0.2, 256), left));
+        Assert.False(Admission.Fits(all, [new(1, 512)], left), "but not beside other work here");
+        Assert.False(Admission.Fits(all, [], Capacity.Effective(Six, WithRuns(Container(), CiJob()))), "nor beside work there that ends");
+    }
+
+    [Fact]
+    public void The_memory_a_container_there_holds_is_never_passed()
+    {
+        Admission.StarvationBound = TimeSpan.FromMinutes(1);
+        var left = Capacity.Effective(Six, WithRuns(Container()));
+        var tooMuch = new Admission.AdmissionCost(6, left.MemMb + 1);
+        Assert.False(Admission.Fits(tooMuch, [], left));
+        Assert.False(Admission.FitsBesideOutside(tooMuch, new(0.2, 0), left));
+        var run = Waiter("runstarve002", tooMuch, starving: true);
+        Assert.False(Admission.Admits(run, left, tooMuch, false, [run], [], null));
+        // so no room is kept for it either: nothing that ends would let it start
+        Assert.False(Admission.StartReachable(run, left, [], new(0, 0)));
+        var fits = Waiter("runstarve003", new(6, left.MemMb), starving: true);
+        Assert.True(Admission.StartReachable(fits, left, [], new(0, 0)));
+        Assert.True(Admission.Admits(fits, left, new(6, left.MemMb), false, [fits], [], null));
+    }
+
+    // ---- the pass, with the other surface's records in a store of their own
+
+    static void Machine(TempDir home, TempDir peer)
+    {
+        Directory.CreateDirectory(Path.Combine(home.Path, "runs"));
+        Directory.CreateDirectory(Path.Combine(peer.Path, "runs"));
+        home.WriteFile("tman.kdl", $$"""
+            queue "q" { cores 6; mem "8g" }
+            user-reserve { cores 2; mem "2g" }
+            physical-host "box" { cores 8; mem "32g"; share "50%"; peer "{{peer.Path.Replace('\\', '/')}}" }
+            scheduler { machine-memory "off" }
+            """);
+    }
+
+    void SaveThere(TempDir peer, RunRecord r)
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", peer.Path);
+        try { Store.Save(r); }
+        finally { Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path); }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void A_pass_starts_the_oversized_run_beside_a_container_and_names_the_job_it_waits_for(bool ciJob, bool starts)
+    {
+        using var peer = new TempDir();
+        Machine(_home, peer);
+        SaveThere(peer, Container());
+        if (ciJob) SaveThere(peer, CiJob());
+        var run = Waiter("bigrun000001", new(6, 1024));
+        run.Arbitrated = true;
+        Store.Save(run);
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromSeconds(10)));
+        var after = Store.Load(run.Id)!;
+        Assert.True(starts == after.AdmittedUtc is not null, after.Waiting?.Gate);
+        if (starts) return;
+        Assert.StartsWith("waiting for the other surface of this machine", after.Waiting!.Gate);
+        Assert.Contains("cijob0000001", after.Waiting.Gate);
+        Assert.Contains("it has 1.75 cores", after.Waiting.Gate);
+        Assert.Contains("; 3 cores", after.Waiting.Gate);   // that side publishes no reading, so this side keeps to its share of the 6
+
+    }
+
+    [Fact]
+    public void The_reason_is_silent_when_the_other_surface_is_not_what_holds_the_waiter()
+    {
+        var surface = WithRuns(CiJob());
+        var left = Capacity.Effective(Six, surface);
+        Assert.NotNull(Capacity.HeldByPeer(new(5, 1024), [], left, Six, surface));
+        Assert.Null(Capacity.HeldByPeer(new(5, 1024), [new(4, 1024)], left, Six, surface));   // the work admitted here holds it
+        Assert.Null(Capacity.HeldByPeer(new(4, 1024), [], left, Six, surface));               // it fits
+    }
 }

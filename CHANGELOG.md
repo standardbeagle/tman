@@ -14,6 +14,14 @@ below 1.0, behavior changes land in minor releases.
 - **A run that may start with fewer cores keeps that start too.** Where runs are capped (`cpu-capped "on"`), a later run was let past an earlier waiter
   if it did not delay that waiter's start at the cores it asked for. The waiter could have started sooner on fewer, and the later run could
   take that away. Both starts are kept now. Design §6, model `tests/Statewalk/models/fewest-cores.kdl`.
+- **A run larger than what a container on the other surface leaves can start.** On a machine shared by Windows and WSL, a run past the budget starts
+  only when the other surface has no work. The hold of a standing container (`kind=container`, or a service) counted as work, and it never
+  ends, so with one of 0.25 cores booked a run of 6 cores on a 6-core budget waited for ever. Such work is no longer waited for. The run
+  starts past the cores only: memory that the container holds is never passed. Work that ends (a CI job, a lease, a run) is waited for
+  as before. Design §7 A7, model `tests/Statewalk/models/peer-never-ends.kdl`.
+- **A waiter that the other surface keeps out says so.** `tman queue` showed "budget 3 cores; booked 0" and no reason, and a `start-now` said the use of
+  the host was not measured, while two CI jobs of WSL held the other 3 cores. The reason now names that work, what it leaves and what the run
+  needs, and `tman queue` prints each waiter's reason.
 
 ## [0.28.8] - 2026-12-22
 

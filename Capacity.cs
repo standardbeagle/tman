@@ -209,7 +209,7 @@ public static class Capacity
         if (!surface.Limits) return queue;
         var cut = queue with
         {
-            Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface),
+            Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface), PeerStays = PeerStays(surface),
         };
         return surface.Machine is { Setting.Mode: Config.Switch.On } m ? OnTheMachine(cut, queue, surface, m) : cut;
     }
@@ -231,10 +231,45 @@ public static class Capacity
     /// Whether the other surface of this machine has work booked: its own admissions, or work it booked to run on
     /// this surface (on=peer). An unreadable peer is not counted busy: this surface already keeps to its share
     /// then, and waiting on what it cannot see would hold a large run back for as long as the peer stays unread.
+    /// Work that never ends (<see cref="Admission.NeverEnds"/>) is not counted either, or a run larger than what it leaves
+    /// would never start: on 2026-12-23 five standing containers of 0.05 cores were booked on beagle-ab and three on build1.
     /// </summary>
-    public static bool PeerBusy(Surface surface) =>
-        surface.Peer is { Reachable: true } p
-        && (p.Cores > 0 || p.MemMb > 0 || p.Here is { } h && (h.Cores > 0 || h.MemMb > 0));
+    public static bool PeerBusy(Surface surface) => PeerBooks(surface) is { } p
+        && (p.Runs is { } runs ? runs.Any(r => Books(r) && !Admission.NeverEnds(r)) : p.Load?.NeverEnds != true);
+
+    /// <summary>Whether the other surface has work booked that never ends, whatever else it has (<see cref="NamedQueue.PeerStays"/>).</summary>
+    internal static bool PeerStays(Surface surface) => PeerBooks(surface) is { } p
+        && (p.Runs is { } runs ? runs.Any(r => Books(r) && Admission.NeverEnds(r)) : p.Load?.NeverEnds == true);
+
+    static PeerReading? PeerBooks(Surface surface) =>
+        surface.Peer is { Reachable: true } p && (p.Cores > 0 || p.MemMb > 0 || p.Here is { } h && (h.Cores > 0 || h.MemMb > 0)) ? p : null;
+
+    /// <summary>Whether <paramref name="r"/> books anything of the machine.</summary>
+    internal static bool Books(RunRecord r) => r.AdmittedCores > 0 || r.AdmittedMemMb > 0;
+
+    /// <summary>
+    /// Why a waiter that would fit this queue without the other surface's bookings does not, naming them; null when they are not what
+    /// keeps it out. Without it the queue reads as idle with a small budget (build4, 2026-12-23: two CI jobs booked in WSL held 3 of 6 cores,
+    /// and a 4.4-core run waited under "budget 3, booked 0").
+    /// </summary>
+    internal static string? HeldByPeer(Admission.AdmissionCost cost, IReadOnlyList<Admission.AdmissionCost> admitted, NamedQueue judged, NamedQueue queue, Surface surface)
+    {
+        if (PeerBooks(surface) is not { } p) return null;
+        var (cores, mem) = (p.Cores + (p.Here?.Cores ?? 0), p.MemMb + (p.Here?.MemMb ?? 0));
+        var without = judged with
+        {
+            Cores = Math.Min(queue.Cores, judged.Cores + cores), MemMb = Math.Min(queue.MemMb, judged.MemMb + mem), PeerBusy = false, PeerStays = false,
+            Machine = judged.Machine is { } m ? m with { Cores = m.Cores + cores, MemMb = m.MemMb + mem } : null,
+        };
+        if (Admission.Fits(cost, admitted, judged) || !Admission.Fits(cost, admitted, without)) return null;
+        // the largest first, and only a few: the note is one line
+        var named = p.Runs?.Where(Books).OrderByDescending(r => r.AdmittedCores ?? 0).ThenBy(r => r.Id, StringComparer.Ordinal).Take(3)
+            .Select(r => $"{Admission.Who(r)} {r.AdmittedCores ?? 0:0.##}").ToList();
+        var more = (p.Runs?.Count(Books) ?? 0) - (named?.Count ?? 0);
+        return $"waiting for the other surface of this machine ({(MachineMemory.OnWindows() ? "WSL" : "Windows")}): it has {cores:0.##} cores and {Canon.Mem(mem)} booked"
+            + (named is { Count: > 0 } ? $" ({string.Join(", ", named)}{(more > 0 ? $" and {more} more" : "")})" : "")
+            + $"; {judged.Cores:0.##} cores and {Canon.Mem(judged.MemMb)} are left here, and this run needs {cost.Cores:0.##} and {Canon.Mem(cost.MemMb)}";
+    }
 
     /// <summary>
     /// Unattributed load as admission books it: the user's own processes eat the reserve first, and

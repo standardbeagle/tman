@@ -51,6 +51,13 @@ public sealed record NamedQueue(
     public bool PeerBusy { get; init; }
 
     /// <summary>
+    /// True when the other surface has work booked that never ends (<see cref="Admission.NeverEnds"/>). It does not make the peer busy: a run
+    /// larger than what it leaves would wait for ever. That run starts alone past the cores, never past the memory: what such work holds of it
+    /// stays held. Never declared, as <see cref="PeerBusy"/>.
+    /// </summary>
+    public bool PeerStays { get; init; }
+
+    /// <summary>
     /// True where a pass may start a run at fewer cores than it asked for (<see cref="Admission.CoreCapped"/> is on and a CPU quota can hold
     /// it there), so that a waiter's earliest start is the one at those cores (<see cref="Admission.AtFewestCores"/>). Never declared: whoever
     /// judges a pass sets it from the machine's switches.

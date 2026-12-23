@@ -261,9 +261,9 @@ public static class MachineMemory
     /// <summary>
     /// Whether this surface's other queues have work booked: on the one account they count as the other surface does (<see
     /// cref="NamedQueue.PeerBusy"/>), or a run alone in its queue would start past the machine's cores as if it were alone on the machine.
-    /// A service does not: it never ends, and a run larger than what it leaves would wait for that.
+    /// Work that never ends does not (<see cref="Admission.NeverEnds"/>): a run larger than what it leaves would wait for that.
     /// </summary>
-    internal static bool OtherQueuesBusy(State s, string queue) => s.Own.Any(r => r.Queue != queue && !r.Service && (r.AdmittedCores > 0 || r.AdmittedMemMb > 0));
+    internal static bool OtherQueuesBusy(State s, string queue) => s.Own.Any(r => r.Queue != queue && !Admission.NeverEnds(r) && (r.AdmittedCores > 0 || r.AdmittedMemMb > 0));
 
     /// <summary>What the other surface's work that something projects to end is charged: from its records, or from what it last said.</summary>
     internal static HostLoad.Ending PeerEnds(State s) =>

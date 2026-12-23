@@ -356,6 +356,7 @@ public static class QueueReport
             {
                 Row(sb, $"#{position}", r, r.QueuedUtc!.Value, now);
                 PredictedLine(sb, r);
+                if (r.Waiting?.Gate is { } why) sb.AppendLine($"  {"",-4}{why}");
                 if (q.Reservation?.Holder.Id == r.Id)
                     sb.AppendLine($"  {"",-4}holds the queue's reservation" +
                         (r.ReservedUtc is { } at ? $" (lapses in {Canon.Duration(at + Admission.MaxReservationWait - now)})" : ""));

@@ -757,6 +757,7 @@ public static class Arbiter
             var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
                 && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOf));
             if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
+            var heldByPeer = Capacity.HeldByPeer(cost, admitted.Select(Admission.ChargeOf).ToList(), effective, queue, surface);
             var note = new WaitNote
             {
                 Position = Admission.Position(w, seen),
@@ -773,6 +774,7 @@ public static class Arbiter
                     : keptHere ? MachineGate.Describe(kept)
                     : w.StartNowUtc is not null && behindExclusive ? "asked to start now; an exclusive run holds the queue until it exits"
                     : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
+                    : heldByPeer is not null ? (w.StartNowUtc is null ? "" : "asked to start now, which does not pass it; ") + heldByPeer
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad)).Describe()}"
                     : null,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),

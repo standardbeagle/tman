@@ -742,6 +742,30 @@ public sealed class MachineMemoryTests : IDisposable
         Assert.False(Started(there));
     }
 
+    /// <summary>Beside a container there, a run past the cores starts alone, but never into a room kept for an earlier waiter (INV-S2).</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ARunPastTheCores_StartsBesideAContainerThere_ButNotInKeptRoom(bool kept, bool starts)
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Environment.SetEnvironmentVariable("TMAN_HOME", _peer.Path);
+        try
+        {
+            var container = Run("c001", 256, onPeer: false, admitted: true);
+            container.Labels = new SortedDictionary<string, string> { ["kind"] = "container" };
+            Store.Save(container);
+        }
+        finally { Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path); }
+        if (kept) WindowsKeeps(1, 0, Twenty);
+        var big = Run("a001", 1 * Gb, onPeer: false);
+        (big.Hold, big.AdmittedCores) = (false, 100);
+        Store.Save(big);
+        Pass();
+        Assert.True(starts == Started(big), Why(big));
+        if (kept) Assert.Contains("keeps room for b001", Why(big));
+    }
+
     [Theory]
     [InlineData("earlier")]      // joined the whole machine's line before it
     [InlineData("finite")]       // the other waiter holds back later holds only
