@@ -1021,7 +1021,8 @@ when that store exists: it never creates the path (a WSL distro whose `/mnt/c` i
 bigger than the budget can start at all. On a `physical-host` machine that holds only while the other surface
 is idle too: while the peer has work booked (its own admissions, or work it booked to run here, `on=peer`) a
 run must fit the budget that is left, and the starvation bound does not let it past the peer's work either; it
-starts when it fits or when both sides are idle. An unreadable peer does not count as busy, because this
+starts when it fits or when both sides are idle. Work there that never ends (a service, or a standing container's hold, `kind=container`)
+is not waited for: the run then starts past the budget, but its memory must fit what that work leaves. An unreadable peer does not count as busy, because this
 surface already keeps to its `share`.
 
 By default the two sides coordinate by reading, not by a shared lock: two surfaces admitting in the same instant can each

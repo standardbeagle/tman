@@ -44,11 +44,14 @@ public static class HostLoad
     /// <param name="HostUnknown">True when the host's use was not measured: the bookings count, <paramref name="HostCores"/> and <paramref name="HostMemMb"/> do not.</param>
     /// <param name="HostAt">When the host's use was measured, where that was before <paramref name="At"/>: carried over by a pass that could not measure it.</param>
     /// <param name="MachineMemory">The writer's <c>machine-memory</c> switch. Null from a tman that has none: it takes no lock and leaves no kept room.</param>
+    /// <param name="NeverEnds">Whether all that is booked here, for either surface, is work that never ends (<see cref="Admission.NeverEnds"/>), so a
+    /// peer that has only this file does not wait for it. Null from an older tman: it counts as work that ends.</param>
     /// <param name="RunnerMem">Windows only: what each CI runner's processes hold; carried over by a writer that does not measure it.</param>
     public sealed record Reading(DateTime At, string Os, double HostCores, long HostMemMb, double BookedCores, long BookedMemMb,
         double ForPeerCores = 0, long ForPeerMemMb = 0, bool? SeesPeer = null, HostPressure? Pressure = null,
         long? TotalMb = null, long? FreeMb = null, long? VmMb = null, long? VmSizeMb = null, RunnerMemory? RunnerMem = null,
-        Ending? Ends = null, bool? HostUnknown = null, DateTime? HostAt = null, string? MachineMemory = null)
+        Ending? Ends = null, bool? HostUnknown = null, DateTime? HostAt = null, string? MachineMemory = null,
+        bool? NeverEnds = null)
     {
         /// <summary>When <see cref="HostCores"/> and <see cref="HostMemMb"/> were measured.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
@@ -167,7 +170,8 @@ public static class HostLoad
             forPeerCores, forPeerMem, seesPeer, OwnPressure(PressureState.Current(now)),
             windows?.TotalMb, windows?.FreeMb, windows is null ? null : OrUnknown(Capacity.MeasureWslVmMemMb),
             windows is null ? OrUnknown(Tman.MachineMemory.MeasureVmSizeMb) : null, windows is null ? null : Read(Store.Root)?.RunnerMem,
-            Ending.Of(records), unknown ? true : null, hostAt, mode.ToString().ToLowerInvariant());
+            Ending.Of(records), unknown ? true : null, hostAt, mode.ToString().ToLowerInvariant(),
+            records.Where(r => r is { AdmittedUtc: not null, IsFinished: false } && Capacity.Books(r)).All(Admission.NeverEnds));
         Send(reading);
 
         // sent before anything is admitted: a figure that cannot be read is left out, and the pass goes on

@@ -542,6 +542,26 @@ public sealed class MachineMemoryTests : IDisposable
         Assert.Equal(fits, Admission.FitsBesideOutside(new(cores, 1 * Gb), new(0, 0), judged));
     }
 
+    /// <summary>A container there and a job in this surface's other queue: the job is what the run waits for, and the container is not blamed for it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARunHeldByAnotherQueueHere_IsNotSaidToWaitForTheOtherSurface(bool jobHere)
+    {
+        var container = Run("c001", 1 * Gb, onPeer: false);
+        (container.AdmittedCores, container.AdmittedMemMb, container.Hold) = (1, 1 * Gb, true);
+        container.Labels = new SortedDictionary<string, string> { ["kind"] = "container" };
+        var other = Run("a001", 1 * Gb, onPeer: false, admitted: true, queue: "other");
+        other.AdmittedCores = 1;
+        var state = State(peerMem: 1 * Gb, own: jobHere ? [other] : []) with { Cores = 13 };
+        var surface = new Capacity.Surface(null, null, new Capacity.PeerReading("/peer", true, 1, 1 * Gb, null, null, Runs: [container]), 13, 25 * Gb) { Machine = state };
+        var queue = new NamedQueue("default", 14, 14 * Gb, TimeSpan.FromHours(1), 1, 512);
+        var judged = Capacity.Effective(queue, surface);
+        Assert.Equal(jobHere, judged.PeerBusy);
+        Assert.Equal(!jobHere, Admission.Fits(new(20, 1 * Gb), [], judged));
+        Assert.Null(Capacity.HeldByPeer(new(20, 1 * Gb), [], judged, queue, surface));
+    }
+
     [Fact]
     public void WithoutWindowsFigures_OtherQueuesCoresStillComeOff()
     {
@@ -740,6 +760,30 @@ public sealed class MachineMemoryTests : IDisposable
         Pass();
         Assert.False(Started(here));
         Assert.False(Started(there));
+    }
+
+    /// <summary>Beside a container there, a run past the cores starts alone, but never into a room kept for an earlier waiter (INV-S2).</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ARunPastTheCores_StartsBesideAContainerThere_ButNotInKeptRoom(bool kept, bool starts)
+    {
+        WindowsSays(freeMb: 20 * Gb);
+        Environment.SetEnvironmentVariable("TMAN_HOME", _peer.Path);
+        try
+        {
+            var container = Run("c001", 256, onPeer: false, admitted: true);
+            container.Labels = new SortedDictionary<string, string> { ["kind"] = "container" };
+            Store.Save(container);
+        }
+        finally { Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path); }
+        if (kept) WindowsKeeps(1, 0, Twenty);
+        var big = Run("a001", 1 * Gb, onPeer: false);
+        (big.Hold, big.AdmittedCores) = (false, 100);
+        Store.Save(big);
+        Pass();
+        Assert.True(starts == Started(big), Why(big));
+        if (kept) Assert.Contains("keeps room for b001", Why(big));
     }
 
     [Theory]

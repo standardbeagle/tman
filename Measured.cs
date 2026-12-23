@@ -135,7 +135,7 @@ public static class Measured
     /// On build3 (2026-12-20) containers that used 1.6 GB kept up to 5 GB of it from fourteen minutes of waiting runs.
     /// </summary>
     static bool Settled(RunRecord r, TimeSpan age) =>
-        r.HeldRunning && (age >= HoldSettle || r.Labels is not null && r.Labels.TryGetValue("kind", out var kind) && kind == "container");
+        r.HeldRunning && (age >= HoldSettle || Admission.IsContainer(r));
 
     /// <summary>
     /// What a run too new to have shown its use may still take: its booking, cut to its history's predicted peak where it has one. A
