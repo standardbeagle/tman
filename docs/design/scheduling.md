@@ -833,10 +833,9 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
    asked for and at its fewest (`Admission.AtFewestCores`); each must be kept, by ending before it or by fitting beside it. Model
    `fewest-cores.kdl`; the variants that look at the full count only, or let a passer end between the two starts, fail. What is kept is the
    moment of the start, not the size of the grant: `Uncaps` raises that later.
-   Replayed on build3's record, 7 windows of 47 to 105 min on 21 and 22 December: in 5 nothing changes; in the other two the first
-   waiters (47 runs) start 23 min sooner in sum, 12 of them sooner and 5 later (the latest by 15 min: it had been let past another first
-   waiter), all waiters together wait 3 min less, and the longest wait is the same. The replay's own error is larger than that: today's
-   rule replayed gives 27% less to 22% more waiting than was recorded. So this is a rule kept, not a gain claimed.
+   *What the replay says: no difference.* In 8 of 11 windows (two machines, 21 and 22 December) nothing changes; in the other three all waiters
+   together wait 3 min more, 12 more and 6 less, where today's rule replayed is 207, 127 and 227 min away from the record (§18.1). No gain
+   and no loss is shown. The rule rests on the promise (§3) and on its model.
 6. *A known limit: the projections take holds, the machine's other side and load outside tman to stay as they are.* If a hold is given back
    early, or the other side's work ends, the earlier waiter could have started then, and a run let past by the projection can now delay it.
    Nothing says when these end, and counting them as gone at any moment would let nobody pass (§17.1, "Past a drainer that is itself kept
@@ -2232,7 +2231,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | **User spawns start at once** (BeagleTerm branch) | yes: F5 | **Ship** |
 | **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `bounded-partial-gang` and `voided-work-moves` as its model invariants |
 | **Idle machines take waiting runs** (N10) | yes: each machine keeps its line and its last check, and INV-S2 is the taker's own | **Not built, and no reason to yet:** the replay shows no gain over the moves fleet-run makes today (§17.1). First find out why fewer runs move than its rule allows. If N10 is taken up again it needs the intent ledger (N3) and age on a move (N4) |
-| One line for the whole fleet; a head start or an early booking for merge batches; a waiting CI booking that keeps its room; passing a drainer that is itself kept out (#127) | no, or no gain | **Not built.** §17.1 has the numbers and what they do not cover |
+| One line for the whole fleet; a head start or an early booking for merge batches; a waiting CI booking that keeps its room; passing a drainer that is itself kept out (#127); a guessed duration for runs without a history | no, or no gain | **Not built.** §17.1 has the numbers and what they do not cover |
 | Freezing, the cross-side gate (earlier proposal) | not yet | **Wait.** Their open problems stand (§2) |
 
 **Order of work.** Each step ships with its model and sim scenario from §18, and states its rollback.
@@ -2277,6 +2276,20 @@ Replays of 21 to 22 December 2026 (FleetSim, the recorded arrivals and the measu
 over the plays. A figure from one play carries none and is worth less. *Longest* figures in the shifted plays are mostly the order of
 runs changing by chance, so they bound a cost and do not measure it. **All of these are two busy days, not a week.** The merge-batch
 and kept-room rules are measured again once 0.28.8 has run for a few ordinary days; nobody should propose them again before that.
+
+*Three faults in the one-machine replay* (`tman-replay moment`), found on 23 December, after figures from it had been written here. It counted a run
+cancelled while it waited as waiting to the end of the window; it judged every moment by one core budget, the last record's, though the
+12-core runner's moves between 3.6 and 10 cores within hours; and its "recorded" total counted waiting after the window's end. All three are fixed, each with a test.
+Replaced here: the replay of the capped start (§6, item 5) and the "recorded" column and error of the #127 table below. FleetSim shares none of them: it
+steps the budget through its recorded values and counts a wait when a run starts (next paragraph). What the one-machine replay can and cannot show is in §18.1.
+
+*Runs that left the line.* The FleetSim tables count a wait when a run starts, so a run cancelled while it waited is missing. Where one
+rule starts a run and the other sees it cancelled, the two sums cover different runs. Counted again with every such wait up to the cancel,
+no verdict changes. A: the same figures. C: the other runs wait 3.4 h more per play instead of 3.3. Kept room, one runner: all
+other runs +0.7 ± 0.2 h instead of +0.5; four runners: merge jobs −1.7 ± 0.7, other CI +2.8 ± 4.4, all other runs +9 ± 12 h instead of
+−1.4, +2.4 and +6. Fleet table: 27 to 29 h more in each row (*Runs never move* 39 h), the differences between the moving rules the same within 1 h: *One line* 419 h
+instead of 390 and *Taken only when it finishes earlier* 397 instead of 370, against 420 instead of 392 for fleet-run's own rule.
+The tables below keep the first counting.
 
 **Merge batches: a head start (A), and a booking made when the batch is built (C).** One runner, 21 Dec 10:00 to
 22 Dec 17:32 UTC, the recorded play and 8 shifted ones, 13 merge jobs.
@@ -2325,7 +2338,7 @@ replayed from three starting points; minutes waited by all runs together:
 |---|---|---|---|---|
 | 17:25 to 18:15 | 703 | 784 | 847 | 738 |
 | 17:40 to 18:15 | 638 | 682 | 756 | 663 |
-| 17:55 to 18:10 | 365 | 358 | 358 | 303 |
+| 17:55 to 18:10 | 355 | 358 | 358 | 303 |
 | Longest time without a start, 17:55 to 18:10 | 339 s | 315 s | 315 s | 135 s |
 
 - *Strict: no benefit.* It let no run through in any window. At 36 to 75% of its tries the run asking had no history, so nothing says when it ends; at nearly all
@@ -2333,11 +2346,24 @@ replayed from three starting points; minutes waited by all runs together:
   checks: in the first window about 52 min for the first waiter's, 11 min for the drainer's. The worst single delay was 21 min, for a small run.
 - *Loose: can delay the first waiter* whenever one of its assumptions is wrong, which no rule here may do (INV-S2). How often that
   would happen was not measured. Single small runs waited up to 22 min longer.
-- *Limits.* One afternoon on one machine, one replay per window, so no error can be given. The replay of today's rule lies between 7 min below and
-  81 min above the recording, as much as the rules differ from each other. Only "strict lets nobody through" is a firm result.
+- *Limits.* One afternoon on one machine. Today's rule replayed lies 81, 44 and 3 min above the recording. In the first window neither form differs by
+  more than that; in the second strict is worse by more (74 min) and loose is not better (19); in the third loose is better by more (55), but there the
+  small error is chance: 7 runs that really started did not start in the replay. The decision does not rest on these minutes: strict lets nobody through, and loose may delay the first waiter.
 
 **Not built,** and the loose form is not run in record-only mode either. What would help is fewer runs without a history and holds that state an
 end.
+
+**A duration for runs without a history.** 755 of 4,394 queued runs (17%) had no prediction, so nothing says when they end, and they pass a waiter only where they fit beside it. The
+rule would give such a run the 90th percentile of the last 32 runs with the same repository and kind (at least 3), for the time only, never for memory or cores. Replayed on
+top of the capped start, against that alone, in the 11 windows of §18.1:
+
+- *Waiting:* less in three windows (85, 41 and 1 min), more in four (22, 59, 80 and 97 min), the same in four. Every one is smaller than the
+  replay's error in its window.
+- *First waiters:* later in more cases than sooner in four windows, single ones by up to 31 min on the 32-core runner and 48 min on the 12-core
+  one; the last is more than the replay's largest error for a first waiter in that window (35 min).
+- *Ends that were wrong:* on the 32-core runner 22 passers ran past their stated end while a first waiter was ready, against 12 without the rule.
+
+The bar was that waiting drops in every window and no first waiter starts later beyond the replay's error. It was missed. **Not built.**
 
 **One line for the whole fleet, and ways to let idle machines take runs.** Four runners, 21 Dec 06:00 to
 22 Dec 22:30 UTC, the mean of six shifted plays. The other machines run the work 1.7 times slower than the largest runner (from
@@ -2393,8 +2419,44 @@ calibration fails for CI bookings on every large runner). The four-runner column
 | statewalk `run` (driver) | that the real tman / fleet-run follows the model, step by step, through the CLI | timing rules, until tman reads an injectable clock (`TMAN_CLOCK`, §14); then `S0`, `B`, the cutoff, moments and grace too |
 | `BackfillTests`, `CpuCapTests`, unit tests | the arithmetic of projections and passes | interaction over hours |
 | FleetSim (`tman-replay sim`) | waits, promises kept, idle capacity and over-host time over recorded windows, under any setting, with shaken and scaled load | slowdown under contention; outside CPU load (until PR #79's data); partitions and clocks (it is one process) |
+| `tman-replay moment` | what the real rules do with one machine's recorded line, step by step, and whether a rule changes anything there at all | which of two rules waits less, unless they differ by more than its error (below) |
 | `tman-replay predict` | prediction error by source | the scheduling consequences of that error |
 | fleet-run's pytest + models | placement, moves, lifelines, silent hosts | fleet-wide waits (FleetSim does that) |
+
+**The error of `tman-replay moment`.** The unchanged rules, replayed, against what was recorded. A difference between two rules that is smaller than
+this counts as no difference. "First waiters" are the runs that were first past 15 min at some moment; their starts are compared where both have one in the window.
+
+| Window, UTC | Waited, recorded → replayed, min | First waiters' starts, off by median / worst, min | Started only in the record / only in the replay |
+|---|---|---|---|
+| 12 cores, 21 Dec 14:00 to 15:30 | 605 → 655 (+8%) | 13 / 25 | 1 / 6 of 42 |
+| 12 cores, 21 Dec 16:00 to 17:30 | 621 → 653 (+5%) | 5 / 23 | 2 / 3 of 44 |
+| 12 cores, 22 Dec 07:00 to 08:30 | 668 → 795 (+19%) | 12 / 35 | 3 / 5 of 40 |
+| 12 cores, 22 Dec 19:00 to 21:00 | 1108 → 930 (−16%) | 18 / 41 | 0 / 4 of 43 |
+| 32 cores, 21 Dec 14:00 to 15:30 | 874 → 1081 (+24%) | 10 / 44 | 2 / 5 of 131 |
+| 32 cores, 21 Dec 16:00 to 17:45 | 1064 → 1045 (−2%) | 6 / 25 | 0 / 6 of 199 |
+| 32 cores, 22 Dec 05:30 to 07:00 | 1554 → 1175 (−24%) | 7 / 19 | 8 / 23 of 223 |
+| 32 cores, 22 Dec 07:00 to 08:30 | 1641 → 2017 (+23%) | 12 / 33 | 2 / 15 of 232 |
+| 32 cores, 22 Dec 08:30 to 10:00 | 1051 → 1303 (+24%) | 4 / 16 | 5 / 8 of 183 |
+| 32 cores, 22 Dec 10:00 to 11:45 | 1629 → 1856 (+14%) | 5 / 34 | 7 / 11 of 219 |
+| 32 cores, 22 Dec 17:25 to 18:12 | 666 → 738 (+11%) | 5 / 26 | 6 / 2 of 99 |
+
+So it shows whether a rule acts, and it cannot rank two rules whose totals differ by less than about a quarter. Such a decision rests on the invariants and the models. What moves in
+reality, over these windows, and what the replay does with it:
+
+| Input | How far it moves | In the replay |
+|---|---|---|
+| Core budget | 12-core runner 3.6 to 10 within a window; 32-core runner constant | each moment's sample |
+| Memory budget | 12-core runner 42,280 to 43,357 MB; 32-core runner constant | constant; the samples do not carry it |
+| Measured room | from one sample to the next (60 s) a median of 0.5 to 6 cores and 0.3 to 2.1 GB, one in ten steps over 3.8 to 15 cores and 3.9 to 7.7 GB | the nearest sample, corrected by the runs that differ; not what happens within the minute |
+| User's reserve, load outside tman, containers | reserve 0 to 1 core and 0 to 4 GB | inside each sample's room; taken as the same under either rule |
+| "Closed" | 0 to 6 samples per window | each moment's sample |
+| Holds | 8 to 46 join the line per window; 21 to 161 are of work already running | the first are queued by the rules, the others start as recorded; both last as recorded |
+| Runs cancelled, or moved to another machine | 13 to 44 per window, 12 to 65% of the line | leave at the recorded moment, unless the replay started them before it. Another rule might have led to another move |
+| Run lengths | the same work's longest run is a median of 2 to 5 times its shortest | as recorded, stretched by a cap; not slower or faster for another neighbour |
+| Runs started at fewer cores | 0 to 4 per window | started by the rules; raising the cap later is not replayed |
+| Priority changed by hand, start-now | none in these windows | the last recorded value |
+| Second queue, classes, the pressure watcher's refusal by size | one run of a second queue in three windows | not modelled |
+| The rules themselves | every window was recorded under an older tman than the rules replayed | not separable from the replay's own error |
 
 ### 18.2 Models to add or extend
 
