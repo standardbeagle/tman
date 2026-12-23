@@ -149,18 +149,18 @@ static class Moment
             var name = r.Labels is not null && r.Labels.TryGetValue("agent", out var a) ? a : r.Name ?? r.Command;
             Console.WriteLine($"{r.Id[..Math.Min(8, r.Id.Length)],-10} {At(r.QueuedUtc) switch { "before" => r.QueuedUtc!.Value.ToString("HH:mm:ss", CultureInfo.InvariantCulture), var s => s },-9} {r.CappedFromCores ?? r.AdmittedCores,5:0.#} {r.AdmittedMemMb,6} {r.Prediction?.WallSeconds,6:0}  {At(r.AdmittedUtc),-9} {At(Got(before)),-9} {At(Got(after)),-9} {(r.Hold ? "hold " : "")}{name}{(r.AdmittedUtc is null ? $" (left {At(ended[r.Id] == DateTime.MaxValue ? null : ended[r.Id])})" : "")}");
         }
-        double Waited(Dictionary<string, DateTime> d) => recorded.Values.Where(r => !r.HeldRunning && !(r.AdmittedUtc < from))
-            .Sum(r => ((d.TryGetValue(r.Id, out var x) ? x : r.AdmittedUtc is null && ended[r.Id] < to ? ended[r.Id] : to) - (r.QueuedUtc > from ? r.QueuedUtc!.Value : from)).TotalMinutes);
+        var waits = new MomentWaits(recorded.Values, ended, from, to);
         foreach (var first in new[] { true, false })
         {
-            var ds = recorded.Values.Where(r => !r.HeldRunning && !(r.AdmittedUtc < from) && heads.Contains(r.Id) == first)
-                .Select(r => ((after.TryGetValue(r.Id, out var x) ? x : to) - (before.TryGetValue(r.Id, out var y) ? y : to)).TotalMinutes).Order().ToList();
-            if (ds.Count > 0)
-                Console.WriteLine($"{(first ? "first waiters" : "the others")}: {ds.Count} runs, start under the new rule minus the old: sum {ds.Sum():0.0} min, median {ds[ds.Count / 2]:0.0}, latest +{Math.Max(0, ds[^1]):0.0}, earliest {Math.Min(0, ds[0]):0.0}; later {ds.Count(x => x > 0.2)}, sooner {ds.Count(x => x < -0.2)}");
+            var c = waits.Compare(before, after, r => heads.Contains(r.Id) == first);
+            if (c.Runs == 0) continue;
+            var ds = c.Shifts;
+            Console.WriteLine($"{(first ? "first waiters" : "the others")}: {c.Runs} runs, {ds.Count} started under both rules"
+                + (ds.Count == 0 ? "" : $"; start under the new rule minus the old: sum {ds.Sum():0.0} min, median {ds[ds.Count / 2]:0.0}, latest +{Math.Max(0, ds[^1]):0.0}, earliest {Math.Min(0, ds[0]):0.0}; later {ds.Count(x => x > 0.2)}, sooner {ds.Count(x => x < -0.2)}")
+                + $"; started only under the old {c.OnlyOld}, only under the new {c.OnlyNew}, under neither {c.Neither}, their waits together {c.OthersMinutes:+0.0;-0.0;0.0} min");
         }
-        double Longest(Dictionary<string, DateTime> d) => recorded.Values.Where(r => !r.HeldRunning && !(r.AdmittedUtc < from)).Select(r => ((d.TryGetValue(r.Id, out var x) ? x : to) - r.QueuedUtc!.Value).TotalMinutes).DefaultIfEmpty(0).Max();
-        Console.WriteLine($"longest wait: old rule {Longest(before):0.0} min, new rule {Longest(after):0.0} min");
-        Console.WriteLine($"minutes waited in the window, all waiters: recorded {Waited(recorded.Values.Where(r => r.AdmittedUtc is not null).ToDictionary(r => r.Id, r => r.AdmittedUtc!.Value)):0}, old rule {Waited(before):0}, new rule {Waited(after):0}");
+        Console.WriteLine($"longest wait: old rule {waits.Longest(before):0.0} min, new rule {waits.Longest(after):0.0} min");
+        Console.WriteLine($"minutes waited in the window, all waiters: recorded {waits.Total(recorded.Values.Where(r => r.AdmittedUtc is not null).ToDictionary(r => r.Id, r => r.AdmittedUtc!.Value)):0}, old rule {waits.Total(before):0}, new rule {waits.Total(after):0}");
         return 0;
     }
 }

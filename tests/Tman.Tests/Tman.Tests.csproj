@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <Compile Include="..\Tman.Replay\Replay.cs" Link="Replay.cs" />
+    <Compile Include="..\Tman.Replay\MomentWaits.cs" Link="MomentWaits.cs" />
     <!-- the outcome rule's contract, shared with BeagleTerm's fleet stats and dev-setup's fleet-run (OutcomeTests) -->
     <None Include="outcome-vectors.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
