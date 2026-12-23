@@ -31,6 +31,11 @@ below 1.0, behavior changes land in minor releases.
   with `endReason` `too-large` and says what it needs and the most there is. A run is booked at that most, also when the most
   became known only while it waited. Design §3 S2a, model `tests/Statewalk/models/too-large.kdl`.
 
+- **The user's programs in a virtual machine smaller than twice the user's reserve are charged.** Half the machine's reserve was taken to cover
+  them there, though such a VM leaves nothing out for it: in a 3.9 GB distro on a machine that reserves 6 GB, 3 GB of them counted as nothing and
+  the queue would have booked its whole budget beside them. Larger VMs are unchanged. Design §7 A7, model
+  `tests/Statewalk/models/small-vm-reserve.kdl`.
+
 ## [0.28.8] - 2026-12-22
 
 ### Added

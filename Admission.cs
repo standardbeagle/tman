@@ -362,8 +362,8 @@ public static class Admission
     internal static AdmissionCost? ReserveLoad(List<RunRecord> admitted, Capacity.Surface surface, Host.Usage? host) =>
         ReserveLoad(ExceptPeerWorkHere(UnattributedLoad(admitted, host), surface), surface);
 
-    internal static AdmissionCost? ReserveLoad(AdmissionCost? unattributed, Capacity.Surface surface) =>
-        unattributed is { } u && Capacity.BeyondReserve(u, surface) is { } beyond
+    internal static AdmissionCost? ReserveLoad(AdmissionCost? unattributed, Capacity.Surface surface, long? hostMb = null) =>
+        unattributed is { } u && Capacity.BeyondReserve(u, surface, hostMb) is { } beyond
             ? new AdmissionCost(Math.Max(0, u.Cores - beyond.Cores), Math.Max(0, u.MemMb - beyond.MemMb))
             : null;
 

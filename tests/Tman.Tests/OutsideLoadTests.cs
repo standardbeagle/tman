@@ -232,9 +232,29 @@ public class OutsideLoadTests : IDisposable
     public void OnASharedMachine_ThisSidesOutsideLoad_EatsOnlyItsShareOfTheReserve()
     {
         var shared = new Capacity.Surface(new UserReserve(4, 4096), Box(_peer.Path, share: 0.25), null, 4, 4096);
-        Assert.Equal(new Admission.AdmissionCost(2, 3072), Capacity.BeyondReserve(new Admission.AdmissionCost(3, 4096), shared));
+        Assert.Equal(new Admission.AdmissionCost(2, 3072), Capacity.BeyondReserve(new Admission.AdmissionCost(3, 4096), shared, 16_000));
         var alone = shared with { Physical = null };
         Assert.Equal(new Admission.AdmissionCost(0, 0), Capacity.BeyondReserve(new Admission.AdmissionCost(3, 4096), alone));
+    }
+
+    // build4, 2026-12-23: a 3.9 GB distro beside a Windows side, 6 GB reserved. 3 GB of the user's programs in the distro were taken as inside
+    // the reserve, and a queue of 3.5 GB would have been booked in full beside them. The other machines' VMs hold their half, as before
+    [Theory]
+    [InlineData(3917, 6144, 3000)]
+    [InlineData(12_287, 6144, 3000)]
+    [InlineData(12_288, 6144, 0)]
+    [InlineData(15_996, 6144, 0)]
+    [InlineData(24_035, 8192, 0)]
+    [InlineData(48_174, 8192, 0)]
+    public void InAVmTooSmallForTheReserve_TheUsersMemoryIsChargedInFull(long hostMb, long reserveMb, long chargedMb)
+    {
+        var surface = new Capacity.Surface(new UserReserve(2, reserveMb), Box(_peer.Path), null, 6, hostMb);
+        var load = new Admission.AdmissionCost(1, 3000);
+        Assert.Equal(new Admission.AdmissionCost(0, chargedMb), Capacity.BeyondReserve(load, surface, hostMb));
+        // measured admission leaves out of the room exactly what the bookings do not charge
+        Assert.Equal(new Admission.AdmissionCost(1, 3000 - chargedMb), Admission.ReserveLoad(load, surface, hostMb));
+        // a machine with one surface: its own budget has the whole reserve off, whatever its size
+        Assert.Equal(new Admission.AdmissionCost(0, 0), Capacity.BeyondReserve(load, surface with { Physical = null }, hostMb));
     }
 
     [Fact]
