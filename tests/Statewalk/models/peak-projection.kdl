@@ -1,0 +1,63 @@
+// How long a peak counts when the head's start is projected (docs/design/scheduling.md §7 A9 and §6, INV-S2, INV-A9). The head has waited past
+// backfill-until, so only a run that leaves its start alone may pass it. Its cores are free now, but were busy a minute ago: it starts once
+// the peak is 75 s old. Carried further, the peak would put its start at the end of the suite, hours away, and a later run that
+// takes the very cores would seem to delay nothing.
+//
+// peak-projection-unprotected.sh takes the protection out; the variant must fail. check only: the CLI cannot make a machine busy or
+// move its clock (RecentPeakTests.APeak_DoesNotLetALaterRunDelayTheHead).
+model "tman-peak-projection"
+fixture "none"
+
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Peak" {
+    state "Remembered" initial=#true observe="the cores were all busy within the last 75 s, and are not now"
+    state "Forgotten" terminal=#true observe="75 s later: the room lasted"
+    instance "peak"
+    action "aMinutePasses" environment=#true {
+        move from="Remembered" to="Forgotten"
+        roles "work"
+    }
+}
+
+machine "Suite" {
+    state "Running" initial=#true observe="admitted, ends in hours"
+    state "Ended" terminal=#true
+    instance "suite"
+    action "suiteEnds" environment=#true {
+        requires "peak is Forgotten" // hours, not a minute
+        move from="Running" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Later" {
+    state "Waits" initial=#true terminal=#true observe="behind the head; its cores are inside the bookings"
+    state "PassedBeside" terminal=#true observe="admitted, and the head's cores are still free"
+    state "PassedOver" terminal=#true observe="admitted on cores the head needs, and runs for days"
+    instance "later"
+    action "passesBesideTheHead" {
+        requires "head is Waits"
+        move from="Waits" to="PassedBeside"
+        roles "pass"
+    }
+    action "passesOnTheHeadsCores" {
+        requires "suite is Ended and head is Runs" // the projection: the head starts when the peak is forgotten
+        move from="Waits" to="PassedOver"
+        roles "pass"
+    }
+}
+
+machine "Head" {
+    state "Waits" initial=#true observe="first in line, past backfill-until"
+    state "Runs" terminal=#true
+    instance "head"
+    action "headStarts" {
+        requires "peak is Forgotten and later in (Waits, PassedBeside) or suite is Ended"
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+}
+
+invariant "a-pass-leaves-the-heads-start" "not (later is PassedOver) or head is Runs"

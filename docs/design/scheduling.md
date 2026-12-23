@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A9 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl`, `too-large.kdl`, `recent-peak.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A9 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl`, `too-large.kdl`, `recent-peak.kdl`, `peak-projection.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -1169,11 +1169,16 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - **A9. Past the core limit only on cores that stayed free, and never onto a machine that is already slowed** (concern: admission / overcommit).
   Three parts, each for starts that take the booked cores past the budget. A start the bookings allow is judged as before. A `start-now` is judged by the
   first two parts like any measured start. Outside A9: exclusive runs (they start beside holds only), a run larger than the whole budget with
-  nothing else booked, and the light lane, which has its own bound.
+  nothing else booked, neither by runs nor by outside load, and the light lane, which has its own bound.
   - *Free cores are what was left at the busiest of the last 75 s.* The pressure watcher keeps its readings of busy cores (one every 5 s, each the
     mean of 30 s) in its state; busy cores are the highest of those and of the reading now. Fewer than 75 s of readings (a watcher that has just started)
     is not known, and not known is not free: no start past the bookings until the window is full. A run that has just ended still counts for up to
-    75 s, which only makes a start past the bookings later. Projections (`StartEta`, `ExpectedStart`) begin from the same figure.
+    75 s, which only makes a start past the bookings later. Projections (`StartEta`, `ExpectedStart`) use this figure for 75 s and what is free now after
+    that. Carried further, a minute's peak would project a head past `B` behind the longest admitted run, and a later run let past on that would then delay it (INV-S2;
+    `peak-projection.kdl`).
+    A watcher that takes over from another reads for 30 s before it judges; the readings before that stay, up to 60 s without one, so a peak
+    inside such a gap is missed. The user's own load is taken off as it is now, from the peak too: where it was higher at the peak, the difference counts
+    against the queue for up to 75 s, and never is more free than the reading now says.
   - *No start past the core limit while the gate says slowed*, whether or not the gate is enforced there: not by measured room, not CPU-capped, not by the
     starvation rule. Not known (no fresh watcher state) stops the measured and capped starts, as today; it does not stop a starving one.
   - *The starvation rule goes at most a quarter past the core limit*: what is booked, the waiter with it, is at most 1.25 × the budget.
@@ -1182,7 +1187,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     rule as it was: as soon as no finite run is admitted, one start past the budget. So neither part can starve anyone; each costs a waiter at most `B` − `S0` = 10 min
     beyond what it waited before, plus the runs let past meanwhile, which §3 already bounds.
   - *Order is untouched.* No part changes a place in line, a drainer's protection (INV-S2) or a head start: each only refuses a start, and the refused
-    waiter keeps its place. A later hold that would use up the quarter an earlier starving waiter still fits in keeps its place behind it.
+    waiter keeps its place. So a reserver that starves is held up to 10 min longer too, and what waits behind it with it. A later hold that would use up the quarter an earlier starving waiter still fits in keeps its place behind it.
     That lasts at most until `B`, and does not apply while the peer surface is busy: the rule does not start the waiter then, and the
     hold may be the peer's own.
   - *Why 75 s.* From the records of 20 to 23 December, of starts past the core limit (worked out from one-minute samples, not a replay). "Full" is the CPU
@@ -2575,6 +2580,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
 | `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
 | `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
+| `peak-projection.kdl` (new) | tman | `a-pass-leaves-the-heads-start` | 1 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
 | `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, `older-commitment-first` | 15 |
 | `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |

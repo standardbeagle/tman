@@ -117,7 +117,9 @@ public sealed class PressureState
     internal void SawBusy(double cores, DateTime now)
     {
         Busy.RemoveAll(b => b.AtUtc >= now);
-        if (Busy.Count > 0 && Busy[^1].AtUtc < now - Fresh) Busy.Clear(); // nobody looked in between
+        // nobody looked in between; but a watcher that takes over reads for a judge's window before its first word, and that
+        // empties nothing: with short runs handing the watch on, no room past the bookings would ever last
+        if (Busy.Count > 0 && Busy[^1].AtUtc < now - Fresh - PressureJudge.Window) Busy.Clear();
         Busy.Add(new(now, cores));
         var before = Busy.FindLastIndex(b => b.AtUtc <= now - Recent);
         if (before > 0) Busy.RemoveRange(0, before);

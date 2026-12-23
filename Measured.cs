@@ -234,7 +234,9 @@ public static class Measured
     /// admitted finite runs end in predicted order and give back what they use and may still take. Null when the room is closed, or a run it
     /// must wait for has no predicted end, or only idle runs are left that the starvation rule starts it beside (<see cref="Admission.StartsBesideIdle"/>):
     /// their end, days away, is not when it starts. As <see cref="Admission.StartEta"/> by the bookings. While it would take the booked cores
-    /// past the limit it is judged by the cores that last (<see cref="Room.LastingCores"/>), as the start itself is.
+    /// past the limit it is judged by the cores that last (<see cref="Room.LastingCores"/>), as the start itself is, but only for as long as a
+    /// peak is remembered (<see cref="PressureState.Recent"/>): carried further, a minute's peak would put the head behind the longest run, and
+    /// a later one let past on that would delay it once the peak is forgotten (INV-S2).
     /// </summary>
     internal static DateTime? StartEta(Room room, RunRecord head, RunRecord? beside, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
     {
@@ -253,20 +255,27 @@ public static class Measured
             .OrderBy(e => e.Idle).ThenBy(e => e.End ?? DateTime.MaxValue).ToList();
         if (beside is not null) remaining.Add(beside);
         // the machine both surfaces share must hold it too, by the bookings: the room says nothing of memory outside this kernel
-        bool Fits() => room.MemOf(need) <= mem && need.Cores <= (PastTheCores(head, remaining, queue) ? lasting : cores) + 1e-9
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9
                        && Admission.MachineMemFits(need, Admission.Booked.Of(remaining.Select(Admission.ChargeOf)), queue);
+        bool Lasts() => !PastTheCores(head, remaining, queue) || need.Cores <= lasting + 1e-9;
+        var forgotten = now + PressureState.Recent;
+        DateTime? once = null; // when it starts at the latest, once it fits all but the peak
         foreach (var (run, end, idle) in finite)
         {
-            if (Fits()) return at;
-            if (idle && Admission.StartsBesideIdle(head, remaining, queue)) return null;
-            if (end is not { } e) return null;
+            if (once <= at) return once;
+            if (Fits() && Lasts()) return at;
+            if (Fits()) once ??= at > forgotten ? at : forgotten;
+            if (once <= at) return once;
+            if (idle && Admission.StartsBesideIdle(head, remaining, queue)) return once;
+            if (end is not { } e) return once;
             mem += room.GivesBackMb(run, now);
             var back = (run.CurrentCores ?? 0) + ToComeCores(run, now);
             (cores, lasting) = (cores + back, lasting + back);
             remaining.Remove(run);
             if (e > at) at = e;
         }
-        return Fits() ? at : null;
+        if (once <= at) return once;
+        return !Fits() ? once : Lasts() || at > forgotten ? at : forgotten;
     }
 
     /// <summary>Whether <paramref name="run"/> takes the booked cores past the limit beside <paramref name="standing"/>, outside load aside (A9).</summary>
@@ -298,15 +307,22 @@ public static class Measured
             standing.Add(w);
             if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, room.MemOf(c), w));
         }
-        bool Fits() => room.MemOf(need) <= mem && need.Cores <= (PastTheCores(run, standing, queue) ? lasting : cores) + 1e-9;
-        if (Fits()) return now;
+        // a peak counts for as long as it is remembered, as in StartEta
+        var forgotten = now + PressureState.Recent;
+        DateTime? once = null;
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9;
+        bool Lasts() => !PastTheCores(run, standing, queue) || need.Cores <= lasting + 1e-9;
+        if (Fits() && Lasts()) return now;
+        if (Fits()) once = forgotten;
         foreach (var (at, c, m, ended) in ends.OrderBy(e => e.At))
         {
             (cores, lasting, mem) = (cores + c, lasting + c, mem + m);
             standing.Remove(ended);
-            if (Fits()) return at;
+            if (once <= at) return once;
+            if (Fits() && (Lasts() || at >= forgotten)) return at;
+            if (Fits()) once ??= forgotten;
         }
-        return null;
+        return once;
     }
 
     static DateTime EndOf(RunRecord r, DateTime now)

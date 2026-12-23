@@ -102,17 +102,91 @@ public sealed class RecentPeakTests : IDisposable
         var suite = CiHold(5);
         suite.CurrentCores = 1;
         var slowed = Watched((80, 1), (40, 1), (0, 1));
-        slowed.Cpu = true;
-        foreach (var watched in new[] { slowed, Watched((40, 1), (0, 1)), null })
+        slowed.Pressure.State = Gate.Phase.Closed;                             // recorded only: the room itself stays open
+        foreach (var watched in new[] { slowed, Watched((40, 1), (0, 1)) })
         {
             var room = RoomWith(watched, busyNow: 1, suite);
+            Assert.Null(room.Closed);
             Assert.Null(room.LastingCores);
-            Assert.NotNull(room.NotLasting);
-            if (room.Closed is not null) continue;                             // the room itself is closed, and says that instead
             Assert.Contains(room.NotLasting!, room.Describe());
             Assert.False(Starts(Waits("w", 1, 2), Six, [suite], room: room));
             Assert.True(Starts(Waits("w", 1, 1), Six, [suite], room: room));
         }
+        // nobody watches, or it switches threads more than it works: no measured room at all
+        slowed.Cpu = true;
+        Assert.NotNull(RoomWith(slowed, busyNow: 1, suite).Closed);
+        Assert.NotNull(RoomWith(null, busyNow: 1, suite).Closed);
+    }
+
+    [Fact]
+    public void Slowed_IsThreadSwitchingOrTheClosedPressureGate_AndNotAShortageOfMemory()
+    {
+        Assert.False(new PressureState().Slowed);
+        Assert.False(new PressureState { Memory = true }.Slowed);
+        Assert.True(new PressureState { Cpu = true }.Slowed);
+        var closed = new PressureState();
+        closed.Pressure.State = Gate.Phase.Closed;
+        Assert.True(closed.Slowed);
+    }
+
+    /// <summary>A watcher that takes over reads for half a minute before its first word. With short runs that hand the watch on, a window
+    /// emptied each time would never fill.</summary>
+    [Fact]
+    public void AHandoverBetweenWatchers_KeepsTheWindow()
+    {
+        Assert.Equal(6, Read((90, 1), (70, 6), (50, 1), (10, 2), (0, 2)).BusiestLately(Now));      // 40 s without a reading
+        Assert.Null(Read((90, 1), (75, 6), (10, 2), (0, 2)).BusiestLately(Now));                    // 65 s: nobody watched
+    }
+
+    // the peak a minute ago is forgotten long before the suite ends, and the head then starts: a later run that never ends must not take its room
+    [Fact]
+    public void APeak_DoesNotLetALaterRunDelayTheHead()
+    {
+        var suite = Suite(5);
+        suite.CurrentCores = 2.9;
+        suite.PeakCores = 5;
+        suite.Prediction = new History.Prediction { WallSeconds = 6000 };
+        var room = RoomWith(Watched((80, 2.9), (60, 6), (0, 2.9)), 2.9, suite);
+        Assert.True(room.FreeCores >= 3 && room.LastingCores < 1, room.Describe());
+        var head = Waits("head", 20, 3);
+        DateTime? StartOf(RunRecord h, RunRecord? beside) => Measured.StartEta(room, h, beside, [suite], Six, Now);
+        Assert.Equal(Now + PressureState.Recent, StartOf(head, null));
+        Assert.Equal(Now + PressureState.Recent, Measured.ExpectedStart(room, head, [], [suite], Six, Now));
+        Assert.False(Admission.KeepsTheHeadsStart(Waits("later", 1, 1), head, [suite], null, Six, Now, StartOf));
+        Assert.True(Admission.KeepsTheHeadsStart(Waits("later", 1, 0.1), head, [suite], null, Six, Now, StartOf));
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void APass_HoldsAStarvingRunPastTheCores_WhileTheGateOnlyRecordsSlowed()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 8; mem \"8g\" }\nscheduler { measured \"off\"; pressure \"observe\"; floor \"observe\" }\n");
+        var me = ProcUtil.OwnStart();
+        RunRecord Rec(string id, double cores, bool hold) => new()
+        {
+            Id = id, Command = "/bin/sh", Args = [], State = hold ? RunState.Running : RunState.Queued, Group = "g@" + id, Queue = "q", Cwd = "/tmp",
+            AdmittedCores = cores, AdmittedMemMb = 1000, Arbitrated = true, Hold = hold, HeldRunning = hold, Detached = hold,
+            QueuedUtc = Now.AddMinutes(-6), StartedUtc = Now.AddMinutes(-6), HeartbeatUtc = Now, AdmittedUtc = hold ? Now.AddHours(-2) : null,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+            OwnerPid = hold ? Environment.ProcessId : null, OwnerStartTicks = hold ? me.Ticks : null,
+        };
+        var before = Admission.MeasureHost;
+        try
+        {
+            Admission.MeasureHost = () => new Host.Usage(1, 2000);
+            Store.Save(Rec("hold00000001", 4, hold: true));
+            Store.Save(Rec("waiter000001", 5, hold: false));                   // 9 of 8, within a quarter
+            var state = new PressureState { AtUtc = DateTime.UtcNow };
+            state.Pressure.State = Gate.Phase.Closed;
+            PressureState.Write(state);
+            Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+            Assert.Null(Store.Load("waiter000001")!.AdmittedUtc);
+            Assert.Contains("slowed", Store.Load("waiter000001")!.Waiting?.Gate);
+
+            PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow });
+            Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+            Assert.NotNull(Store.Load("waiter000001")!.AdmittedUtc);
+        }
+        finally { Admission.MeasureHost = before; }
     }
 
     [Fact]
