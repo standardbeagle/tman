@@ -382,14 +382,14 @@ public sealed class Watcher : IDisposable
     }
 
     /// <summary>
-    /// The most memory that may be in use here. The reserve is the machine's: a virtual machine of less than twice the reserve cannot hold
-    /// it back and still work, the other side does, so there it is not taken off. Taking it off gave build4's 3.9 GB distro a limit of
+    /// The most memory that may be in use here. A virtual machine too small to hold the machine's reserve back (<see cref="Capacity.HoldsReserve"/>)
+    /// leaves it to the other side, so there it is not taken off. Taking it off gave build4's 3.9 GB distro a limit of
     /// -2227 MB, a floor shut from the first minute with 3 GB free (2026-12-23), and would leave a VM just above the reserve next to nothing.
     /// </summary>
     internal static long LimitOf(long hostMb, long reserveMb)
     {
         var share = (long)(hostMb * LimitShare);
-        return reserveMb * 2 <= hostMb ? Math.Min(share, hostMb - reserveMb) : share;
+        return Capacity.HoldsReserve(hostMb, reserveMb) ? Math.Min(share, hostMb - reserveMb) : share;
     }
 
     /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth, or at their booking when they have just begun.</summary>

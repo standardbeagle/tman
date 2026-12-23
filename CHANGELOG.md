@@ -27,6 +27,11 @@ below 1.0, behavior changes land in minor releases.
   distro on a machine that reserves 6 GB had a limit below zero and a floor that never opened: measured admission would admit nothing
   there, and every start was logged as "would have waited". The reserve is the machine's, and the other side holds it.
 
+- **The user's programs in a virtual machine smaller than twice the user's reserve are charged.** Half the machine's reserve was taken to cover
+  them there, though such a VM leaves nothing out for it: in a 3.9 GB distro on a machine that reserves 6 GB, 3 GB of them counted as nothing and
+  the queue would have booked its whole budget beside them. Larger VMs are unchanged. Design §7 A7, model
+  `tests/Statewalk/models/small-vm-reserve.kdl`.
+
 ## [0.28.8] - 2026-12-22
 
 ### Added

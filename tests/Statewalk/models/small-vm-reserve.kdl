@@ -1,0 +1,88 @@
+// The user's reserve on a machine with two surfaces, seen from the virtual machine (docs/design/scheduling.md, §7 A7; Capacity.BeyondReserve,
+// Capacity.HoldsReserve). The reserve is the machine's. The user's own programs inside the VM are taken as covered by the VM's half of it, and
+// not charged beside the queue. A VM of less than twice the reserve has none of it left out of its budget: covered there, build4's 3.9 GB
+// distro counted 3 GB of the user's programs as nothing and would have booked its whole budget beside them (2026-12-23).
+//
+// The rule. In a VM that can hold the reserve back (twice the reserve or more), the user's programs inside its half hold no work back. In a
+// smaller one they are charged in full.
+//
+// The user's programs take 3 units, half of a reserve of 6. The small VM has 4 units, the large one 16. `one` and `two` are runs of 2. A guard
+// reads states only, so each sum is written out: in the small VM two runs fit, and none beside the user's programs; in the large one all fit.
+//
+// The user's programs may stay for good. In the small VM a run then gives up at its queue timeout; in the large one it must start, and a rule
+// that charges the user there is a deadlock.
+//
+// Not modelled: programs of the user's that arrive beside work already admitted (the memory floor's case, PressureState), the run that starts
+// alone past its budget (starving-beside-idle-run.kdl), and cores, which are the machine's on both surfaces.
+//
+// small-vm-reserve-unprotected.sh takes each protection out; every variant must fail.
+model "tman-small-vm-reserve"
+fixture "none"
+
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Vm" {
+    state "Unset" initial=#true
+    state "Small" terminal=#true observe="less than twice the machine's reserve"
+    state "Large" terminal=#true observe="twice the reserve or more: it holds its half back"
+    instance "vm"
+    action "isSmall" environment=#true {
+        move from="Unset" to="Small"
+        roles "work"
+    }
+    action "isLarge" environment=#true {
+        move from="Unset" to="Large"
+        roles "work"
+    }
+}
+
+machine "User" {
+    state "Away" initial=#true
+    state "Holds" observe="the user's programs inside the VM hold 3 units"
+    state "Stays" terminal=#true observe="the same, for good"
+    state "Gone" terminal=#true
+    instance "user"
+    action "userComes" environment=#true {
+        requires "not (one is Runs) and not (two is Runs)"
+        move from="Away" to="Holds"
+        roles "work"
+    }
+    action "userNeverComes" environment=#true {
+        move from="Away" to="Gone"
+        roles "work"
+    }
+    action "userStays" environment=#true {
+        move from="Holds" to="Stays"
+        roles "work"
+    }
+    action "userGoes" environment=#true {
+        move from="Holds" to="Gone"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="needs 2 units"
+    state "Runs"
+    state "Ended" terminal=#true
+    state "GaveUp" terminal=#true observe="its queue timeout, in a VM the user's programs fill for good"
+    instance "one"
+    instance "two"
+    action "starts" {
+        requires "vm is Large or (vm is Small and not (user in (Holds, Stays)))"
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+    action "givesUp" environment=#true {
+        requires "vm is Small and user is Stays"
+        move from="Waits" to="GaveUp"
+        roles "work"
+    }
+}
+
+invariant "the-vm-holds-what-it-admits" "not (vm is Small and user in (Holds, Stays) and (one is Runs or two is Runs))"

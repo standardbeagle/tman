@@ -101,7 +101,7 @@ tier "models-hold" {
 // carries. Three tiers, one model's scenarios each, run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the eleven models that are checked only (race-lock-claim, hold-idle, machine-memory, idle-takes, starving-beside-idle-run, peer-never-ends, backfill, sizes, outcome-declared, young-charge, max-cpu-hold). Their builds are the models tiers', to the same paths.
+// checks the twelve models that are checked only (race-lock-claim, hold-idle, machine-memory, small-vm-reserve, idle-takes, starving-beside-idle-run, peer-never-ends, backfill, sizes, outcome-declared, young-charge, max-cpu-hold). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -115,6 +115,8 @@ tier "races-outcome" {
   build "sh" "tests/Statewalk/models/hold-idle-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/machine-memory.kdl"
   build "sh" "tests/Statewalk/models/machine-memory-unprotected.sh"
+  statewalk "check" "tests/Statewalk/models/small-vm-reserve.kdl"
+  build "sh" "tests/Statewalk/models/small-vm-reserve-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/idle-takes.kdl"
   build "sh" "tests/Statewalk/models/idle-takes-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/starving-beside-idle-run.kdl"
@@ -209,6 +211,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/machine-memory.kdl"
+  statewalk "tlc" "tests/Statewalk/models/small-vm-reserve.kdl"
   statewalk "tlc" "tests/Statewalk/models/idle-takes.kdl"
   statewalk "tlc" "tests/Statewalk/models/starving-beside-idle-run.kdl"
   statewalk "tlc" "tests/Statewalk/models/peer-never-ends.kdl"
