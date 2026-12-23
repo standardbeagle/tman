@@ -37,8 +37,48 @@ public static class HostLoad
     /// <param name="ForPeerMemMb">Their booked memory.</param>
     /// <param name="SeesPeer">Whether this surface could read the peer's bookings when it measured; false makes the peer keep
     /// to its share, since this side may then admit its own share whatever the peer booked. Null from an older tman.</param>
+    /// <param name="TotalMb">Windows only: the machine's physical memory (<see cref="MachineMemory"/>).</param>
+    /// <param name="FreeMb">Windows only: how much of it is free now.</param>
+    /// <param name="VmMb">Windows only: what the WSL VM holds of it, 0 when none runs.</param>
+    /// <param name="VmSizeMb">WSL only: the memory its VM is configured with.</param>
+    /// <param name="HostUnknown">True when the host's use was not measured: the bookings count, <paramref name="HostCores"/> and <paramref name="HostMemMb"/> do not.</param>
+    /// <param name="HostAt">When the host's use was measured, where that was before <paramref name="At"/>: carried over by a pass that could not measure it.</param>
+    /// <param name="MachineMemory">The writer's <c>machine-memory</c> switch. Null from a tman that has none: it takes no lock and leaves no kept room.</param>
+    /// <param name="RunnerMem">Windows only: what each CI runner's processes hold; carried over by a writer that does not measure it.</param>
     public sealed record Reading(DateTime At, string Os, double HostCores, long HostMemMb, double BookedCores, long BookedMemMb,
-        double ForPeerCores = 0, long ForPeerMemMb = 0, bool? SeesPeer = null, HostPressure? Pressure = null);
+        double ForPeerCores = 0, long ForPeerMemMb = 0, bool? SeesPeer = null, HostPressure? Pressure = null,
+        long? TotalMb = null, long? FreeMb = null, long? VmMb = null, long? VmSizeMb = null, RunnerMemory? RunnerMem = null,
+        Ending? Ends = null, bool? HostUnknown = null, DateTime? HostAt = null, string? MachineMemory = null)
+    {
+        /// <summary>When <see cref="HostCores"/> and <see cref="HostMemMb"/> were measured.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public DateTime MeasuredAt => HostAt is { } at && at < At ? at : At;
+    }
+
+    /// <summary>
+    /// What a surface's admitted work that something projects to end is charged: all of it, and the part whose memory is on the other
+    /// surface. A reader that has only this file, not the records, tells by it what room will come back (<see cref="MachineMemory.PeerEnds"/>).
+    /// </summary>
+    public sealed record Ending(double Cores, long MemMb, long ForPeerMemMb)
+    {
+        internal static Ending Of(IEnumerable<RunRecord> runs)
+        {
+            double cores = 0;
+            long mem = 0, forPeer = 0;
+            foreach (var r in runs)
+            {
+                if (r.AdmittedUtc is null || r.IsFinished || !Admission.Projected(r)) continue;
+                var charge = Admission.ChargeOf(r);
+                cores += charge.Cores;
+                mem += charge.MemMb;
+                if (Capacity.RunsOnPeer(r)) forPeer += charge.MemMb;
+            }
+            return new(cores, mem, forPeer);
+        }
+    }
+
+    /// <summary>What each CI runner's processes hold on Windows, MB by runner name, as dev-setup's Host-Load task measured it at <paramref name="At"/>.</summary>
+    public sealed record RunnerMemory(DateTime At, Dictionary<string, long> Mb);
 
     static HostPressure? OwnPressure(PressureState? s) => s is null ? null : new HostPressure(s.AtUtc, s.Memory, s.Cpu, OperatingSystem.IsWindows());
 
@@ -91,10 +131,23 @@ public static class HostLoad
     /// <param name="seesPeer">Whether this surface read the peer's bookings for the same pass (published as <see cref="Reading.SeesPeer"/>).</param>
     public static void Publish(IEnumerable<RunRecord> all, DateTime now, bool? seesPeer = null)
     {
-        if (Measure() is not { } host) return;
+        // the first pass of a process has no CPU reading yet. Where both surfaces keep one memory account the other one waits for this
+        // surface's bookings after every admission, so they go out without it
+        var (unknown, os) = (false, OperatingSystem.IsWindows() ? "windows" : "linux");
+        DateTime? hostAt = null;
+        var mode = Tman.MachineMemory.Settings().Mode;
+        if (Measure() is not { } host)
+        {
+            if (mode != Config.Switch.On) return;
+            // what this surface last measured, while that is fresh; else the reading says that it does not know. It keeps the time it was
+            // measured at, or pass after pass that cannot measure would call the same old figure new
+            (host, unknown, os, hostAt) = Read(Store.Root) is { HostUnknown: not true } last && (now - last.MeasuredAt).Duration() <= Fresh
+                ? (new Host.Usage(last.HostCores, last.HostMemMb), false, last.Os, last.MeasuredAt) : (new Host.Usage(0, 0), true, os, (DateTime?)null);
+        }
+        var records = all as IReadOnlyCollection<RunRecord> ?? all.ToList();
         double cores = 0, forPeerCores = 0;
         long mem = 0, forPeerMem = 0;
-        foreach (var r in all)
+        foreach (var r in records)
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
             // booked here, running on the peer: the peer's host figures hold it, not this host's, and the
@@ -109,9 +162,20 @@ public static class HostLoad
             // memory as admission charges it: the larger of its booking and what it holds now
             mem += Admission.ChargeOf(r).MemMb;
         }
-        var reading = new Reading(now, OperatingSystem.IsWindows() ? "windows" : "linux", host.Cores, host.MemMb, cores, mem,
-            forPeerCores, forPeerMem, seesPeer, OwnPressure(PressureState.Current(now)));
+        var windows = OrUnknown(Tman.MachineMemory.MeasureWindowsMemory);
+        var reading = new Reading(now, os, host.Cores, host.MemMb, cores, mem,
+            forPeerCores, forPeerMem, seesPeer, OwnPressure(PressureState.Current(now)),
+            windows?.TotalMb, windows?.FreeMb, windows is null ? null : OrUnknown(Capacity.MeasureWslVmMemMb),
+            windows is null ? OrUnknown(Tman.MachineMemory.MeasureVmSizeMb) : null, windows is null ? null : Read(Store.Root)?.RunnerMem,
+            Ending.Of(records), unknown ? true : null, hostAt, mode.ToString().ToLowerInvariant());
         Send(reading);
+
+        // sent before anything is admitted: a figure that cannot be read is left out, and the pass goes on
+        T? OrUnknown<T>(Func<T?> measure)
+        {
+            try { return measure(); }
+            catch (Exception e) { Measured.Fault("host-load", e, now); return default; }
+        }
     }
 
     /// <summary>Writes a reading to this store and, best effort, a copy into the peer's.</summary>
@@ -181,7 +245,7 @@ public static class HostLoad
     /// </summary>
     internal static Admission.AdmissionCost? Unattributed(Reading? peer, DateTime now, Host.Usage? self)
     {
-        if (peer is null || (now - peer.At).Duration() > Fresh) return null;
+        if (peer is null || peer.HostUnknown is true || (now - peer.MeasuredAt).Duration() > Fresh) return null;
         var cores = peer.HostCores - peer.BookedCores;
         var mem = peer.HostMemMb - peer.BookedMemMb;
         if (peer.Os == "windows" && !OperatingSystem.IsWindows() && self is { } vm)

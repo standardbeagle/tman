@@ -440,6 +440,8 @@ public static partial class Program
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
         if (nesting.Kind is Nesting.Kind.UnderSlotsHold or Nesting.Kind.UnboundedParent && nesting.Parent is { } outer)
             record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
+        // the hold's slots stay taken until this step has run: a waiter that wants them must not keep the step out (MachineGate.KeptFrom)
+        if (nesting.Kind is Nesting.Kind.UnderSlotsHold) record.WithinRun = record.OuterId;
         record.NotNested = notNested;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
@@ -677,7 +679,7 @@ public static partial class Program
         var join = Join(queueName, queueTimeout, exclusive: false, slots: slots, reserve: reserve, alsoRaw: alsoRaw)
             ?? throw new FormatException("no machine queue to hold: declare one in the machine config, or pass --queue");
         // a cost not given is the queue's default — nothing, in a queue that only counts slots
-        var cost = new Admission.AdmissionCost(cores ?? join.Queue.DefaultCores, memMb ?? join.Queue.DefaultMemMb, join.Slots);
+        var cost = new Admission.AdmissionCost(cores ?? join.Queue.DefaultCores, memMb ?? join.Queue.DefaultMemMb, join.Slots, Capacity.OnPeerBy(labels));
 
         // the owner, identified by pid AND start, so a pid handed out again is never taken for it
         (int Pid, DateTime Utc, long? Ticks)? owner = null;

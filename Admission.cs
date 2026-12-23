@@ -51,12 +51,33 @@ public static class Admission
 
     /// <summary>
     /// The cost a run is admitted with: cores and memory it is expected to bear, and the slots it
-    /// takes of a queue that counts them (0 in a queue that does not).
+    /// takes of a queue that counts them (0 in a queue that does not). <paramref name="OnPeer"/>: the work runs on the other
+    /// surface of this machine (<see cref="Capacity.RunsOnPeer"/>), so in WSL it takes the machine's memory and none of the VM's.
+    /// <paramref name="Unbooked"/>: measured load nothing here booked, which the machine's account has already as memory in use.
     /// </summary>
-    public readonly record struct AdmissionCost(double Cores, long MemMb, int Slots = 0);
+    public readonly record struct AdmissionCost(double Cores, long MemMb, int Slots = 0, bool OnPeer = false, bool Unbooked = false);
+
+    /// <summary>
+    /// What a set of bookings adds up to: together, and the part of it that runs on the other surface. The two are kept apart because
+    /// they draw on different memory: the VM's, and the machine's (<see cref="HostAccount"/>).
+    /// </summary>
+    internal readonly record struct Booked(double Cores, long MemMb, int Slots, double PeerCores, long PeerMemMb, long UnbookedMemMb = 0)
+    {
+        public static Booked Of(IEnumerable<AdmissionCost> costs)
+        {
+            var (cores, mem, slots, peerCores, peerMem, unbooked) = (0d, 0L, 0, 0d, 0L, 0L);
+            foreach (var c in costs)
+            {
+                (cores, mem, slots) = (cores + c.Cores, mem + c.MemMb, slots + c.Slots);
+                if (c.OnPeer) (peerCores, peerMem) = (peerCores + c.Cores, peerMem + c.MemMb);
+                if (c.Unbooked) unbooked += c.MemMb;
+            }
+            return new Booked(cores, mem, slots, peerCores, peerMem, unbooked);
+        }
+    }
 
     /// <summary>The cost a record was admitted (or is waiting) with.</summary>
-    internal static AdmissionCost CostOf(RunRecord r) => new(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0, r.AdmittedSlots ?? 0);
+    internal static AdmissionCost CostOf(RunRecord r) => new(r.AdmittedCores ?? 0, r.AdmittedMemMb ?? 0, r.AdmittedSlots ?? 0, Capacity.RunsOnPeer(r));
 
     /// <summary>
     /// What an admitted run is charged for admission: the larger of its booking and what its tree uses now,
@@ -69,7 +90,8 @@ public static class Admission
     internal static AdmissionCost ChargeOf(RunRecord r) => new(
         r.AdmittedCores > 0 && HoldUsage.IdleSince(r, Clock.UtcNow) is not null ? r.CurrentCores ?? 0 : Math.Max(r.AdmittedCores ?? 0, r.CurrentCores ?? 0),
         Math.Max(r.AdmittedMemMb ?? 0, r.CurrentMemMb ?? 0),
-        r.AdmittedSlots ?? 0);
+        r.AdmittedSlots ?? 0,
+        Capacity.RunsOnPeer(r));
 
     /// <summary>
     /// What <paramref name="r"/> is charged when <paramref name="waiter"/> is judged. An idle run's cores go only to work that ends: a hold or a
@@ -144,7 +166,7 @@ public static class Admission
     /// A run with no CPU-seconds or no measurable wall time stands in with its peak cores.
     /// </summary>
     public static AdmissionCost ExpectedCost(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb) =>
-        WithinBudget(Uncapped(record, queue, aliasCores, aliasMemMb), queue);
+        WithinBudget(Uncapped(record, queue, aliasCores, aliasMemMb) with { OnPeer = Capacity.RunsOnPeer(record) }, queue);
 
     /// <summary>
     /// <paramref name="cost"/> cut to what <paramref name="queue"/> can ever hold: its configured cores and
@@ -154,11 +176,21 @@ public static class Admission
     /// in front of the queue placed by it, and backfill (<see cref="StartEta"/>) could never find the
     /// head a start. A budget the file does not bound (0) cuts nothing. Slots are a count, never cut.
     /// </summary>
-    internal static AdmissionCost WithinBudget(AdmissionCost cost, NamedQueue queue) => cost with
+    internal static AdmissionCost WithinBudget(AdmissionCost cost, NamedQueue queue)
     {
-        Cores = queue.Cores > 0 ? Math.Min(cost.Cores, queue.Cores) : cost.Cores,
-        MemMb = queue.MemMb > 0 ? Math.Min(cost.MemMb, queue.MemMb) : cost.MemMb,
-    };
+        // work on the machine, not in the VM, is cut to what the machine could ever give it: no lone-run rule starts it above that.
+        // Booked in WSL it takes no share of the VM, so the queue's budget does not cut it
+        if (MachineMemory.Most(cost.OnPeer) is { } most)
+        {
+            cost = cost with { Cores = Math.Min(cost.Cores, most.Cores), MemMb = Math.Min(cost.MemMb, most.MemMb) };
+            if (cost.OnPeer) return cost;
+        }
+        return cost with
+        {
+            Cores = queue.Cores > 0 ? Math.Min(cost.Cores, queue.Cores) : cost.Cores,
+            MemMb = queue.MemMb > 0 ? Math.Min(cost.MemMb, queue.MemMb) : cost.MemMb,
+        };
+    }
 
     static AdmissionCost Uncapped(RunRecord record, NamedQueue queue, double? aliasCores, long? aliasMemMb)
     {
@@ -224,23 +256,46 @@ public static class Admission
     /// <summary>True when a run costing <paramref name="cost"/> fits beside what is admitted.</summary>
     public static bool Fits(AdmissionCost cost, IEnumerable<AdmissionCost> admitted, NamedQueue queue)
     {
-        double cores = 0;
-        long memMb = 0;
-        var slots = 0;
-        foreach (var a in admitted)
-        {
-            cores += a.Cores;
-            memMb += a.MemMb;
-            slots += a.Slots;
-        }
+        var booked = Booked.Of(admitted);
         // the slot budget is a count, checked first and on its own: a booking that costs no cores
         // still takes its slot, so the lone-run rule below must not wave it through
-        if (!SlotsFit(cost, slots, queue)) return false;
+        if (!SlotsFit(cost, booked.Slots, queue)) return false;
         // a lone run is admitted even when it alone exceeds the budget, or a suite larger than the
         // declared budget could never start; the budget is a bound on what runs *beside* it. Lone means
-        // on the machine: while the other surface has work booked the run must fit (Capacity.PeerBusy)
-        if (cores == 0 && memMb == 0 && !queue.PeerBusy) return true;
-        return cores + cost.Cores <= queue.Cores && memMb + cost.MemMb <= queue.MemMb;
+        // on the machine: while the other surface has work booked the run must fit (Capacity.PeerBusy).
+        // Never past the machine's memory: a lone run there is not alone, the user's programs are beside it (HostAccount)
+        if (booked.Cores == 0 && booked.MemMb == 0 && !queue.PeerBusy) return MachineMemFits(cost, booked, queue);
+        return CoresFit(cost, booked, queue) && MemFits(cost, booked, queue);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="cost"/>'s cores fit beside <paramref name="booked"/>. The machine's cores are one sum over both surfaces,
+    /// whatever each surface could see alone: the VM's processors bound only what runs in the VM.
+    /// </summary>
+    internal static bool CoresFit(AdmissionCost cost, Booked booked, NamedQueue queue) => queue.Machine is not { } machine
+        ? booked.Cores + cost.Cores <= queue.Cores
+        : booked.Cores + cost.Cores <= machine.Cores && (cost.OnPeer || booked.Cores - booked.PeerCores + cost.Cores <= queue.Cores);
+
+    /// <summary>
+    /// Whether <paramref name="cost"/>'s memory fits beside <paramref name="booked"/>: in the queue's budget, or where the machine keeps
+    /// its own account (<see cref="HostAccount"/>), work in the VM in the VM's and work on the other surface in the machine's.
+    /// </summary>
+    internal static bool MemFits(AdmissionCost cost, Booked booked, NamedQueue queue) => queue.Machine is null
+        ? booked.MemMb + cost.MemMb <= queue.MemMb
+        : (cost.OnPeer || booked.MemMb - booked.PeerMemMb + cost.MemMb <= queue.MemMb) && MachineMemFits(cost, booked, queue);
+
+    /// <summary>
+    /// Whether the machine's physical memory holds <paramref name="cost"/> beside <paramref name="booked"/> (docs/design/scheduling.md §7,
+    /// A7). No other rule passes it: not the lone-run rule, starvation, an exclusive run, the measured room or a start-now, because memory
+    /// a machine does not have is not a wait but a machine that swaps under the user. True where the machine keeps no account.
+    /// </summary>
+    internal static bool MachineMemFits(AdmissionCost cost, Booked booked, NamedQueue queue)
+    {
+        if (queue.Machine is not { } machine || cost.MemMb <= 0) return true;
+        // the machine's memory is not known: work that lives in it waits. Work in the VM is still bounded by the VM
+        if (machine.Unreadable is not null) return !cost.OnPeer && !machine.OwnWorkIsThere;
+        if (machine.CountsAll) return booked.MemMb - booked.UnbookedMemMb + cost.MemMb <= machine.MemMb;
+        return !cost.OnPeer || booked.PeerMemMb + cost.MemMb <= machine.MemMb;
     }
 
     /// <summary>
@@ -325,6 +380,14 @@ public static class Admission
         if (!SlotsFit(cost, 0, queue)) return false;
         var cores = outside.Cores < OutsideNoiseFloor.Cores ? 0 : outside.Cores;
         var memMb = outside.MemMb < OutsideNoiseFloor.MemMb ? 0 : outside.MemMb;
+        if (queue.Machine is { } machine)
+        {
+            // the load is this surface's: it takes the VM's memory and the machine's cores
+            var load = new Booked(cores, memMb, 0, 0, 0, memMb);
+            var limit = cost.OnPeer ? machine.Cores : Math.Min(queue.Cores, machine.Cores);
+            var asked = queue.PeerBusy ? cost : cost with { Cores = Math.Min(cost.Cores, limit), MemMb = cost.OnPeer ? cost.MemMb : Math.Min(cost.MemMb, queue.MemMb) };
+            return CoresFit(asked, load, queue) && MemFits(asked, load, queue);
+        }
         // judged as the whole budget only when the machine is idle on both sides (Fits)
         if (queue.PeerBusy) return cores + cost.Cores <= queue.Cores && memMb + cost.MemMb <= queue.MemMb;
         return cores + Math.Min(cost.Cores, queue.Cores) <= queue.Cores
@@ -703,8 +766,8 @@ public static class Admission
         // what the admitted runs book, outside load aside: past the budget only through the lone-run
         // rule, one starvation pass beside undrainable work, or a running hold, and while it is past
         // it no admission adds to it — however long a waiter has waited
-        var (bookedCores, bookedMemMb) = (costs.Sum(c => c.Cores), costs.Sum(c => c.MemMb));
-        if (outside is { } load) costs.Add(load);
+        var booked = Booked.Of(costs);
+        if (outside is { } load) costs.Add(load with { Unbooked = true });
         // with nothing admitted the budget is shared with outside load alone: a run fits beside it
         // by FitsBesideOutside, which keeps the lone-run rule for a run larger than the budget
         // or, where measured admission is on, it fits the room the machine really has (Measured): a booking is what a run might
@@ -715,10 +778,10 @@ public static class Admission
             if (Undrainable(w) != Undrainable(candidate))
             {
                 beside = ChargesFor(w);
-                if (outside is { } l) beside.Add(l);
+                if (outside is { } l) beside.Add(l with { Unbooked = true });
             }
             return (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, beside, queue))
-                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && measured?.Invoke(c) == true);
+                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && MachineMemFits(c, Booked.Of(costs), queue) && measured?.Invoke(c) == true);
         }
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
@@ -742,10 +805,12 @@ public static class Admission
         bool StarvationStarts(RunRecord w) => StarvesPastHolds(w) && !queue.PeerBusy && NothingEnds(w);
         bool OverBudget(RunRecord w)
         {
-            var charged = ChargesFor(w);
-            return charged.Sum(c => c.Cores) > queue.Cores || charged.Sum(c => c.MemMb) > queue.MemMb;
+            var charged = Booked.Of(ChargesFor(w));
+            var nothing = new AdmissionCost(0, 0, OnPeer: Capacity.RunsOnPeer(w));
+            return !CoresFit(nothing, charged, queue) || !MemFits(nothing, charged, queue);
         }
-        bool PastBudgetAllowed(RunRecord w, AdmissionCost c) => (admitted.Count == 0 || !OverBudget(w)) && SlotsFit(c, costs.Sum(x => x.Slots), queue);
+        bool PastBudgetAllowed(RunRecord w, AdmissionCost c) => (admitted.Count == 0 || !OverBudget(w)) && SlotsFit(c, costs.Sum(x => x.Slots), queue)
+            && MachineMemFits(c, Booked.Of(costs), queue);
         // a waiter the rule starts beside any holds, whatever they book, once the admitted finite runs end (and, for a starving run,
         // the peer is idle): an exclusive run, or a starving finite one. A hold behind it delays it only by what the rule needs of the
         // queue: the bookings within the budget, and its slots. So a hold that leaves the bookings within the budget keeps no place
@@ -753,7 +818,7 @@ public static class Admission
         // later run (beagle-ab 2026-12-21: a 4-core build run waited 52 minutes past the bound while later holds were admitted,
         // some on the measured room past the budget). Whether the peer is busy is not asked: a hold within the budget does not move
         // the run's start, and keeping it waiting for the peer would make a hold the peer's own CI job took here wait on itself
-        var candidateKeepsTheBudget = bookedCores + cost.Cores <= queue.Cores && bookedMemMb + cost.MemMb <= queue.MemMb;
+        var candidateKeepsTheBudget = CoresFit(cost, booked, queue) && MemFits(cost, booked, queue);
         bool StartsBesideHolds(RunRecord w) =>
             (w.Exclusive || (!w.Hold && StarvesPastHolds(w))) && PastBudgetAllowed(w, CostOf(w)) && candidateKeepsTheBudget;
         // whether anything the projections count on ending can ever let the waiter start: it fits once every projected run has ended
@@ -764,22 +829,7 @@ public static class Admission
         // kept by work nothing projects to end or by outside load, or that is larger than the budget while the peer is busy, cannot start
         // now. A waiter nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with
         // room for it (design §8, INV-D3). Judged on every pass: once the load drops, the waiting hold has its place again
-        bool StartReachable(RunRecord w)
-        {
-            var stays = admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).Select(r => ChargeFor(w, r)).ToList();
-            var need = CostOf(w);
-            if (w.Hold)
-            {
-                if (outside is not { } o) return Fits(need, stays, queue);
-                // as Admits judges it with nothing admitted: the starvation rule with the peer idle, else FitsBesideOutside
-                if (stays.Count == 0) return queue.PeerBusy ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue);
-                return Fits(need, [.. stays, o], queue);
-            }
-            if (Fits(need, stays, queue)) return true;
-            // the starvation rule starts no service beside an idle run (NothingEnds)
-            if (Undrainable(w) && !onlyUndrainable && admitted.Any(r => IdleRun(r, Clock.UtcNow))) return false;
-            return stays.Sum(c => c.Cores) <= queue.Cores && stays.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, stays.Sum(c => c.Slots), queue);
-        }
+        bool StartReachable(RunRecord w) => Admission.StartReachable(w, queue, admitted, outside);
         var now = Clock.UtcNow;
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
@@ -831,11 +881,13 @@ public static class Admission
                 // that takes one, a hold included, so it keeps its place ahead of slot-costing holds
                 // even while it would otherwise start beside them.
                 // A hold or a service that nothing can start keeps no place against a finite run either: a run the starvation rule would
-                // start would wait behind it for as long as the holds, services and idle runs in its way last
+                // start would wait behind it for as long as the holds, services and idle runs in its way last.
+                // Nor does a finite run the machine's memory could not hold with all our own work ended: what the user's programs hold
+                // comes back when they give it back, and nothing says when (MachineReachable)
                 var earlier = EarlierWaiters(candidate, all)
                     .Where(o => candidate.Hold
                         ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
-                        : (!o.Exclusive || Drains(o)) && (!Undrainable(o) || StartReachable(o) || FitsNow(o, CostOf(o))))
+                        : (!o.Exclusive || Drains(o)) && (Undrainable(o) ? StartReachable(o) || FitsNow(o, CostOf(o)) : MachineReachable(o, queue, admitted)))
                     .ToList();
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
                 // keeps no place ahead of one
@@ -927,6 +979,45 @@ public static class Admission
     internal static bool Projected(RunRecord run) => !run.Service && (!run.Hold || UnknownTakesItsAge && JobHoldsEnd && run.Prediction is { Source: "job", WallSeconds: > 0 });
 
     /// <summary>
+    /// Whether the machine's memory could hold <paramref name="w"/> once our own work has ended (<see cref="StartReachable"/>, of the one
+    /// budget no rule starts a run past). True where the machine keeps no account.
+    /// </summary>
+    static bool MachineReachable(RunRecord w, NamedQueue queue, List<RunRecord> admitted) => queue.Machine is not { } m
+        || MachineMemFits(CostOf(w), Booked.Of(admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).Select(r => ChargeFor(w, r)).ToList()),
+            queue with { Machine = m with { MemMb = Math.Max(m.MemMb, m.ReachMb) } });
+
+    /// <summary>
+    /// Whether <paramref name="w"/> can start once the work something projects to end has ended (INV-D3): only then does it keep a place
+    /// before later holds. On a machine two surfaces share that includes our own work in other queues and on the other surface, which the
+    /// queue's budget has already given away (<see cref="NamedQueue.Reach"/>); what the user's own programs hold stays held.
+    /// </summary>
+    internal static bool StartReachable(RunRecord w, NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside)
+    {
+        if (queue.Machine is { } m)
+            queue = queue with
+            {
+                Cores = Math.Max(queue.Cores, queue.Reach?.Cores ?? 0),
+                MemMb = Math.Max(queue.MemMb, queue.Reach?.MemMb ?? 0),
+                Machine = m with { Cores = Math.Max(m.Cores, m.ReachCores), MemMb = Math.Max(m.MemMb, m.ReachMb) },
+            };
+        var stays = admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).Select(r => ChargeFor(w, r)).ToList();
+        var need = CostOf(w);
+        if (w.Hold)
+        {
+            if (outside is not { } o) return Fits(need, stays, queue);
+            // as Admits judges it with nothing admitted: the starvation rule with the peer idle, else FitsBesideOutside
+            if (stays.Count == 0) return queue.PeerBusy ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue) && MachineMemFits(need, Booked.Of([]), queue);
+            return Fits(need, [.. stays, o], queue);
+        }
+        if (Fits(need, stays, queue)) return true;
+        // the starvation rule starts no service beside an idle run (NothingEnds)
+        if (Undrainable(w) && !admitted.All(Undrainable) && admitted.Any(r => IdleRun(r, Clock.UtcNow))) return false;
+        var left = Booked.Of(stays);
+        var nothing = new AdmissionCost(0, 0, OnPeer: need.OnPeer);
+        return CoresFit(nothing, left, queue) && MemFits(nothing, left, queue) && MachineMemFits(need, left, queue) && SlotsFit(need, left.Slots, queue);
+    }
+
+    /// <summary>
     /// Whether <paramref name="run"/> is a run, no hold or service, whose work does nothing (<see cref="HoldUsage.IdleSince"/>). Most often a
     /// server started without --service, and nothing says which one is: it may as well be a test that hangs until its timeout.
     /// </summary>
@@ -947,9 +1038,9 @@ public static class Admission
     /// </summary>
     internal static bool StartsBesideIdle(RunRecord waiter, IEnumerable<RunRecord> beside, NamedQueue queue)
     {
-        var charges = beside.Select(r => ChargeFor(waiter, r)).ToList();
+        var charges = Booked.Of(beside.Select(r => ChargeFor(waiter, r)));
         var need = CostOf(waiter);
-        return need.MemMb + charges.Sum(c => c.MemMb) <= queue.MemMb && SlotsFit(need, charges.Sum(c => c.Slots), queue);
+        return MemFits(need, charges, queue) && SlotsFit(need, charges.Slots, queue);
     }
 
     /// <summary>The rule of 0.27.1 (<see cref="PredictedEnd"/>); off only in a replay that compares it with the rule before.</summary>
@@ -1015,7 +1106,11 @@ public static class Admission
     /// on it, and it keeps its place like any hold; taken at its word, it passed every waiter for as long as that environment lasted.
     /// </summary>
     internal static bool TakenByAdmittedWork(RunRecord hold, IEnumerable<RunRecord> all) =>
-        hold is { Hold: true, WithinRun: { Length: > 0 } id }
+        hold.Hold && AwaitedByAdmittedWork(hold, all);
+
+    /// <summary>The same for a run that ends as well: the step of a slots-only hold, which keeps its slots until the step has run.</summary>
+    internal static bool AwaitedByAdmittedWork(RunRecord run, IEnumerable<RunRecord> all) =>
+        run.WithinRun is { Length: > 0 } id
         && (id.StartsWith(PeerRunPrefix, StringComparison.Ordinal)
             || all.Any(r => r.Id == id && !r.IsFinished && (r.AdmittedUtc is not null || r.State == RunState.Running)));
 
@@ -1267,10 +1362,10 @@ public static class Admission
         var measured = measuredStart?.Invoke(head, null);
         // slots are never measured: a newcomer that takes one the head may need is judged by the bookings
         if (booked is null && (measured is null || CompetesForSlots(head, CostOf(candidate), queue))) return false;
-        // a hold is projected never to end
+        // a hold is projected never to end; its labels say on which surface it takes its memory
         var stays = new RunRecord
         {
-            Id = candidate.Id, Command = candidate.Command, Args = [], Hold = true, AdmittedUtc = now,
+            Id = candidate.Id, Command = candidate.Command, Args = [], Hold = true, AdmittedUtc = now, Labels = candidate.Labels,
             AdmittedCores = candidate.AdmittedCores, AdmittedMemMb = candidate.AdmittedMemMb, AdmittedSlots = candidate.AdmittedSlots,
         };
         return NoLater(booked, Booked([.. admitted, stays])) && (measured is null || NoLater(measured, measuredStart!(head, candidate)));
@@ -1323,7 +1418,7 @@ public static class Admission
             if (remaining.Count == 0)
                 return outside is { } o ? FitsBesideOutside(need, o, queue) : Fits(need, [], queue);
             var costs = remaining.Select(r => ChargeFor(waiter, r)).ToList();
-            if (outside is { } load) costs.Add(load);
+            if (outside is { } load) costs.Add(load with { Unbooked = true });
             return Fits(need, costs, queue);
         }
         waitingOn = [];

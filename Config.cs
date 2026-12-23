@@ -50,6 +50,18 @@ public sealed record NamedQueue(
     /// </summary>
     public bool PeerBusy { get; init; }
 
+    /// <summary>
+    /// The machine's own account, where this surface shares the machine with another and judges by it (<see cref="MachineMemory"/>).
+    /// Never declared: <see cref="Capacity.Effective"/> sets it. Null: the budget above is the whole judgement, as before 0.28.8.
+    /// </summary>
+    public HostAccount? Machine { get; init; }
+
+    /// <summary>
+    /// What the budget becomes once the other surface's work that ends has ended; null where nothing is shared or judged. Never declared:
+    /// <see cref="Capacity.Effective"/> sets it, and only <see cref="Admission.StartReachable"/> asks it.
+    /// </summary>
+    public (double Cores, long MemMb)? Reach { get; init; }
+
     /// <summary>The machine's `scheduler { backfill-until }`, or null when it does not say (<see cref="Admission.BackfillUntil"/>).</summary>
     public TimeSpan? BackfillUntil { get; init; }
 
@@ -649,10 +661,15 @@ public static class Config
     /// (<see cref="LightLane"/>) past the line and the bookings. Null (no line): only work whose own history is tiny.</param>
     /// <param name="CpuCapped">`cpu-capped "off"`: a run whose memory fits and which waits only on cores no longer starts at the cores that are free,
     /// held to them (<see cref="Admission.CoreCapped"/>). On unless the file says otherwise; observing logs `would-cap` and admits nothing.</param>
+    /// <param name="MachineMemory">`machine-memory "on"`: on a machine two surfaces share, work that runs on Windows is judged by the machine's
+    /// physical memory, never by the WSL VM's (<see cref="Tman.MachineMemory"/>); observing (the default) logs where that would differ.</param>
+    /// <param name="MachineVmByUse">`machine-memory-vm "use"`: that account counts the VM at what runs in it, both surfaces' work in one sum;
+    /// `"size"` (the default) at its full configured size.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
         Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null, Switch? CpuCapped = null,
-        Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null);
+        Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null,
+        Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -676,8 +693,8 @@ public static class Config
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
             if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "measured" or "measured-margin" or "light"
-                    or "cpu-capped" or "young-charge" or "young-charge-after" or "young-charge-k"))
-            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured, measured-margin, light, cpu-capped, young-charge, young-charge-after and young-charge-k"); continue; }
+                    or "cpu-capped" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm"))
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, measured, measured-margin, light, cpu-capped, young-charge, young-charge-after, young-charge-k, machine-memory and machine-memory-vm"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -718,6 +735,11 @@ public static class Config
                 "on" => Switch.On,
                 _ => throw new FormatException($"{where}: bad {child.Name} \"{value}\": expected off, observe or on"),
             };
+            if (child.Name == "machine-memory-vm")
+            {
+                switches = switches with { MachineVmByUse = value switch { "use" => true, "size" => false, _ => throw new FormatException($"{where}: bad machine-memory-vm \"{value}\": expected size or use") } };
+                continue;
+            }
             if (child.Name == "measured-margin")
             {
                 switches = switches with
@@ -762,6 +784,7 @@ public static class Config
                 "measured" => switches with { Measured = Read() },
                 "cpu-capped" => switches with { CpuCapped = Read() },
                 "young-charge" => switches with { YoungCharge = Read() },
+                "machine-memory" => switches with { MachineMemory = Read() },
                 _ => switches with { Floor = Read() },
             };
         }

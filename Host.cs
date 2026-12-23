@@ -53,6 +53,14 @@ public static class Host
         return GlobalMemoryStatusEx(ref m) ? (long)((m.TotalPhys - m.AvailPhys) / (1024 * 1024)) : null;
     }
 
+    /// <summary>Windows: the machine's physical memory and how much of it is free, MB; null elsewhere or when the call fails.</summary>
+    internal static (long TotalMb, long FreeMb)? WindowsMemory()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var m = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        return GlobalMemoryStatusEx(ref m) ? ((long)(m.TotalPhys / (1024 * 1024)), (long)(m.AvailPhys / (1024 * 1024))) : null;
+    }
+
     /// <summary>
     /// Windows: what the host is using, measured the cheap way — busy cores from GetSystemTimes over
     /// the same shared sample window Linux uses, memory in use from GlobalMemoryStatusEx. It is read
