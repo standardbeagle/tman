@@ -62,7 +62,7 @@ public static class Simulator
     /// </param>
     public static List<Wait> Run(Line line, Func<RunRecord, (double Cores, long MemMb)>? size = null, DateTime from = default, double? measured = null)
     {
-        var queue = new NamedQueue("q", line.Cores, line.MemMb, TimeSpan.FromDays(1), 1, 1024);
+        var queue = new NamedQueue("q", line.Cores, line.MemMb, TimeSpan.FromDays(1), 1, 1024) { CapsCpu = CpuCapped && KeepsFewestStart };
         var items = line.Runs.Where(r => Replayable(r) && EndOf(r) > from).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal)
             .Select(r => ItemOf(r, size, from)).ToList();
         var first = Chain(items);
@@ -203,6 +203,8 @@ public static class Simulator
 
     /// <summary>Whether the replay makes CPU-capped admissions (<see cref="Admission.CoreCapped"/>); off replays the rule before it.</summary>
     public static bool CpuCapped;
+    /// <summary>Whether a passer must also leave a waiter's start at its fewest cores where it is (<see cref="Admission.AtFewestCores"/>); off replays the rule before it.</summary>
+    public static bool KeepsFewestStart;
     /// <summary>How many runs the last replay admitted capped, and the hours their stretch added to their runs.</summary>
     public static int Capped;
     public static double CappedExtraHours;

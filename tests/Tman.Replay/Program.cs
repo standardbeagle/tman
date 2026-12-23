@@ -9,6 +9,8 @@ if (args is ["predict", ..]) return PredictReplay.Replay(args[1..]);
 if (args is ["sim", ..]) return FleetSim.Run(args[1..]);
 // tman-replay queue-now <store> <queue.json>: one live moment of a queue, replayed with this tree's predictions (QueueNow).
 if (args is ["queue-now", ..]) return QueueNow.Run(args[1..]);
+// tman-replay moment <store-copy> --from T --to T: one machine's queue from a recorded moment on, with its measured samples (Moment).
+if (args is ["moment", ..]) return Moment.Run(args[1..], Read);
 
 // tman-replay <name>:<cores>:<mem>:<store>/runs ... [--from T] [--to T] [--cap-mem label=value:MB]... [--measured <margin>]
 // --measured replays measured admission beside the bookings (Simulator.Run), to see what waits it would have shortened.
@@ -23,7 +25,7 @@ var caps = new List<(string Key, string Value, long MemMb)>();
 double? measured = null;
 // which of the rules of 2026-12-20 the replay has: factor (a prediction's memory without the change factor), headroom (its p90 peak x 1.25, not x 1.1), beside (a run that fits beside the
 // head may pass it), jobs (a CI job's hold at what that job has used), level (a hold level for an hour grows no more), cores (a prediction's cores without the change
-// factor, 0.28), time (its duration without it, 0.28). Default: none.
+// factor, 0.28), time (its duration without it, 0.28), fewest (with --cap: a passer leaves a waiter's start at its fewest cores where it is). Default: none.
 HashSet<string> rules = new(StringComparer.Ordinal);
 for (var i = 0; i < args.Length; i++)
 {
@@ -57,6 +59,7 @@ var everyone = new List<Wait>();
 var ok = true;
 Admission.PassBeside = rules.Contains("beside");
 Simulator.LevelHolds = rules.Contains("level");
+Simulator.KeepsFewestStart = rules.Contains("fewest");
 foreach (var line in lines)
 {
     if (rules.Contains("factor") || rules.Contains("headroom"))
