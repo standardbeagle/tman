@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7 | INV-A1..A5, A7 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `small-vm-reserve.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7 | INV-A1..A7 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -426,7 +426,7 @@ Every policy below applies one of these.
   of it before `C` was projected to end by `min(C, projected start)` or to fit beside it.
 - `INV-S3 starving-starts`: a waiter past `S0` with no finite run admitted is admitted at the next
   pass, unless it does not fit the measured room, or a counted slot, an admitted exclusive run, the
-  peer surface's work, the user reserve, the guard, a maintenance drain or a promise's moment holds it.
+  peer surface's work (of what never ends there, only its memory: A7), the user reserve, the guard, a maintenance drain or a promise's moment holds it.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
@@ -445,7 +445,8 @@ Every policy below applies one of these.
   last for days. They are not waiters the bounds speak of, and the bounds do not assume they end. Their
   own rule: such a hold is admitted like any hold, it never queues behind itself (its own work runs on
   its booking, I1), it drains nothing, and while it stands the space it books is simply not part of the
-  machine for the bounds above. A waiter that needs that space has no bound, only the `hold <id>`
+  machine for the bounds above. A waiter that needs its memory, or its cores beside other work, has no bound (a run larger than the cores it leaves
+  starts alone: INV-A6), only the `hold <id>`
   reason and the state review's alarm.
 
 **Verified by.**
@@ -1167,8 +1168,14 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     admitted work may still add (its booking less what it was seen to hold), whatever the account says. What the pass itself has started comes off first.
   - *A run past its booking* counts with what it holds plus the growth its own history predicts, never with its booking.
   - *Cores* are one sum too: both surfaces' bookings stay within the machine's cores less the reserve, whatever the VM was given. A run
-    alone in its queue is not alone while this surface's other queues have work: past the budget it waits for them, as for the other surface. A
-    service there does not count for that, since it never ends.
+    alone in its queue is not alone while this surface's other queues have work: past the budget it waits for them, as for the other surface.
+  - *Work that never ends is not waited for*, on the other surface or in this surface's other queues, with or without this account: a service, or the hold of a standing container (label
+    `kind=container`). A run past the cores would wait for it for ever (INV-D3). It starts alone past the queue's budget, as with that surface
+    idle, but what such work on the other surface holds of the memory stays held: the run's memory has to fit what this surface has left beside it, and a run it does not
+    fit once all that is projected to end has ended keeps no place, in its own queue or here. An exclusive run is the exception where there is no account: it starts whatever the budget. Of such
+    work in this surface's other queues only the account takes the memory off; without it no queue sees another's. Every other hold counts as work that ends: a CI job's, a lease, an agent's.
+    A peer known only by its reading says there whether all it books never ends; an older tman does not say, and is waited for. Model `peer-never-ends.kdl`.
+  - *Without this account* (`observe` or `off`) no room is kept over both surfaces, so a stream of jobs there can keep a large run here waiting without a bound.
   - *One step.* A pass that may admit holds one lock both surfaces take: `machine.gate` in the Windows store, held open. Reading the bookings,
     judging and saving the admission happen under it. A pass that cannot get it starts nothing and stays owed. Before it saves an admission it writes the time
     into the locked file, so a surface that knows the other's bookings only from a sent reading can tell that the reading is older than them.
@@ -1201,7 +1208,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   | 1 | Guard open (pressure, floor, maintenance drain) | running hold |
   | 2 | Counted slots free (`slots`, `--also-queue`, agent slots) | nothing |
   | 3 | No admitted exclusive run (and, for an exclusive waiter, nothing admitted) | a non-strict exclusive waiter past `S0` beside unfinished finite runs; never an `exclusive strict` one |
-  | 4 | Peer surface's work leaves room; where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation or exclusive start, measured room, or `start-now` |
+  | 4 | Peer surface's work leaves room (past the cores alone, only beside work there that never ends, A7); where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation start, measured room, or `start-now`. An exclusive start passes the cores, and without the account the bookings' memory too; never the account's |
   | 5 | Memory fits: booked budget, or measured room with margin | lone-run rule; starvation start (past the booked budget only, one past and none while over; never past measured room, margin waived; with no fresh measured reading, today's rule, S3a); running hold |
   | 6 | Cores fit, or CPU-capped admission at ≥ the floor | starvation start |
   | 7 | User reserve untouched | `start-now` by the user only |
@@ -1224,12 +1231,16 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   the two admit in time; and none starts while less than its booking and the reserve is free (`machine-memory.kdl`
   `the-machine-is-never-overbooked`, `a-start-fits-what-is-free`). Later work on either surface leaves the room an earlier waiter is
   kept (`later-work-leaves-the-room-kept-for-an-earlier-waiter`). Work that outgrows its booking can still pass it, and then nothing more starts.
+- `INV-A6 never-ending-work-is-not-waited-for`: a run, not an exclusive one, past the cores that work which never ends leaves starts once it is otherwise alone on the machine, never past the
+  memory that work holds, never beside work of the other surface that ends, and never in the room kept for an earlier waiter there (`peer-never-ends.kdl`: a wait for
+  ever is a deadlock; `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`).
 - `INV-A7 reserve-only-where-held`: a surface takes the user's memory as covered by the reserve only on a machine of its own or in a VM of twice the reserve or more, and
   then never makes work wait for it (`small-vm-reserve.kdl` `the-vm-holds-what-it-admits`; the waiting is a deadlock).
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
-  the written time, real use, the live figure or the kept room each fail; `small-vm-reserve.kdl` (INV-A7), whose two variants fail. Add `memory-shed.kdl`: Floor (Open, Breached),
+  the written time, real use, the live figure or the kept room each fail; `peer-never-ends.kdl` (INV-A6), whose variants are in
+  `peer-never-ends-unprotected.sh`; `small-vm-reserve.kdl` (INV-A7), whose two variants fail. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
   `no-victim-is-recorded`.
@@ -2223,6 +2234,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | 25 | CI holds admitted against the whole host while their jobs run in a slice with a smaller `MemoryMax` | the slice's kernel ends a job tman admitted; 2.4% of CI holds book over 16 GB | a class with a memory ceiling (§6.1, C1–C9), with a `tman.d` drop-in for the CI hooks to own | tman, dev-setup | yes, closed by the class ceiling |
 | 26 | WSL VM overhead is charged to the WSL surface as Windows outside load | beagle-ab: `vmmemWSL` and `wslhost` time beyond the guest's own measured cores, about 1.6 + 1.9 cores, counts as Windows outside load against the WSL surface, which shrinks the WSL budget for the WSL surface's own work (harm between gaps 18 and 19) | **proposed:** attribute the overhead to the guest surface's runs as a factor on their measured cores, not to the peer's outside load | tman | |
 | 27 | §15 promise eligibility reads history cores that CI holds do not have | a CI hold's history has cores 0 until its hook reports usage (`tman release --cpu-seconds --peak-mem`), so a promise would be judged on no cores (0.29; harm with gap 2) | where history has no cores, fall back to the booking | tman | 0.29 |
+| 28 | Without the machine account (`observe`, `off`) no room is kept over both surfaces | WSL CI jobs one after another can hold a large Windows run for as long as they come: beagle-ab2 2026-12-23, a run of 4 cores waited 6 min beside WSL work until its caller ended (it was not proven unbounded there) | `machine-memory "on"` keeps the room (bound B, §7 A7); switching a machine on is the user's decision | tman config | |
 
 ---
 
@@ -2504,6 +2516,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `idle-takes.kdl` (N10, design only) | tman | `runs-once`, `booked-on-one-machine`, `a-taken-run-never-delays-a-reservation`, `a-pinned-run-stays`, `age-kept` | 11 |
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
+| `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
 | `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, `older-commitment-first` | 15 |
 | `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |
