@@ -347,6 +347,7 @@ public static class JsonReport
             _ => "culled",
         },
         RunState.Killed when r.QueueTimedOut => "queue-timeout",
+        RunState.Killed when r.TooLarge => "too-large",
         RunState.Killed when r.Cancelled => "cancelled",
         RunState.Killed => "killed",
         RunState.Reaped => "reaped",

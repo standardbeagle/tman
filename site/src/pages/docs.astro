@@ -209,7 +209,7 @@ alias "dev" &#123;
     <tr><td>125</td><td>stalled (<code>--stall</code>)</td></tr>
     <tr><td>126</td><td>culled (<code>--max-mem</code> / <code>--max-cpu</code>)</td></tr>
     <tr><td>127</td><td>command / config not found</td></tr>
-    <tr><td>75</td><td>stopped by tman: killed on request (<code>tman kill</code>, or <code>--replace</code> by another run; the record says <code>KillRequested</code> and the reason), or ended by its queue-timeout (the record says <code>QueueTimedOut</code> and <code>QueuedSeconds</code>)</td></tr>
+    <tr><td>75</td><td>stopped by tman: killed on request (<code>tman kill</code>, or <code>--replace</code> by another run; the record says <code>KillRequested</code> and the reason), or ended by its queue-timeout (the record says <code>QueueTimedOut</code> and <code>QueuedSeconds</code>), or a hold refused as larger than the machine (<code>TooLarge</code>)</td></tr>
     <tr><td>130</td><td>killed (dedup refusal, Ctrl+C, exit status unknown)</td></tr>
   </table>
 

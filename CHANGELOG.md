@@ -31,6 +31,10 @@ below 1.0, behavior changes land in minor releases.
 - **The memory floor in a virtual machine smaller than the user's reserve.** The reserve was taken off the VM's own memory, so a 3.9 GB
   distro on a machine that reserves 6 GB had a limit below zero and a floor that never opened: measured admission would admit nothing
   there, and every start was logged as "would have waited". The reserve is the machine's, and the other side holds it.
+- **A hold larger than the machine is refused, not left waiting.** On a machine that keeps one memory account for Windows and WSL, a hold
+  that asked for more memory than the machine could give even when idle waited out its queue timeout beside an empty line. It now ends at once
+  with `endReason` `too-large` and says what it needs and the most there is. A run is booked at that most, also when the most
+  became known only while it waited. Design §3 S2a, model `tests/Statewalk/models/too-large.kdl`.
 
 - **The user's programs in a virtual machine smaller than twice the user's reserve are charged.** Half the machine's reserve was taken to cover
   them there, though such a VM leaves nothing out for it: in a 3.9 GB distro on a machine that reserves 6 GB, 3 GB of them counted as nothing and

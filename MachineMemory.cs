@@ -287,21 +287,43 @@ public static class MachineMemory
     /// The most this machine could ever give work that runs on Windows, booked on either side; null where bookings are cut to the queue
     /// alone: the account does not decide, the work runs in the VM, or the VM's size is not known.
     /// </summary>
-    internal static Admission.AdmissionCost? Most(bool onPeer)
+    internal static Admission.AdmissionCost? Most(bool onPeer) => onPeer == OnWindows() ? null : Ceiling(onPeer);
+
+    /// <summary>What <see cref="Ceiling"/> took off the machine, in words.</summary>
+    internal static string CeilingLess => Settings().VmByUse ? "its memory less the user's reserve" : "its memory less the user's reserve and the WSL VM";
+
+    /// <summary>
+    /// The most the account could ever leave work it judges, with every booking ended and the user's programs closed: the machine less the
+    /// user's reserve and the VM. Null where nothing says so: the account does not decide, does not judge this work, or the VM's size is not
+    /// known. No rule starts work past the account, so a hold above this would wait for ever (<see cref="Admission.ClaimAdmission"/>).
+    /// </summary>
+    internal static Admission.AdmissionCost? Ceiling(bool onPeer)
     {
         var windows = OnWindows();
-        if (onPeer == windows) return null;
         var setting = Settings();
+        if (!windows && !onPeer && !setting.VmByUse) return null;
         if (setting.Mode != Config.Switch.On || Config.MachinePhysicalHost() is not { Peer: not null } physical) return null;
         var r = Config.MachineUserReserve() ?? new UserReserve(0, 0);
         long vm = 0;
         if (!setting.VmByUse)
         {
-            var size = windows ? HostLoad.Read(Store.Root, HostLoad.PeerFileName)?.VmSizeMb : MeasureVmSizeMb();
-            if (size is not { } known) return null;
+            if (VmSizeNow(windows) is not { } known) return null;
             vm = known;
         }
         return new Admission.AdmissionCost(Math.Max(0, physical.Cores - r.Cores), Math.Max(0, physical.MemMb - r.MemMb - vm));
+    }
+
+    /// <summary>
+    /// The VM's size as the account charges it (<see cref="Read"/>): on Windows nothing while no VM runs, and null once what WSL last reported
+    /// is not <see cref="HostLoad.Fresh"/>, since the VM may have been started again with another size.
+    /// Only the copy WSL writes here is read, never WSL's own store: a waiter asks on every wake. Without the copy nothing is refused.
+    /// </summary>
+    static long? VmSizeNow(bool windows)
+    {
+        if (!windows) return MeasureVmSizeMb();
+        if (Capacity.MeasureWslVmMemMb() is not { } holds) return null;
+        if (holds == 0) return 0;
+        return HostLoad.Read(Store.Root, HostLoad.PeerFileName) is { } sent && (Clock.UtcNow - sent.At).Duration() <= HostLoad.Fresh ? sent.VmSizeMb : null;
     }
 }
 
