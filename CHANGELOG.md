@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.28.8] - 2026-12-22
+
 ### Added
 
 - **One account of a machine's memory and cores for Windows and its WSL VM.** `scheduler { machine-memory "off|observe|on" }`; `observe`, the
