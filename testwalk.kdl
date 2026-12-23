@@ -74,6 +74,9 @@ tier "models-hold" {
   // backfill.kdl is check-only; each of its protections taken out must fail check
   statewalk "check" "tests/Statewalk/models/backfill.kdl"
   build "sh" "tests/Statewalk/models/backfill-unprotected.sh"
+  // fewest-cores.kdl is check-only too: the head's start at the fewest cores it may start at
+  statewalk "check" "tests/Statewalk/models/fewest-cores.kdl"
+  build "sh" "tests/Statewalk/models/fewest-cores-unprotected.sh"
   // nested-slot.kdl is check-only; with its protection taken out it must fail check
   statewalk "check" "tests/Statewalk/models/nested-slot.kdl"
   build "sh" "tests/Statewalk/models/nested-slot-unprotected.sh"
@@ -204,6 +207,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/machine-memory.kdl"
   statewalk "tlc" "tests/Statewalk/models/starving-beside-idle-run.kdl"
   statewalk "tlc" "tests/Statewalk/models/backfill.kdl"
+  statewalk "tlc" "tests/Statewalk/models/fewest-cores.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting-slots.kdl"
   statewalk "tlc" "tests/Statewalk/models/nesting-ids.kdl"

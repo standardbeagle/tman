@@ -45,6 +45,54 @@ public sealed class CpuCapTests : IDisposable
         return Admission.CoreCapped(w, Box, Admission.CostOf(w), all, admitted, null);
     }
 
+    static readonly NamedQueue Capping = Box with { CapsCpu = true };
+
+    /// <summary>Whether <paramref name="who"/> starts beside <paramref name="admitted"/> with <paramref name="head"/> waiting ahead of it past backfill-until.</summary>
+    static bool Passes(NamedQueue queue, RunRecord who, RunRecord head, params RunRecord[] admitted) =>
+        Admission.Admits(who, queue, Admission.CostOf(who), false, [.. admitted, head, who], [.. admitted], null);
+
+    // Until 0.28.8 a passer had to leave only the head's start at its FULL cores where it was, and took the cores it would have started on sooner
+    [Fact]
+    public void APasserMayNotTakeTheCoresAWaiterAheadCouldStartOnSooner()
+    {
+        // 1.5 of 6 cores are free. The head asks for 4 and may start at 2: when the first ends in 2 minutes, not when the second does in 52
+        var first = Run("a", 1.5, 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 660);
+        var second = Run("b", 3, 1024, admittedMinutes: 8, medianSeconds: 3600, wallSeconds: 3900);
+        var head = Run("head", 4, 2048, waitedMinutes: 20);
+        var passer = Run("p", 1.5, 512);
+        Assert.Equal(2, Admission.AtFewestCores(head, Capping)!.AdmittedCores);
+        Assert.Null(Admission.AtFewestCores(head, Box));
+        // when `a` ends 3 cores are free: enough for the head at 2 beside a passer of 1, not beside one of 1.5
+        Assert.True(Passes(Box, passer, head, first, second), "beside the head's 4 cores once both have ended it fits");
+        Assert.False(Passes(Capping, passer, head, first, second), "the head would have started at 2 cores when the first ended");
+        Assert.True(Passes(Capping, Run("small", 1, 512), head, first, second), "it leaves both starts where they are");
+    }
+
+    [Fact]
+    public void APasserThatEndsBetweenTheTwoStartsOfAWaiterAheadWaits_OneThatEndsBeforeBothPasses()
+    {
+        var first = Run("a", 1.5, 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 660);
+        var second = Run("b", 3, 1024, admittedMinutes: 8, medianSeconds: 3600, wallSeconds: 3900);
+        var head = Run("head", 5, 2048, waitedMinutes: 20);
+        Assert.Equal(2.5, Admission.AtFewestCores(head, Capping)!.AdmittedCores);
+        // the first ends in 2 minutes (3 cores free: the head at 2.5), the second in 52 (all it asked for)
+        var between = Run("between", 1.5, 512, medianSeconds: 500, wallSeconds: 600);
+        var before = Run("before", 1.5, 512, medianSeconds: 50, wallSeconds: 60);
+        Assert.True(Passes(Box, between, head, first, second));
+        Assert.False(Passes(Capping, between, head, first, second));
+        Assert.True(Passes(Capping, before, head, first, second));
+    }
+
+    [Fact]
+    public void AWaiterThatIsNeverCappedHasOnlyItsFullStart()
+    {
+        Assert.Null(Admission.AtFewestCores(Run("small", 1, 512), Capping));
+        Assert.Null(Admission.AtFewestCores(Run("hold", 4, 512, hold: true), Capping));
+        var service = Run("service", 4, 512);
+        service.Service = true;
+        Assert.Null(Admission.AtFewestCores(service, Capping));
+    }
+
     [Fact]
     public void ARunThatWaitsOnlyOnCores_StartsAtTheCoresThatAreFree_MemoryBookedInFull()
     {
@@ -309,5 +357,32 @@ public sealed class CpuCapTests : IDisposable
         Assert.Equal(2.5, after.CappedAtCores!.Value, 2);
         Assert.Equal(6144, after.AdmittedMemMb);
         Assert.Contains("\"event\":\"capped\"", File.ReadAllText(Path.Combine(_home.Path, Measured.LogName)));
+    }
+
+    [LinuxFact("identifies runners through /proc, and nothing is admitted capped on macOS")]
+    public void TheArbiter_KeepsAWaitersStartAtItsFewestCores_OnlyWhereRunsAreCapped()
+    {
+        void Capping(string to) => _home.WriteFile("tman.kdl",
+            $"queue \"q\" {{ cores 6; mem \"20g\" }}\nscheduler {{ measured \"off\"; pressure \"observe\"; floor \"observe\"; cpu-capped \"{to}\" }}\n");
+        Admission.MeasureHost = () => new Host.Usage(3.3, 4000);
+        var me = ProcUtil.OwnStart();
+        RunRecord Saved(RunRecord r)
+        {
+            (r.Command, r.Group, r.Cwd, r.Arbitrated, r.StartedUtc, r.HeartbeatUtc) = ("/bin/sh", "g@" + r.Id, "/tmp", true, r.QueuedUtc!.Value, Now);
+            (r.RunnerStartUtc, r.RunnerStartTicks) = (me.Utc, me.Ticks);
+            Store.Save(r);
+            return r;
+        }
+        // the first ends in 2 minutes: 3 cores free then, enough for the head at 2.5 but not beside the passer's 1; the second in 52, and all 5 fit beside it
+        Saved(Run("first0000001", 1.5, 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 660));
+        Saved(Run("second000001", 3, 1024, admittedMinutes: 8, medianSeconds: 3600, wallSeconds: 3900));
+        Saved(Run("head00000001", 5, 2048, waitedMinutes: 20));
+        var passer = Saved(Run("passer000001", 1, 512));
+        Capping("on");
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.Null(Store.Load(passer.Id)!.AdmittedUtc);
+        Capping("off");
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.NotNull(Store.Load(passer.Id)!.AdmittedUtc);
     }
 }

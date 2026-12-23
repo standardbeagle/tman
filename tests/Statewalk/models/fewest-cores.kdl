@@ -1,0 +1,131 @@
+// A large run waits at the head of the line past `backfill-until`. It asked for all its cores, but where CPU-capped admission is on it
+// may start at fewer, never under its floor (Admission.CapFloor), as soon as those are free: that start is often the earlier one.
+//
+// The rule (Admission.Admits, AtFewestCores): a later run passes only if it leaves BOTH starts where they are, the one at the cores the
+// head asked for and the one at the fewest it may start at. For each of the two it must end before that start, or fit beside the head
+// there however long it runs. Until 0.28.8 only the full one was looked at, so a passer that fitted beside the head's full cores took
+// the cores it would have started on sooner.
+//
+// Checked: two admitted runs, `a` ending before `b`. When `a` has ended the head fits at its fewest cores; when both have, at all it
+// asked for. One passer at a time, without end: it takes Spare cores (left beside the head at either start) or Needed ones (left beside
+// the head's full cores once both have ended, but not beside its fewest while `b` runs), and its history says it ends before `a` (Short),
+// between the two (Middle), or neither (Long). Where runs are not capped (`caps` Off) only the full start counts, and the rule is as before.
+// Not modelled: memory and slots, which are booked in full at either start (backfill.kdl), several passers together (backfill.kdl), a
+// passer that outlives its history (design §6: nothing here bounds that), and a passer that leaves the head's start but fewer cores
+// at it: the head then starts no later, at fewer cores, and is raised as cores free up (Admission.Uncaps).
+model "fewest-cores"
+fixture "past-backfill-until"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "First" {
+    state "Runs" initial=#true observe="admitted; ends first"
+    state "Ended" terminal=#true observe="its cores are free: enough for the head at its fewest"
+    instance "a"
+    action "aEnds" environment=#true description="after a passer that is predicted to end before it" {
+        requires "not (p is Passed and len is Short)"
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Second" {
+    state "Runs" initial=#true observe="admitted; ends after the first"
+    state "Ended" terminal=#true observe="its cores are free: with the first's, enough for all the head asked for"
+    instance "b"
+    action "bEnds" environment=#true description="after a passer that is predicted to end before it" {
+        requires "a is Ended and not (p is Passed and (len is Short or len is Middle))"
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Capping" {
+    state "On" initial=#true terminal=#true observe="a run may start at fewer cores than it asked for, held to them"
+    state "Off" terminal=#true observe="it starts at what it asked for or not at all"
+    instance "caps"
+    action "isOff" environment=#true description="the machine's setting, or no CPU quota there" {
+        requires "h is Waits and a is Runs and p is Behind"
+        move from="On" to="Off"
+        roles "work"
+    }
+}
+
+machine "Head" {
+    state "Waits" initial=#true observe="past backfill-until; does not fit while the first run runs"
+    state "Started" terminal=#true observe="admitted"
+    instance "h"
+    action "startsAtFewest" description="first in line, so judged before everyone behind it" {
+        requires "caps is On and a is Ended and not (b is Runs and p is Passed and take is Needed)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "startsInFull" {
+        requires "a is Ended and b is Ended"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Passer" {
+    state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
+    state "Passed" observe="admitted ahead of the head"
+    instance "p"
+    action "passes" description="while the first run runs; after that a head that may be capped has started" {
+        requires "h is Waits and a is Runs and (caps is Off or take is Spare or len is Short)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "passesTheUncapped" description="the head waits for the second run too" {
+        requires "h is Waits and a is Ended and b is Runs and caps is Off"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Takes" {
+    state "Spare" initial=#true terminal=#true observe="cores that are left beside the head at either start"
+    state "Needed" terminal=#true observe="cores left beside all it asked for once both runs have ended, not beside its fewest before that"
+    instance "take"
+    action "takesSpare" environment=#true {
+        requires "p is Behind"
+        move from="Needed" to="Spare"
+        roles "work"
+    }
+    action "takesNeeded" environment=#true {
+        requires "p is Behind"
+        move from="Spare" to="Needed"
+        roles "work"
+    }
+}
+
+machine "Length" {
+    state "Long" initial=#true terminal=#true observe="may outlive both runs, or nothing predicts it"
+    state "Middle" terminal=#true observe="predicted to end after the first run and before the second"
+    state "Short" terminal=#true observe="predicted to end before the first run"
+    instance "len"
+    action "isLong" environment=#true {
+        requires "p is Behind"
+        move from="Middle" to="Long"
+        move from="Short" to="Long"
+        roles "work"
+    }
+    action "isMiddle" environment=#true {
+        requires "p is Behind"
+        move from="Long" to="Middle"
+        move from="Short" to="Middle"
+        roles "work"
+    }
+    action "isShort" environment=#true {
+        requires "p is Behind"
+        move from="Long" to="Short"
+        move from="Middle" to="Short"
+        roles "work"
+    }
+}
+
+invariant "no-passer-takes-the-heads-earliest-start" "not (h is Waits and caps is On and a is Ended and b is Runs) or not (p is Passed and take is Needed)"
