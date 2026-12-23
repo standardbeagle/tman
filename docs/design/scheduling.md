@@ -827,6 +827,13 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
 4. *CPU-capped runs stretch.* A capped run's end is its prediction × predicted ÷ granted cores
    (capped admission branch). It is projected correctly, but a stream of capped passers is slow by
    construction, and each one spends slip.
+5. *"Fits beside" looks at the earlier waiter's full core count only.* `KeepsTheHeadsStart` projects the waiter's start at the cores it asked
+   for. A run that may be started at fewer cores (`CapFloor`) can have an earlier start at those, and a passer can take it away. This breaks
+   the promise to the earlier waiter. **To be fixed** in its own change, with a model whose unprotected variant fails and a replay first.
+6. *A known limit: the projections take holds, the machine's other side and load outside tman to stay as they are.* If a hold is given back
+   early, or the other side's work ends, the earlier waiter could have started then, and a run let past by the projection can now delay it.
+   Nothing says when these end, and counting them as gone at any moment would let nobody pass (§17.1, "Past a drainer that is itself kept
+   out"). **Not changed.**
 
 **Policy.**
 - **H1. Keep the per-pass rules; add the cutoff.** Keep `BackfillEndsFirst` and `KeepsTheHeadsStart`
@@ -2217,7 +2224,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | **User spawns start at once** (BeagleTerm branch) | yes: F5 | **Ship** |
 | **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `bounded-partial-gang` and `voided-work-moves` as its model invariants |
 | **Idle machines take waiting runs** (N10) | yes: each machine keeps its line and its last check, and INV-S2 is the taker's own | **Not built, and no reason to yet:** the replay shows no gain over the moves fleet-run makes today (§17.1). First find out why fewer runs move than its rule allows. If N10 is taken up again it needs the intent ledger (N3) and age on a move (N4) |
-| One line for the whole fleet; a head start or an early booking for merge batches; a waiting CI booking that keeps its room | no, or no gain | **Not built.** §17.1 has the numbers and what they do not cover |
+| One line for the whole fleet; a head start or an early booking for merge batches; a waiting CI booking that keeps its room; passing a drainer that is itself kept out (#127) | no, or no gain | **Not built.** §17.1 has the numbers and what they do not cover |
 | Freezing, the cross-side gate (earlier proposal) | not yet | **Wait.** Their open problems stand (§2) |
 
 **Order of work.** Each step ships with its model and sim scenario from §18, and states its rollback.
@@ -2261,7 +2268,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 Replays of 21 to 22 December 2026 (FleetSim, the recorded arrivals and the measured load of the four Linux runners). "±" is the standard error
 over the plays. A figure from one play carries none and is worth less. *Longest* figures in the shifted plays are mostly the order of
 runs changing by chance, so they bound a cost and do not measure it. **All of these are two busy days, not a week.** The merge-batch
-and kept-room rules are measured again once 0.28.9 has run for a few ordinary days; nobody should propose them again before that.
+and kept-room rules are measured again once 0.28.8 has run for a few ordinary days; nobody should propose them again before that.
 
 **Merge batches: a head start (A), and a booking made when the batch is built (C).** One runner, 21 Dec 10:00 to
 22 Dec 17:32 UTC, the recorded play and 8 shifted ones, 13 merge jobs.
@@ -2297,6 +2304,32 @@ bookings are not matched well, and the self-wait below is not in the replay. **N
 > If the booking then holds those runs back, it waits on itself: they wait for its room, it waits for them (P3, §8). Today it cannot
 > happen, because a CI hold holds back no ordinary run. Any later version of this rule, or of C, must model
 > the case first: the owner's runs behind the booking, a variant that fails without the protection, and what breaks the cycle.
+
+**Past a drainer that is itself kept out (issue #127).** A drainer that fits, but is kept out by an earlier waiter, is projected to start
+"now", so no later run can end before it and the line stands still: on the largest runner on 22 Dec, 18:00:25 to 18:06:04 UTC, nothing started
+while 24 to 28 runs waited. The rule would project the drainer no earlier than the waiter that keeps it out. The *strict* form also never delays
+the first waiter: it relies on no end that is a guess (runs without a history or past their p90, holds, the other side, outside load), and it adds
+two checks, that a plain first waiter keeps its start and that the drainer keeps its earliest start by any rule. The *loose* form takes holds to
+stay and runs without a history to last as long again, asks only the booked room, and leaves both checks out. The records of that runner,
+replayed from three starting points; minutes waited by all runs together:
+
+| Window, UTC | Recorded | Today's rule | Strict | Loose |
+|---|---|---|---|---|
+| 17:25 to 18:15 | 703 | 784 | 847 | 738 |
+| 17:40 to 18:15 | 638 | 682 | 756 | 663 |
+| 17:55 to 18:10 | 365 | 358 | 358 | 303 |
+| Longest time without a start, 17:55 to 18:10 | 339 s | 315 s | 315 s | 135 s |
+
+- *Strict: no benefit.* It let no run through in any window. At 36 to 75% of its tries the run asking had no history, so nothing says when it ends; at nearly all
+  others the first waiter might start at once if a hold were given back or a guessed end came early. The extra waiting is the price of the two
+  checks: in the first window about 52 min for the first waiter's, 11 min for the drainer's. The worst single delay was 21 min, for a small run.
+- *Loose: can delay the first waiter* whenever one of its assumptions is wrong, which no rule here may do (INV-S2). How often that
+  would happen was not measured. Single small runs waited up to 22 min longer.
+- *Limits.* One afternoon on one machine, one replay per window, so no error can be given. The replay of today's rule lies between 7 min below and
+  81 min above the recording, as much as the rules differ from each other. Only "strict lets nobody through" is a firm result.
+
+**Not built,** and the loose form is not run in record-only mode either. What would help is fewer runs without a history and holds that state an
+end.
 
 **One line for the whole fleet, and ways to let idle machines take runs.** Four runners, 21 Dec 06:00 to
 22 Dec 22:30 UTC, the mean of six shifted plays. The other machines run the work 1.7 times slower than the largest runner (from
