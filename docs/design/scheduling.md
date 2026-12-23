@@ -1185,10 +1185,12 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     waiter that does not fit. Not one that drains its queue: nothing says when the room comes back, so nothing can show the pass would not delay it.
   - *A waiter that only the user's own programs keep out keeps no room* (INV-D3): nobody knows when they end.
   Model `machine-memory.kdl`.
-  - *The user's programs inside a VM* are covered by the VM's half of the reserve, and not charged beside its queue, only where the VM can
-    hold the reserve back: at twice the reserve or more (`Capacity.HoldsReserve`, the floor's rule too). A smaller VM's budget has nothing left out
+  - *The user's programs inside a VM* are covered by the VM's half of the reserve, and not charged beside its queue, only where the VM is
+    at least twice the reserve (`Capacity.HoldsReserve`; the floor uses the same rule, and also on a machine with one surface, where admission always covers the whole reserve). A smaller VM's budget has nothing left out
     for the reserve, so there their memory is charged in full. The other side keeps its own half and no more, so what the small VM
-    does not cover is charged once too often, never once too little. build4's 3.9 GB distro on a machine
+    does not cover is charged once too often, never once too little. The same holds in a small VM whose budget is cut by the
+    machine's memory and not by its own size: the reserve is already out of that budget (16 GB machine, 8 GB VM, 6 GB reserve, 5 GB budget),
+    and the user's memory comes off it as well. A run can wait longer there, until that memory drops; build4's budget is cut by its own size. build4's 3.9 GB distro on a machine
     that reserves 6 GB counted 3 GB of them as nothing (2026-12-23). Model `small-vm-reserve.kdl`.
 - **A6. One precedence table for admission.** Today the order lives in the shape of `Admits`. The doc
   of record is this table; every row is a predicate, and the projection calls the same predicates
@@ -1222,7 +1224,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   the two admit in time; and none starts while less than its booking and the reserve is free (`machine-memory.kdl`
   `the-machine-is-never-overbooked`, `a-start-fits-what-is-free`). Later work on either surface leaves the room an earlier waiter is
   kept (`later-work-leaves-the-room-kept-for-an-earlier-waiter`). Work that outgrows its booking can still pass it, and then nothing more starts.
-- `INV-A7 reserve-only-where-held`: a surface takes the user's memory as covered by the reserve only where it can hold the reserve back, and
+- `INV-A7 reserve-only-where-held`: a surface takes the user's memory as covered by the reserve only on a machine of its own or in a VM of twice the reserve or more, and
   then never makes work wait for it (`small-vm-reserve.kdl` `the-vm-holds-what-it-admits`; the waiting is a deadlock).
 
 **Verified by.**

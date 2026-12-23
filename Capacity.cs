@@ -260,7 +260,7 @@ public static class Capacity
 
     /// <summary>
     /// Whether a surface of <paramref name="hostMb"/> can hold the machine's reserve back and still work. The reserve is the machine's: a
-    /// virtual machine of less than twice the reserve leaves it to the other side. The one rule for the floor and for admission.
+    /// virtual machine of less than twice the reserve leaves it to the other side. The floor and admission both ask this; admission only on a machine shared with a peer.
     /// </summary>
     internal static bool HoldsReserve(long hostMb, long reserveMb) => reserveMb * 2 <= hostMb;
 
