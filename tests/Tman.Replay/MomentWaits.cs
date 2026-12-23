@@ -17,6 +17,9 @@ sealed class MomentWaits(IEnumerable<RunRecord> recorded, IReadOnlyDictionary<st
     /// </summary>
     public sealed record Compared(int Runs, IReadOnlyList<double> Shifts, int OnlyOld, int OnlyNew, int Neither, double OthersMinutes);
 
+    /// <summary>The starts that really happened inside the window. One after its end is none here, as in a replay, which stops there.</summary>
+    public Dictionary<string, DateTime> Recorded() => _runs.Where(r => r.AdmittedUtc < to).ToDictionary(r => r.Id, r => r.AdmittedUtc!.Value);
+
     public DateTime WaitEnd(IReadOnlyDictionary<string, DateTime> starts, RunRecord r) =>
         starts.TryGetValue(r.Id, out var x) ? x : r.AdmittedUtc is null && ended[r.Id] < to ? ended[r.Id] : to;
 

@@ -53,4 +53,13 @@ public sealed class MomentWaitsTests
         Assert.Equal((0, 1, 0), (c.OnlyOld, c.OnlyNew, c.Neither));
         Assert.Equal(-6, c.OthersMinutes, 6); // not the 86 to the end of the window
     }
+
+    [Fact]
+    public void ARunThatReallyStartedAfterTheWindow_WaitedInItToItsEnd_AsInAReplay()
+    {
+        var late = Run("late", 80, 200);
+        var waits = new MomentWaits([Started, late], new Dictionary<string, DateTime> { ["started"] = From.AddMinutes(40), ["late"] = From.AddMinutes(210) }, From, To);
+        Assert.Equal(["started"], waits.Recorded().Keys);
+        Assert.Equal(20 + 10, waits.Total(waits.Recorded()), 6); // not the 120 to its start
+    }
 }

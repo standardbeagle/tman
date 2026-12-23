@@ -10,11 +10,15 @@ namespace Tman.Replay;
 /// starts, without and with the rule that a passer also leaves a waiter's start at its fewest cores (<see cref="Admission.AtFewestCores"/>). The measured room is the recorded sample nearest in time, corrected by what
 /// the runs admitted in the replay need against what the runs really admitted then needed; while the samples say it was closed only holds of
 /// work already running start. Printed beside the record: who starts when. The first check is that the rule of the day reproduces the record.
-/// Not modelled: classes, a second queue's slot, the pressure watcher's refusal by size, moves between machines by fleet-run.
+/// The baseline lines say how far the unchanged rules, replayed, are from what happened: a difference between two rules smaller than that is no
+/// difference. Taken from each moment's sample: the core budget, the room, the user's reserve, "closed". Held as recorded: the memory budget, holds of
+/// running work, a run's length, when a run was cancelled or moved away. Not modelled: the rules of the version that ran then, the room between two
+/// samples a minute apart, priorities changed by hand, classes, a second queue's slot, the pressure watcher's refusal by size, moves by fleet-run.
+/// How far each of them moves: docs/design/scheduling.md §18.1.
 /// </summary>
 static class Moment
 {
-    sealed record Sample(DateTime At, double FreeCores, long FreeMemMb, string? Closed);
+    static string Span(List<double> x) => x.Min() == x.Max() ? $"{x[0]:0.#}" : $"{x.Min():0.#} to {x.Max():0.#}";
 
     public static int Run(string[] args, Func<string, List<RunRecord>> read)
     {
@@ -28,7 +32,7 @@ static class Moment
         var (from, to, queueName) = (Utc(f), Utc(t), Opt("--queue") ?? "default");
         var home = Path.GetFullPath(args[0]);
         Environment.SetEnvironmentVariable("TMAN_HOME", home);
-        var samples = new List<Sample>();
+        var samples = new List<MomentPlay.Sample>();
         foreach (var line in File.ReadLines(Path.Combine(home, "measured.jsonl")))
         {
             try
@@ -37,7 +41,8 @@ static class Moment
                 var e = d.RootElement;
                 if (e.GetProperty("event").GetString() != "sample" || e.GetProperty("queue").GetString() != queueName) continue;
                 samples.Add(new(Utc(e.GetProperty("at").GetString()!), e.GetProperty("freeCores").GetDouble(), e.GetProperty("freeMemMb").GetInt64(),
-                    e.TryGetProperty("closed", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null));
+                    e.TryGetProperty("closed", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null,
+                    e.TryGetProperty("budgetCores", out var b) && b.ValueKind == JsonValueKind.Number ? b.GetDouble() : null));
             }
             catch (Exception x) when (x is JsonException or KeyNotFoundException or InvalidOperationException) { }
         }
@@ -52,94 +57,14 @@ static class Moment
         var budget = recorded.Values.OrderByDescending(r => r.QueuedUtc).Select(r => r.Waiting).FirstOrDefault(w => w?.BudgetCores is not null);
         if (budget is null) { Console.Error.WriteLine("no record carries the budget it was judged by"); return 2; }
         var queue = new NamedQueue(queueName, budget.BudgetCores!.Value, budget.BudgetMemMb!.Value, TimeSpan.FromDays(1), 1, 1024);
-        Console.WriteLine($"queue '{queueName}' {from:HH:mm:ss}-{to:HH:mm:ss}: budget {queue.Cores:0.#} cores, {queue.MemMb} MB; {recorded.Count} records, {samples.Count(s => s.At >= from && s.At < to)} samples");
+        Console.WriteLine($"queue '{queueName}' {from:HH:mm:ss}-{to:HH:mm:ss}: budget {Span(samples.Where(s => s.At >= from && s.At < to).Select(s => s.BudgetCores ?? queue.Cores).DefaultIfEmpty(queue.Cores).ToList())} cores, {queue.MemMb} MB; {recorded.Count} records, {samples.Count(s => s.At >= from && s.At < to)} samples");
 
         using var priority = Admission.UsePassPriority(new QueuePriority("ci", TimeSpan.FromMinutes(Opt("--head-start") is { } h ? double.Parse(h.TrimEnd('m'), CultureInfo.InvariantCulture) : 10)));
-        // who was at some moment the first waiter past backfill-until, under either rule: the run whose start the passing rules must keep
+        // who was at some moment the first waiter past backfill-until, under either rule
         var heads = new HashSet<string>();
-        Dictionary<string, DateTime> Sim(bool rule)
-        {
-            queue = queue with { CapsCpu = rule };
-            var live = Records();
-            var admittedAt = new Dictionary<string, DateTime>();
-            var ends = new Dictionary<string, DateTime>();
-            foreach (var r in live)
-            {
-                r.RunnerPid = Environment.ProcessId;
-                r.State = RunState.Queued;
-                r.ExitCode = null;
-                if (r.CappedFromCores is { } asked) (r.AdmittedCores, r.CappedFromCores, r.CappedAtCores) = (asked, null, null);
-                if (recorded[r.Id].AdmittedUtc is { } at && at < from) { admittedAt[r.Id] = at; ends[r.Id] = ended[r.Id]; }
-                r.AdmittedUtc = null;
-            }
-            var source = Clock.Source;
-            var now = from;
-            Clock.Source = () => now;
-            try
-            {
-                for (; now < to; now += TimeSpan.FromSeconds(5))
-                {
-                    // the record of this moment: here, waiting or running
-                    var here = live.Where(r => r.QueuedUtc <= now
-                        && (ends.TryGetValue(r.Id, out var e) ? e > now : admittedAt.ContainsKey(r.Id) || ended[r.Id] > now || recorded[r.Id].AdmittedUtc is not null)).ToList();
-                    foreach (var r in here)
-                        if (admittedAt.TryGetValue(r.Id, out var at) && r.AdmittedUtc is null) Start(r, at);
-                    var admitted = here.Where(r => r.AdmittedUtc is not null).ToList();
-                    var sample = samples.MinBy(s => Math.Abs((s.At - now).Ticks))!;
-                    var (cores, mem) = (sample.FreeCores, sample.FreeMemMb);
-                    foreach (var r in recorded.Values.Where(r => r.AdmittedUtc <= sample.At && ended[r.Id] > sample.At))
-                    {
-                        var (c, m) = Simulator.MeasuredCharge(r, r, sample.At);
-                        (cores, mem) = (cores + c, mem + m);
-                    }
-                    foreach (var r in admitted)
-                    {
-                        var (c, m) = Simulator.MeasuredCharge(recorded[r.Id], r, now);
-                        (cores, mem) = (cores - c, mem - m);
-                    }
-                    if (args.Contains("--trace") && now.Second < 5)
-                        Console.WriteLine($"  {(rule ? "new" : "old")} {now:HH:mm:ss} booked {admitted.Sum(r => r.AdmittedCores ?? 0):0.#}/{admitted.Sum(r => r.AdmittedMemMb ?? 0)} by {admitted.Count}, sample {sample.At:HH:mm:ss} {sample.FreeCores:0.#}/{sample.FreeMemMb}, free here {cores:0.#}/{mem}; really {string.Join(' ', recorded.Values.Where(r => r.AdmittedUtc <= now && ended[r.Id] > now && !admitted.Any(a => a.Id == r.Id)).Select(r => r.Id[..8]))} | here {string.Join(' ', admitted.Where(a => !(recorded[a.Id].AdmittedUtc <= now && ended[a.Id] > now)).Select(r => r.Id[..8]))}");
-                    var room = new Measured.Room { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = cores, FreeMemMb = mem, Closed = sample.Closed };
-                    var line = here.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
-                    if (line.FirstOrDefault(w => Admission.PastBackfill(w, queue, now)) is { } head) heads.Add(head.Id);
-                    foreach (var w in line)
-                    {
-                        if (room.Closed is not null && !w.HeldRunning) continue;
-                        var cost = Admission.CostOf(w);
-                        var real = Measured.CandidateCost(w, cost);
-                        DateTime? StartOf(RunRecord head, RunRecord? beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
-                        if (!Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, measuredStart: StartOf)
-                            && !Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, c => room.Fits(c == cost ? real : c), StartOf))
-                        {
-                            if (Admission.CoreCapped(w, queue, cost, here, admitted, null, room.FreeCores, (cand, c) => room.Fits(Measured.CandidateCost(cand, c)), StartOf) is not { } cap) continue;
-                            (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cost.Cores);
-                            real = Measured.CandidateCost(cap.Candidate, cap.Cost);
-                        }
-                        room.Take(real);
-                        admittedAt[w.Id] = now;
-                        var was = recorded[w.Id];
-                        ends[w.Id] = ended[w.Id] == DateTime.MaxValue && was.AdmittedUtc is not null ? DateTime.MaxValue : was.AdmittedUtc is { } a ? now + (ended[w.Id] - a) * Admission.Stretch(w)
-                            : now + TimeSpan.FromSeconds(was.Prediction?.MedianWallSeconds ?? was.Prediction?.WallSeconds ?? 300);
-                        Start(w, now);
-                        admitted.Add(w);
-                    }
-                }
-            }
-            finally { Clock.Source = source; }
-            return admittedAt;
-
-            void Start(RunRecord r, DateTime at)
-            {
-                var was = recorded[r.Id];
-                (r.AdmittedUtc, r.State) = (at, RunState.Running);
-                var wall = was.AdmittedUtc is { } a ? ((was.HeartbeatUtc > a ? was.HeartbeatUtc : now) - a).TotalSeconds : 0;
-                r.CurrentMemMb = r.MemNeedNowMb = was.MemNeedMb ?? was.PeakMemMb;
-                r.CurrentCores = wall > 1 ? Math.Min(was.CpuSeconds / wall, queue.Cores) : null;
-            }
-        }
-
-        var before = Sim(rule: false);
-        var after = Sim(rule: true);
+        var play = new MomentPlay(queue, recorded, ended, samples, from, to) { Trace = args.Contains("--trace") };
+        var before = play.Starts(rule: false, Records(), heads);
+        var after = play.Starts(rule: true, Records(), heads);
         string At(DateTime? d) => d is { } x ? x < from ? "before" : x.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "-";
         Console.WriteLine($"{"id",-10} {"queued",-9} {"cores",5} {"MB",6} {"p90 s",6}  {"recorded",-9} {"old rule",-9} {"new rule",-9} name");
         foreach (var r in recorded.Values.OrderBy(Admission.LineTime).ThenBy(r => r.Id, StringComparer.Ordinal))
@@ -160,7 +85,17 @@ static class Moment
                 + $"; started only under the old {c.OnlyOld}, only under the new {c.OnlyNew}, under neither {c.Neither}, their waits together {c.OthersMinutes:+0.0;-0.0;0.0} min");
         }
         Console.WriteLine($"longest wait: old rule {waits.Longest(before):0.0} min, new rule {waits.Longest(after):0.0} min");
-        Console.WriteLine($"minutes waited in the window, all waiters: recorded {waits.Total(recorded.Values.Where(r => r.AdmittedUtc is not null).ToDictionary(r => r.Id, r => r.AdmittedUtc!.Value)):0}, old rule {waits.Total(before):0}, new rule {waits.Total(after):0}");
+        var record = waits.Recorded();
+        Console.WriteLine($"minutes waited in the window, all waiters: recorded {waits.Total(record):0}, old rule {waits.Total(before):0}, new rule {waits.Total(after):0}");
+        // how well the play of the unchanged rule gives what really happened: a difference between two rules smaller than this says nothing
+        foreach (var (who, first) in new[] { ("all runs", false), ("first waiters", true) })
+        {
+            var c = waits.Compare(record, before, r => !first || heads.Contains(r.Id));
+            var off = c.Shifts.Select(Math.Abs).Order().ToList();
+            Console.WriteLine($"baseline, {who}: {c.Runs} runs, {off.Count} started in the window in both"
+                + (off.Count == 0 ? "" : $"; the old rule's start minus the recorded: median {c.Shifts[off.Count / 2]:+0.0;-0.0;0.0} min, earliest {c.Shifts[0]:+0.0;-0.0;0.0}, latest {c.Shifts[^1]:+0.0;-0.0;0.0}; off by median {off[off.Count / 2]:0.0}, p90 {off[(int)Math.Ceiling(0.9 * off.Count) - 1]:0.0}")
+                + $"; started only in the record {c.OnlyOld}, only in the replay {c.OnlyNew}, in neither {c.Neither}");
+        }
         return 0;
     }
 }
