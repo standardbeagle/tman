@@ -656,7 +656,8 @@ host's unattributed load — the user's own processes, among others — eats int
 only what is beyond it is booked beside the queue's admissions. A machine with no `user-reserve` (and
 no `physical-host`) keeps every declared budget exactly, even one larger than the host. `tman queue
 --json` reports the reserve as `host.userReserve` and each queue's `budget` (what admission uses)
-beside its `declaredBudget`.
+beside its `declaredBudget`. In a virtual machine of less than twice the reserve, the user's memory is
+booked in full: nothing is left out for it there.
 
 ### Run ceiling
 

@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7 | INV-A1..A5 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7 | INV-A1..A5, A7 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `small-vm-reserve.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -1185,6 +1185,11 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     waiter that does not fit. Not one that drains its queue: nothing says when the room comes back, so nothing can show the pass would not delay it.
   - *A waiter that only the user's own programs keep out keeps no room* (INV-D3): nobody knows when they end.
   Model `machine-memory.kdl`.
+  - *The user's programs inside a VM* are covered by the VM's half of the reserve, and not charged beside its queue, only where the VM can
+    hold the reserve back: at twice the reserve or more (`Capacity.HoldsReserve`, the floor's rule too). A smaller VM's budget has nothing left out
+    for the reserve, so there their memory is charged in full. The other side keeps its own half and no more, so what the small VM
+    does not cover is charged once too often, never once too little. build4's 3.9 GB distro on a machine
+    that reserves 6 GB counted 3 GB of them as nothing (2026-12-23). Model `small-vm-reserve.kdl`.
 - **A6. One precedence table for admission.** Today the order lives in the shape of `Admits`. The doc
   of record is this table; every row is a predicate, and the projection calls the same predicates
   (P5). A row may be overridden only by the rows named in its last column.
@@ -1217,10 +1222,12 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   the two admit in time; and none starts while less than its booking and the reserve is free (`machine-memory.kdl`
   `the-machine-is-never-overbooked`, `a-start-fits-what-is-free`). Later work on either surface leaves the room an earlier waiter is
   kept (`later-work-leaves-the-room-kept-for-an-earlier-waiter`). Work that outgrows its booking can still pass it, and then nothing more starts.
+- `INV-A7 reserve-only-where-held`: a surface takes the user's memory as covered by the reserve only where it can hold the reserve back, and
+  then never makes work wait for it (`small-vm-reserve.kdl` `the-vm-holds-what-it-admits`; the waiting is a deadlock).
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
-  the written time, real use, the live figure or the kept room each fail. Add `memory-shed.kdl`: Floor (Open, Breached),
+  the written time, real use, the live figure or the kept room each fail; `small-vm-reserve.kdl` (INV-A7), whose two variants fail. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
   `no-victim-is-recorded`.

@@ -244,14 +244,25 @@ public static class Capacity
     /// On a physical host shared with a peer the reserve covers the user's load on both surfaces, so
     /// each side's unattributed load eats only its <see cref="PhysicalHost.Share"/> of it here, and
     /// the peer's eats the rest where this surface charges it (<see cref="Compute"/>): the reserve is
-    /// spent once, not once per side.
+    /// spent once, not once per side. A virtual machine too small to hold the reserve back
+    /// (<see cref="HoldsReserve"/>) has none of its memory left out of its budget, so it covers none there:
+    /// taken as covered, 3 GB of the user's programs in build4's 3.9 GB distro counted as nothing, and the
+    /// queue would have booked its whole 3.5 GB beside them (2026-12-23). Cores are the machine's on both sides.
     /// </remarks>
-    public static Admission.AdmissionCost? BeyondReserve(Admission.AdmissionCost? unattributed, Surface surface)
+    /// <param name="hostMb">This surface's memory; null for what this host has.</param>
+    public static Admission.AdmissionCost? BeyondReserve(Admission.AdmissionCost? unattributed, Surface surface, long? hostMb = null)
     {
         if (unattributed is not { } u || surface.Reserve is not { } r) return unattributed;
         var share = surface.Physical is { } p ? p.Share : 1;
-        return new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores * share), Math.Max(0, u.MemMb - (long)(r.MemMb * share)));
+        var coveredMb = surface.Physical is null || HoldsReserve(hostMb ?? Host.MemMb, r.MemMb) ? (long)(r.MemMb * share) : 0;
+        return new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores * share), Math.Max(0, u.MemMb - coveredMb));
     }
+
+    /// <summary>
+    /// Whether a surface of <paramref name="hostMb"/> can hold the machine's reserve back and still work. The reserve is the machine's: a
+    /// virtual machine of less than twice the reserve leaves it to the other side. The one rule for the floor and for admission.
+    /// </summary>
+    internal static bool HoldsReserve(long hostMb, long reserveMb) => reserveMb * 2 <= hostMb;
 
     /// <summary>
     /// The peer surface's admitted bookings, read from its run store within <see cref="PeerTimeout"/>.
