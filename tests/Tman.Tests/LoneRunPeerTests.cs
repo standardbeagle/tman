@@ -16,9 +16,11 @@ public class LoneRunPeerTests : IDisposable
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
     readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
     readonly TimeSpan _prevBound = Admission.StarvationBound;
+    readonly Func<long> _prevHostMb = Capacity.MeasureHostMb;
 
     public LoneRunPeerTests()
     {
+        Capacity.MeasureHostMb = () => 64 * 1024;   // the surfaces below are larger than a small CI machine
         Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
     }
@@ -26,6 +28,7 @@ public class LoneRunPeerTests : IDisposable
     public void Dispose()
     {
         Admission.StarvationBound = _prevBound;
+        Capacity.MeasureHostMb = _prevHostMb;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
         _home.Dispose();

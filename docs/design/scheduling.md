@@ -1171,8 +1171,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     alone in its queue is not alone while this surface's other queues have work: past the budget it waits for them, as for the other surface.
   - *Work that never ends is not waited for*, on the other surface or in this surface's other queues, with or without this account: a service, or the hold of a standing container (label
     `kind=container`). A run past the cores would wait for it for ever (INV-D3). It starts alone past the queue's budget, as with that surface
-    idle, but what such work on the other surface holds of the memory stays held: the run's memory has to fit what that work leaves of this surface's, and a run it does not
-    fit once all else has ended keeps no place, in its own queue or here. An exclusive run is the exception where there is no account: it starts whatever the budget. Of such
+    idle, but what such work on the other surface holds of the memory stays held: the run's memory has to fit what this surface has left beside it, and a run it does not
+    fit once all that is projected to end has ended keeps no place, in its own queue or here. An exclusive run is the exception where there is no account: it starts whatever the budget. Of such
     work in this surface's other queues only the account takes the memory off; without it no queue sees another's. Every other hold counts as work that ends: a CI job's, a lease, an agent's.
     A peer known only by its reading says there whether all it books never ends; an older tman does not say, and is waited for. Model `peer-never-ends.kdl`.
   - *Without this account* (`observe` or `off`) no room is kept over both surfaces, so a stream of jobs there can keep a large run here waiting without a bound.

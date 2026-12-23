@@ -757,8 +757,8 @@ public static class Arbiter
             var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
                 && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOf));
             if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
-            // an exclusive run waits for the runs here, whatever the budget and the other surface
-            var heldByPeer = w.Exclusive ? null : Capacity.HeldByPeer(cost, admitted.Select(Admission.ChargeOf).ToList(), effective, queue, surface);
+            // an exclusive run starts whatever the budget and the other surface book, except past the memory of the machine's one account
+            var heldByPeer = w.Exclusive && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective) ? null : Capacity.HeldByPeer(cost, admitted.Select(Admission.ChargeOf).ToList(), effective, queue, surface);
             var note = new WaitNote
             {
                 Position = Admission.Position(w, seen),
