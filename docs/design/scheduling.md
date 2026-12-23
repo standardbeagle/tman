@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A6, INV-A9 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `recent-peak.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A7, INV-A9 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl`, `recent-peak.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -1226,6 +1226,13 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     waiter that does not fit. Not one that drains its queue: nothing says when the room comes back, so nothing can show the pass would not delay it.
   - *A waiter that only the user's own programs keep out keeps no room* (INV-D3): nobody knows when they end.
   Model `machine-memory.kdl`.
+  - *The user's programs inside a VM* are covered by the VM's half of the reserve, and not charged beside its queue, only where the VM is
+    at least twice the reserve (`Capacity.HoldsReserve`; the floor uses the same rule, and also on a machine with one surface, where admission always covers the whole reserve). A smaller VM's budget has nothing left out
+    for the reserve, so there their memory is charged in full. The other side keeps its own half and no more, so what the small VM
+    does not cover is charged once too often, never once too little. The same holds in a small VM whose budget is cut by the
+    machine's memory and not by its own size: the reserve is already out of that budget (16 GB machine, 8 GB VM, 6 GB reserve, 5 GB budget),
+    and the user's memory comes off it as well. A run can wait longer there, until that memory drops; build4's budget is cut by its own size. build4's 3.9 GB distro on a machine
+    that reserves 6 GB counted 3 GB of them as nothing (2026-12-23). Model `small-vm-reserve.kdl`.
 - **A6. One precedence table for admission.** Today the order lives in the shape of `Admits`. The doc
   of record is this table; every row is a predicate, and the projection calls the same predicates
   (P5). A row may be overridden only by the rows named in its last column.
@@ -1261,6 +1268,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - `INV-A6 never-ending-work-is-not-waited-for`: a run, not an exclusive one, past the cores that work which never ends leaves starts once it is otherwise alone on the machine, never past the
   memory that work holds, never beside work of the other surface that ends, and never in the room kept for an earlier waiter there (`peer-never-ends.kdl`: a wait for
   ever is a deadlock; `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`).
+- `INV-A7 reserve-only-where-held`: a surface takes the user's memory as covered by the reserve only on a machine of its own or in a VM of twice the reserve or more, and
+  then never makes work wait for it (`small-vm-reserve.kdl` `the-vm-holds-what-it-admits`; the waiting is a deadlock).
 - `INV-A9 past-the-cores-only-on-lasting-room`: a start past the core limit fits what the busiest of the last 75 s left, or is a starving waiter's; before `B` no such start
   happens while the machine is slowed, and a starving one stays within 1.25 × the budget; from `B` nothing in A9 holds a starving waiter (`recent-peak.kdl`:
   `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`; the waiting without the bound is a deadlock).
@@ -1268,7 +1277,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
   the written time, real use, the live figure or the kept room each fail; `peer-never-ends.kdl` (INV-A6), whose variants are in
-  `peer-never-ends-unprotected.sh`; `recent-peak.kdl` (INV-A9), one failing variant for each part and one without the longest wait. Add `memory-shed.kdl`: Floor (Open, Breached),
+  `peer-never-ends-unprotected.sh`; `small-vm-reserve.kdl` (INV-A7), whose two variants fail;
+  `recent-peak.kdl` (INV-A9), one failing variant for each part and one without the longest wait. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
   `no-victim-is-recorded`.
