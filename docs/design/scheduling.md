@@ -1170,8 +1170,10 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   - *Cores* are one sum too: both surfaces' bookings stay within the machine's cores less the reserve, whatever the VM was given. A run
     alone in its queue is not alone while this surface's other queues have work: past the budget it waits for them, as for the other surface.
   - *Work that never ends is not waited for*, on the other surface or in this surface's other queues, with or without this account: a service, or the hold of a standing container (label
-    `kind=container`). A run past the cores would wait for it for ever (INV-D3). It starts alone past the cores only. What such work on the other surface holds of the memory stays held, so the
-    run's memory has to fit beside it, and a run whose memory does not fit keeps no room. Every other hold counts as work that ends: a CI job's, a lease, an agent's.
+    `kind=container`). A run past the cores would wait for it for ever (INV-D3). It starts alone past the queue's budget, as with that surface
+    idle, but what such work on the other surface holds of the memory stays held: the run's memory has to fit what that work leaves of this surface's, and a run it does not
+    fit once all else has ended keeps no place, in its own queue or here. An exclusive run is the exception where there is no account: it starts whatever the budget. Of such
+    work in this surface's other queues only the account takes the memory off; without it no queue sees another's. Every other hold counts as work that ends: a CI job's, a lease, an agent's.
     A peer known only by its reading says there whether all it books never ends; an older tman does not say, and is waited for. Model `peer-never-ends.kdl`.
   - *Without this account* (`observe` or `off`) no room is kept over both surfaces, so a stream of jobs there can keep a large run here waiting without a bound.
   - *One step.* A pass that may admit holds one lock both surfaces take: `machine.gate` in the Windows store, held open. Reading the bookings,
@@ -1199,7 +1201,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   | 1 | Guard open (pressure, floor, maintenance drain) | running hold |
   | 2 | Counted slots free (`slots`, `--also-queue`, agent slots) | nothing |
   | 3 | No admitted exclusive run (and, for an exclusive waiter, nothing admitted) | a non-strict exclusive waiter past `S0` beside unfinished finite runs; never an `exclusive strict` one |
-  | 4 | Peer surface's work leaves room (past the cores alone, only beside work there that never ends, A7); where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation or exclusive start, measured room, or `start-now` |
+  | 4 | Peer surface's work leaves room (past the cores alone, only beside work there that never ends, A7); where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation start, measured room, or `start-now`. An exclusive start passes the cores, and without the account the bookings' memory too; never the account's |
   | 5 | Memory fits: booked budget, or measured room with margin | lone-run rule; starvation start (past the booked budget only, one past and none while over; never past measured room, margin waived; with no fresh measured reading, today's rule, S3a); running hold |
   | 6 | Cores fit, or CPU-capped admission at ≥ the floor | starvation start |
   | 7 | User reserve untouched | `start-now` by the user only |
@@ -1222,7 +1224,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   the two admit in time; and none starts while less than its booking and the reserve is free (`machine-memory.kdl`
   `the-machine-is-never-overbooked`, `a-start-fits-what-is-free`). Later work on either surface leaves the room an earlier waiter is
   kept (`later-work-leaves-the-room-kept-for-an-earlier-waiter`). Work that outgrows its booking can still pass it, and then nothing more starts.
-- `INV-A6 never-ending-work-is-not-waited-for`: a run past the cores that work which never ends leaves starts once it is otherwise alone on the machine, never past the
+- `INV-A6 never-ending-work-is-not-waited-for`: a run, not an exclusive one, past the cores that work which never ends leaves starts once it is otherwise alone on the machine, never past the
   memory that work holds, never beside work of the other surface that ends, and never in the room kept for an earlier waiter there (`peer-never-ends.kdl`: a wait for
   ever is a deadlock; `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`).
 

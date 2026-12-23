@@ -209,7 +209,8 @@ public static class Capacity
         if (!surface.Limits) return queue;
         var cut = queue with
         {
-            Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface), PeerStays = PeerStays(surface),
+            Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface),
+            PeerStays = PeerStays(surface) ? (surface.MemMb.Value, Math.Min(Host.MemMb, surface.MemMb.Value + PeerEndingMb(surface))) : null,
         };
         return surface.Machine is { Setting.Mode: Config.Switch.On } m ? OnTheMachine(cut, queue, surface, m) : cut;
     }
@@ -241,6 +242,10 @@ public static class Capacity
     internal static bool PeerStays(Surface surface) => PeerBooks(surface) is { } p
         && (p.Runs is { } runs ? runs.Any(r => Books(r) && Admission.NeverEnds(r)) : p.Load?.NeverEnds == true);
 
+    /// <summary>The memory booked by the other surface's work that ends; 0 where only its reading is known, which says all of it stays or nothing.</summary>
+    static long PeerEndingMb(Surface surface) =>
+        surface.Peer?.Runs?.Where(r => Books(r) && !Admission.NeverEnds(r)).Sum(r => r.AdmittedMemMb ?? 0) ?? 0;
+
     static PeerReading? PeerBooks(Surface surface) =>
         surface.Peer is { Reachable: true } p && (p.Cores > 0 || p.MemMb > 0 || p.Here is { } h && (h.Cores > 0 || h.MemMb > 0)) ? p : null;
 
@@ -258,17 +263,21 @@ public static class Capacity
         var (cores, mem) = (p.Cores + (p.Here?.Cores ?? 0), p.MemMb + (p.Here?.MemMb ?? 0));
         var without = judged with
         {
-            Cores = Math.Min(queue.Cores, judged.Cores + cores), MemMb = Math.Min(queue.MemMb, judged.MemMb + mem), PeerBusy = false, PeerStays = false,
+            Cores = Math.Min(queue.Cores, judged.Cores + cores), MemMb = Math.Min(queue.MemMb, judged.MemMb + mem), PeerStays = null,
+            // our own other queues are waited for whatever the other surface does (OnTheMachine)
+            PeerBusy = surface.Machine is { Setting.Mode: Config.Switch.On } own && MachineMemory.OtherQueuesBusy(own, queue.Name),
             Machine = judged.Machine is { } m ? m with { Cores = m.Cores + cores, MemMb = m.MemMb + mem } : null,
         };
         if (Admission.Fits(cost, admitted, judged) || !Admission.Fits(cost, admitted, without)) return null;
-        // the largest first, and only a few: the note is one line
-        var named = p.Runs?.Where(Books).OrderByDescending(r => r.AdmittedCores ?? 0).ThenBy(r => r.Id, StringComparer.Ordinal).Take(3)
+        // alone here, a run is held to what the work there that never ends leaves, not to this queue's budget (Admission.Fits)
+        var memLeft = admitted.Count == 0 && !judged.PeerBusy && judged.PeerStays is { } s ? s.NowMb : judged.MemMb;
+        // what ends first, then the largest, and only a few: the note is one line
+        var named = p.Runs?.Where(Books).OrderBy(Admission.NeverEnds).ThenByDescending(r => r.AdmittedCores ?? 0).ThenBy(r => r.Id, StringComparer.Ordinal).Take(3)
             .Select(r => $"{Admission.Who(r)} {r.AdmittedCores ?? 0:0.##}").ToList();
         var more = (p.Runs?.Count(Books) ?? 0) - (named?.Count ?? 0);
         return $"waiting for the other surface of this machine ({(MachineMemory.OnWindows() ? "WSL" : "Windows")}): it has {cores:0.##} cores and {Canon.Mem(mem)} booked"
             + (named is { Count: > 0 } ? $" ({string.Join(", ", named)}{(more > 0 ? $" and {more} more" : "")})" : "")
-            + $"; {judged.Cores:0.##} cores and {Canon.Mem(judged.MemMb)} are left here, and this run needs {cost.Cores:0.##} and {Canon.Mem(cost.MemMb)}";
+            + $"; {judged.Cores:0.##} cores and {Canon.Mem(memLeft)} are left here{(admitted.Count > 0 ? $" ({admitted.Sum(a => a.Cores):0.##} booked by this queue's own runs)" : "")}, and this run needs {cost.Cores:0.##} and {Canon.Mem(cost.MemMb)}";
     }
 
     /// <summary>

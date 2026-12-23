@@ -1,16 +1,15 @@
 // A run larger than what the other surface of the machine leaves, beside work there that never ends: a standing container's hold or a service.
 //
 // The rule (Admission.NeverEnds, Capacity.PeerBusy). A run past the budget starts alone on the whole machine: nothing admitted here, and no
-// work on the other surface that ends. Work there that never ends is not waited for. The run is then past the cores only, never past the
-// memory: what that work holds stays held, so a run whose memory does not fit beside it does not start, and no room is kept for it
-// (StartReachable). It never starts in the room kept for an earlier waiter of the other surface (INV-S2).
+// work on the other surface that ends. Work there that never ends is not waited for. The run then passes the budget, never the
+// memory that work holds: a run whose memory does not fit beside it does not start, and no room is kept for it (StartReachable). It never starts in the room kept for an earlier waiter of the other surface (INV-S2).
 //
 // A wait that never ends must be a world with no step (statewalk check has no liveness): the container never ends, and the run is given up
 // only when nothing can start it and nobody waits behind it.
 //
 // Checked: memory that fits beside the container, or not; a container there or none; a job there that ends, or none; a run admitted here; an
 // earlier waiter there that needs the job's room; a later one that the room kept for the run would hold back.
-// Not modelled: the figures (LoneRunPeerTests), the lock both surfaces take and what is free now (machine-memory.kdl), and work labelled a
+// Not modelled: the figures and a later run in the same queue (LoneRunPeerTests), an exclusive run, which starts whatever the budget, the lock both surfaces take and what is free now (machine-memory.kdl), and work labelled a
 // container's that does end: the run then starts beside it as it would beside a standing one.
 model "peer-never-ends"
 fixture "none"

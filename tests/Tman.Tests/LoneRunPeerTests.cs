@@ -158,7 +158,7 @@ public class LoneRunPeerTests : IDisposable
         var surface = Surface(reachable: true, peerCores: 0.25, peerMem: 512);
         surface = surface with { Peer = surface.Peer! with { Load = new HostLoad.Reading(DateTime.UtcNow, "linux", 0, 0, 0.25, 512, NeverEnds: neverEnds) } };
         Assert.Equal(busy, Capacity.PeerBusy(surface));
-        Assert.Equal(!busy, Capacity.Effective(Six, surface).PeerStays);
+        Assert.Equal(!busy, Capacity.Effective(Six, surface).PeerStays is not null);
     }
 
     [Fact]
@@ -189,6 +189,56 @@ public class LoneRunPeerTests : IDisposable
         var fits = Waiter("runstarve003", new(6, left.MemMb), starving: true);
         Assert.True(Admission.StartReachable(fits, left, [], new(0, 0)));
         Assert.True(Admission.Admits(fits, left, new(6, left.MemMb), false, [fits], [], null));
+    }
+
+    /// <summary>A surface with 24 GB to give, so that the queue's own 8 GB is not what a container's memory is taken from.</summary>
+    static Capacity.Surface Roomy(params RunRecord[] runs) =>
+        WithRuns(runs) with { MemMb = 24 * 1024 - runs.Sum(r => r.AdmittedMemMb ?? 0) };
+
+    [Fact]
+    public void Beside_a_container_a_run_over_its_queues_memory_starts_alone_as_it_does_on_an_idle_machine()
+    {
+        Admission.StarvationBound = TimeSpan.FromMinutes(1);
+        var nine = new Admission.AdmissionCost(1, 9 * 1024);
+        Assert.True(Admission.Fits(nine, [], Capacity.Effective(Six, Roomy())), "with the other surface idle");
+        var left = Capacity.Effective(Six, Roomy(Container()));
+        Assert.True(Admission.Fits(nine, [], left));
+        Assert.True(Admission.FitsBesideOutside(nine, new(0.2, 256), left));
+        Assert.True(Admission.StartReachable(Waiter("runnine00001", nine), left, [], null));
+        Assert.Null(Capacity.HeldByPeer(nine, [], left, Six, Roomy(Container())));
+        // what the container leaves of the machine is the limit
+        var most = 24L * 1024 - 512;
+        Assert.True(Admission.Fits(new(1, most), [], left));
+        Assert.False(Admission.Fits(new(1, most + 1), [], left));
+        Assert.False(Admission.FitsBesideOutside(new(1, most + 1), new(0.2, 256), left));
+        Assert.False(Admission.Fits(nine, [], Capacity.Effective(Six, Roomy(Container(), CiJob()))), "nor beside work there that ends");
+    }
+
+    [Fact]
+    public void A_run_whose_memory_a_container_holds_does_not_drain_its_own_queue()
+    {
+        var queue = Six with { BackfillUntil = TimeSpan.FromMinutes(5) };
+        var left = Capacity.Effective(queue, WithRuns(Container()));
+        RunRecord Old(long memMb)
+        {
+            var r = Waiter("runolder0001", new(6, memMb));
+            r.QueuedUtc = DateTime.UtcNow - TimeSpan.FromMinutes(20);
+            return r;
+        }
+        var later = Waiter("runlater0001", Small);
+        bool Later(RunRecord older, NamedQueue q) => Admission.Admits(later, q, Small, false, [older, later], [], null);
+        Assert.True(Later(Old(left.MemMb + 1), left), "nothing that ends would let the older run start");
+        Assert.False(Later(Old(left.MemMb), left), "one that can start keeps its place");
+        // it fits once the CI job there has ended: it keeps its place meanwhile
+        var beside = Capacity.Effective(queue, WithRuns(Container(), CiJob()));
+        Assert.True(left.MemMb > beside.MemMb);
+        Assert.False(Later(Old(left.MemMb), beside));
+        Assert.True(Later(Old(left.MemMb + 1), beside));
+        // an exclusive run starts whatever the budget, so it keeps its place as before
+        var alone = Old(left.MemMb + 1);
+        alone.Exclusive = true;
+        Assert.False(Later(alone, left));
+        Assert.True(Admission.StartReachable(alone, left, [], null));
     }
 
     // ---- the pass, with the other surface's records in a store of their own
@@ -232,7 +282,6 @@ public class LoneRunPeerTests : IDisposable
         Assert.Contains("cijob0000001", after.Waiting.Gate);
         Assert.Contains("it has 1.75 cores", after.Waiting.Gate);
         Assert.Contains("; 3 cores", after.Waiting.Gate);   // that side publishes no reading, so this side keeps to its share of the 6
-
     }
 
     [Fact]
@@ -243,5 +292,33 @@ public class LoneRunPeerTests : IDisposable
         Assert.NotNull(Capacity.HeldByPeer(new(5, 1024), [], left, Six, surface));
         Assert.Null(Capacity.HeldByPeer(new(5, 1024), [new(4, 1024)], left, Six, surface));   // the work admitted here holds it
         Assert.Null(Capacity.HeldByPeer(new(4, 1024), [], left, Six, surface));               // it fits
+    }
+
+    [Fact]
+    public void The_reason_names_what_ends_first_and_the_memory_the_run_is_held_to()
+    {
+        var surface = Roomy(Container(cores: 2), CiJob());
+        var gate = Capacity.HeldByPeer(new(5, 1024), [], Capacity.Effective(Six, surface), Six, surface)!;
+        Assert.True(gate.IndexOf("cijob0000001", StringComparison.Ordinal) < gate.IndexOf("container001", StringComparison.Ordinal), gate);
+        surface = Roomy(Container());
+        gate = Capacity.HeldByPeer(new(1, 24 * 1024), [], Capacity.Effective(Six, surface), Six, surface)!;
+        Assert.Contains($"{Canon.Mem(24 * 1024 - 512)} are left here, and", gate);
+    }
+
+    [Fact]
+    public void A_waiter_that_runs_alone_is_not_said_to_wait_for_the_other_surface()
+    {
+        using var peer = new TempDir();
+        Machine(_home, peer);
+        SaveThere(peer, CiJob());
+        var here = Admitted("runhere00001", 1, 512, hold: false);
+        Store.Save(here);
+        var run = Waiter("alone0000001", new(3, 1024));
+        (run.Arbitrated, run.Exclusive) = (true, true);
+        Store.Save(run);
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromSeconds(10)));
+        var after = Store.Load(run.Id)!;
+        Assert.Null(after.AdmittedUtc);
+        Assert.DoesNotContain("other surface", after.Waiting?.Gate ?? "");
     }
 }
