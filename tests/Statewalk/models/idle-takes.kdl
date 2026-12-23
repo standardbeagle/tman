@@ -1,0 +1,229 @@
+// An idle machine takes a run that waits on another (docs/design/scheduling.md, §11 N10). DESIGN ONLY: nothing is built. The run `r` waits in the
+// line of its home; `taker` has room. fleet-run on the hub drives the hand-over, and may stop at any step for good.
+//
+// The rule. Home marks the entry offered: it keeps its place, its age and any room kept for it, and is not started while the offer stands. The
+// taker then books it under its own gate as the newest run in its line, or refuses. Home's record `moved` is the hand-over: one write, taken
+// only while the offer stands. The taker starts the run only after it. A booking not confirmed lapses, and lapses before the offer does; a request
+// that arrives after the offer has ended is refused. A run handed over whose booking lapsed is placed again from the ledger with the age it had.
+//
+// The taker has 2 units. `local` runs on 1 of them; `big`, a run of the taker's own line, needs both and holds its reservation from the moment it
+// waits; r needs 1. Behind big, r is taken only when it ends before `local` does. A pinned run is never offered.
+//
+// The hub may stay away for good. The run then starts at home or, once handed over, on the taker; when it is in neither place, `resumed` is the ledger's part
+// (N6), and without it that world is a deadlock.
+//
+// Not modelled: a prediction that is wrong (a run that ends later than predicted: §13), a machine that restarts or cannot be reached (N3's tombstones,
+// partition.kdl), several runs asking one taker at once (its gate orders them), and the numbers of the time limits, only their order.
+//
+// idle-takes-unprotected.sh takes each protection out; every variant must fail.
+model "tman-idle-takes"
+fixture "none"
+
+actor "hub" role="caller"
+actor "machine" role="runner"
+
+machine "Pin" {
+    state "Unset" initial=#true
+    state "Pinned" terminal=#true observe="submitted with --host"
+    state "Free" terminal=#true
+    instance "pin"
+    action "isPinned" environment=#true {
+        move from="Unset" to="Pinned"
+        roles "caller"
+    }
+    action "isFree" environment=#true {
+        move from="Unset" to="Free"
+        roles "caller"
+    }
+}
+
+machine "Length" {
+    state "Unset" initial=#true
+    state "Short" terminal=#true observe="ends, by its p90, before local does"
+    state "Long" terminal=#true observe="ends after it, or nobody knows"
+    instance "length"
+    action "isShort" environment=#true {
+        move from="Unset" to="Short"
+        roles "caller"
+    }
+    action "isLong" environment=#true {
+        move from="Unset" to="Long"
+        roles "caller"
+    }
+}
+
+machine "HomeEntry" {
+    state "Waits" initial=#true observe="in home's line, at its place"
+    state "Offered" observe="the same place; home does not start it while the offer stands"
+    state "Moved" observe="home's record says handed over: this attempt never starts here"
+    state "Started" terminal=#true observe="admitted at home"
+    state "Settled" terminal=#true observe="handed over, and it ran on the taker"
+    field "age" type="int" initial=1 bound=1 observe="1: the age it has had since it was submitted; 0: counted anew"
+    instance "home"
+    action "homeStarts" environment=#true {
+        move from="Waits" to="Started"
+        roles "runner"
+    }
+    action "offerLapses" environment=#true description="its time limit is longer than the booking's" {
+        requires "booking in (None, NotNeeded)"
+        move from="Offered" to="Waits"
+        roles "runner"
+    }
+    action "settled" {
+        requires "booking is Ended"
+        move from="Moved" to="Settled"
+        roles "runner"
+    }
+}
+
+machine "Booking" {
+    state "None" initial=#true observe="the taker holds nothing for r"
+    state "Booked" observe="room held for r, for a short time; no run of the taker's line held a reservation"
+    state "BookedBehind" observe="the same, while big held its reservation"
+    state "Runs"
+    state "RunsBehind"
+    state "Ended" terminal=#true
+    state "NotNeeded" terminal=#true observe="r started at home"
+    instance "booking"
+    action "booked" description="the taker's pass, under its gate" {
+        requires "home is Offered and big in (Unset, Never, Ended)"
+        move from="None" to="Booked"
+        roles "runner"
+    }
+    action "bookedBehind" description="beside big's reservation: r ends before big could start" {
+        requires "home is Offered and big is Waits and local is Runs and length is Short"
+        move from="None" to="BookedBehind"
+        roles "runner"
+    }
+    action "bookingLapses" environment=#true {
+        move from="Booked" to="None"
+        move from="BookedBehind" to="None"
+        roles "runner"
+    }
+    action "confirmed" description="the taker starts r" {
+        requires "home is Moved"
+        move from="Booked" to="Runs"
+        move from="BookedBehind" to="RunsBehind"
+        roles "runner"
+    }
+    action "rEnds" environment=#true {
+        move from="Runs" to="Ended"
+        move from="RunsBehind" to="Ended"
+        roles "runner"
+    }
+    action "notNeeded" {
+        requires "home is Started"
+        move from="None" to="NotNeeded"
+        roles "runner"
+    }
+}
+
+machine "Hub" {
+    state "Watches" initial=#true observe="fleet-run waits for r and asks other machines"
+    state "Asks" observe="the offer stands, as far as it knows; it has asked the taker"
+    state "HasRoom" observe="the taker answered: booked"
+    state "HandedOver" observe="home answered: moved"
+    state "Away" observe="gone, or cut off; its ledger stays"
+    state "Done" terminal=#true
+    instance "hub"
+    action "offers" {
+        requires "pin is Free and home is Waits and not (length is Unset)"
+        move from="Watches" to="Asks"
+        effect instance="home" from="Waits" to="Offered"
+        roles "caller"
+    }
+    action "answered" {
+        requires "booking in (Booked, BookedBehind)"
+        move from="Asks" to="HasRoom"
+        roles "caller"
+    }
+    action "refused" description="no room there: the offer is withdrawn" {
+        requires "booking is None"
+        move from="Asks" to="Watches"
+        effect instance="home" from="Offered" to="Waits"
+        roles "caller"
+    }
+    action "offerIsOver" description="home answers that the offer has lapsed" {
+        requires "home in (Waits, Started)"
+        move from="Asks" to="Watches"
+        move from="HasRoom" to="Watches"
+        roles "caller"
+    }
+    action "handsOver" description="home writes `moved`: the hand-over" {
+        requires "home is Offered"
+        move from="HasRoom" to="HandedOver"
+        effect instance="home" from="Offered" to="Moved"
+        roles "caller"
+    }
+    action "placedAgain" description="the booking lapsed first: back in line with its age" {
+        requires "home is Moved and booking is None"
+        move from="HandedOver" to="Watches"
+        effect instance="home" from="Moved" to="Waits"
+        set "home.age" "1"
+        roles "caller"
+    }
+    action "goesAway" environment=#true {
+        move from="Watches" to="Away"
+        move from="Asks" to="Away"
+        move from="HasRoom" to="Away"
+        move from="HandedOver" to="Away"
+        roles "caller"
+    }
+    action "resumed" description="the ledger's intent, by a new fleet-run" {
+        requires "home is Moved and booking is None"
+        move from="Away" to="Watches"
+        effect instance="home" from="Moved" to="Waits"
+        set "home.age" "1"
+        roles "caller"
+    }
+    action "done" {
+        requires "home in (Started, Settled)"
+        move from="Watches" to="Done"
+        move from="HandedOver" to="Done"
+        move from="Away" to="Done"
+        roles "caller"
+    }
+}
+
+machine "LocalRun" {
+    state "Runs" initial=#true
+    state "Ended" terminal=#true
+    instance "local"
+    action "localEnds" environment=#true description="after a run taken because it ends sooner" {
+        requires "not (length is Short and booking in (BookedBehind, RunsBehind))"
+        move from="Runs" to="Ended"
+        roles "runner"
+    }
+}
+
+machine "BigRun" {
+    state "Unset" initial=#true
+    state "Never" terminal=#true
+    state "Waits" observe="first in the taker's line, its start reserved: when local ends"
+    state "Runs"
+    state "Ended" terminal=#true
+    instance "big"
+    action "bigNever" environment=#true {
+        move from="Unset" to="Never"
+        roles "runner"
+    }
+    action "bigArrives" environment=#true {
+        move from="Unset" to="Waits"
+        roles "runner"
+    }
+    action "bigStarts" {
+        requires "local is Ended and booking in (None, NotNeeded, Ended)"
+        move from="Waits" to="Runs"
+        roles "runner"
+    }
+    action "bigEnds" environment=#true {
+        move from="Runs" to="Ended"
+        roles "runner"
+    }
+}
+
+invariant "runs-once" "not (home is Started and booking in (Runs, RunsBehind, Ended))"
+invariant "booked-on-one-machine" "not (home is Started and booking in (Booked, BookedBehind))"
+invariant "a-taken-run-never-delays-a-reservation" "not (big is Waits and local is Ended and booking in (BookedBehind, RunsBehind))"
+invariant "a-pinned-run-stays" "not (pin is Pinned) or booking in (None, NotNeeded)"
+invariant "age-kept" "home.age == 1"
