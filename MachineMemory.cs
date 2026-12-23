@@ -499,8 +499,8 @@ internal sealed class MachineGate : IDisposable
                 if (!Directory.Exists(folder)) failed = $"{folder} is not there";
                 else return Open(local, path);
             }
-            // refused by the other side's handle: a sharing violation on Windows, EACCES from WSL
-            catch (IOException e) when ((e.HResult & 0xFFFF) is 32 or 33 or 11) { s_refused = null; }
+            // refused by the other side's handle: a sharing violation on Windows, EACCES from WSL; held on this side, "would block" (11 on Linux, 35 on macOS)
+            catch (IOException e) when ((e.HResult & 0xFFFF) is var code && (code is 32 or 33 || code == (OperatingSystem.IsMacOS() ? 35 : 11))) { s_refused = null; }
             catch (IOException e) { failed = e.Message; }
             catch (UnauthorizedAccessException e)
             {
