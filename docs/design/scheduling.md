@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7 | INV-A1..A6 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A6, INV-A9 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `recent-peak.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -223,7 +223,7 @@ Every policy below applies one of these.
   drainer's projected start no later (`KeepsTheHeadsStart`, 0.27).
 - *Starvation bound.* Past 5 min of line time a waiter starts as soon as no finite run is admitted,
   even beside holds, services and outside load, one admission past the budget
-  (`Admits`, `StarvationStarts`). A run idle for 2 h (A1) is not waited for either, by a waiter that ends
+  (`Admits`, `StarvationStarts`). Until `B` that is at most a quarter past the cores, and not while the pressure gate says slowed (§7 A9). A run idle for 2 h (A1) is not waited for either, by a waiter that ends
   and whose memory and slots fit beside it: a server started without `--service` never ends, and nothing says so.
   The rule and every projection of a start (by the bookings, by the measured room, in the report) ask that
   one question (`StartsBesideIdle`): where they differ, later runs pass the waiter for as long as the idle
@@ -425,7 +425,7 @@ Every policy below applies one of these.
   except an earlier commitment, a fits-beside passer, a user `start-now`, or a hold of running work; every run admitted ahead
   of it before `C` was projected to end by `min(C, projected start)` or to fit beside it.
 - `INV-S3 starving-starts`: a waiter past `S0` with no finite run admitted is admitted at the next
-  pass, unless it does not fit the measured room, or a counted slot, an admitted exclusive run, the
+  pass, unless, until `B`, §7 A9 holds it (too far past the cores, or the machine is slowed), or it does not fit the measured room, or a counted slot, an admitted exclusive run, the
   peer surface's work (of what never ends there, only its memory: A7), the user reserve, the guard, a maintenance drain or a promise's moment holds it.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
@@ -1100,6 +1100,10 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
    longer than it is, so fewer pass. A build phase capped hard runs much slower than its mean says.
 4. *Bookings still far exceed use where measured admission only observes.* 6,050 core-hours booked
    against 925 used (2026-12-04 to 15). The ratio has improved since, but it is not re-measured.
+5. *A quiet moment counts as free room.* Free cores come from one reading, at most 30 s wide. A test suite is quiet between
+   its phases, so a run started in such a gap meets the next phase. build1, 2026-12-23: 6.0 busy cores of 6 at 19:16Z, 3.9 at 19:17Z, when a
+   2-core hold was started on them; the starvation rule then added a 5-core run, and at 19:23Z the pressure gate said slowed, at 7.6 booked of 6.
+   A9 replaces this.
 
 **Policy.**
 - **A1. Cores: compress.** Admit on measured cores (with the pressure guard), cap with quotas, and
@@ -1157,6 +1161,36 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   p90 *peak* cores ÷ granted (errs late, P5). (The whole-run mean would be nearly a no-op, since the
   booking already is the p90 of mean cores.)
 - **A5. Overcommit alarms only on its effects** (§14): waits, sustained slowdown, or a severe spike.
+- **A9. Past the core limit only on cores that stayed free, and never onto a machine that is already slowed** (concern: admission / overcommit).
+  Three parts, each for starts that take the booked cores past the budget. A start the bookings allow is judged as before.
+  - *Free cores are what was left at the busiest of the last 75 s.* The pressure watcher keeps its readings of busy cores (one every 5 s, each the
+    mean of 30 s) in its state; busy cores are the highest of those and of the reading now. Fewer than 75 s of readings (a watcher that has just started)
+    is not known, and not known is not free: no start past the bookings until the window is full. A run that has just ended still counts for up to
+    75 s, which only makes a start past the bookings later. Projections (`StartEta`, `ExpectedStart`) begin from the same figure.
+  - *No start past the core limit while the gate says slowed*, whether or not the gate is enforced there: not by measured room, not CPU-capped, not by the
+    starvation rule. Not known (no fresh watcher state) stops the measured and capped starts, as today; it does not stop a starving one.
+  - *The starvation rule goes at most a quarter past the core limit*: what is booked, the waiter with it, is at most 1.25 × the budget.
+    A run booked alone past that is measured against its own booking instead, so it still starts on an idle machine.
+  - *The longest wait.* The last two parts hold a starving waiter only until `B` (15 min of its own waiting time). From then on it starts by the
+    rule as it was: as soon as no finite run is admitted, one start past the budget. So neither part can starve anyone; each costs a waiter at most `B` − `S0` = 10 min
+    beyond what it waited before, plus the runs let past meanwhile, which §3 already bounds.
+  - *Order is untouched.* No part changes a place in line, a drainer's protection (INV-S2) or a head start: each only refuses a start, and the refused
+    waiter keeps its place. A later hold that would use up the quarter an earlier starving waiter still fits in keeps its place behind it.
+  - *Why 75 s.* From the records of 20 to 23 December, of starts past the core limit (worked out from one-minute samples, not a replay). "Full" is the CPU
+    full within 10 min of the start; the waits are upper estimates.
+
+    | Machine | Starts | Refused at 75 s | Full after: refused / let in | Median extra wait | Refused at 310 s | Full after: refused / let in | Median extra wait |
+    |---|---|---|---|---|---|---|---|
+    | build1 | 129 | 48% | 24% / 9% | 7 min | 62% | 21% / 8% | 16 min |
+    | beagle-ab | 62 | 77% | 27% / 14% | 13 min | 95% | 24% / 33% | not worked out |
+    | build3 | 160 | 4% | 14% / 1% | 1 min | 10% | 12% / 1% | not worked out |
+
+    A longer window adds waiting and separates no better. beagle-ab2 had 9 such starts, too few to say.
+  - *Why a quarter.* This is a judgement, not a measured threshold: in the records no size of excess separates the starts that hurt from those that did not.
+    The case above was 27% past.
+  - *The gate itself still only records on the runners.* Enforcing it there would hold every start while it is closed, also those within the
+    bookings: 30 starts on build1, 17 on beagle-ab2, 10 on build3 and none on beagle-ab in the recorded days, of which 3, 1, 0 and 0 were measured starts past the core limit, plus 6 and 5 starvation starts on
+    build1 and beagle-ab2. The part above stops those 15 and leaves the rest alone. Proposal: do not enforce the gate on the runners now; look again once this part has run for a week.
 - **A7. One account of a machine's memory and cores for both surfaces** (concern: admission / overcommit). `machine-memory "off|observe|on"`
   in `scheduler`; observe is the default where there is a `physical-host` with a peer, and only records where it would decide otherwise.
   - *Who is judged by it.* Work whose memory is Windows': everything Windows' tman runs, and what WSL books for Windows (`on=peer`). It is
@@ -1198,12 +1232,12 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 
   | # | Predicate | Overridden by |
   |---|---|---|
-  | 1 | Guard open (pressure, floor, maintenance drain) | running hold |
+  | 1 | Guard open (pressure, floor, maintenance drain); where pressure only records, it still stops starts past the core limit (A9) | running hold; past the core limit, a starving waiter from `B` |
   | 2 | Counted slots free (`slots`, `--also-queue`, agent slots) | nothing |
   | 3 | No admitted exclusive run (and, for an exclusive waiter, nothing admitted) | a non-strict exclusive waiter past `S0` beside unfinished finite runs; never an `exclusive strict` one |
   | 4 | Peer surface's work leaves room (past the cores alone, only beside work there that never ends, A7); where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation start, measured room, or `start-now`. An exclusive start passes the cores, and without the account the bookings' memory too; never the account's |
   | 5 | Memory fits: booked budget, or measured room with margin | lone-run rule; starvation start (past the booked budget only, one past and none while over; never past measured room, margin waived; with no fresh measured reading, today's rule, S3a); running hold |
-  | 6 | Cores fit, or CPU-capped admission at ≥ the floor | starvation start |
+  | 6 | Cores fit the bookings, or what the busiest of the last 75 s left (A9), or CPU-capped admission at ≥ the floor | starvation start: to 1.25 × the budget from `S0`, without that limit from `B` (A9) |
   | 7 | User reserve untouched | `start-now` by the user only |
   | 8 | Line order: every earlier waiter is passed by a per-pass rule and its cutoff (§3 S2) | light lane (after a drainer's `C`, only if it fits beside); the user's `start-now`; running hold; a promised run at its moment passes a waiter whose commitment is younger than the promise (PM3a) |
   | 9 | No promise's moment crossed (§15 `Keeps`) | running hold; the user's `start-now`; a drainer older than the promise (PM3a) |
@@ -1227,11 +1261,14 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - `INV-A6 never-ending-work-is-not-waited-for`: a run, not an exclusive one, past the cores that work which never ends leaves starts once it is otherwise alone on the machine, never past the
   memory that work holds, never beside work of the other surface that ends, and never in the room kept for an earlier waiter there (`peer-never-ends.kdl`: a wait for
   ever is a deadlock; `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`).
+- `INV-A9 past-the-cores-only-on-lasting-room`: a start past the core limit fits what the busiest of the last 75 s left, or is a starving waiter's; before `B` no such start
+  happens while the machine is slowed, and a starving one stays within 1.25 × the budget; from `B` nothing in A9 holds a starving waiter (`recent-peak.kdl`:
+  `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`; the waiting without the bound is a deadlock).
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
   the written time, real use, the live figure or the kept room each fail; `peer-never-ends.kdl` (INV-A6), whose variants are in
-  `peer-never-ends-unprotected.sh`. Add `memory-shed.kdl`: Floor (Open, Breached),
+  `peer-never-ends-unprotected.sh`; `recent-peak.kdl` (INV-A9), one failing variant for each part and one without the longest wait. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
   `no-victim-is-recorded`.
@@ -2508,6 +2545,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
+| `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past` | 7 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
 | `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, `older-commitment-first` | 15 |
 | `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |
