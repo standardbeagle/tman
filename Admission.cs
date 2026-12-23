@@ -911,12 +911,19 @@ public static class Admission
                         {
                             var endsFirst = BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
                             if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
+                            // it may start sooner at fewer cores than it asked for, and that start is kept as well (AtFewestCores)
+                            var fewest = AtFewestCores(d, queue);
+                            if (fewest is not null)
+                            {
+                                endsFirst = BackfillEndsFirst(candidate, fewest, admitted, outside, queue, now) is true;
+                                if (!endsFirst && !KeepsTheHeadsStart(candidate, fewest, admitted, outside, queue, now, measuredStart)) return false;
+                            }
                             // the first drainer in line is the one whose start the projection error lands on (E4)
                             note ??= new PassNote
                             {
                                 Drainer = d.Id, Rule = endsFirst ? "ends-first" : "beside",
                                 EndUtc = endsFirst && candidate.Prediction is { WallSeconds: > 0 } p ? now + TimeSpan.FromSeconds(p.WallSeconds) : null,
-                                DrainerStartUtc = StartEta(CostOf(d), admitted, outside, queue, now, out _, out _, waiter: d),
+                                DrainerStartUtc = StartEta(CostOf(fewest ?? d), admitted, outside, queue, now, out _, out _, waiter: fewest ?? d),
                             };
                         }
                         t_passNote = note;
@@ -1270,6 +1277,17 @@ public static class Admission
     /// </summary>
     static bool Cappable(RunRecord w) =>
         !w.Hold && !w.Exclusive && !w.Service && w.OnLightLane != true && w.AlsoQueues is not { Count: > 0 } && w.CappedFromCores is null;
+
+    /// <summary>
+    /// Waiter <paramref name="w"/> at the fewest cores <paramref name="queue"/> may start it at (<see cref="CapFloor"/>), or null when it starts
+    /// only at what it asked for: CPU-capped admission is not on there (<see cref="NamedQueue.CapsCpu"/>), or it is never capped. The
+    /// earliest it can start is its start at these cores, so whoever passes it may move neither that start nor the one at its full
+    /// cores (<see cref="Admits"/>). Judged at its full cores alone, a run that fitted beside those took the cores it could have started on
+    /// sooner. Model: tests/Statewalk/models/fewest-cores.kdl.
+    /// </summary>
+    internal static RunRecord? AtFewestCores(RunRecord w, NamedQueue queue) =>
+        queue.CapsCpu && Cappable(w) && CostOf(w).Cores is > 0 and var cores && CapFloor(cores) is var floor && floor < cores - 1e-9
+            ? CappedAt(w, floor, cores) : null;
 
     /// <summary>
     /// CPU-capped admission: <paramref name="w"/>, which <see cref="Admits"/> keeps waiting at <paramref name="cost"/>, as it would be admitted

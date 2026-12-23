@@ -51,6 +51,13 @@ public sealed record NamedQueue(
     public bool PeerBusy { get; init; }
 
     /// <summary>
+    /// True where a pass may start a run at fewer cores than it asked for (<see cref="Admission.CoreCapped"/> is on and a CPU quota can hold
+    /// it there), so that a waiter's earliest start is the one at those cores (<see cref="Admission.AtFewestCores"/>). Never declared: whoever
+    /// judges a pass sets it from the machine's switches.
+    /// </summary>
+    public bool CapsCpu { get; init; }
+
+    /// <summary>
     /// The machine's own account, where this surface shares the machine with another and judges by it (<see cref="MachineMemory"/>).
     /// Never declared: <see cref="Capacity.Effective"/> sets it. Null: the budget above is the whole judgement, as before 0.28.8.
     /// </summary>

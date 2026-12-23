@@ -9,6 +9,12 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run that may start with fewer cores keeps that start too.** Where runs are capped (`cpu-capped "on"`), a later run was let past an earlier waiter
+  if it did not delay that waiter's start at the cores it asked for. The waiter could have started sooner on fewer, and the later run could
+  take that away. Both starts are kept now. Design §6, model `tests/Statewalk/models/fewest-cores.kdl`.
+
 ## [0.28.8] - 2026-12-22
 
 ### Added

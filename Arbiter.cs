@@ -467,6 +467,7 @@ public static class Arbiter
         var lightPrograms = LightPrograms();
         // CPU-capped admission (Admission.CoreCapped), where a CPU quota can hold the run to what it is granted
         var capping = Confinement.CanHoldCpuQuota ? CpuCapping(measuredMode) : Config.Switch.Off;
+        effective = effective with { CapsCpu = capping == Config.Switch.On };
         // design §5 I5: a capped run that blocks a waiter takes the cores that have freed up before anything new is admitted; this
         // pass then judges every waiter against the raised booking. Written under the record lock; its runner takes the grant up
         // (RaisedGrant) and raises its quota. A heartbeat that lands first overwrites it, and the next pass raises it again: the booking
