@@ -187,6 +187,14 @@ public class PressureTests : IDisposable
         Assert.Equal(5000, s.BookedMb);
     }
 
+    [Theory]
+    [InlineData(3917, 6144, 3721)] // build4's distro, 2026-12-23: the reserve is larger than the VM, so the other side holds it
+    [InlineData(6144, 6144, 5836)]
+    [InlineData(15_996, 6144, 9852)]
+    [InlineData(32_000, 0, 30_400)]
+    public void TheFloorsLimit_LeavesTheReserve_ExceptInAVmSmallerThanIt(long hostMb, long reserveMb, long limitMb) =>
+        Assert.Equal(limitMb, Watcher.LimitOf(hostMb, reserveMb));
+
     [Fact]
     public void WhatIsExpected_IsUsePlusAMinuteOfGrowth_AndABookingOnlyWhileARunIsNew()
     {
