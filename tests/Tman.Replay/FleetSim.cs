@@ -737,7 +737,7 @@ static class FleetSim
                 if (guest) live.Add(w);
                 var cost = Admission.CostOf(w);
                 var real = Tman.Measured.CandidateCost(w, cost);
-                Func<Admission.AdmissionCost, bool>? fits = !s.Measured ? null : c => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
+                Func<Admission.AdmissionCost, bool, bool>? fits = !s.Measured ? null : (c, _) => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
                 Func<RunRecord, RunRecord?, DateTime?>? starts = !s.Measured ? null : (head, beside) =>
                 {
                     var need = Tman.Measured.CandidateCost(head, Admission.CostOf(head));
@@ -759,7 +759,7 @@ static class FleetSim
                 else if (s.Big > 0 && s.Lead == TimeSpan.Zero)
                 {
                     // promises replace the line's drain: a waiter starts when it fits and no promise is in its way
-                    ok = (Admission.Fits(cost, admitted.Select(Admission.ChargeOf), queue) || fits?.Invoke(cost) == true)
+                    ok = (Admission.Fits(cost, admitted.Select(Admission.ChargeOf), queue) || fits?.Invoke(cost, false) == true)
                         && Promises.Keeps(Claim(j), promised, standing ?? Standing(side, null), Room(side), now);
                 }
                 else ok = Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts)

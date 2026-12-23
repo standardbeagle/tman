@@ -166,8 +166,9 @@ public static class Simulator
         {
             var cost = Admission.CostOf(w);
             var real = Measured.CandidateCost(w, cost);
-            Func<Admission.AdmissionCost, bool>? fits = margin is null ? null
-                : c => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
+            // a run's cores are constant here, so the busiest of the last 75 seconds is what is busy now (A9)
+            Func<Admission.AdmissionCost, bool, bool>? fits = margin is null ? null
+                : (c, _) => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
             Func<RunRecord, RunRecord?, DateTime?>? starts = margin is null ? null : (head, beside) =>
             {
                 var need = Measured.CandidateCost(head, Admission.CostOf(head));
@@ -186,7 +187,7 @@ public static class Simulator
             {
                 // CPU-capped admission, as the arbiter makes it (Admission.CoreCapped)
                 if (!CpuCapped || Admission.CoreCapped(w, queue, cost, live, admitted, null, margin is null ? null : freeCores,
-                        margin is null ? null : (cand, c) => Measured.CandidateCost(cand, c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9,
+                        margin is null ? null : (cand, c, _) => Measured.CandidateCost(cand, c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9,
                         starts) is not { } cap) continue;
                 (w.AdmittedCores, w.CappedFromCores) = (cap.Cost.Cores, cost.Cores);
                 real = Measured.CandidateCost(w, cap.Cost);
