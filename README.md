@@ -801,7 +801,7 @@ would have waited. `on` holds admission.
 | --- | --- | --- |
 | `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
 | `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second | the same |
-| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`, where there is more memory than that: a VM smaller than the reserve leaves it to the other side) | 30 s under 95% of that limit |
+| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory: a smaller VM leaves it to the other side) | 30 s under 95% of that limit |
 
 What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
 nothing. High CPU use, full swap and large bookings are never reasons. A job stalled at its own limit is its own affair.
