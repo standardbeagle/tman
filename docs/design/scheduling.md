@@ -2440,8 +2440,14 @@ this counts as no difference. "First waiters" are the runs that were first past 
 | 32 cores, 22 Dec 10:00 to 11:45 | 1629 → 1856 (+14%) | 5 / 34 | 7 / 11 of 219 |
 | 32 cores, 22 Dec 17:25 to 18:12 | 666 → 738 (+11%) | 5 / 26 | 6 / 2 of 99 |
 
-So it shows whether a rule acts, and it cannot rank two rules whose totals differ by less than about a quarter. Such a decision rests on the invariants and the models. What moves in
-reality, over these windows, and what the replay does with it:
+The totals are 2 to 24% off. Part of that is not the tool's: every window was recorded under an older tman than the rules replayed, and the two parts
+cannot be told apart from these recordings.
+
+**A replay result may support a scheduling decision only when its effect is larger than the baseline error of that same window.** Otherwise the replay shows
+whether a rule acts, and the decision rests on the invariants and the models. Before the replay is used again, for the room kept for a waiting CI booking too (§17.1), the
+baseline is recorded afresh under the version that is then running, over a few ordinary days.
+
+What moves in reality, over these windows, and what the replay does with it:
 
 | Input | How far it moves | In the replay |
 |---|---|---|
