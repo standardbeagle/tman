@@ -264,6 +264,8 @@ public sealed class RunRecord
         State = RunState.Killed;
         KillReason = reason;
         KillRequested = true;
+        // in the one write that ends it: whoever released the hold puts its figures on the record next
+        Released = Hold && reason.StartsWith(Program.ReleasedReason, StringComparison.Ordinal);
     }
 
     /// <summary>

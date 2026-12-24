@@ -204,6 +204,45 @@ public class HoldWaitTests : IDisposable
         Assert.False(owner.HasExited);
     }
 
+    // a hold with a tman process was killed in the same breath as it was asked to end: no `ended` line, and a signal's exit
+    [Fact]
+    public async Task KillingAWaitingHold_LetsItSayItEnded_AndExitAsStoppedByTman()
+    {
+        await HoldFor(Owner());                                   // takes the agents queue's one slot
+        using var waiter = Start("hold", "--queue", "agents", "--pid", Owner().Id.ToString(), "--wait", "--json");
+        var id = waiter.Next(e => e.GetProperty("event").GetString() == "waiting", TimeSpan.FromSeconds(30)).GetProperty("id").GetString()!;
+
+        var killed = await Tman("kill", id);
+        Assert.True(killed.Exit == 0, killed.Err);
+
+        var ended = waiter.Next(e => e.GetProperty("event").GetString() == "ended", TimeSpan.FromSeconds(30));
+        Assert.Equal(id, ended.GetProperty("id").GetString());
+        Assert.True(waiter.Proc.WaitForExit(30_000));
+        Assert.Equal(Runner.ExitStoppedByTman, waiter.Proc.ExitCode);
+        Assert.Equal("cancelled", (await Run(id)).GetProperty("endReason").GetString());
+    }
+
+    [Fact]
+    public async Task KillingAKeptHold_LetsItEndItself_AndExitAsStoppedByTman()
+    {
+        using var hold = Start("hold", "--queue", "agents", "--label", "sw=kept");
+        string? id = null;
+        for (var i = 0; i < 300 && id is null; i++)
+        {
+            var list = await Tman("list", "--json", "--label", "sw=kept");
+            id = Parse(list.Out).GetProperty("runs").EnumerateArray()
+                .Where(r => r.GetProperty("state").GetString() == "running").Select(r => r.GetProperty("id").GetString()).FirstOrDefault();
+        }
+        Assert.NotNull(id);
+
+        var killed = await Tman("kill", id!);
+        Assert.True(killed.Exit == 0, killed.Err);
+
+        Assert.True(hold.Proc.WaitForExit(30_000));
+        Assert.Equal(Runner.ExitStoppedByTman, hold.Proc.ExitCode);
+        Assert.Equal("killed", (await Run(id!)).GetProperty("endReason").GetString());
+    }
+
     [Fact]
     public async Task Release_RecordsWhatTheOwnerMeasured_AsTheHoldsUse()
     {

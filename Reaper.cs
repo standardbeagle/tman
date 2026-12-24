@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Tman;
 
 public static class Reaper
@@ -159,22 +161,8 @@ public static class Reaper
     /// </summary>
     public static bool KillRun(RunRecord r, string reason)
     {
-        // a detached hold has no process of its own — Pid is 0, and its runner fields name the
-        // owner, which a kill of the hold must never touch — so its record is ended here
-        if (r.Detached)
-        {
-            var end = EndDetachedHold(r.Id, HoldTransfer.LockWait, now => { now.EndOnKillRequest(reason); return true; });
-            if (NotLookedAt(end) is not { } why) return true;
-            Console.Error.WriteLine($"tman: hold {r.Id} not ended: {why}");
-            return false;
-        }
-        Store.RequestKill(r.Id, reason);
-        // a queued waiter parks on its queue's event file, so the request alone reaches a running
-        // child's runner but never a waiter: touch the queue so the waiter wakes now rather than at
-        // the backstop. Covers `tman kill <id|name|all>` and both --replace sites, which all kill
-        // through here.
-        if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
-        foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
+        if (r.Hold) return EndHold(r, reason, now => now.EndOnKillRequest(reason));
+        AskToEnd(r, reason);
         // an elevated run this tman may not end: its own runner, elevated too, reads the request on its next tick and ends it
         if (RunnerAlive(r) && ProcUtil.IsMineButClosed(r.Pid, r.ChildStartUtc, r.ChildStartTicks))
         {
@@ -193,6 +181,78 @@ public static class Reaper
             return true;
         });
         return true;
+    }
+
+    /// <summary>
+    /// Leaves the kill request and wakes whoever reads it. A queued waiter parks on its queue's event file, so
+    /// the request alone reaches a running child's runner but never a waiter: the queue is touched so the waiter
+    /// wakes now rather than at the backstop.
+    /// </summary>
+    static void AskToEnd(RunRecord r, string reason)
+    {
+        Store.RequestKill(r.Id, reason);
+        if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
+        foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
+    }
+
+    /// <summary>
+    /// How long a hold a tman process keeps is given to end itself before that process is killed. One still waiting in
+    /// line gets three times that: it sees the request when it wakes, at its backstop (10 s) if the wake was missed.
+    /// </summary>
+    internal static TimeSpan HoldGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long a killed process is waited for: it is gone a moment later, or the kernel is still at it.</summary>
+    static readonly TimeSpan GoneWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Ends a hold for `tman release` and `tman kill`: true once it has ended, false when it still lives, which is
+    /// said on stderr. A hold with a tman process is asked first, and given <see cref="HoldGrace"/>: that process
+    /// writes the outcome, tells its caller (`hold --json`'s <c>ended</c> line) and exits with tman's own code, none
+    /// of which it can do once killed. <paramref name="seen"/> only says which hold is meant. A `hold --wait` that
+    /// is being admitted detaches and exits without looking at the request, so what the hold is — kept or detached —
+    /// is read again until it has ended: a detached one is ended here, by <paramref name="endDetached"/>. A record that
+    /// cannot be read is no news: the hold counts as what it last was.
+    /// </summary>
+    internal static bool EndHold(RunRecord seen, string reason, Action<RunRecord> endDetached)
+    {
+        if (!seen.Detached)
+        {
+            AskToEnd(seen, reason);
+            var kept = seen;
+            var since = Stopwatch.GetTimestamp();
+            while (StillKept() && RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < (kept.State == RunState.Queued ? 3 * HoldGrace : HoldGrace))
+                Thread.Sleep(50);
+            if (StillKept())
+            {
+                if (!ProcUtil.KillTree(kept.Pid, kept.ChildStartUtc, kept.ChildStartTicks)) return false;
+                // from the moment it is gone the record is what it last wrote
+                since = Stopwatch.GetTimestamp();
+                while (RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < GoneWait) Thread.Sleep(10);
+            }
+
+            bool StillKept()
+            {
+                if (Store.TryLoad(seen.Id, out var now))
+                {
+                    if (now is not { IsFinished: false, Detached: false }) return false;
+                    kept = now;
+                }
+                return true;
+            }
+        }
+        var end = EndDetachedHold(seen.Id, HoldTransfer.LockWait, now => { endDetached(now); return true; });
+        if (end is HoldEnd.Ended or HoldEnd.AlreadyEnded) return true;
+        // kept to the last by a process that is gone and wrote no outcome
+        if (end is HoldEnd.Left && Store.ChangeIfStill(seen.Id, now =>
+            {
+                if (now.Detached || RunnerAlive(now)) return false;
+                now.EndOnKillRequest(reason);
+                now.HeartbeatUtc = DateTime.UtcNow;
+                return true;
+            }) is not null) return true;
+        if (Store.TryLoad(seen.Id, out var left) && left is not { IsFinished: false }) return true;
+        Console.Error.WriteLine($"tman: hold {seen.Id} has not ended: {NotLookedAt(end) ?? "its record could not be changed; try again"}");
+        return false;
     }
 
     /// <summary>What became of an attempt to end a detached hold (<see cref="EndDetachedHold"/>).</summary>

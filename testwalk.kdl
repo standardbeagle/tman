@@ -171,16 +171,20 @@ tier "races-replace" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
-  build "rm" "-rf" ".statewalk/features/race-replace-races-replace" ".statewalk/features/race-hold-end-races-replace"
+  build "rm" "-rf" ".statewalk/features/race-replace-races-replace" ".statewalk/features/race-hold-end-races-replace" ".statewalk/features/race-hold-detach-races-replace"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace-races-replace"
   statewalk "gen" "tests/Statewalk/models/race-hold-end.kdl" "--out" ".statewalk/features/race-hold-end-races-replace"
+  statewalk "gen" "tests/Statewalk/models/race-hold-detach.kdl" "--out" ".statewalk/features/race-hold-detach-races-replace"
   statewalk "check" "tests/Statewalk/models/race-replace.kdl"
   statewalk "check" "tests/Statewalk/models/race-hold-end.kdl"
   // each half of the protection taken out must fail check
   build "sh" "tests/Statewalk/models/race-hold-end-unprotected.sh"
+  statewalk "check" "tests/Statewalk/models/race-hold-detach.kdl"
+  build "sh" "tests/Statewalk/models/race-hold-detach-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace-races-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-hold-end.kdl" ".statewalk/features/race-hold-end-races-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/race-hold-detach.kdl" ".statewalk/features/race-hold-detach-races-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
 // The admission models (tests/Statewalk/models/admission.kdl and admission_lane.kdl, README "The admission models"): measured
@@ -239,6 +243,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-admit.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-replace.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-hold-end.kdl"
+  statewalk "tlc" "tests/Statewalk/models/race-hold-detach.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/machine-memory.kdl"
