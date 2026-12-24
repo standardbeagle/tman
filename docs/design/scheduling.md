@@ -1207,10 +1207,6 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     come (32-core runner, 2026-12-24: measured memory at -3.3 GB with 42 runs waiting). tman reads the process that runs the machine instead, and what is still
     to come is the booking less what that process has *now*, not its peak: a machine started again takes its memory a second time. A
     machine tman cannot find has no reading, keeps its whole booking and is never idle. Model `vm-hold.kdl`.
-  - *A run past its predicted time keeps its charge* (looked at, not changed). Replayed over recorded need curves at 1,500 starts on the 32-core runner (2026-12-21 to
-    24): the late runs were charged 269 MB on average and grew by 175; charging them nothing freed under 0.1 GB at the median. Charging every
-    warm run the p90 growth of runs like it freed 1 GB at the median, and the runs together outgrew it by over 3.1 GB at 44 starts against 36. Only runs with a curve
-    and a recorded booking were replayed, about 3 of those admitted at a time, so the sums are smaller than the machine's.
 - **A3. Memory shedding: a best-effort mitigation, decided by tman** (§10). It cannot prevent every
   kernel OOM (pressure is sampled every few seconds and memory can grow faster; a killed process may
   release memory slowly), so it is a mitigation with an escalation path, not a guarantee.
