@@ -1176,6 +1176,9 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     75 s, which only makes a start past the bookings later. Projections (`StartEta`, `ExpectedStart`) use this figure for 75 s and what is free now after
     that. Carried further, a minute's peak would project a head past `B` behind the longest admitted run, and a later run let past on that would then delay it (INV-S2;
     `peak-projection.kdl`).
+    A run that ends before the head's start by the bookings still passes on the bookings alone, as §6 lets it, and may take cores the head would
+    have had after the 75 s: the head then waits for that run, never past its start by the bookings. While the machine is slowed the reported
+    `expectedStartAt` gives no time for a start past the bookings, for nobody knows when that ends.
     A watcher that takes over from another reads for 30 s before it judges; the readings before that stay, up to 60 s without one, so a peak
     inside such a gap is missed. The user's own load is taken off as it is now, from the peak too: where it was higher at the peak, the difference counts
     against the queue for up to 75 s, and never is more free than the reading now says.
@@ -1186,7 +1189,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   - *The longest wait.* The last two parts hold a starving waiter only until `B` (15 min of its own waiting time). From then on it starts by the
     rule as it was: as soon as no finite run is admitted, one start past the budget. So neither part can starve anyone; each costs a waiter at most `B` − `S0` = 10 min
     beyond what it waited before, plus the runs let past meanwhile, which §3 already bounds.
-  - *Order is untouched.* No part changes a place in line, a drainer's protection (INV-S2) or a head start: each only refuses a start, and the refused
+  - *Order is untouched*, but for the runs that end first (above). No part changes a place in line, a drainer's protection (INV-S2) or a head start: each only refuses a start, and the refused
     waiter keeps its place. So a reserver that starves is held up to 10 min longer too, and what waits behind it with it. A later hold that would use up the quarter an earlier starving waiter still fits in keeps its place behind it.
     That lasts at most until `B`, and does not apply while the peer surface is busy: the rule does not start the waiter then, and the
     hold may be the peer's own.
@@ -2580,7 +2583,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
 | `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
 | `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
-| `peak-projection.kdl` (new) | tman | `a-pass-leaves-the-heads-start` | 1 |
+| `peak-projection.kdl` (new) | tman | `no-run-let-in-on-a-quiet-moment-holds-the-head` | 1 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
 | `promise.kdl` (new), two promises | tman | `kept-or-caused`, `no-freeze`, `feasible-preserved`, `agents-do-not-cross`, `older-commitment-first` | 15 |
 | `batches.kdl` + two workers, machine lost | testwalk | `voided-work-moves`, `given-up-drains` | 9 |

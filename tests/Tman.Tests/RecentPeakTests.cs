@@ -138,6 +138,39 @@ public sealed class RecentPeakTests : IDisposable
         Assert.Null(Read((90, 1), (75, 6), (10, 2), (0, 2)).BusiestLately(Now));                    // 65 s: nobody watched
     }
 
+    [Fact]
+    public void AWatcherThatEndedBeforeItsFirstWord_DoesNotEmptyTheWindow()
+    {
+        var left = Read((90, 1), (70, 6), (50, 1));
+        left.AtUtc = Now.AddSeconds(-50);
+        left.Cpu = true;
+        var s = Watcher.Afresh(left);
+        Assert.False(s.Slowed);                                                // what it judged is not believed
+        s.SawBusy(2, Now);
+        Assert.Equal(6, s.BusiestLately(Now));
+    }
+
+    [Fact]
+    public void ASlowedMachine_PromisesNoStartPastTheBookings()
+    {
+        var suite = Suite(5);
+        suite.CurrentCores = 2.9;
+        suite.Prediction = new History.Prediction { WallSeconds = 6000 };
+        var slowed = Watched((80, 2.9), (0, 2.9));
+        slowed.Pressure.State = Gate.Phase.Closed;
+        var room = RoomWith(slowed, 2.9, suite);
+        // not in 75 s: once the suite has ended, for then it fits the bookings
+        Assert.True(Measured.ExpectedStart(room, Waits("w", 1, 3), [], [suite], Six, Now) > Now.AddMinutes(10));
+        Assert.Null(Measured.ExpectedStart(room, Waits("w", 1, 3), [], [CiHoldForGood(5)], Six, Now));
+    }
+
+    static RunRecord CiHoldForGood(double cores)
+    {
+        var hold = CiHold(cores);
+        (hold.Service, hold.CurrentCores, hold.PeakCores) = (true, 1, cores);
+        return hold;
+    }
+
     // the peak a minute ago is forgotten long before the suite ends, and the head then starts: a later run that never ends must not take its room
     [Fact]
     public void APeak_DoesNotLetALaterRunDelayTheHead()

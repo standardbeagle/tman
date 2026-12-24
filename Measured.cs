@@ -212,7 +212,7 @@ public static class Measured
             room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
-            else if (pressure.Slowed) room.NotLasting = "the pressure gate calls this machine slowed";
+            else if (pressure.Slowed) (room.Slowed, room.NotLasting) = (true, "the pressure gate calls this machine slowed");
             else if (pressure.BusiestLately(now) is not { } busiest) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
             else
             {
@@ -307,20 +307,21 @@ public static class Measured
             standing.Add(w);
             if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, room.MemOf(c), w));
         }
-        // a peak counts for as long as it is remembered, as in StartEta
-        var forgotten = now + PressureState.Recent;
+        // a peak counts for as long as it is remembered, as in StartEta; nobody knows how long a machine stays slowed, so there a start past
+        // the bookings has no time to give, or a scheduler would prefer this machine to one that is free in three minutes
+        var forgotten = room.Slowed ? DateTime.MaxValue : now + PressureState.Recent;
         DateTime? once = null;
         bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9;
         bool Lasts() => !PastTheCores(run, standing, queue) || need.Cores <= lasting + 1e-9;
         if (Fits() && Lasts()) return now;
-        if (Fits()) once = forgotten;
+        if (Fits() && !room.Slowed) once = forgotten;
         foreach (var (at, c, m, ended) in ends.OrderBy(e => e.At))
         {
             (cores, lasting, mem) = (cores + c, lasting + c, mem + m);
             standing.Remove(ended);
             if (once <= at) return once;
             if (Fits() && (Lasts() || at >= forgotten)) return at;
-            if (Fits()) once ??= forgotten;
+            if (Fits() && !room.Slowed) once ??= forgotten;
         }
         return once;
     }
@@ -357,6 +358,8 @@ public static class Measured
         /// quiet moment is not free room (A9). Null when there are none to give: see <see cref="NotLasting"/>.
         /// </summary>
         public double? LastingCores { get; set; }
+        /// <summary>The pressure gate calls this machine slowed, enforced or not (<see cref="PressureState.Slowed"/>).</summary>
+        public bool Slowed { get; set; }
         /// <summary>Why nothing starts past the booked cores now; null when <see cref="LastingCores"/> says how much may.</summary>
         public string? NotLasting { get; set; }
         /// <summary>Why it admits nothing now; null when it is open.</summary>

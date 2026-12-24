@@ -318,8 +318,7 @@ public sealed class Watcher : IDisposable
                         usual = UsualHere.Load();
                         judge = new PressureJudge(Host.MachineCpus, usual.Switches, usual.PageReads);
                         state = PressureState.Read() ?? new PressureState();
-                        // what nobody has watched for a while is judged afresh, not believed
-                        if (!state.IsFresh(Clock.UtcNow)) state = new PressureState { Holds = Close(state.Holds, state.AtUtc) };
+                        if (!state.IsFresh(Clock.UtcNow)) state = Afresh(state);
                         judge.Resume(state.Memory, state.Cpu);
                         lasting.Resume(state.Floor.State == Gate.Phase.Closed);
                         savedUsual = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -362,6 +361,12 @@ public sealed class Watcher : IDisposable
             held?.Dispose();
         }
     }
+
+    /// <summary>
+    /// What nobody has watched for a while is judged afresh, not believed. The readings stay: <see cref="PressureState.SawBusy"/> drops them once
+    /// the gap is too long, and a watcher that ended before its first word leaves one it still bridges.
+    /// </summary>
+    internal static PressureState Afresh(PressureState left) => new() { Holds = Close(left.Holds, left.AtUtc), Busy = left.Busy };
 
     /// <summary>
     /// One judgement, over plain values: moves both gates and logs what changed. True when a gate let more in than before,
