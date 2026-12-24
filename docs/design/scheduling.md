@@ -1204,10 +1204,29 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 
     Every run's time lost to a full CPU in the 15 min after such a start, mean with the 5 to 95% range of a resampling: build1 92 s [40, 155] after a refused start and 1 s [−25, 30]
     after one let in, an effect larger than its error. beagle-ab 123 s [55, 199] and 162 s [46, 304]: no separation. build3 588 s [244, 933] and 305 s [257, 350]: few refused, the ranges touch.
-    So the rule is shown to help on build1, costs build3 almost nothing, and on beagle-ab costs waiting without a shown gain.
+    So the rule is shown to help on build1, refuses few starts on build3, and on beagle-ab costs waiting without a shown gain.
     Runs killed by their own time limit (limits of two hours left out) while measured admission was on, and the time before: beagle-ab 3 of 524 and 0 of 1,056, build1 2 of 262 and 0 of 399,
     beagle-ab2 2 of 23 and 0 of 479. Not all of them started past the core limit, and the limit of the test suite in four of them was itself short, so this shows a cost of load, not of these starts alone.
     A longer window adds waiting and separates no better. beagle-ab2 had 9 such starts, too few to say.
+  - *What it costs in waiting*, replayed (`tman-replay moment`, §18.1): minutes waited by all waiters. The error is how far the old rule replayed is from the record; a smaller effect shows nothing.
+
+    | Window (UTC) | Recorded | Old rule | This rule | Effect | Error | Bookings alone | Longest wait, old / this |
+    |---|---|---|---|---|---|---|---|
+    | build1 22 Dec 04:15–16:00 | 2,150 | 3,075 | 4,477 | +1,402 | 925 | 10,579 | 63 / 84 min |
+    | build1 22 Dec 16:00–04:00 | 1,844 | 5,836 | 9,111 | +3,275 | 3,992 | 22,170 | 159 / 188 min |
+    | build1 23 Dec 04:00–19:30 | 185 | 382 | 377 | −5 | 197 | 3,345 | 25 / 21 min |
+    | beagle-ab 21 Dec 10:00–24:00 | 2,694 | 2,759 | 4,052 | +1,293 | 65 | 6,586 | 162 / 163 min |
+    | beagle-ab 22 Dec 00:00–12:00 | 2,550 | 3,060 | 3,526 | +466 | 510 | 4,550 | 109 / 160 min |
+    | beagle-ab 22 Dec 12:00–04:00 | 2,839 | 12,034 | 11,416 | −618 | 9,195 | 8,853 | 221 / 250 min |
+    | beagle-ab 23 Dec 04:00–19:30 | 1,246 | 776 | 1,250 | +474 | 470 | 1,451 | 48 / 89 min |
+    | beagle-ab2 23 Dec 17:21–19:25 | 52 | 106 | 106 | +0 | 54 | 599 | 17 / 17 min |
+    | build3 22 Dec 05:25–17:00 | 6,837 | 7,900 | 8,269 | +369 | 1,063 | not run | 49 / 68 min |
+    | build3 22 Dec 17:00 – 23 Dec 19:30 | 7,378 | 6,427 | 6,993 | +566 | 951 | not run | 36 / 36 min |
+
+    Clear of its error in two windows, build1's first and beagle-ab's first, where it adds 46 and 47% to the waiting; at the error on beagle-ab on 23 December, below it in the other seven. The
+    direction is the same in most: this rule costs waiting. Nearly all of it comes from the 75 s; the quarter and the slowed part cost almost nothing. Against the bookings alone (measured
+    admission off) it still waits less by more than the error in build1's three windows, beagle-ab's first two and beagle-ab2's; beagle-ab's third is worse than off, but its error is too large to say.
+    The replay keeps each run's recorded length, so it cannot show the time a less crowded machine saves: the gain rests on the table above, on build1 only.
   - *Why a quarter.* This is a judgement, not a measured threshold: in the records no size of excess separates the starts that hurt from those that did not.
     The build1 case of 23 December was 27% past.
   - *The gate itself still only records on the runners.* Enforcing it there would hold every start while it is closed, also those within the
@@ -2507,6 +2526,10 @@ calibration fails for CI bookings on every large runner). The four-runner column
 | `tman-replay moment` | what the real rules do with one machine's recorded line, step by step, and whether a rule changes anything there at all | which of two rules waits less, unless they differ by more than its error (below) |
 | `tman-replay predict` | prediction error by source | the scheduling consequences of that error |
 | fleet-run's pytest + models | placement, moves, lifelines, silent hosts | fleet-wide waits (FleetSim does that) |
+
+**Two options of `tman-replay moment`.** A closed gate stops nothing in it, as on the runners, where the gate only records; `--gate-holds` replays a machine that
+enforces it (the hub). `--bookings-only` adds a pass with measured admission off, and without CPU-capped starts, which that switches off too. The replay takes a
+machine for slowed at any recorded closure, a shortage of memory included, so it holds a little more than A9 does.
 
 **The error of `tman-replay moment`.** The unchanged rules, replayed, against what was recorded. A difference between two rules that is smaller than
 this counts as no difference. "First waiters" are the runs that were first past 15 min at some moment; their starts are compared where both have one in the window.
