@@ -36,6 +36,7 @@ public static class QueueReport
         bool AdmitsProbe,
         NamedQueue Declared,
         Admission.ReservationInfo? Reservation = null,
+        (RunRecord Run, bool Reserved)? DrainingFor = null,
         Measured.Room? Room = null,
         bool MeasuredAdmitsProbe = false,
         bool BookedAdmitsProbe = false,
@@ -98,7 +99,7 @@ public static class QueueReport
         var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits, startOf);
         var admits = mode == Config.Switch.On ? byRoom : booked0;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
-        var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
+        var reservation = Admission.ReservationOf(queue, Admission.LineOnly(all), admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
         var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null;
         admits &= !refused;
@@ -111,7 +112,7 @@ public static class QueueReport
                 mode == Config.Switch.On ? startOf : null) is { } cap)
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
-            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
+            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
             room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped,
             surface.Machine is { } m ? MachineMemory.Account(m, queue.Name, now) : null, surface.Machine?.Setting.Mode ?? Config.Switch.Off,
             MachineAlone(surface));
@@ -177,8 +178,18 @@ public static class QueueReport
                 SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
-                w.WriteBoolean("draining", q.Reservation is not null
-                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && Admission.DrainsForRuns(r)));
+                // unless they end before the run it drains for could start, or fit beside it
+                w.WriteBoolean("draining", q.DrainingFor is not null);
+                if (q.DrainingFor is { } head)
+                {
+                    w.WriteStartObject("drainingFor");
+                    w.WriteString("id", head.Run.Id);
+                    w.WriteString("name", head.Run.Name ?? Path.GetFileName(head.Run.Command));
+                    w.WriteString("reason", DrainReason(head));
+                    w.WriteNumber("inLineSeconds", Math.Floor(Admission.InLine(head.Run, now).TotalSeconds));
+                    w.WriteEndObject();
+                }
+                else w.WriteNull("drainingFor");
                 if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
                 else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
@@ -345,6 +356,11 @@ public static class QueueReport
                         : res.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
                         : $"waiting on {string.Join(", ", res.WaitingOn.Select(Admission.Who))}") +
                     $"; {Admission.DescribeEta(res.Eta, now)}; later runs wait unless predicted to end first");
+            if (q.DrainingFor is { Reserved: false } head)
+                sb.AppendLine(
+                    $"  draining for {Admission.Who(head.Run)}: in line for {Canon.Duration(Admission.InLine(head.Run, now))}, past " +
+                    (head.Run.Exclusive ? $"the starvation bound ({Canon.Duration(Admission.StarvationBound)})" : $"backfill-until ({Canon.Duration(Admission.BackfillUntil(q.Queue))})") +
+                    "; later runs start only if they end before it could, or fit beside it");
             var admitted = q.Admitted.Where(r => Labels.Match(r.Labels, filter)).ToList();
             var waiting = Line(q, filter).ToList();
             if (admitted.Count == 0 && waiting.Count == 0) continue;
@@ -374,6 +390,10 @@ public static class QueueReport
         }
         return sb.ToString().TrimEnd();
     }
+
+    // an exclusive run waits for the queue to empty, not for room: it holds later runs back from the shorter bound (Admission.PastBackfill)
+    static string DrainReason((RunRecord Run, bool Reserved) d) =>
+        d.Reserved ? "reservation" : d.Run.Exclusive ? "past-starvation-bound" : "past-backfill-until";
 
     /// <summary>The waiters <paramref name="filter"/> keeps, each with its place in the whole line.</summary>
     static IEnumerable<(RunRecord Run, int Position)> Line(Snapshot q, IReadOnlyDictionary<string, string> filter) =>

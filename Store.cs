@@ -428,6 +428,12 @@ public sealed class RunRecord
     /// pass charges it the same and its side file is read once. Never stored.
     /// </summary>
     internal (DateTime? Since, bool Judged) IdleJudged;
+    /// <summary>A virtual machine's hold: the process that ran the machine at <see cref="UsageAtUtc"/>, and the memory it had then.</summary>
+    public int? UsageVmPid { get; set; }
+    public long? UsageVmMemMb { get; set; }
+    /// <summary>The memory of that process when it was last seen to rise (<see cref="UsagePeakUtc"/>). It follows no smaller rise, or a machine that
+    /// grows a little between any two readings would count as level.</summary>
+    public long? UsageVmLevelMb { get; set; }
     /// <summary>When a sample last showed a hold's highest memory rising: what <see cref="HoldUsage.Level"/> reads.</summary>
     public DateTime? UsagePeakUtc { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>

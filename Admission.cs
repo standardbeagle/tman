@@ -966,7 +966,7 @@ public static class Admission
                 var earlier = EarlierWaiters(candidate, all)
                     .Where(o => candidate.Hold
                         ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
-                        : (!o.Exclusive || Drains(o)) && (Undrainable(o) ? StartReachable(o) || FitsNow(o, CostOf(o)) : MachineReachable(o, queue, admitted) && (o.Exclusive || StayingReachable(o, queue, admitted) || FitsNow(o, CostOf(o)))))
+                        : (!o.Exclusive || Drains(o)) && KeepsPlaceAgainstRuns(o, queue, admitted, StartReachable, w => FitsNow(w, CostOf(w))))
                     .ToList();
                 t_passWhy = EarlierWaiters(candidate, all).Any(o => o.Exclusive || candidate.Hold && StartsBesideHolds(o))
                     ? "it delays none of the runs before it"
@@ -1083,6 +1083,13 @@ public static class Admission
     internal static bool IsContainer(RunRecord run) => run.Labels is not null && run.Labels.TryGetValue("kind", out var kind) && kind == "container";
 
     /// <summary>
+    /// The virtual machine <paramref name="run"/> books (labels <c>kind=vm</c> and <c>vm=&lt;name&gt;</c>); null for anything else. Its work is not
+    /// under its owner: the machine's process belongs to the service that runs it (<see cref="HoldUsage.VmPid"/>).
+    /// </summary>
+    internal static string? VmOf(RunRecord run) =>
+        run is { Hold: true, Labels: { } l } && l.TryGetValue("kind", out var kind) && kind == "vm" && l.TryGetValue("vm", out var name) && name.Length > 0 ? name : null;
+
+    /// <summary>
     /// A CI job's hold: it books the job a runner is about to start, and ends as the job does. Not a hold of work already running, and not an
     /// agent's or a container's.
     /// </summary>
@@ -1158,6 +1165,44 @@ public static class Admission
     /// recorded duration. Other holds and services are projected to stay.
     /// </summary>
     internal static bool Projected(RunRecord run) => !run.Service && (!run.Hold || UnknownTakesItsAge && JobHoldsEnd && run.Prediction is { Source: "job", WallSeconds: > 0 });
+
+    /// <summary>
+    /// Whether an earlier waiter keeps its place against a finite run at all: something can start it. The rule of <see cref="Admits"/>,
+    /// which says why, and of the report (<see cref="DrainingFor"/>).
+    /// </summary>
+    static bool KeepsPlaceAgainstRuns(RunRecord w, NamedQueue queue, List<RunRecord> admitted, Func<RunRecord, bool> startReachable, Func<RunRecord, bool> fitsNow) =>
+        Undrainable(w) ? startReachable(w) || fitsNow(w)
+        : MachineReachable(w, queue, admitted) && (w.Exclusive || StayingReachable(w, queue, admitted) || fitsNow(w));
+
+    /// <summary>
+    /// The waiter <paramref name="queue"/> drains for, against a finite run that would arrive now: the first in line that holds the
+    /// reservation or is past its bound, and that keeps its place. As a pass judges it: a run of another queue that also books here, one
+    /// another queue's slot or its class keeps waiting, and one nothing can start hold nobody back. For reports only.
+    /// </summary>
+    internal static (RunRecord Run, bool Reserved)? DrainingFor(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, DateTime now)
+    {
+        var line = LineOnly(all).Where(r => r.Queue == queue.Name && r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
+            && Reaper.RunnerAlive(r)).ToList();
+        var holder = ReservationHolder(queue.Name, line, now)?.Id;
+        var first = line.Where(r => (r.Id == holder || PastBackfill(r, queue, now) && DrainsForRuns(r))
+                && KeepsPlaceAgainstRuns(r, queue, admitted, w => StartReachable(w, queue, admitted, outside), Fits))
+            .OrderBy(r => LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault();
+        return first is null ? null : (first, first.Id == holder);
+
+        // by the bookings; one that fits only the measured room starts at the next pass anyway
+        bool Fits(RunRecord w) => StartEta(CostOf(w), admitted, outside, queue, now, out _, out var fits, waiter: w) is { } eta && fits && eta <= now;
+    }
+
+    /// <summary>
+    /// <paramref name="all"/> without the waiters a pass leaves out of the line: those another queue's slot or their class holds, which hold
+    /// nobody back and no reservation. The class is what the last pass recorded, so a report can be one pass behind, and does not know it
+    /// while the pressure gate is shut.
+    /// </summary>
+    internal static List<RunRecord> LineOnly(List<RunRecord> all)
+    {
+        var elsewhere = BlockedByAlsoQueue(all);
+        return all.Where(r => r.AdmittedUtc is not null || !elsewhere.Contains(r.Id) && r.Waiting?.Class is null).ToList();
+    }
 
     /// <summary>
     /// Whether the machine's memory could hold <paramref name="w"/> once our own work has ended (<see cref="StartReachable"/>, of the one

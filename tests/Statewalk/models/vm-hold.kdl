@@ -1,0 +1,77 @@
+// What memory a virtual machine's hold is charged as still to come (docs/design/scheduling.md §7 A2, INV-A10; Measured.ToComeMb, HoldUsage.Sample).
+// The hold's owner is a script that waits for the machine; the machine's own process belongs to the service that runs it. Read from the owner,
+// a machine showed no memory: what it had taken was counted in the host's use and again as still to come (build3, 2026-12-24: 6 GB twice).
+//
+// Memory is in units: the machine books 2. "resident" is what its process has, which the host's use shows whether tman reads it or not.
+// "toCome" is what the hold is charged beyond that. Both change by what tman reads; between two readings the machine may take more.
+//
+// vm-hold-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
+//
+// Not modelled: the ten minutes a reading is good for, and the hour of level memory after which nothing more is taken to be on its way.
+// Not driven: the CLI cannot start a virtual machine in a test. check and TLC only; HoldUsageTests holds the figures.
+model "tman-vm-hold"
+fixture "none"
+actor "tman" role="process"
+
+machine "Vm" {
+    state "Absent" initial=#true observe="no process runs the machine: not made yet, or between two starts"
+    state "Booted" observe="it runs and has 1 of its 2"
+    state "Full" observe="it runs and has all it booked"
+    field "resident" type="int" initial=0 bound=2 observe="resident memory of the machine's process"
+    instance "vm"
+
+    action "boots" environment=#true {
+        move from="Absent" to="Booted"
+        roles "process"
+        set "resident" "1"
+    }
+    action "fills" environment=#true {
+        move from="Booted" to="Full"
+        roles "process"
+        set "resident" "2"
+    }
+    action "stops" environment=#true description="a restart of the guest ends the process: its memory is free until the next one takes it" {
+        move from="Booted" to="Absent"
+        move from="Full" to="Absent"
+        roles "process"
+        set "resident" "0"
+    }
+}
+
+machine "Reading" {
+    state "None" initial=#true observe="tman has no reading of the machine: its whole booking is still to come"
+    state "One" observe="the last reading showed 1"
+    state "Two" observe="the last reading showed all of it"
+    field "toCome" type="int" initial=2 bound=2 observe="toComeMb of the hold's share in tman queue --json"
+    instance "reading"
+
+    action "readsNothing" description="no process runs the machine" {
+        requires "vm is Absent"
+        move from="One" to="None"
+        move from="Two" to="None"
+        move from="None" to="None"
+        roles "process"
+        set "toCome" "2" // protects: a machine not found keeps its booking
+    }
+    action "readsOne" {
+        requires "vm is Booted"
+        move from="None" to="One"
+        move from="One" to="One"
+        move from="Two" to="One"
+        roles "process"
+        set "toCome" "1" // protects: by what it has now
+    }
+    action "readsAll" {
+        requires "vm is Full"
+        move from="None" to="Two"
+        move from="One" to="Two"
+        move from="Two" to="Two"
+        roles "process"
+        set "toCome" "0" // protects: read from the machine
+    }
+}
+
+// A reading shows the machine as it is until the machine changes; the next one, seconds later, puts that right.
+invariant "a-machine-is-charged-once" "vm in (Absent, Booted) or reading in (None, One) or vm.resident + reading.toCome == 2"
+invariant "a-restarted-machine-has-its-memory-still-to-take" "vm in (Absent, Full) or reading in (None, Two) or vm.resident + reading.toCome == 2"
+invariant "a-machine-not-found-keeps-its-booking" "reading in (One, Two) or reading.toCome == 2"
