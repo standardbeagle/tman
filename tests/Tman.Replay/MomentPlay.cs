@@ -86,8 +86,9 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                     Console.WriteLine($"  {(rule ? "new" : "old")} {now:HH:mm:ss} booked {admitted.Sum(r => r.AdmittedCores ?? 0):0.#}/{admitted.Sum(r => r.AdmittedMemMb ?? 0)} by {admitted.Count}, sample {sample.At:HH:mm:ss} {sample.FreeCores:0.#}/{sample.FreeMemMb}, free here {cores:0.#}/{mem}; really {string.Join(' ', recorded.Values.Where(r => r.AdmittedUtc <= now && ended[r.Id] > now && !admitted.Any(a => a.Id == r.Id)).Select(r => r.Id[..8]))} | here {string.Join(' ', admitted.Where(a => !(recorded[a.Id].AdmittedUtc <= now && ended[a.Id] > now)).Select(r => r.Id[..8]))}");
                 var room = new Measured.Room { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = cores, FreeMemMb = mem, Closed = BookingsOnly ? "observe" : sample.Closed };
                 // the minute samples stand in for the watcher's readings of the last 75 seconds
+                // (left out of both plays under --compare: its effect is not that of the parts compared)
                 var lately = samples.Where(s => s.At <= sample.At && s.At > sample.At - PressureState.Recent).Max(s => s.BusyCores);
-                room.LastingCores = rule ? cores - Math.Max(0, (lately ?? 0) - (sample.BusyCores ?? 0)) : cores;
+                room.LastingCores = rule && Compare is null ? cores - Math.Max(0, (lately ?? 0) - (sample.BusyCores ?? 0)) : cores;
                 var line = here.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
                 if (line.FirstOrDefault(w => Admission.PastBackfill(w, queue, now)) is { } head) heads.Add(head.Id);
                 queue = queue with { HoldsInFreeMemory = h => Capacity.RunsOnPeer(h) ? PeerFits : sample.Closed is null && Admission.CostOf(h).MemMb <= room.FreeMemMb };
