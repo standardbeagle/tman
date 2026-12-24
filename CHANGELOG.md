@@ -13,6 +13,8 @@ below 1.0, behavior changes land in minor releases.
 
 - **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
   decided by it.
+- **`tman queue` names the run its line drains for, and why.** `drainingFor` in `--json` gives its id, name, reason and time in line. `draining` is now
+  true only while such a run really holds later ones back; it also counted runs that nothing on the machine could start.
 
 ### Fixed
 
