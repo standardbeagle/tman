@@ -13,6 +13,10 @@ below 1.0, behavior changes land in minor releases.
 
 - **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
   machine's memory counted as in use and again as still to come. A hold labelled `kind=vm` and `vm=<name>` is now read from the machine's own process.
+- **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
+  so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
+- **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
+  which is when a hung run's log is read.
 
 ## [0.29.0] - 2026-12-24
 
