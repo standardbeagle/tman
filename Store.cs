@@ -90,6 +90,11 @@ public sealed class RunRecord
     public long? ChildStartTicks { get; set; }
     public DateTime HeartbeatUtc { get; set; }
     public DateTime LastOutputUtc { get; set; }
+    /// <summary>
+    /// When its own tman last saw a run do anything: the reading that starts `--stall`'s clock again (output, CPU or io past an idle runtime's
+    /// timers, its CPU quota holding it back). Null until it has, and in a record from a tman before this. Read through <see cref="HoldUsage.ActiveAt"/>.
+    /// </summary>
+    public DateTime? ActiveUtc { get; set; }
     public RunState State { get; set; } = RunState.Running;
     public int? ExitCode { get; set; }
     /// <summary>
