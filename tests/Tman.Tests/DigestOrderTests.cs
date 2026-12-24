@@ -73,11 +73,14 @@ public sealed class DigestOrderTests : IDisposable
         Assert.NotNull(next);
     }
 
-    /// <summary>A log whose last lines cannot be written out, as on a disk that filled up at the end.</summary>
-    sealed class FailingFlush : MemoryStream
+    /// <summary>A log file on a disk that is full by the time the log is closed.</summary>
+    sealed class FillingDisk : MemoryStream
     {
-        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("No space left on device");
-        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("No space left on device");
+        public bool Full { get; set; }
+        void Check() { if (Full) throw new IOException("No space left on device"); }
+        public override void Write(byte[] buffer, int offset, int count) { Check(); base.Write(buffer, offset, count); }
+        public override void Write(ReadOnlySpan<byte> buffer) { Check(); base.Write(buffer); }
+        public override void Flush() { Check(); base.Flush(); }
     }
 
     /// <summary>A stderr that cannot be written, and that says whether the outcome was saved when it was tried.</summary>
@@ -94,12 +97,14 @@ public sealed class DigestOrderTests : IDisposable
     [Fact]
     public void WhatWentWrongWithTheLog_IsSaidOnceTheOutcomeIsSaved_AndAStderrThatFailsCostsNothing()
     {
+        var disk = new FillingDisk();
         var log = RunLog.Open(_repo.Path, "test", "test", "sh", path =>
         {
             File.WriteAllText(path, "");
-            return new FailingFlush();
+            return disk;
         })!;
-        log.Write("in the writer's buffer until the log is closed");
+        log.Write("the last line");
+        disk.Full = true;
         var saved = false;
         var stderr = new BrokenStderr(() => saved);
         var prevErr = Console.Error;
