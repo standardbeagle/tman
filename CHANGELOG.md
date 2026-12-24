@@ -25,6 +25,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A sweep no longer cuts or deletes the log of a run that failed while the sweep was looking at it.** It decided on the files as they were before it had
+  the log's lock, so a failure that landed in between was cut to its tail as a pass. It now looks again once it has the lock.
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
