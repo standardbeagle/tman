@@ -707,6 +707,31 @@ public static class Arbiter
                 else (admit, memBlock) = (false, "waiting for this machine's memory figures: the lock Windows and WSL share could not be written");
             if (admit)
             {
+                // the projection a pass past a drainer relied on, kept to be judged when both have run (scheduling.md §13, E4)
+                var pass = Admission.TakePassNote();
+                if (forced || light) pass = null;
+                // S1 and S2, recorded only: whom they would have held back. Asked while the room is still as it was judged
+                if (!working && !forced && !light)
+                    try
+                    {
+                        if (Admission.HeldByLimits(() => ByBookings() || byMeasure && ByRoom()) is { } held)
+                            Measured.Log("pass-would-wait", w, measuredMode, room, now, l =>
+                            {
+                                (l["limits"], l["behind"], l["behindName"]) = (held.Limits, held.Waiter.Id, held.Waiter.Name);
+                                l["behindInLineSeconds"] = Math.Round(Admission.InLine(held.Waiter, now).TotalSeconds, 1);
+                                l["behindCutoffSeconds"] = held.Waiter.CutoffSeconds;
+                                l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
+                            });
+                    }
+                    catch (Exception e) { Measured.Fault("pass-limits", e, now); }
+                // how late a waiter that drained the queue starts: against the start first projected when a run passed it, and its cutoff
+                if (w.CutoffSeconds is not null || w.ProjectedStartUtc is not null)
+                    Measured.Log("drainer-started", w, measuredMode, room, now, l =>
+                    {
+                        l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
+                        l["lateSeconds"] = w.ProjectedStartUtc is { } first ? Math.Round((now - first).TotalSeconds, 1) : null;
+                        l["pastCutoffSeconds"] = w.CutoffSeconds is { } cutoff ? Math.Round(Admission.InLine(w, now).TotalSeconds - cutoff, 1) : null;
+                    });
                 if (cappedFrom is { } from)
                     Measured.Log("capped", w, measuredMode, room, now, l =>
                     {
@@ -726,9 +751,6 @@ public static class Arbiter
                 if (!working && pressure?.Refusing(cost, all, now, enforced: false) is { } would)
                     Watcher.Log(would == pressure.Floor ? "floor" : "pressure", "would have waited", would.Describe(), false, pressure, now, w);
                 var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
-                // the projection a pass past a drainer relied on, kept to be judged when both have run (scheduling.md §13, E4)
-                var pass = Admission.TakePassNote();
-                if (forced || light) pass = null;
                 w.Passed = pass;
                 if (pass is not null && seen.FirstOrDefault(o => o.Id == pass.Drainer) is { ProjectedStartUtc: null } drainer && pass.DrainerStartUtc is { } projected)
                 {

@@ -989,13 +989,13 @@ public static class Admission
                             // from its cutoff on only a run that fits beside it passes, whatever its history says (S2)
                             var inTime = ownWork || EndsByTheCutoff(candidate, d, now);
                             var endsFirst = inTime && BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
-                            if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return false;
+                            if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return RefusedFor(d);
                             // it may start sooner at fewer cores than it asked for, and that start is kept as well (AtFewestCores)
                             var fewest = AtFewestCores(d, queue);
                             if (fewest is not null)
                             {
                                 endsFirst = inTime && BackfillEndsFirst(candidate, fewest, admitted, outside, queue, now) is true;
-                                if (!endsFirst && !KeepsTheHeadsStart(candidate, fewest, admitted, outside, queue, now, measuredStart)) return false;
+                                if (!endsFirst && !KeepsTheHeadsStart(candidate, fewest, admitted, outside, queue, now, measuredStart)) return RefusedFor(d);
                             }
                             // the first drainer in line is the one whose start the projection error lands on (E4)
                             note ??= new PassNote
@@ -1109,7 +1109,7 @@ public static class Admission
     /// </summary>
     static bool StarvationWillStart(RunRecord waiter, List<RunRecord> beside, NamedQueue queue, DateTime now)
     {
-        if (!ProjectsStarvation || waiter.Exclusive || !PastBackfill(waiter, queue, now)) return false;
+        if (!(ProjectsStarvation || Limits(PassLimits.Cutoff)) || waiter.Exclusive || !PastBackfill(waiter, queue, now)) return false;
         if (waiter.Hold) return beside.Count > 0 && JobHoldStartsBeside(waiter, beside, queue);
         if (queue.PeerBusy || OverBudget(waiter, beside, queue)) return false;
         if (!beside.All(r => Undrainable(r) || !waiter.Service && IdleRun(r, now))) return false;
@@ -1117,8 +1117,8 @@ public static class Admission
         return MemFitsBesideStaying(CostOf(waiter), charges, queue) && SlotsFit(CostOf(waiter), charges.Slots, queue);
     }
 
-    /// <summary>Off only in a replay of the rule before it (tests/Tman.Replay).</summary>
-    internal static bool ProjectsStarvation = true;
+    /// <summary>On only in a replay that compares it alone (tests/Tman.Replay): otherwise it comes with the cutoff, which is set from it.</summary>
+    internal static bool ProjectsStarvation;
 
     /// <summary>
     /// Whether a projection of when a waiter starts may count on <paramref name="run"/> ending: every run, and a CI job's hold whose job has a
@@ -1317,17 +1317,67 @@ public static class Admission
     /// <summary>`slip-budget "off"`: no drainer has a cutoff.</summary>
     internal static readonly TimeSpan NoCutoff = TimeSpan.MaxValue;
 
-    /// <summary>Off only in a replay of the rule before it (tests/Tman.Replay).</summary>
-    internal static bool LimitsPasses = true;
+    /// <summary>
+    /// The two limits on who may pass a waiter that drains the queue (docs/design/scheduling.md §3): its cutoff (S2), with the projection of
+    /// the starvation start that gives it one (S3), and a CI job's hold draining for later runs (S1).
+    /// </summary>
+    [Flags]
+    internal enum PassLimits { None = 0, Cutoff = 1, Drain = 2 }
+
+    /// <summary>
+    /// The limits that hold a run back. None by default: in the replay of the recorded days neither made the longest wait shorter and both added
+    /// waiting (scheduling.md §17.1), so they only record whom they would have held (<see cref="HeldByLimits"/>). Set by the replay and by tests.
+    /// </summary>
+    internal static PassLimits ActingLimits = PassLimits.None;
+
+    /// <summary>The limits a judgement on this thread is made under besides those that act (<see cref="Under"/>).</summary>
+    [ThreadStatic] static PassLimits t_limits;
+
+    /// <summary>The drainer whose place refused the last candidate on this thread.</summary>
+    [ThreadStatic] static RunRecord? t_refusedFor;
+
+    static bool Limits(PassLimits limit) => ((ActingLimits | t_limits) & limit) != 0;
+
+    static bool RefusedFor(RunRecord drainer)
+    {
+        t_refusedFor = drainer;
+        return false;
+    }
+
+    internal static T Under<T>(PassLimits limits, Func<T> judge)
+    {
+        var was = t_limits;
+        t_limits |= limits;
+        try { return judge(); }
+        finally { t_limits = was; }
+    }
+
+    /// <summary>
+    /// Which of the limits would have refused a run <paramref name="enters"/> admits, and the waiter it would have waited for; null when none
+    /// would. Each is asked alone, as each is decided alone; "cutoff+drain" when only the two together refuse. Null too where
+    /// <paramref name="enters"/> itself refuses: the run started by another rule than the one judged.
+    /// </summary>
+    internal static (string Limits, RunRecord Waiter)? HeldByLimits(Func<bool> enters)
+    {
+        if (!enters()) return null;
+        RunRecord? For(PassLimits limits)
+        {
+            t_refusedFor = null;
+            return Under(limits, enters) ? null : t_refusedFor;
+        }
+        var (cutoff, drain) = (For(PassLimits.Cutoff), For(PassLimits.Drain));
+        if (cutoff is not null && drain is not null) return ("cutoff,drain", cutoff);
+        if (cutoff is not null) return ("cutoff", cutoff);
+        if (drain is not null) return ("drain", drain);
+        return For(PassLimits.Cutoff | PassLimits.Drain) is { } both ? ("cutoff+drain", both) : null;
+    }
 
     /// <summary>
     /// Whether <paramref name="waiter"/>, once it drains the queue, holds later runs back and not later holds alone: a run, and a CI job's hold, whose
-    /// end is its job's. Another hold's owner may have queued the work it is held for behind it (docs/design/scheduling.md §3 S1, §8).
+    /// end is its job's, where that limit holds (<see cref="PassLimits.Drain"/>). Another hold's owner may have queued the work it is held for
+    /// behind it (docs/design/scheduling.md §3 S1, §8).
     /// </summary>
-    internal static bool DrainsForRuns(RunRecord waiter) => !waiter.Hold || JobHoldsDrain && IsJobHold(waiter);
-
-    /// <summary>Off only in a replay of the rule before it (tests/Tman.Replay).</summary>
-    internal static bool JobHoldsDrain = true;
+    internal static bool DrainsForRuns(RunRecord waiter) => !waiter.Hold || Limits(PassLimits.Drain) && IsJobHold(waiter);
 
     /// <summary>
     /// Sets <paramref name="drainer"/>'s cutoff (<see cref="RunRecord.CutoffSeconds"/>) when it holds the queue back, has none yet and has a projected
@@ -1340,11 +1390,14 @@ public static class Admission
     internal static bool StampCutoff(RunRecord drainer, bool holdsReservation, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue, DateTime now)
     {
         var budget = queue.SlipBudget ?? DefaultSlipBudget;
-        if (!LimitsPasses || budget == NoCutoff || drainer.CutoffSeconds is not null || drainer is { Hold: true, HeldRunning: true }) return false;
+        if (budget == NoCutoff || drainer.CutoffSeconds is not null || drainer is { Hold: true, HeldRunning: true }) return false;
         if (!holdsReservation && !PastBackfill(drainer, queue, now)) return false;
         var asked = AtFewestCores(drainer, queue) ?? drainer;
-        if (StartEta(CostOf(asked), admitted, outside, queue, now, out _, out var fits, waiter: asked) is not { } start || !fits) return false;
-        drainer.CutoffSeconds = Math.Round((InLine(drainer, now) + (start - now) + budget).TotalSeconds, 1);
+        DateTime? start = null;
+        var fits = false;
+        _ = Under(PassLimits.Cutoff, () => start = StartEta(CostOf(asked), admitted, outside, queue, now, out _, out fits, waiter: asked));
+        if (start is not { } first || !fits) return false;
+        drainer.CutoffSeconds = Math.Round((InLine(drainer, now) + (first - now) + budget).TotalSeconds, 1);
         return true;
     }
 
@@ -1379,19 +1432,15 @@ public static class Admission
     static bool HasProjectedStart(RunRecord drainer, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue, DateTime now)
     {
         var asked = AtFewestCores(drainer, queue) ?? drainer;
-        return StartEta(CostOf(asked), admitted, outside, queue, now, out _, out var fits, waiter: asked) is not null && fits;
+        return Under(PassLimits.Cutoff, () => StartEta(CostOf(asked), admitted, outside, queue, now, out _, out var fits, waiter: asked) is not null && fits);
     }
-
-    /// <summary>Whether <paramref name="drainer"/> has waited past its cutoff.</summary>
-    internal static bool PastCutoff(RunRecord drainer, DateTime now) =>
-        LimitsPasses && drainer.CutoffSeconds is { } cutoff && InLine(drainer, now).TotalSeconds >= cutoff;
 
     /// <summary>
     /// Whether <paramref name="candidate"/>, started now, is predicted to have ended by <paramref name="drainer"/>'s cutoff; true where it has none.
     /// Its long end, as <see cref="BackfillEndsFirst"/> asks.
     /// </summary>
     static bool EndsByTheCutoff(RunRecord candidate, RunRecord drainer, DateTime now) =>
-        !LimitsPasses || drainer.CutoffSeconds is not { } cutoff
+        !Limits(PassLimits.Cutoff) || drainer.CutoffSeconds is not { } cutoff
         || candidate.Prediction is { WallSeconds: > 0 } p && p.WallSeconds * Stretch(candidate) <= cutoff - InLine(drainer, now).TotalSeconds;
 
     [ThreadStatic] static PassNote? t_passNote;
@@ -1470,7 +1519,7 @@ public static class Admission
                      .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal))
         {
             if (!Protected(w) || commitment && candidate.QueuedUtc < w.QueuedUtc) continue;
-            var starts = StartsOf(candidate, w, admitted, outside, queue, now, measuredStart);
+            var starts = Under(PassLimits.Cutoff, () => StartsOf(candidate, w, admitted, outside, queue, now, measuredStart));   // by the start its cutoff is set from
             if (starts.Alone is { } alone && !starts.Kept) return new StartNowDelay(w, alone, starts.Beside);
         }
         return null;

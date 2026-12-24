@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Tman;
 using Xunit;
 
@@ -65,6 +66,9 @@ public sealed class PassLimitTests : IDisposable
 
     static bool Admits(RunRecord r, List<RunRecord> all, List<RunRecord> admitted, NamedQueue? q = null) =>
         Admission.Admits(r, q ?? Eight, Admission.CostOf(r), false, all, admitted, null);
+
+    static bool Held(Admission.PassLimits limits, RunRecord r, List<RunRecord> all, List<RunRecord> admitted) =>
+        !Admission.Under(limits, () => Admits(r, all, admitted));
 
     // 8 cores: a 5-core run that ends in 20 minutes, a 6-core drainer behind it, and a later 2-core run of 5 minutes
     static (RunRecord Drainer, RunRecord Later, List<RunRecord> All, List<RunRecord> Admitted) Line(double drainerWaited)
@@ -134,14 +138,18 @@ public sealed class PassLimitTests : IDisposable
     }
 
     [Fact]
-    public void PastTheCutoff_ARunThatWouldEndFirst_NoLongerPasses()
+    public void PastTheCutoff_ARunThatWouldEndFirst_WouldNoLongerPass()
     {
         var (d, later, all, admitted) = Line(20);
         Assert.True(Admits(later, all, admitted), "before any cutoff a run that ends first passes");
         d.CutoffSeconds = 24 * 60;      // four minutes from now, and the later run takes five
-        Assert.False(Admits(later, all, admitted), "a run that ends after the cutoff passed");
+        Assert.True(Held(Admission.PassLimits.Cutoff, later, all, admitted), "a run that ends after the cutoff passed");
+        Assert.True(Admits(later, all, admitted), "the cutoff held a run back, and it only records");
+        var held = Admission.HeldByLimits(() => Admits(later, all, admitted));
+        Assert.Equal(("cutoff", d), (held!.Value.Limits, held.Value.Waiter));
         d.CutoffSeconds = 40 * 60;
-        Assert.True(Admits(later, all, admitted), "a run that ends before the cutoff was held back");
+        Assert.False(Held(Admission.PassLimits.Cutoff, later, all, admitted), "a run that ends before the cutoff was held back");
+        Assert.Null(Admission.HeldByLimits(() => Admits(later, all, admitted)));
     }
 
     [Fact]
@@ -150,7 +158,7 @@ public sealed class PassLimitTests : IDisposable
         var (d, _, all, admitted) = Line(20);
         d.CutoffSeconds = 60;
         var small = Rec("small0000001", 2, 1, wall: 300);
-        Assert.True(Admits(small, [.. all, small], admitted));
+        Assert.False(Held(Admission.PassLimits.Cutoff, small, [.. all, small], admitted));
     }
 
     [Fact]
@@ -159,19 +167,23 @@ public sealed class PassLimitTests : IDisposable
         var (d, later, all, admitted) = Line(20);
         d.CutoffSeconds = 60;
         later.WithinRun = admitted[0].Id;
-        Assert.True(Admits(later, all, admitted), "an admitted run would wait for work the drainer keeps out");
+        Assert.False(Held(Admission.PassLimits.Cutoff, later, all, admitted), "an admitted run would wait for work the drainer keeps out");
     }
 
     [Fact]
-    public void ACiJobsHold_DrainsForLaterRuns_AndAnotherHoldDoesNot()
+    public void ACiJobsHold_WouldDrainForLaterRuns_AndAnotherHoldNot()
     {
         var running = Rec("running00001", 5, 10, admitted: true, wall: 1800);
         var hold = CiHold("cihold000001", 6, 20, wall: 600);
         // no history: whatever drains the queue is passed only by a run known to end first, and a plain waiter by one not known to delay it
         var later = Rec("later0000001", 3, 1);
-        Assert.False(Admits(later, [running, hold, later], [running]), "a run of unknown length passed a CI job's hold past backfill-until");
+        List<RunRecord> all = [running, hold, later];
+        Assert.True(Held(Admission.PassLimits.Drain, later, all, [running]), "a run of unknown length passed a CI job's hold past backfill-until");
+        Assert.True(Admits(later, all, [running]), "a CI job's hold held a run back, and the drain only records");
+        var held = Admission.HeldByLimits(() => Admits(later, all, [running]));
+        Assert.Equal(("drain", hold), (held!.Value.Limits, held.Value.Waiter));
         hold.Labels!.Remove("job");
-        Assert.True(Admits(later, [running, hold, later], [running]), "an agent's hold held a run back");
+        Assert.False(Held(Admission.PassLimits.Drain, later, all, [running]), "an agent's hold held a run back");
     }
 
     [Fact]
@@ -286,4 +298,42 @@ public sealed class PassLimitTests : IDisposable
         Assert.Contains($"\"delays\":\"{d.Id}\"", log);
         Assert.NotNull(Store.Load(d.Id)!.CutoffSeconds);
     }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void ARunPastTheCutoff_Starts_AndTheLogNamesWhomItPassed()
+    {
+        var (d, later, all, _) = Line(20);
+        d.CutoffSeconds = 60;
+        foreach (var r in all) Store.Save(r);
+        Quiet();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.NotNull(Store.Load(later.Id)!.AdmittedUtc);
+        var log = Lines("pass-would-wait").Single();
+        Assert.Contains("\"limits\":\"cutoff\"", log);
+        Assert.Contains($"\"behind\":\"{d.Id}\"", log);
+        Assert.Contains($"\"run\":\"{later.Id}\"", log);
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void ADrainerThatStarts_RecordsHowLateItIs()
+    {
+        var (d, _, _, _) = Line(20);
+        (d.CutoffSeconds, d.ProjectedStartUtc) = (15 * 60, DateTime.UtcNow.AddMinutes(-10));
+        Store.Save(d);
+        Quiet();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        var log = JsonNode.Parse(Lines("drainer-started").Single())!;
+        Assert.Equal(d.Id, (string?)log["run"]);
+        Assert.InRange((double)log["lateSeconds"]!, 600, 660);
+        Assert.InRange((double)log["pastCutoffSeconds"]!, 300, 360);
+        Assert.InRange((double)log["waitedSeconds"]!, 1200, 1260);
+    }
+
+    static void Quiet()
+    {
+        Admission.MeasureHost = () => new Host.Usage(0.5, 2000);
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 0), new(DateTime.UtcNow, 0)] });
+    }
+
+    List<string> Lines(string what) => File.ReadLines(Path.Combine(_home.Path, Measured.LogName)).Where(l => l.Contains(what)).ToList();
 }

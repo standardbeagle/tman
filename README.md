@@ -455,9 +455,8 @@ queue is the only limit they all share. A machine that declares no `default` que
   admitted run, a stale environment, keeps its place like any hold).
   A waiting hold drains nothing for finite runs (its peers' owners may queue theirs behind it), but past
   `backfill-until` it drains for later holds: one passes it only when its history says it ends before the
-  waiting hold could start, or it fits beside it then. A CI job's hold (labels `kind=ci` and `job`) ends as its job
-  does, so it drains for later runs as well, except for work that an admitted run is itself waiting for. Once it
-  starves, it also starts past the booked cores, one such hold at a time, when everything admitted is a
+  waiting hold could start, or it fits beside it then. Once a CI job's hold (labels `kind=ci`
+  and `job`) starves, it starts past the booked cores, one such hold at a time, when everything admitted is a
   service or a hold that never ends and its memory fits both the budget and what is really free.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
@@ -539,7 +538,7 @@ the queue drains for it. That time is the machine's to set, in `~/.tman/tman.kdl
 ```kdl
 scheduler {
     backfill-until "15m"   // the default; never less than the starvation bound, 5m
-    slip-budget "5m"       // the default; "off" for no cutoff
+    slip-budget "5m"       // the default; "off" sets no cutoff (it only records)
 }
 ```
 
@@ -573,9 +572,9 @@ its wall time); other holds and services never end. Past a draining waiter — a
 waiter with no reservation and no history on either side, the gap is filled as before.
 
 Each such pass is judged on predictions, so many of them in a row can still move the large run's start. When
-it begins to drain it therefore gets a **cutoff**: its projected start plus `slip-budget`. From then on only a run that fits
-beside it passes, and until then only one predicted to end by the cutoff. The cutoff is set once and never moves
-(`cutoffSeconds` in `tman queue --json`, in seconds in line).
+it begins to drain it therefore gets a **cutoff**: its projected start plus `slip-budget`, set once (`cutoffSeconds` in `tman queue --json`,
+in seconds in line). The cutoff holds nothing back: `measured.jsonl` gets `pass-would-wait` when a run starts that would end after it, or that
+would have waited if a CI job's hold drained for runs too, and `drainer-started` with how late the waiting run then starts.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
 

@@ -11,19 +11,16 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
-- **A limit on how long later runs may go ahead of a waiting one.** The run next to be drained for gets a cutoff, its projected start plus
-  `scheduler { slip-budget "5m" }`. After it, later runs pass only when they fit beside it. Before, each pass was harmless by its own
-  prediction and nothing bounded their sum. `slip-budget "off"` turns it off.
-- **A waiting CI job's hold holds later runs back too** once it is past `backfill-until`, except work an admitted run is waiting for. When
-  only services and never-ending holds are left, a starving one starts past the booked cores, one at a time, and never past the
-  memory budget or the memory really free.
+- **A CI job's hold starts beside work that never ends.** When only services and never-ending holds are left, a starving one starts past the
+  booked cores, one at a time, and never past the memory budget or the memory really free.
+- **tman records when later runs go too long ahead of a waiting one.** The run next to be drained for gets a cutoff, its projected start plus
+  `scheduler { slip-budget "5m" }`. `measured.jsonl` gets `pass-would-wait` when a later run starts that would end after it, or that a waiting CI
+  job's hold would have held back, and `drainer-started` with how late the waiting run starts. Nothing is held back by either.
 - **`start-now` records whom it delays.** `measured.jsonl` gets `start-now-would-refuse` when the run would delay a CI hold, a run past
   `backfill-until` or the reservation's holder. Nothing is refused yet.
 
 ### Fixed
 
-- **A run waiting behind holds that never end has a projected start** when the starvation rule will start it, so later runs that fit beside
-  it are no longer all held back.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
   can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
 - **A quiet moment no longer counts as free cores.** Measured admission started a run past the booked cores on what was free that second, between two busy

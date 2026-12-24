@@ -275,10 +275,10 @@ Every policy below applies one of these.
   hold on this surface already carries its job's prediction from the moment it joins (`History.PredictJob`).
   A first version (reviewed as #115) bounded it from `S0` with ends-first alone and kept the two waits §8
   excludes. Model: `hold-starvation-bound.kdl`.
-- *The limit on passes* (after 0.28.8). S2's cutoff, S1 for a CI job's hold, S3 with S3b, and S6 as a record only: what each of the
-  points 1 to 3 below asked for. Models: `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`.
+- *The limit on passes* (after 0.28.8). S3b acts. S2's cutoff with S3's projection, S1 for a CI job's hold, and S6 are **recorded and hold nobody
+  back**: replayed, the first two made no wait shorter (§17.1, *The cutoff and the drain*). They are what points 1 to 3 below asked for. Models: `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`.
 
-**Falls short.** Points 1 to 3 are how it was up to 0.28.8, and why the limit was made.
+**Falls short.** Points 1 to 3 are why the limits were made. All three still hold while the limits only record.
 1. *No cutoff once a waiter drains.* Each pass is judged on projections, and every error that
    lengthens the drainer's wait goes uncounted: a passer over its p90 (one in ten by definition), an
    admitted run over its median, a hold admitted past, outside load that grows. Passers keep coming,
@@ -310,14 +310,14 @@ Every policy below applies one of these.
   `AlsoFreeUtc` for a run also waiting on another queue), less pressure-held time; `LineTime` is used
   only to order. `InLine` never decreases while a run waits, so drain status is already sticky. A move
   re-joins with a new `QueuedUtc`, which N4 fixes.
-- **S1. Every finite waiter, and every CI hold, drains by `B`.** The reservation lapse stops excluding a
+- **S1. Every finite waiter, and every CI hold, drains by `B`.** (For later *runs* a CI hold's drain is recorded only: §17.1.) The reservation lapse stops excluding a
   waiter from draining; since every reserver is past `B` when it lapses, a lapse then ends nothing but
   the label. The lapse's purpose, that a reserver must not idle the machine, is served by S2:
   fits-beside passes stay open after the cutoff. A CI job's hold (a hold with a `job` label, not a container's
   and not of work already running) drains like a finite run (its end is its job's p90). Other holds drain for later holds only: their
   owner's work may be queued behind them. Work an admitted run is itself waiting for (`WithinRun` or `OuterId` names a run that is admitted
   here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8).
-- **S2. A backfill cutoff per drainer.** When a waiter that drains is the next to be drained for, tman stamps on its record its
+- **S2. A backfill cutoff per drainer.** (Recorded only: every drainer is stamped, and nothing is held back by it, §17.1.) When a waiter that drains is the next to be drained for, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
   (they are on the record). A move re-stamps them on the new machine, since a projection made on one
@@ -477,8 +477,9 @@ Every policy below applies one of these.
     record with the same reason, and logged (`start-now-refused`).
 
 **Invariants.**
-- `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one.
-- `INV-S2 no-pass-after-cutoff`: at or after a drainer's cutoff `C`, nothing is admitted ahead of it
+- `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one. (For a CI hold and later runs: true of the
+  recorded judgement, not of what starts, while §17.1 stands.)
+- `INV-S2 no-pass-after-cutoff` (true of the recorded judgement, not of what starts, while §17.1 stands): at or after a drainer's cutoff `C`, nothing is admitted ahead of it
   except a run already ahead of it in line when it began to drain, one the user moved ahead by `prio`, a fits-beside passer, a user `start-now`, work an admitted
   run waits for, or a hold of running work; every run admitted ahead
   of it before `C` was projected to end by `min(C, projected start)` or to fit beside it.
@@ -2368,8 +2369,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 
 | # | Gap | Harm | Smallest change | Owner | Quick |
 |---|---|---|---|---|---|
-| 1 | No backfill cutoff: the set of runs that can delay a drainer is never closed | big runs wait 61 to 137 min in replays (longest), unbounded in principle; blocks 0.29 | **Cutoff** (S2): stamp `P0` and `C` when a waiter drains; ends-first passes only before `C` and ending by `C`; fits-beside passes stay. Slip budget from E4 data | tman | |
-| 2 | A head (or a 0.29 promise) unprojectable behind a hold refuses every passer | idle machine while runs wait; with promises, the whole machine | **Project the starvation rule within the measured room** (S3/PM4); withdraw an infeasible promise | tman | |
+| 1 | (Built, record only: §17.1) No backfill cutoff: the set of runs that can delay a drainer is never closed | big runs wait 61 to 137 min in replays (longest), unbounded in principle; blocks 0.29 | **Cutoff** (S2): stamp `P0` and `C` when a waiter drains; ends-first passes only before `C` and ending by `C`; fits-beside passes stay. Slip budget from E4 data | tman | |
+| 2 | (Built, comes with 1) A head (or a 0.29 promise) unprojectable behind a hold refuses every passer | idle machine while runs wait; with promises, the whole machine | **Project the starvation rule within the measured room** (S3/PM4); withdraw an infeasible promise | tman | |
 | 3 | The user's window terminal waits behind the 5 agent slots on main | recorded: a user terminal waited 5 h 23 min | merge `fix/user-spawns-start-at-once` | daemon | yes, in progress |
 | 4 | CI holds re-booked `--running` past the budget after 300 s | uncounted overcommit (22 cores booked on 6); memory risk | remove the re-book; the job waits, then fails `no-room` at its budget (I2a) | fleet-run | yes, in progress |
 | 5 | No memory victim policy | the kernel ends the biggest run, usually the one with the most work done | A3: record mode for two weeks, then enforce on one runner | tman | |
@@ -2428,7 +2429,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
    injectable clock; a held-out calibration week. Every later step's evidence depends on these.
 2. *Ship 0.28 (PR #76) and PR #77*, with 0.28's own rollback rule (revert the unknown-end commit if CI
    p90 wait rises > 25%).
-3. *The cutoff and S3* (gaps 1, 2), with `slip-budget` from step 1's data, together with E5's young-run
+3. *The cutoff and S3* (gaps 1, 2; the cutoff records only, and acts or is removed on new evidence: §17.1), with `slip-budget` from step 1's data, together with E5's young-run
    charge (gap 21), S2b (gap 23's slot half) and the p90 standing ends. Each is behind its own setting
    (`slip-budget`, `starve-measured`, `young-charge`, `drain-also-queues`, `standing-end "p90"`), and
    turning all five off restores 0.28 exactly.
@@ -2508,6 +2509,38 @@ bookings are not matched well, and the self-wait below is not in the replay. **N
 > If the booking then holds those runs back, it waits on itself: they wait for its room, it waits for them (P3, §8). Today it cannot
 > happen, because a CI hold holds back no ordinary run. Any later version of this rule, or of C, must model
 > the case first: the owner's runs behind the booking, a variant that fails without the protection, and what breaks the cycle.
+
+**The cutoff and the drain (S2, S1 for a CI job's hold).** Built, and **record only: nobody turns either on without new evidence.** Replayed with
+`tman-replay moment --compare` from the records of the three largest runners, 21 to 24 December. Each part was compared with the
+same rules without it. Minutes waited by all runs together, in the windows where the cutoff changed anything:
+
+| Window | Recorded | Without the cutoff | With it (5 min budget) | Longest wait, without → with | Replay's own error per run, median / p90 |
+|---|---|---|---|---|---|
+| 12 cores, 21 Dec 10:00 to 24:00 | 2694 | 2770 | 2861 | 162 → 162 | 1.8 / 17.1 |
+| the same, by bookings alone | 2694 | 6624 | 7081 | 171 → 171 | 8.9 / 54.2 |
+| 12 cores, 22 Dec 15:30 to 04:00 | 2443 | 9980 | 11435 | 213 → 213 | 79.7 / 124.8 |
+| 8 cores, 22 Dec 04:15 to 16:00 | 2150 | 3073 | 3449 | 61 → 61 | 1.9 / 19.6 |
+| 8 cores, 22 Dec 16:00 to 04:00 | 1844 | 5957 | 6855 | 159 → 168 | 21.2 / 59.2 |
+| 8 cores, 23 Dec 04:00 to 19:30, by bookings alone | 290 | 3684 | 3712 | 87 → 87 | 13.6 / 38.5 |
+| 32 cores, 23 Dec 14:00 to 02:40 | 4915 | 4316 | 4625 | 33 → 33 | 0.8 / 10.1 |
+
+- *The cutoff shortens no longest wait, and adds waiting in each of these windows.* The per-pass rules already hold a drainer near its first projected start: without the
+  cutoff the median drainer started between 6.5 min early and on time, 75% within 9 min and 90% within 24. A larger budget only makes the
+  rule do less: at 30 min it changed nothing in most windows and was worse in the rest, at 60 min likewise. The lateness it was meant to end is real but
+  rare (at most 105 min for one run, 9 to 69 in the other windows), and the cutoff did not end it.
+- *The drain gives CI jobs no reliable gain.* Total waiting rose in every window where it changed anything (by 8 to 1374 min). CI holds themselves waited less in one
+  window (1682 → 1568 min) and the same or more in the others. The longest wait was never shorter, and once longer (167 → 213).
+- *S3's projection* comes with the cutoff, which is set from it. Alone it changed one window, for the worse (8953 → 9980), so it is not used otherwise.
+- *S3b acts.* It changed no window and cost ordinary runs nothing; it answers a wait that otherwise lasts until the hold gives up.
+- *The recorded cases.* None of the named late starts (the CI holds of merge batch 86, `c681bd70`, `86bd45f1`; the runs `1b587275`, `68dabffb`, `fa81fa9b`,
+  `7e4128b6`, `6d60128f`, `ea7cc648`) starts earlier with the limits, and two start later (`09c0a717` by 11 min, `61c95742` by 25 s).
+- *Limits.* A replay keeps every run's recorded length, so it shows waiting added and not time saved by a quieter machine. Most differences are smaller than
+  its own error, so it does not prove the rules harmful either. It gives no reason to turn them on.
+
+What is recorded, in `measured.jsonl`: `pass-would-wait` when a run starts that a limit would have held back (`limits`: `cutoff`, `drain`, both, or
+`cutoff+drain` when only the two together would; `behind`: the waiter it would have waited for), and `drainer-started` when such a waiter starts (`lateSeconds` against the
+start first projected for it, `pastCutoffSeconds` against its cutoff). After three ordinary days each part is decided on that data: it acts, or its
+code is removed. There is no alert of its own; one long delay shows in the fleet's waiting-run alert.
 
 **Past a drainer that is itself kept out (issue #127).** A drainer that fits, but is kept out by an earlier waiter, is projected to start
 "now", so no later run can end before it and the line stands still: on the largest runner on 22 Dec, 18:00:25 to 18:06:04 UTC, nothing started

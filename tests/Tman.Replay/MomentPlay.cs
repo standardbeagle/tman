@@ -56,8 +56,8 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
         Clock.Source = () => now;
         Admission.LimitsStarvation = rule || Compare is not null;
         bool With(string part) => rule || Compare is null || !Compare.Contains(part);
-        (Admission.LimitsPasses, Admission.JobHoldsDrain, Admission.JobHoldsStarve, Admission.ProjectsStarvation) =
-            (With("passes"), With("drain"), With("starve"), With("project"));
+        (Admission.ActingLimits, Admission.JobHoldsStarve, Admission.ProjectsStarvation) =
+            ((With("passes") ? Admission.PassLimits.Cutoff : 0) | (With("drain") ? Admission.PassLimits.Drain : 0), With("starve"), With("project"));
         try
         {
             for (; now < to; now += TimeSpan.FromSeconds(5))
@@ -120,7 +120,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
         finally
         {
             (Clock.Source, Admission.LimitsStarvation) = (source, true);
-            (Admission.LimitsPasses, Admission.JobHoldsDrain, Admission.JobHoldsStarve, Admission.ProjectsStarvation) = (true, true, true, true);
+            (Admission.ActingLimits, Admission.JobHoldsStarve, Admission.ProjectsStarvation) = (Admission.PassLimits.None, true, false);
         }
         return admittedAt;
 
