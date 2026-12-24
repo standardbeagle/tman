@@ -1,0 +1,113 @@
+// A detached hold's record (`tman hold --wait`) has no runner that owns it: `tman hold transfer` rewrites its owner,
+// and `tman release`, `tman kill` and the sweep that finds the owner gone each write its end. Every one of them reads
+// the record, decides and saves it whole.
+//
+// Before the protection a release (and a kill) saved the copy it had read when it looked for the hold, under no lock:
+//   - a transfer that had loaded the hold saved its live copy over the end, so a hold reported released was booked
+//     again under the new owner;
+//   - a transfer that had completed in between was undone in the ended record, which named the old owner;
+//   - a sweep that had ended the hold in between, its owner gone, had its outcome replaced (and the reverse: the
+//     sweep's end replaced a release's, with the figures it reported).
+//
+// The protection (Reaper.EndDetachedHold): whoever ends a detached hold takes the hold-owner lock the transfer holds,
+// reads the record again there, and never writes over a finished one. So a release comes wholly before a transfer or
+// wholly after it, and the hold ends either way.
+//
+// Each step is one atomic step of one process. The driver forces the order with the seams tman's models build compiles
+// in (Seams.cs): the transfer is paused holding the lock with the hold read and its new owner not yet written
+// ("transfer.loaded"); the release is paused with the hold found and nothing locked ("hold.end").
+model "tman-race-hold-end"
+fixture "pg-slots-1"
+
+actor "agent" role="caller"
+
+machine "Queue" {
+    state "Declared" initial=#true observe="tman queue pg --json lists it"
+    field "booked" type="int" initial=0 bound=2 observe="booked.slots in tman queue pg --json"
+    instance "pg"
+}
+
+machine "Hold" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Held" observe="state running, detached, its first owner's"
+    state "Moved" observe="state running, owner.transferredFrom names the first owner"
+    state "Released" terminal=#true observe="state exited, endReason released, never transferred"
+    state "MovedReleased" terminal=#true observe="state exited, endReason released, owner.transferredFrom names the first owner"
+    state "OwnerGone" terminal=#true observe="state exited, killReason 'owner pid N exited'"
+    instance "h1" initial="Absent"
+
+    action "hold" creates=#true description="tman hold --wait --pid <first owner>" {
+        move from="Absent" to="Held"
+        roles "caller"
+        add "pg.booked" "1"
+    }
+    action "ownerExits" environment=#true description="the first owner exits while it still owns the hold: the next sweep gives the booking back" {
+        move from="Held" to="OwnerGone"
+        roles "caller"
+        requires "not (t1 is Holding)" bound=#true
+        add "pg.booked" "-1"
+    }
+}
+
+machine "Transfer" {
+    state "Absent" unborn=#true observe="no transfer has started"
+    state "Holding" observe="tman hold transfer holds the owner lock, the hold read and its new owner not yet written"
+    state "Done" terminal=#true observe="it exited"
+    instance "t1" initial="Absent"
+
+    action "read" creates=#true description="tman hold transfer <id> --to <second owner> takes the lock and reads the hold" {
+        move from="Absent" to="Holding"
+        roles "caller"
+        requires "h1 is Held" bound=#true
+    }
+    action "write" description="it writes the new owner" {
+        move from="Holding" to="Done"
+        roles "caller"
+        requires "not (r1 is Waiting)" bound=#true
+        effect instance="h1" from="Held" to="Moved"
+    }
+    action "writeThenEnded" description="it writes the new owner and gives the lock back to a release waiting for it, which ends the hold it now reads" {
+        move from="Holding" to="Done"
+        roles "caller"
+        requires "r1 is Waiting" bound=#true
+        effect instance="h1" from="Held" to="MovedReleased"
+        effect instance="r1" from="Waiting" to="Done"
+        add "pg.booked" "-1"
+    }
+}
+
+machine "Release" {
+    state "Absent" unborn=#true observe="no release has started"
+    state "Found" observe="tman release has found the hold live and not yet ended it"
+    state "Waiting" observe="it waits for the owner lock a transfer holds"
+    state "Done" terminal=#true observe="it exited"
+    instance "r1" initial="Absent"
+
+    action "find" creates=#true description="tman release <id> reads the live hold" {
+        move from="Absent" to="Found"
+        roles "caller"
+        requires "h1 in (Held, Moved)" bound=#true
+    }
+    action "end" description="nobody holds the lock: it reads the hold again under it and ends it, whoever owns it now" {
+        move from="Found" to="Done"
+        roles "caller"
+        requires "not (t1 is Holding) and h1 in (Held, Moved)" bound=#true
+        effect instance="h1" from="Held" to="Released"
+        effect instance="h1" from="Moved" to="MovedReleased"
+        add "pg.booked" "-1"
+    }
+    action "findEnded" description="the sweep ended the hold first: its outcome stands" {
+        move from="Found" to="Done"
+        roles "caller"
+        requires "h1 is OwnerGone" bound=#true
+    }
+    action "waitForTransfer" description="a transfer holds the lock: it waits, and has ended nothing" {
+        move from="Found" to="Waiting"
+        roles "caller"
+        requires "t1 is Holding" bound=#true
+    }
+}
+
+invariant "a-released-hold-is-over" "not (r1 is Done and h1 in (Held, Moved))"
+invariant "a-transfer-is-not-undone" "not (t1 is Done and h1 is Released)"
+invariant "booked-is-held" "pg.booked == count(Hold, Held, Moved)"

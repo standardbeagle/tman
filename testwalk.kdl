@@ -98,7 +98,7 @@ tier "models-hold" {
 
 // The race models (tests/Statewalk/models/race-*.kdl, README "Race models"): several tman processes racing for one
 // record or lock, each generated interleaving forced through real processes at the pause points the seamed build
-// carries. Three tiers, one model's scenarios each, run only when named (`./test --tier races` runs all three; ./test
+// carries. Three tiers (races-replace also runs the race-hold-* models, which are short), run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
 // checks the twenty models that are checked only (start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold). Their builds are the models tiers', to the same paths.
@@ -171,11 +171,16 @@ tier "races-replace" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
-  build "rm" "-rf" ".statewalk/features/race-replace-races-replace"
+  build "rm" "-rf" ".statewalk/features/race-replace-races-replace" ".statewalk/features/race-hold-end-races-replace"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   statewalk "gen" "tests/Statewalk/models/race-replace.kdl" "--out" ".statewalk/features/race-replace-races-replace"
+  statewalk "gen" "tests/Statewalk/models/race-hold-end.kdl" "--out" ".statewalk/features/race-hold-end-races-replace"
   statewalk "check" "tests/Statewalk/models/race-replace.kdl"
+  statewalk "check" "tests/Statewalk/models/race-hold-end.kdl"
+  // each half of the protection taken out must fail check
+  build "sh" "tests/Statewalk/models/race-hold-end-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/race-replace.kdl" ".statewalk/features/race-replace-races-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/race-hold-end.kdl" ".statewalk/features/race-hold-end-races-replace" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
 // The admission models (tests/Statewalk/models/admission.kdl and admission_lane.kdl, README "The admission models"): measured
@@ -224,6 +229,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-outcome.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-admit.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-replace.kdl"
+  statewalk "tlc" "tests/Statewalk/models/race-hold-end.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/machine-memory.kdl"

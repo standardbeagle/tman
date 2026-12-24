@@ -25,6 +25,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A released hold no longer comes back when it is transferred at the same moment.** `tman release` and `tman kill` ended a `hold --wait` hold from the
+  copy they had read when they looked for it. A `tman hold transfer` under way could then save the hold as live again, and one just completed was undone in
+  the ended record. An end by the sweep and a release could replace each other, with the figures the release reported. All of them now take the
+  hold's lock and read it again first. Model `tests/Statewalk/models/race-hold-end.kdl`.
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run

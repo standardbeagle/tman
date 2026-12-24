@@ -13,11 +13,12 @@ namespace Tman;
 /// no admission to hand over.
 /// </para>
 /// <para>
-/// The owner is rewritten under <see cref="Store.HoldOwnerLockPath"/>, and the sweep ends a hold
-/// whose owner is gone under the same lock, re-reading the record first
-/// (<see cref="Reaper.EndIfOwnerGone"/>). So a sweep that read the record before the transfer can
-/// never end it on the old owner's exit: either it ends the hold before the transfer (which then
-/// finds it ended and refuses), or it sees the new owner.
+/// The owner is rewritten under <see cref="Store.HoldOwnerLockPath"/>, and whatever ends a detached hold —
+/// the sweep whose owner is gone, `tman release`, `tman kill` — does it under the same lock, re-reading the
+/// record first (<see cref="Reaper.EndDetachedHold"/>). So a sweep that read the record before the transfer
+/// can never end it on the old owner's exit: either it ends the hold before the transfer (which then
+/// finds it ended and refuses), or it sees the new owner. A release or a kill that meets a transfer comes
+/// wholly before it or wholly after: the hold ends either way, and a transfer never brings an ended one back.
 /// </para>
 /// </summary>
 public static class HoldTransfer
@@ -35,7 +36,7 @@ public static class HoldTransfer
         Busy,
     }
 
-    /// <summary>How long a transfer waits for the owner lock before it reports the store busy.</summary>
+    /// <summary>How long a transfer, a release or a kill waits for the owner lock before it reports the store busy.</summary>
     internal static TimeSpan LockWait = TimeSpan.FromSeconds(5);
 
     /// <summary>
@@ -48,6 +49,10 @@ public static class HoldTransfer
         using var held = ClaimOwnerLock(LockWait);
         if (held is null) return (Outcome.Busy, null);
         var r = Store.Load(id);
+#if TMAN_STATEWALK_SEAMS
+        // the hold is read and the lock held; its new owner is still to be written
+        Seams.Pause("transfer.loaded");
+#endif
         if (r is null || r.IsFinished) return (Outcome.NotFound, r);
         if (!r.Hold) return (Outcome.NotAHold, r);
         if (r.State == RunState.Queued || r.AdmittedUtc is null) return (Outcome.Waiting, r);
@@ -77,7 +82,7 @@ public static class HoldTransfer
         return (Outcome.Moved, r);
     }
 
-    /// <summary>The store-wide lock a detached hold's owner is changed or ended-for-a-gone-owner under.</summary>
+    /// <summary>The store-wide lock a detached hold's owner is changed, and the hold ended, under.</summary>
     internal static FileStream? ClaimOwnerLock(TimeSpan wait)
     {
         Store.EnsureDirs();
@@ -90,6 +95,9 @@ public static class HoldTransfer
             Thread.Sleep(5);
         }
     }
+
+    /// <summary>What a command says when it could not take the owner lock in <see cref="LockWait"/>.</summary>
+    internal const string LockBusy = "the run store's hold-owner lock stayed busy; try again";
 
     const string Usage = "usage: tman hold transfer <hold-id>... --to <pid> [--from <pid>]  |  tman hold transfer --from <pid> --to <pid> [--label K=V]...";
 
@@ -189,7 +197,7 @@ public static class HoldTransfer
         Outcome.NotDetached => "a tman process keeps it (book it with `tman hold --wait` to make it transferable)",
         Outcome.NotFromOwner => $"it is held for pid {r?.OwnerPid}, not pid {from}",
         Outcome.TargetGone => "the target process is gone",
-        Outcome.Busy => "the run store's hold-owner lock stayed busy; try again",
+        Outcome.Busy => LockBusy,
         _ => o.ToString(),
     };
 }

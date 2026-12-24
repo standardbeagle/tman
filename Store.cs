@@ -750,9 +750,9 @@ public static class Store
         Path.Combine(RunsDir, $"{RunKey.LockStem(runKey)}-gate.lock");
 
     /// <summary>
-    /// The lock a detached hold's owner is changed under (`tman hold transfer`), and under which the
-    /// sweep ends a hold whose owner is gone after re-reading it, so the two never interleave. Store-wide
-    /// and claimed transiently: both sides hold it for one record read and one save.
+    /// The lock a detached hold's owner is changed under (`tman hold transfer`), and under which the hold is
+    /// ended after re-reading it (<see cref="Reaper.EndDetachedHold"/>: the sweep, `tman release`, `tman kill`),
+    /// so no two of them interleave. Store-wide and claimed transiently: each holds it for one record read and one save.
     /// </summary>
     internal static string HoldOwnerLockPath => Path.Combine(RunsDir, "hold-owner.lock");
 

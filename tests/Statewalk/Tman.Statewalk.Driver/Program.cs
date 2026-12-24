@@ -316,9 +316,32 @@ sealed partial class TmanDriver : IAsyncDisposable
             // a pass: `tman _arbitrate q`, held with its admission decided and not yet written
             case ("Pass", "read"):
                 return await StartHeldAsync(inst, "arbiter.admit", ["_arbitrate", "q"], expect);
-            case ("Sweep", "resume") or ("Pass", "write") or ("Pass", "writeLeft"):
+            // race-hold-end: a transfer, held with the owner lock taken and the hold read
+            case ("Transfer", "read"):
             {
-                var point = machine == "Sweep" ? "reap.loaded" : "arbiter.admit";
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                var to = Start("/bin/sh", ["-c", "exec sleep 3600"], null);
+                _helpers[inst + "-to"] = to;
+                return await StartHeldAsync(inst, "transfer.loaded", ["hold", "transfer", id, "--to", to.Id.ToString()], expect);
+            }
+            // race-hold-end: a release, held with the hold found and nothing locked
+            case ("Release", "find"):
+            {
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                return await StartHeldAsync(inst, "hold.end", ["release", id], expect);
+            }
+            case ("Release", "waitForTransfer"):
+            {
+                if (!_helpers.TryGetValue(inst, out var h) || !Paused("hold.end", h)) return Reply.Unsupported($"{inst} is not held at hold.end");
+                Go("hold.end", h);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Sweep", "resume") or ("Pass", "write") or ("Pass", "writeLeft") or ("Transfer", _) or ("Release", _):
+            {
+                var point = machine switch { "Sweep" => "reap.loaded", "Pass" => "arbiter.admit", "Transfer" => "transfer.loaded", _ => "hold.end" };
                 if (!_helpers.TryGetValue(inst, out var h) || !Paused(point, h)) return Reply.Unsupported($"{inst} is not held at {point}");
                 Go(point, h);
                 try { await h.WaitForExitAsync().WaitAsync(Settle); }
@@ -436,13 +459,21 @@ sealed partial class TmanDriver : IAsyncDisposable
         }
     }
 
+    /// <summary>The race models' machines that stand for a tman command other than a run or a hold: no record is theirs.</summary>
+    static bool IsHelper(string machine) => machine is "Sweep" or "Pass" or "Transfer" or "Release";
+
     /// <summary>What the driver knows of a process it holds, for the instances tman has no record of.</summary>
     string? HelperState(string machine, string inst)
     {
-        if (machine is "Sweep" or "Pass")
+        if (machine is "Sweep" or "Pass" or "Transfer")
         {
             if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
             return h.HasExited ? "Done" : "Holding";
+        }
+        if (machine == "Release")
+        {
+            if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
+            return h.HasExited ? "Done" : Paused("hold.end", h) ? "Found" : "Waiting";
         }
         if (machine == "Svc" && _launched.TryGetValue(inst, out var l))
         {
@@ -551,7 +582,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             var all = true;
             foreach (var e in expect)
             {
-                var rec = e.Machine is "Sweep" or "Pass" ? null : await RecordAsync(e.Instance);
+                var rec = IsHelper(e.Machine) ? null : await RecordAsync(e.Instance);
                 var seen = rec == null ? HelperState(e.Machine, e.Instance) ?? "Absent" : StateOf(e.Machine, rec);
                 if (seen != ObservedAs(e.To)) { all = false; break; }
             }
@@ -578,7 +609,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             var booked = q["booked"]![bySlots ? "slots" : "cores"]!.GetValue<double>();
             return Reply.Ok("Declared", new() { ["booked"] = (int)Math.Round(booked) });
         }
-        if (machine is "Sweep" or "Pass") return Reply.Ok(HelperState(machine, inst));
+        if (IsHelper(machine)) return Reply.Ok(HelperState(machine, inst));
         var rec = await RecordAsync(inst, cached: true);
         if (rec == null) return Reply.Ok(HelperState(machine, inst) ?? "Absent");
         var fields = new Dictionary<string, JsonNode?>();
@@ -592,9 +623,13 @@ sealed partial class TmanDriver : IAsyncDisposable
         var state = rec["state"]?.GetValue<string>();
         var end = rec["endReason"]?.GetValue<string>();
         var killReason = rec["killReason"]?.GetValue<string>() ?? "";
+        // race-hold-end: a hold `tman hold transfer` handed on says whom it came from, its ended record too
+        var moved = rec["owner"]?["transferredFrom"] is not null;
         if (machine == "Hold")
             return (state, end) switch
             {
+                ("running", _) when moved => "Moved",
+                (_, "released") when moved => "MovedReleased",
                 ("queued", _) => "Waiting",
                 ("running", _) => "Held",
                 (_, "released") => "Released",

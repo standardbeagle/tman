@@ -41,6 +41,16 @@ static class Seams
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>
+    /// A lock whose holder is paused is held for as long as the driver pauses it, so what waits for it waits as long:
+    /// the usual five seconds would turn a slow machine into a release that gave up.
+    /// </summary>
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void WaitOutAPausedHolder()
+    {
+        if (Dir is not null) HoldTransfer.LockWait = MaxPause;
+    }
+
     /// <summary>True while the driver has switched <paramref name="point"/> off (<c>&lt;point&gt;.off</c> exists).</summary>
     internal static bool Off(string point) => Dir is { } dir && File.Exists(Path.Combine(dir, point + ".off"));
 
