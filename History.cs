@@ -474,7 +474,7 @@ public static class History
     /// both read the file, and the second rename dropped the first run's line, its peak with it. One for every key; each
     /// holder reads and writes one small file.
     /// </summary>
-    static string LockPath => Path.Combine(Store.RunsDir, "history.lock");
+    static string LockPath => Path.Combine(Retention.RunsDir, "history.lock");
 
     /// <summary>An append takes milliseconds; a run that ends does not wait longer than this for one that is stuck.</summary>
     static readonly TimeSpan LockWait = Store.RecordLockWait;
@@ -493,7 +493,7 @@ public static class History
     internal static void Append(Entry entry)
     {
         Directory.CreateDirectory(Dir);
-        Directory.CreateDirectory(Store.RunsDir);
+        Directory.CreateDirectory(Retention.RunsDir);
         using var held = Retention.ClaimLock(LockPath, LockWait) ?? throw new IOException("the run history is being written by another tman");
         if (entry.RunId is { } once && KeyRuns(entry.Key).Any(e => e.RunId == once)) return;
         var file = FileOf(entry.Key, entry.Repo);
