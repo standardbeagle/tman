@@ -9,16 +9,25 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
+  so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
+- **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
+  which is when a hung run's log is read.
+
+## [0.29.0] - 2026-12-24
+
 ### Added
 
 - **A CI job's hold starts beside work that never ends.** When only services and never-ending holds are left, a starving one starts past the
   booked cores, one at a time, and never past the memory budget or the memory really free. While it may not start yet and nothing running
-  ends, it holds no later run back but a service.
+  ends, it holds back no later run except work that never ends itself; a run queued behind that work can wait until the hold is 15 minutes old.
 - **tman records when later runs go too long ahead of a waiting one.** The run next to be drained for gets a cutoff, its projected start plus
   `scheduler { slip-budget "5m" }`. `measured.jsonl` gets `pass-would-wait` when a later run starts that would end after it, or that a waiting CI
   job's hold would have held back, and `drainer-started` with how late the waiting run starts. Nothing is held back by either.
-- **`start-now` records whom it delays.** `measured.jsonl` gets `start-now-would-refuse` when the run would delay a CI hold, a run past
-  `backfill-until` or the reservation's holder.
+- **`start-now` records whom it delays.** `measured.jsonl` gets `start-now-would-refuse` when the run would delay a run past
+  `backfill-until`, the reservation's holder or work the machine's `priority` block puts first (`kind "ci"`: a CI job's hold).
 - **Only the user's window may start a run past such a waiter.** Once the window's public key is in `~/.tman/window-keys`, `start-now`
   refuses the run (exit 5) and names the waiter it would delay. The window's signed grant, read from stdin with `--grant -`, starts it all
   the same: one run, one machine, once, within a minute and a half. Without a key nothing is refused.
@@ -31,8 +40,8 @@ below 1.0, behavior changes land in minor releases.
   can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
 - **A quiet moment no longer counts as free cores.** Measured admission started a run past the booked cores on what was free that second, between two busy
   phases of the runs already there, and the machine was overloaded a minute later. Such a start now has to fit what the busiest moment of the last 75
-  seconds left, nothing starts past the core limit while the pressure gate says slowed, and a run waiting over 5 minutes beside holds goes
-  at most a quarter past it. A run that has waited 15 minutes starts as before, so nothing waits for ever. `tman queue` shows the cores that lasted
+  seconds left, and none is made while the pressure gate says slowed; a `start-now` past the booked cores is held to the same. A run waiting over
+  5 minutes beside holds goes at most a quarter past the core limit and keeps to the gate, until it has waited 15 minutes (`backfill-until`), so nothing waits for ever. `tman queue` shows the cores that lasted
   beside those free now, and says when one of the other two holds the first waiter. Design §7 A9, model `tests/Statewalk/models/recent-peak.kdl`.
 - **A run that may start with fewer cores keeps that start too.** Where runs are capped (`cpu-capped "on"`), a later run was let past an earlier waiter
   if it did not delay that waiter's start at the cores it asked for. The waiter could have started sooner on fewer, and the later run could
@@ -45,15 +54,13 @@ below 1.0, behavior changes land in minor releases.
 - **A waiter that the other surface keeps out says so.** `tman queue` showed "budget 3 cores; booked 0" and no reason, and a `start-now` said the use of
   the host was not measured, while two CI jobs of WSL held the other 3 cores. The reason now names that work, what it leaves and what the run
   needs, and `tman queue` prints each waiter's reason.
-
-- **The memory floor in a virtual machine smaller than the user's reserve.** The reserve was taken off the VM's own memory, so a 3.9 GB
+- **The memory floor on a machine of less than twice the user's reserve.** The reserve was taken off the machine's own memory, so a 3.9 GB
   distro on a machine that reserves 6 GB had a limit below zero and a floor that never opened: measured admission would admit nothing
-  there, and every start was logged as "would have waited". The reserve is the machine's, and the other side holds it.
+  there, and every start was logged as "would have waited". The floor's limit is 95% of memory there now. The reserve still counts in what the queue may book.
 - **A hold larger than the machine is refused, not left waiting.** On a machine that keeps one memory account for Windows and WSL, a hold
   that asked for more memory than the machine could give even when idle waited out its queue timeout beside an empty line. It now ends at once
   with `endReason` `too-large` and says what it needs and the most there is. A run is booked at that most, also when the most
   became known only while it waited. Design §3 S2a, model `tests/Statewalk/models/too-large.kdl`.
-
 - **The user's programs in a virtual machine smaller than twice the user's reserve are charged.** Half the machine's reserve was taken to cover
   them there, though such a VM leaves nothing out for it: in a 3.9 GB distro on a machine that reserves 6 GB, 3 GB of them counted as nothing and
   the queue would have booked its whole budget beside them. Larger VMs are unchanged. Design §7 A7, model

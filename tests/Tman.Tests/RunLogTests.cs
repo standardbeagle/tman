@@ -67,6 +67,16 @@ public class RunLogTests : IDisposable
             "a digest surviving a passing run reports a failure that is already fixed");
     }
 
+    [Fact]
+    public void ALiveRunsLog_HoldsWhatItHasPrintedSoFar()
+    {
+        using var log = RunLog.Open(_repo.Path, "test", "test", "sh")!;
+        log.Write("the last line before the hang");
+
+        using var reader = new StreamReader(new FileStream(LogPath("test"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+        Assert.Equal("the last line before the hang", reader.ReadToEnd());
+    }
+
     [UnixFact("drives a real child through sh -c")]
     public async Task EachRun_StartsFromAnEmptyLog()
     {
