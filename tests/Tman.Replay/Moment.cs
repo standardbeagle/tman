@@ -25,7 +25,7 @@ static class Moment
         string? Opt(string n) => Array.IndexOf(args, n) is >= 0 and var i && i + 1 < args.Length ? args[i + 1] : null;
         if (args.Length == 0 || Opt("--from") is not { } f || Opt("--to") is not { } t)
         {
-            Console.Error.WriteLine("usage: tman-replay moment <store-copy> --from <utc> --to <utc> [--queue default] [--head-start 10m] [--no-cap] [--gate-holds] [--bookings-only] [--trace]");
+            Console.Error.WriteLine("usage: tman-replay moment <store-copy> --from <utc> --to <utc> [--queue default] [--head-start 10m] [--no-cap] [--gate-holds] [--bookings-only] [--compare passes,drain,starve,project] [--peer-fits] [--trace]");
             return 2;
         }
         DateTime Utc(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -63,7 +63,10 @@ static class Moment
         using var priority = Admission.UsePassPriority(new QueuePriority("ci", TimeSpan.FromMinutes(Opt("--head-start") is { } h ? double.Parse(h.TrimEnd('m'), CultureInfo.InvariantCulture) : 10)));
         // who was at some moment the first waiter past backfill-until, under either rule
         var heads = new HashSet<string>();
-        var play = new MomentPlay(queue, recorded, ended, samples, from, to) { Trace = args.Contains("--trace"), CapsCpu = !args.Contains("--no-cap"), GateHolds = args.Contains("--gate-holds") };
+        var play = new MomentPlay(queue, recorded, ended, samples, from, to) { Trace = args.Contains("--trace"), CapsCpu = !args.Contains("--no-cap"), GateHolds = args.Contains("--gate-holds"),
+            Compare = Opt("--compare")?.Split(',').ToHashSet(StringComparer.Ordinal), PeerFits = args.Contains("--peer-fits") };
+        // comparing the parts of the pass limit, --bookings-only says how the machine admits, for both plays
+        play.BookingsOnly = play.Compare is not null && args.Contains("--bookings-only");
         var before = play.Starts(rule: false, Records(), heads);
         var after = play.Starts(rule: true, Records(), heads);
         string At(DateTime? d) => d is { } x ? x < from ? "before" : x.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "-";
@@ -87,8 +90,9 @@ static class Moment
         }
         Console.WriteLine($"longest wait: old rule {waits.Longest(before):0.0} min, new rule {waits.Longest(after):0.0} min");
         Dictionary<string, DateTime>? booked = null;
+        if (play.Compare is not null) Console.WriteLine($"cutoffs stamped under the new rule: {play.Cutoffs.Count}");
         play.BookingsOnly = args.Contains("--bookings-only");
-        if (play.BookingsOnly) booked = play.Starts(rule: true, Records(), []);
+        if (play.BookingsOnly && play.Compare is null) booked = play.Starts(rule: true, Records(), []);
         var record = waits.Recorded();
         Console.WriteLine($"minutes waited in the window, all waiters: recorded {waits.Total(record):0}, old rule {waits.Total(before):0}, new rule {waits.Total(after):0}" + (booked is null ? "" : $", new rule by the bookings alone {waits.Total(booked):0}, longest {waits.Longest(booked):0.0}"));
         // how well the play of the unchanged rule gives what really happened: a difference between two rules smaller than this says nothing

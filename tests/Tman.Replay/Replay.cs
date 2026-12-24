@@ -162,6 +162,7 @@ public static class Simulator
                 (freeCores, freeMem) = (freeCores - c, freeMem - mem);
             }
         }
+        foreach (var w in live.Where(r => r.AdmittedUtc is null)) Admission.StampCutoff(w, false, admitted, null, queue, now);
         foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
         {
             var cost = Admission.CostOf(w);
