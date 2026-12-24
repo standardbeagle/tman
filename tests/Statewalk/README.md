@@ -78,21 +78,25 @@ The models above follow one run's lifecycle as one client sees it. The `race-*` 
 processes racing for the same record or lock: each instance is a process (a runner, a sweep, an admission
 pass, a second `--replace`), each action one atomic step of it, and the invariants the safety properties
 the protection exists for. `check` and TLC explore every interleaving; the driver then forces each generated
-one through real tman processes, by holding them at pause points. They are three tiers of testwalk.kdl, one model's scenarios each
-(`races-outcome`, `races-admit`, `races-replace`; named only: `./test --tier races` runs all three, and
+one through real tman processes, by holding them at pause points. They are three tiers of testwalk.kdl
+(`races-outcome`, which runs `race-start` too, `races-admit`, and `races-replace`, which runs `race-hold-end` and `race-hold-detach` too; named only: `./test --tier races` runs all three, and
 `.github/workflows/models.yml` runs each as its own job beside the models), and their TLC runs in the
 `tlc` tier with the others.
 
 | model | the race | the protection it holds tman to |
 |---|---|---|
 | `race-outcome.kdl` | a sweep that read a run before its runner wrote "killed" and exited saved its stale copy as "child exit status unknown": exit 130 for a kill (the beagle-ab run.kdl failures) | a record is changed by anyone but its live runner only under the record lock, after reading it again, never once finished (`Store.ChangeIfStill`) |
+| `race-start.kdl` | a runner killed between its command's start and the save of its record: the sweep ended the run as one that never started, and the command ran on where nothing could see it | the starting mark names the command, and a sweep that finds the runner gone ends it first (`Store.MarkStarted`) |
 | `race-admit.kdl` | an admission pass that read a waiter saved the admission over the waiter's own end, written without the gate the pass held | the pass writes a waiter only while it is still waiting, read again under the record lock, which the waiter's ungated end takes too (`Store.SaveIfStill`) |
 | `race-replace.kdl` | `--replace` against a holder with the name and no record yet killed nothing, and waited for a name nobody was told to give back | the replace kills whatever live run holds the name as it shows up (`Program.AwaitNameLock`) |
+| `race-hold-end.kdl` | `tman release`, `tman kill` and the sweep each saved the copy of a detached hold they had read: a transfer that had loaded it brought a released hold back, and one that had completed was undone in the ended record | whoever ends a detached hold does it under the hold-owner lock a transfer holds, after reading it again, never once finished (`Reaper.EndDetachedHold`) |
+| `race-hold-detach.kdl` | a `tman release` or `tman kill` that met a `hold --wait` between its admission and its detaching reported success and left it booked | the release reads what the hold is again until it has ended, and ends one that detached under it (`Reaper.EndHold`) |
 | `race-lock-claim.kdl` | the lock sweep unlinking a lock between a claim's open and flock: two runs holding one name | claims hold the sweep's guard shared across both steps; the sweep unlinks only under it exclusively. check and TLC only: the window is inside one FileStream constructor |
 
 Each was checked with its protection taken out, and fails where the code failed: `race-outcome` on
 `start → killHeld → read s1 → runnerWrites → resume s1`, `race-admit` on `start r1 → enqueue r2 → exitOk r1 →
-read p1 → kill r2 → writeLeft p1`, `race-replace` on `claim a → replaceEarly b → proceed a → giveUp b`, and
+read p1 → kill r2 → writeLeft p1`, `race-replace` on `claim a → replaceEarly b → proceed a → giveUp b`,
+`race-hold-end` on `hold h1 → read t1 → find r1 → end r1 → write t1`, and
 `race-lock-claim` on `openFirst c1 → sweep → openFresh c2 → lockUnnamed c1 → lockFresh c2`. The unit tests in
 `StaleCopyTests` force the first two the same way in process.
 
@@ -113,8 +117,13 @@ after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 |---|---|---|
 | `reap.loaded` | `Reaper.ReapOrphans`, after the store is read | a sweep with its copy of every record (`tman list` here) |
 | `runner.final` | `Runner.Supervise`, outcome decided, before its save | a runner that has not yet written the outcome |
+| `runner.started` | `Runner.RunAsync`, the command started and marked | the command runs and its record does not say so |
 | `arbiter.admit` | `Arbiter.PassHeld`, admission decided, before its write | a pass holding the queue's gate (`tman _arbitrate q` here) |
 | `run.named` | `Program.GatedRun`, name lock taken, before any record | a named run that holds the name and has no record |
+| `transfer.loaded` | `HoldTransfer.Transfer`, hold read, before its new owner is written | a `tman hold transfer` holding the hold-owner lock |
+| `hold.detach` | `CmdHold` with `--wait`, admitted, before the detached record is saved | a hold with a tman process that no longer looks for a kill request |
+| `hold.stopped` | `CmdHold`, SIGTERM or SIGHUP handled | proof that the hold knows of the stop before it goes on |
+| `hold.end` | `Reaper.EndDetachedHold`, before the lock is taken and the record read again | a `tman release` that found the hold (anything that ends a detached hold passes here) |
 | `arbiter.request` (off) | `Arbiter.Request` | every waiter's own passes, so the driver's pass is the only one (fixture `q-slots-1-driver-passes`) |
 
 ### The admission models
@@ -127,7 +136,7 @@ Two models of what starts past the bookings, and of what still holds it, on numb
   and an exclusive waiter, asked to start now or not, which starts once no admitted run that ends by itself is left. It is here and
   not in `admission.kdl` because only here the holder can end, so both halves of that rule show.
 
-They are the `admission` tier of testwalk.kdl (named only: `./test --tier admission`; `.github/workflows/models.yml` runs it
+They are the `admission-rooms` and `admission-lane` tiers of testwalk.kdl (named only: `./test --tier admission` runs both; `.github/workflows/models.yml` runs each
 as a job of its own, on every push to main, and on a pull request that touches a file a pass reads), and their TLC runs in the `tlc` tier.
 
 statewalk's guards read states only, so each model is written by a script of its name (`admission.py`, `admission_lane.py`),

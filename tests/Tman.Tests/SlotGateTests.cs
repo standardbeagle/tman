@@ -53,14 +53,15 @@ public class SlotGateTests : IDisposable
 
     /// <summary>
     /// Highest number of run records whose lifetimes overlapped at any instant. A record's lifetime
-    /// is its start through its heartbeat; the end edge is ordered before the start edge at equal
+    /// is its start through its <see cref="End"/>; the end edge is ordered before the start edge at equal
     /// timestamps so a run that ends exactly when another begins is not counted as overlapping it —
-    /// which is what the name lock does: it hands the name on the instant its holder lets go.
+    /// which is what the name lock does: it hands the name on the instant its holder lets go. A record
+    /// with no width would then end before its own start and cancel itself, so it is given one tick.
     /// </summary>
     static int PeakOverlap(IEnumerable<RunRecord> runs)
     {
         var edges = runs
-            .SelectMany(r => new[] { (At: r.StartedUtc, Delta: 1), (At: r.HeartbeatUtc, Delta: -1) })
+            .SelectMany(r => new[] { (At: r.StartedUtc, Delta: 1), (At: End(r) > r.StartedUtc ? End(r) : r.StartedUtc.AddTicks(1), Delta: -1) })
             .OrderBy(e => e.At).ThenBy(e => e.Delta)
             .ToList();
         int current = 0, peak = 0;
@@ -268,16 +269,66 @@ public class SlotGateTests : IDisposable
         Assert.Single(lines.Where(l => l.Contains("slot acquired after", StringComparison.Ordinal)));
     }
 
-    [UnixFact("races real runs of the sleep binary")]
+    /// <summary>
+    /// Three runs reach a gate of two at once. Each one admitted says so with a file and then holds its slot until
+    /// it is released, so who is running is read from the runs themselves: the records' wall-clock times said "one at
+    /// a time" of two runs that did overlap, when the clock stepped (a WSL resync) between their start and heartbeat.
+    /// The third must also stay out while it waits, so the two are held over several of its claims.
+    /// </summary>
+    [UnixFact("races real runs of sh")]
     public async Task RunsStartedAtTheSameInstant_NeverExceedMaxParallel()
     {
-        var caps = new Caps { MaxParallel = 2, QueueTimeout = TimeSpan.FromSeconds(30) };
-        var exits = await RaceToTheGate(3, () => Sleep("1", caps));
+        var caps = new Caps { MaxParallel = 2, QueueTimeout = TimeSpan.FromMinutes(2) };
+        var running = _home.Mkdir("running");
+        var release = Path.Combine(_home.Path, "release");
+        // the bound ends a run whose test is gone, and its folder with the release file
+        var script = $"echo > '{running}'/$$; n=0; while [ ! -e '{release}' ] && [ $n -lt 3000 ]; do sleep 0.1; n=$((n+1)); done";
+        int Announced() => Directory.GetFiles(running).Length;
+        List<RunRecord> Records() => Store.LoadAll().Where(r => r.Group == Group("sh")).ToList();
 
-        Assert.All(exits, e => Assert.Equal(0, e));
-        var records = Store.LoadAll().Where(r => r.Group == Group("sleep")).ToList();
-        Assert.Equal(3, records.Count);
-        Assert.Equal(2, PeakOverlap(records));
+        var race = RaceToTheGate(3, () => Program.GatedRun("sh", ["-c", script], caps, null, null, replace: false, _scope));
+        try
+        {
+            // settled: two hold a slot and the third is on record as waiting for one
+            await Until(() => Announced() >= 2 && Records().Count(r => r.State == RunState.Queued) == 1);
+
+            // every save of the waiting run's record is one more claim that was refused
+            var saves = new HashSet<DateTime>();
+            await Until(() =>
+            {
+                Assert.Equal(2, Announced());
+                saves.Add(Assert.Single(Records(), r => r.State == RunState.Queued).HeartbeatUtc);
+                return saves.Count > 3;
+            });
+
+            Assert.Equal(2, Announced());
+            Assert.Null(Store.TryAcquireSlot(Group("sh"), 2));
+        }
+        finally
+        {
+            // no run may outlive the test: the store it writes to is the real one once Dispose restores TMAN_HOME
+            File.WriteAllText(release, "");
+            await Task.WhenAny(race, Task.Delay(TimeSpan.FromMinutes(1)));
+        }
+
+        Assert.All(await race.WaitAsync(TimeSpan.FromSeconds(1)), e => Assert.Equal(0, e));
+        Assert.Equal(3, Announced());
+
+        async Task Until(Func<bool> done)
+        {
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (!done())
+            {
+                if (waited.Elapsed > TimeSpan.FromMinutes(1))
+                {
+                    var seen = $"{Announced()} runs announced; records: {string.Join(", ", Records().Select(r => r.State))}";
+                    File.WriteAllText(release, "");
+                    await race.WaitAsync(TimeSpan.FromMinutes(1));   // a run that threw says why
+                    Assert.Fail(seen);
+                }
+                await Task.Delay(50);
+            }
+        }
     }
 
     [UnixFact("races real runs of the sleep binary")]
@@ -508,6 +559,24 @@ public class SlotGateTests : IDisposable
 
     static string Describe(IEnumerable<RunRecord> runs) =>
         string.Join("; ", runs.Select(r => $"{r.StartedUtc:O}..{r.HeartbeatUtc:O}"));
+
+    /// <summary>
+    /// A record whose heartbeat is not after its start (its child finished inside one clock tick, or the wall
+    /// clock stepped back) ran all the same. It counts as one run, and as two beside a run it started within.
+    /// </summary>
+    [Fact]
+    public void PeakOverlap_MeasuresARecordByTheLaterOfItsHeartbeatAndItsStart()
+    {
+        var at = new DateTime(2026, 10, 13, 0, 0, 0, DateTimeKind.Utc);
+        var inside = at + TimeSpan.FromMilliseconds(500);
+        var second = TimeSpan.FromSeconds(1);
+        Assert.Equal(1, PeakOverlap([Record(at, TimeSpan.Zero)]));
+        Assert.Equal(1, PeakOverlap([Record(at, TimeSpan.FromSeconds(-1))]));
+        Assert.Equal(2, PeakOverlap([Record(at, second), Record(inside, TimeSpan.Zero)]));
+        Assert.Equal(2, PeakOverlap([Record(at, second), Record(inside, TimeSpan.FromMilliseconds(-200))]));
+        // one after the other is still no overlap
+        Assert.Equal(1, PeakOverlap([Record(at, second), Record(at + second, second)]));
+    }
 
     /// <summary>
     /// The recorded gate failure: one run whose child finished inside one clock tick has no width

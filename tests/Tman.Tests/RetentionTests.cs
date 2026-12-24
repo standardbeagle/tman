@@ -598,6 +598,52 @@ public class RetentionTests : IDisposable
         Assert.Equal(3, report.Evicted);
     }
 
+    /// <summary>The run ends, failed, once the sweep has judged its log and before the sweep has its lock.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALogWhoseRunFailsUnderTheSweep_IsKeptWhole(bool overTheCap)
+    {
+        var log = Slug("live", 50_000, TimeSpan.FromMinutes(1), failed: false);
+        var bytes = File.ReadAllBytes(log);
+        var policy = overTheCap
+            ? RetentionPolicy.Default with { LogTailBytes = 1_000_000, ProjectLogCapBytes = 1 }
+            : RetentionPolicy.Default with { LogTailBytes = 1000 };
+        var ended = 0;
+        Retention.JudgedForTest.Value = slug =>
+        {
+            if (ended++ == 0) File.WriteAllText(Path.Combine(Logs, slug + RunLog.DigestSuffix), "FAILED tests/b.py::test_widget\n");
+        };
+
+        Retention.SweepProjectLogs(Logs, ownSlug: null, policy, _now);
+
+        Assert.Equal(1, ended);
+        Assert.Equal(bytes, File.ReadAllBytes(log));
+    }
+
+    /// <summary>The slug is run again, and passes, once the sweep has judged it and before the sweep has its lock.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALogWrittenAgainUnderTheSweep_IsKept(bool overTheCap)
+    {
+        var age = overTheCap ? TimeSpan.FromMinutes(1) : RetentionPolicy.Default.SlugUnusedAfter + TimeSpan.FromDays(1);
+        var log = Slug("back", 5_000, age, failed: false);
+        var policy = overTheCap ? RetentionPolicy.Default with { ProjectLogCapBytes = 1 } : RetentionPolicy.Default;
+        var ran = 0;
+        Retention.JudgedForTest.Value = _ =>
+        {
+            ran++;
+            File.WriteAllText(log, "the later run\n");
+            File.SetLastWriteTimeUtc(log, _now);
+        };
+
+        Retention.SweepProjectLogs(Logs, ownSlug: null, policy, _now);
+
+        Assert.Equal(1, ran);
+        Assert.Equal("the later run\n", File.ReadAllText(log));
+    }
+
     // ── tman storage ─────────────────────────────────────────────────────────────────────────
 
     [Fact]

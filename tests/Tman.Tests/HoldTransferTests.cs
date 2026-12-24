@@ -442,4 +442,130 @@ public class HoldTransferSweepTests : IDisposable
         var (outcome, _) = HoldTransfer.Transfer("transfer0003", gonePid, Environment.ProcessId, ProcUtil.OwnStart());
         Assert.Equal(HoldTransfer.Outcome.NotFound, outcome);
     }
+
+    /// <summary>
+    /// `tman kill` (and `tman release`) read the hold, and a transfer handed it on before they ended it: the end was
+    /// saved from the copy, so the record said the hold had been the old owner's to the last.
+    /// </summary>
+    [Fact]
+    public void AKillThatReadTheHoldBeforeItsTransfer_EndsItAsTheNewOwners()
+    {
+        var self = ProcUtil.OwnStart();
+        Store.Save(DetachedHold("transfer0004", 2_000_000_000, (DateTime.UnixEpoch, 1)));
+        var seen = Store.Load("transfer0004")!;
+        Assert.Equal(HoldTransfer.Outcome.Moved, HoldTransfer.Transfer("transfer0004", null, Environment.ProcessId, self).Outcome);
+
+        Assert.True(Reaper.KillRun(seen, "killed via tman kill"));
+
+        var now = Store.Load("transfer0004")!;
+        Assert.True(now.IsFinished);
+        Assert.True(now.KillRequested);
+        Assert.Equal(Environment.ProcessId, now.OwnerPid);
+        Assert.Equal(2_000_000_000, now.TransferredFromPid);
+    }
+
+    /// <summary>
+    /// A transfer holds the owner lock from its read of the hold to its write. An end written in between was replaced by
+    /// that write, and the hold was booked again. The test holds the lock as the transfer does, and waits for nothing.
+    /// </summary>
+    [Fact]
+    public void AKill_EndsNothingWhileATransferHoldsTheHold_AndSaysSo()
+    {
+        var self = ProcUtil.OwnStart();
+        Store.Save(DetachedHold("transfer0005", Environment.ProcessId, self));
+        var seen = Store.Load("transfer0005")!;
+        var wait = HoldTransfer.LockWait;
+        HoldTransfer.LockWait = TimeSpan.Zero;
+        try
+        {
+            using (HoldTransfer.ClaimOwnerLock(TimeSpan.FromSeconds(5)) ?? throw new InvalidOperationException("the lock is held"))
+            {
+                Assert.False(Reaper.KillRun(seen, "killed via tman kill"));
+                Assert.Equal(RunState.Running, Store.Load("transfer0005")!.State);
+            }
+            Assert.True(Reaper.KillRun(seen, "killed via tman kill"));
+            Assert.True(Store.Load("transfer0005")!.IsFinished);
+        }
+        finally { HoldTransfer.LockWait = wait; }
+    }
+
+    /// <summary>The sweep ended the hold, its owner gone, after a kill had read it: the kill replaced that outcome with its own.</summary>
+    [Fact]
+    public void AKillThatReadTheHoldBeforeTheSweepEndedIt_LeavesThatOutcome()
+    {
+        var gonePid = 2_000_000_000;
+        Store.Save(DetachedHold("transfer0006", gonePid, (DateTime.UnixEpoch, 1)));
+        var seen = Store.Load("transfer0006")!;
+        Reaper.ReapOrphans(quiet: true);
+
+        Assert.True(Reaper.KillRun(seen, "killed via tman kill"));
+
+        var now = Store.Load("transfer0006")!;
+        Assert.Equal(RunState.Exited, now.State);
+        Assert.False(now.KillRequested);
+        Assert.Contains($"owner pid {gonePid} exited", now.KillReason);
+    }
+
+    /// <summary>A record that is there and cannot be read says nothing of whether the hold ended, so it is not reported as ended.</summary>
+    [Fact]
+    public void AKill_DoesNotTakeAHoldItCannotRead_ForOneThatEnded()
+    {
+        Store.Save(DetachedHold("transfer0007", Environment.ProcessId, ProcUtil.OwnStart()));
+        var seen = Store.Load("transfer0007")!;
+        var file = Path.Combine(_home.Path, "runs", "transfer0007.json");
+        var whole = File.ReadAllText(file);
+        File.WriteAllText(file, whole[..10]);
+
+        Assert.False(Reaper.KillRun(seen, "killed via tman kill"));
+        File.WriteAllText(file, whole);
+        Assert.True(Reaper.KillRun(seen, "killed via tman kill"));
+        Assert.True(Store.Load("transfer0007")!.IsFinished);
+    }
+
+    static RunRecord KeptHold(string id, System.Diagnostics.Process by)
+    {
+        var start = ProcUtil.StartStamp(by);
+        var r = DetachedHold(id, by.Id, start);
+        r.Detached = false;
+        (r.Pid, r.ChildStartUtc, r.ChildStartTicks) = (by.Id, start.Utc, start.Ticks);
+        return r;
+    }
+
+    /// <summary>A hold's process that does not answer the request (here it knows nothing of it) is killed, and the hold ends as asked.</summary>
+    [UnixFact("sleep stands in for the hold's process")]
+    public void AReleaseOfAKeptHoldThatDoesNotAnswer_KillsItsProcess_AndTheHoldReadsAsReleased()
+    {
+        using var stuck = System.Diagnostics.Process.Start("sleep", "600");
+        var grace = Reaper.HoldGrace;
+        Reaper.HoldGrace = TimeSpan.Zero;
+        try
+        {
+            Store.Save(KeptHold("transfer0008", stuck));
+            Assert.True(Reaper.EndHold(Store.Load("transfer0008")!, Program.ReleasedReason, _ => Assert.Fail("it is not detached")));
+        }
+        finally
+        {
+            Reaper.HoldGrace = grace;
+            stuck.Kill();
+        }
+
+        Assert.True(stuck.WaitForExit(TimeSpan.FromSeconds(30)));
+        var now = Store.Load("transfer0008")!;
+        Assert.True(now.IsFinished);
+        Assert.True(now.Released);
+    }
+
+    /// <summary>A record that cannot be read does not make a kept hold one that ended: its process is still there, and booked.</summary>
+    [Fact]
+    public void AReleaseOfAKeptHoldItCannotRead_DoesNotSayItEnded()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        var hold = KeptHold("transfer0009", self);
+        // a pid no process has: nothing of this is ever killed
+        (hold.Pid, hold.RunnerPid) = (2_000_000_000, 2_000_000_000);
+        Store.Save(hold);
+        File.WriteAllText(Path.Combine(_home.Path, "runs", "transfer0009.json"), "{");
+
+        Assert.False(Reaper.EndHold(hold, Program.ReleasedReason, _ => Assert.Fail("it was not read")));
+    }
 }
