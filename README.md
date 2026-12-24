@@ -811,7 +811,7 @@ would have waited. `on` holds admission.
 | --- | --- | --- |
 | `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
 | `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second | the same |
-| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory: a smaller VM leaves it to the other side) | 30 s under 95% of that limit |
+| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory) | 30 s under 95% of that limit |
 
 What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
 nothing. High CPU use, full swap and large bookings are never reasons. A job stalled at its own limit is its own affair.
@@ -880,7 +880,7 @@ each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted 
 
 **Overrides.** `tman start-now <id|name|--label K=V> [--reason R]` starts a waiting run at the next pass, past the line and
 the bookings, if the measured room fits it — whatever the `measured` switch says, and in `observe` on the room itself, never
-less what a would-start was logged as taking; the pressure watcher, the floor, slot budgets and an admitted exclusive run
+less what a would-start was logged as taking; past the booked cores it has to fit what the last 75 seconds left free; the pressure watcher, the floor, slot budgets and an admitted exclusive run
 (which holds the queue until it exits) still stand, an `--exclusive` run asked to start still waits for the admitted runs to end, and it is logged (`start-now`, with who asked). When it
 delays a waiter that is owed its start (a CI hold, a run past `backfill-until` or the reservation's holder), that is logged as
 `start-now-would-refuse`, with the waiter and both projected starts. Where the user's window has installed its public key
