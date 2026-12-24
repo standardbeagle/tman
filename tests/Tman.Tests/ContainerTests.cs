@@ -712,8 +712,7 @@ public class DockerCliTests : IDisposable
 
     DockerCli Docker(string script)
     {
-        var path = _bin.WriteFile("docker", "#!/bin/sh\nstate=\"$(dirname \"$0\")\"\n" + script.Replace("\r\n", "\n") + "\n");
-        File.SetUnixFileMode(path, File.GetUnixFileMode(path) | UnixFileMode.UserExecute);
+        var path = _bin.WriteScript("docker", "#!/bin/sh\nstate=\"$(dirname \"$0\")\"\n" + script + "\n");
         return new DockerCli(path);
     }
 
