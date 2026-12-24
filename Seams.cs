@@ -48,7 +48,9 @@ static class Seams
     [System.Runtime.CompilerServices.ModuleInitializer]
     internal static void WaitOutAPausedHolder()
     {
-        if (Dir is not null) HoldTransfer.LockWait = MaxPause;
+        if (Dir is null) return;
+        HoldTransfer.LockWait = MaxPause;
+        Reaper.HoldGrace = MaxPause;   // the same for a hold that is asked to end while the driver pauses it
     }
 
     /// <summary>True while the driver has switched <paramref name="point"/> off (<c>&lt;point&gt;.off</c> exists).</summary>

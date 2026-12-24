@@ -25,6 +25,11 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A hold released or killed while it is being admitted really ends.** A `tman release` or `tman kill` that met a `hold --wait` just as it was admitted
+  exited 0 and left the hold booked until its owner exited. Both now look at the hold again until it has ended, and fail if it has not. Model
+  `tests/Statewalk/models/race-hold-detach.kdl`.
+- **`tman kill` lets a hold say how it ended.** It killed the hold's own process at once, so `hold --json` never printed its `ended` line and exited as
+  killed by a signal. The hold is now asked first, as `tman release` does, and exits 75; its process is killed only if it has not ended after 5 s.
 - **A released hold no longer comes back when it is transferred at the same moment.** `tman release` and `tman kill` ended a `hold --wait` hold from the
   copy they had read when they looked for it. A `tman hold transfer` under way could then save the hold as live again, and one just completed was undone in
   the ended record. An end by the sweep and a release could replace each other, with the figures the release reported. All of them now take the

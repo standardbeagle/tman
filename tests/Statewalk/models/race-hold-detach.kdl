@@ -1,0 +1,73 @@
+// `tman hold --wait` is admitted, detaches and exits; `tman release` (and `tman kill`) of it can arrive in between.
+// The hold's id is known before it is admitted (its "added" line), so the caller may well release it just then.
+//
+// While the hold has a tman process the release asks that process: it writes a kill request and waits for the end.
+// But the process has looked for a request for the last time when it was admitted. It then saves the hold as detached,
+// its owner standing as its runner, and exits. Before the protection the release waited out its grace, went on with
+// the copy it had read — a process to kill, long gone — found the runner alive (the owner), changed nothing and
+// reported the hold released. Its slot stayed booked until the owner exited.
+//
+// The protection (Reaper.EndHold): the release reads what the hold is again until it has ended. One that detached
+// under it is ended as a detached hold, and a hold still live at the end is said to be, never reported released.
+//
+// Each step is one atomic step of one process. The driver pauses the hold admitted, its detached record not yet saved
+// ("hold.detach", Seams.cs). A release waits as long as the hold is paused.
+model "tman-race-hold-detach"
+fixture "pg-slots-1"
+
+actor "agent" role="caller"
+
+machine "Queue" {
+    state "Declared" initial=#true observe="tman queue pg --json lists it"
+    field "booked" type="int" initial=0 bound=2 observe="booked.slots in tman queue pg --json"
+    instance "pg"
+}
+
+machine "Hold" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Admitted" observe="state queued with admittedAt set: admitted, its own tman still there"
+    state "Held" observe="state running, detached"
+    state "Released" terminal=#true observe="state exited, endReason released"
+    instance "h1" initial="Absent"
+
+    action "admit" creates=#true description="tman hold --wait, admitted at once; its tman is about to detach" {
+        move from="Absent" to="Admitted"
+        roles "caller"
+        add "pg.booked" "1"
+    }
+    action "detach" description="it saves the hold as detached and exits, nobody having asked it to end" {
+        move from="Admitted" to="Held"
+        roles "caller"
+        requires "not (r1 is Waiting)" bound=#true
+    }
+    action "detachAsked" description="the same, with a release waiting for it to end: the release finds the hold detached and ends it" {
+        move from="Admitted" to="Released"
+        roles "caller"
+        requires "r1 is Waiting" bound=#true
+        effect instance="r1" from="Waiting" to="Done"
+        add "pg.booked" "-1"
+    }
+}
+
+machine "Release" {
+    state "Absent" unborn=#true observe="no release has started"
+    state "Waiting" observe="tman release has asked the hold's tman to end it, and waits"
+    state "Done" terminal=#true observe="it exited"
+    instance "r1" initial="Absent"
+
+    action "ask" creates=#true description="tman release <id> of a hold that still has its tman" {
+        move from="Absent" to="Waiting"
+        roles "caller"
+        requires "h1 is Admitted" bound=#true
+    }
+    action "end" creates=#true description="tman release <id> of a detached hold ends it at once" {
+        move from="Absent" to="Done"
+        roles "caller"
+        requires "h1 is Held" bound=#true
+        effect instance="h1" from="Held" to="Released"
+        add "pg.booked" "-1"
+    }
+}
+
+invariant "a-released-hold-is-over" "not (r1 is Done and h1 in (Admitted, Held))"
+invariant "booked-is-held" "pg.booked == count(Hold, Admitted, Held)"

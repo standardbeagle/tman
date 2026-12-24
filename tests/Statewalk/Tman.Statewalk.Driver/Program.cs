@@ -339,6 +339,55 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await SettleAsync(expect);
                 return Reply.Done();
             }
+            // race-hold-detach: a `hold --wait`, held admitted with its detached record not yet saved
+            case ("Hold", "admit"):
+            {
+                if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                Arm("hold.detach");
+                var owner = Start("/bin/sh", ["-c", "exec sleep 3600"], null);
+                var log = Path.Combine(_work, $"{inst}.log");
+                var tman = Start("/bin/sh", ["-c", "exec \"$@\" </dev/null >\"$SW_LOG\" 2>&1", "sh", _tman,
+                    "hold", "--queue", "pg", "--pid", owner.Id.ToString(), "--label", $"sw={inst}", "--wait"], log);
+                _launched[inst] = new Launched(tman, "", log, owner);
+                if (await HoldAsync("hold.detach", tman) is { } why) return Reply.Fault($"{inst} never reached hold.detach: {why}");
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Hold", "detach") or ("Hold", "detachAsked"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("hold.detach", l.Tman)) return Reply.Unsupported($"{inst} is not held at hold.detach");
+                Go("hold.detach", l.Tman);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            // race-hold-detach: a release of a hold that still has its tman; its request is down once this returns
+            case ("Release", "ask"):
+            {
+                if (_helpers.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                var p = Start(_tman, ["release", id], null);
+                _helpers[inst] = p;
+                var since = DateTime.UtcNow;
+                while (!File.Exists(Path.Combine(_home, "runs", id + ".kill")))
+                {
+                    if (p.HasExited) return Reply.Fault($"{inst} exited {p.ExitCode} before it asked the hold to end");
+                    if (DateTime.UtcNow - since > HoldBudget) return Reply.Fault($"{inst} has not asked the hold to end after {HoldBudget.TotalSeconds:0}s");
+                    await Task.Delay(20);
+                }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Release", "end") when !_helpers.ContainsKey(inst):
+            {
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                var p = Start(_tman, ["release", id], null);
+                _helpers[inst] = p;
+                await p.WaitForExitAsync().WaitAsync(Settle);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
             case ("Sweep", "resume") or ("Pass", "write") or ("Pass", "writeLeft") or ("Transfer", _) or ("Release", _):
             {
                 var point = machine switch { "Sweep" => "reap.loaded", "Pass" => "arbiter.admit", "Transfer" => "transfer.loaded", _ => "hold.end" };
@@ -630,6 +679,8 @@ sealed partial class TmanDriver : IAsyncDisposable
             {
                 ("running", _) when moved => "Moved",
                 (_, "released") when moved => "MovedReleased",
+                // race-hold-detach: admitted, its own tman yet to detach
+                ("queued", _) when rec["admittedAt"] is not null => "Admitted",
                 ("queued", _) => "Waiting",
                 ("running", _) => "Held",
                 (_, "released") => "Released",
