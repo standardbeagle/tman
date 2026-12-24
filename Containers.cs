@@ -585,8 +585,9 @@ sealed class DockerCli(string path) : IContainerEngine
         {
             try { proc.StandardInput.Close(); }
             catch (IOException) { }
-            var stdout = proc.StandardOutput.ReadToEndAsync();
-            var stderr = proc.StandardError.ReadToEndAsync();
+            // threads of their own: the wait below is short, and a busy thread pool could outlast it
+            var stdout = Task.Factory.StartNew(proc.StandardOutput.ReadToEnd, TaskCreationOptions.LongRunning);
+            var stderr = Task.Factory.StartNew(proc.StandardError.ReadToEnd, TaskCreationOptions.LongRunning);
             if (!proc.WaitForExit(timeout))
             {
                 try { proc.Kill(entireProcessTree: true); }
