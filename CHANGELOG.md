@@ -11,7 +11,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
-- **A limit on how long later runs may go ahead of a waiting one.** A run past `backfill-until` gets a cutoff, its projected start plus
+- **A limit on how long later runs may go ahead of a waiting one.** The run next to be drained for gets a cutoff, its projected start plus
   `scheduler { slip-budget "5m" }`. After it, later runs pass only when they fit beside it. Before, each pass was harmless by its own
   prediction and nothing bounded their sum. `slip-budget "off"` turns it off.
 - **A waiting CI job's hold holds later runs back too** once it is past `backfill-until`, except work an admitted run is waiting for. When
@@ -24,7 +24,6 @@ below 1.0, behavior changes land in minor releases.
 
 - **A run waiting behind holds that never end has a projected start** when the starvation rule will start it, so later runs that fit beside
   it are no longer all held back.
-
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
   can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
 - **A quiet moment no longer counts as free cores.** Measured admission started a run past the booked cores on what was free that second, between two busy

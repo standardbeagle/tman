@@ -731,7 +731,7 @@ static class FleetSim
             var promised = waiting.Where(j => j.PromisedBy is not null && j.On == sides.IndexOf(side)).OrderBy(j => j.PromisedBy).Select(Claim).ToList();
             var standing = promised.Count > 0 ? Standing(side, null) : null;
             if (s.Big == 0)
-                foreach (var j in waiting.Where(j => j.On == sides.IndexOf(side))) Admission.StampCutoff(j.Live!, false, admitted, null, queue, now);
+                Admission.StampCutoffs(waiting.Where(j => j.On == sides.IndexOf(side)).Select(j => j.Live!).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal), null, admitted, null, queue, now);
             foreach (var j in waiting.OrderBy(j => Admission.LineTime(j.Live!)).ThenBy(j => j.Live!.Id, StringComparer.Ordinal))
             {
                 var w = j.Live!;

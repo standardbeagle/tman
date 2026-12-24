@@ -317,7 +317,7 @@ Every policy below applies one of these.
   and not of work already running) drains like a finite run (its end is its job's p90). Other holds drain for later holds only: their
   owner's work may be queued behind them. Work an admitted run is itself waiting for (`WithinRun` or `OuterId` names a run that is admitted
   here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8).
-- **S2. A backfill cutoff per drainer.** When a waiter starts to drain, tman stamps on its record its
+- **S2. A backfill cutoff per drainer.** When a waiter that drains is the next to be drained for, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
   (they are on the record). A move re-stamps them on the new machine, since a projection made on one
@@ -338,6 +338,10 @@ Every policy below applies one of these.
   - *When the cutoff binds.* `C` is kept as time in line (`CutoffSeconds`: the drainer's `InLine` when it is stamped, plus the time to `P0`,
     plus the budget), so the pause under the pressure gate needs no second clock. A waiter nothing here could ever let in
     keeps nobody back, before `C` or after it (`StartReachable`). Work an admitted run waits for is not held by it, as in S1. `P0` counts the starvation start beside holds (S3).
+  - *Who is stamped.* Only the waiter that is next to be drained for. `P0` counts the running work and not the drainers ahead, so stamped
+    behind another drainer `C` is too early by all of that one's own run, and room the waiter cannot use yet stands empty. The drainers ahead
+    are a closed set and each has or gets its own cutoff, so every one's turn comes. One ahead with no `P0`, and a hold that only later holds
+    wait behind, keep nobody's stamp back.
   - *As built, the line keeps its order.* No waiter is moved by a stamp. A head start is at most 15 min and `B` is never under it in the fleet's
     config, so whoever joins after a waiter began to drain cannot get ahead of it by a head start: the runs ahead of a drainer are a closed,
     finite set from max(`B`, head start) on. Only the user's own `prio` can still move a run past a drainer. That is a third

@@ -93,8 +93,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 if (line.FirstOrDefault(w => Admission.PastBackfill(w, queue, now)) is { } head) heads.Add(head.Id);
                 queue = queue with { HoldsInFreeMemory = h => Capacity.RunsOnPeer(h) ? PeerFits : sample.Closed is null && Admission.CostOf(h).MemMb <= room.FreeMemMb };
                 var reserving = Admission.ReservationHolder(queue.Name, here, now)?.Id;
-                foreach (var w in line)
-                    if (Admission.StampCutoff(w, w.Id == reserving, admitted, null, queue, now)) cutoffs[w.Id] = w.CutoffSeconds!.Value;
+                foreach (var w in Admission.StampCutoffs(line, reserving, admitted, null, queue, now)) cutoffs[w.Id] = w.CutoffSeconds!.Value;
                 foreach (var w in line)
                 {
                     if (GateHolds && sample.Closed is not null && !w.HeldRunning) continue;

@@ -60,6 +60,10 @@ static class Moment
         var queue = new NamedQueue(queueName, budget.BudgetCores!.Value, budget.BudgetMemMb!.Value, TimeSpan.FromDays(1), 1, 1024);
         Console.WriteLine($"queue '{queueName}' {from:HH:mm:ss}-{to:HH:mm:ss}: budget {Span(samples.Where(s => s.At >= from && s.At < to).Select(s => s.BudgetCores ?? queue.Cores).DefaultIfEmpty(queue.Cores).ToList())} cores, {queue.MemMb} MB; {recorded.Count} records, {samples.Count(s => s.At >= from && s.At < to)} samples");
 
+        // the budget past a drainer's projected start (slip-budget), and the first form of the rule, which stamped every drainer at once
+        var slip = Opt("--slip") is { } sl ? TimeSpan.FromMinutes(double.Parse(sl.TrimEnd('m'), CultureInfo.InvariantCulture)) : Admission.DefaultSlipBudget;
+        queue = queue with { SlipBudget = slip };
+        Admission.StampsEveryDrainer = args.Contains("--every");
         using var priority = Admission.UsePassPriority(new QueuePriority("ci", TimeSpan.FromMinutes(Opt("--head-start") is { } h ? double.Parse(h.TrimEnd('m'), CultureInfo.InvariantCulture) : 10)));
         // who was at some moment the first waiter past backfill-until, under either rule
         var heads = new HashSet<string>();
@@ -90,7 +94,14 @@ static class Moment
         }
         Console.WriteLine($"longest wait: old rule {waits.Longest(before):0.0} min, new rule {waits.Longest(after):0.0} min");
         Dictionary<string, DateTime>? booked = null;
-        if (play.Compare is not null) Console.WriteLine($"cutoffs stamped under the new rule: {play.Cutoffs.Count}");
+        if (play.Compare is not null)
+        {
+            // how long after its projected start each drainer really started: what the slip budget has to cover (design §13 E4)
+            var late = play.Cutoffs.Where(c => after.ContainsKey(c.Key) && recorded[c.Key].QueuedUtc is not null)
+                .Select(c => (after[c.Key] - recorded[c.Key].QueuedUtc!.Value).TotalMinutes - (c.Value - slip.TotalSeconds) / 60).Order().ToList();
+            string Q(double q) => late.Count == 0 ? "-" : late[(int)Math.Min(late.Count - 1, q * late.Count)].ToString("0.0", CultureInfo.InvariantCulture);
+            Console.WriteLine($"cutoffs stamped under the new rule: {play.Cutoffs.Count}; started after the projected start by median {Q(0.5)}, p75 {Q(0.75)}, p90 {Q(0.9)} min");
+        }
         play.BookingsOnly = args.Contains("--bookings-only");
         if (play.BookingsOnly && play.Compare is null) booked = play.Starts(rule: true, Records(), []);
         var record = waits.Recorded();

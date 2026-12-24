@@ -1348,6 +1348,40 @@ public static class Admission
         return true;
     }
 
+    /// <summary>
+    /// Stamps the cutoffs a check owes (<see cref="StampCutoff"/>), in line order, and returns the drainers it stamped. A drainer is stamped once it is
+    /// the next in line to be drained for: the projected start asks only when the running work leaves room, so for a drainer behind another it is
+    /// too early by all of that one's own run, and its cutoff would pass while it could not start anyway. From then on every later run would have
+    /// to fit beside it, and the room it cannot use yet would stand empty. Until its turn the per-pass rules keep its start, and the drainer in
+    /// front has a cutoff of its own, so its turn comes. One in front with no projected start (nothing says when its room comes) keeps nobody's
+    /// stamp back, nor does a hold that only later holds wait behind (<see cref="DrainsForRuns"/>), except another such hold's.
+    /// </summary>
+    internal static List<RunRecord> StampCutoffs(IEnumerable<RunRecord> line, string? reserving, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue, DateTime now)
+    {
+        var stamped = new List<RunRecord>();
+        var heldBack = false;       // a hold that only later holds wait behind has its cutoff
+        foreach (var w in line)
+        {
+            var forRuns = DrainsForRuns(w);
+            if (heldBack && !forRuns) continue;
+            var fresh = StampCutoff(w, w.Id == reserving, admitted, outside, queue, now);
+            if (fresh) stamped.Add(w);
+            if (StampsEveryDrainer || !fresh && (w.CutoffSeconds is null || !HasProjectedStart(w, admitted, outside, queue, now))) continue;
+            if (forRuns) break;
+            heldBack = true;
+        }
+        return stamped;
+    }
+
+    /// <summary>On only in a replay of the rule before it, which stamped every drainer at once (tests/Tman.Replay).</summary>
+    internal static bool StampsEveryDrainer;
+
+    static bool HasProjectedStart(RunRecord drainer, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue, DateTime now)
+    {
+        var asked = AtFewestCores(drainer, queue) ?? drainer;
+        return StartEta(CostOf(asked), admitted, outside, queue, now, out _, out var fits, waiter: asked) is not null && fits;
+    }
+
     /// <summary>Whether <paramref name="drainer"/> has waited past its cutoff.</summary>
     internal static bool PastCutoff(RunRecord drainer, DateTime now) =>
         LimitsPasses && drainer.CutoffSeconds is { } cutoff && InLine(drainer, now).TotalSeconds >= cutoff;

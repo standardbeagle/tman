@@ -100,6 +100,40 @@ public sealed class PassLimitTests : IDisposable
     }
 
     [Fact]
+    public void OnlyTheNextDrainer_IsStamped_AndTheOneBehindItWhenItsTurnComes()
+    {
+        var running = Rec("running00001", 5, 40, admitted: true, wall: 3600);
+        var (first, second) = (Rec("drainer00001", 6, 30, wall: 600), Rec("drainer00002", 7, 25, wall: 600));
+        var now = DateTime.UtcNow;
+        Assert.Equal([first], Admission.StampCutoffs([first, second], null, [running], null, Eight, now));
+        Assert.Empty(Admission.StampCutoffs([first, second], null, [running], null, Eight, now));
+        Assert.Null(second.CutoffSeconds);
+        Assert.Equal([second], Admission.StampCutoffs([second], null, [running], null, Eight, now));
+    }
+
+    [Fact]
+    public void ADrainerThatNothingLetsIn_KeepsNoOthersCutoffBack()
+    {
+        var stays = Service("service00001", 4);
+        var (never, second) = (Rec("drainer00001", 6, 30, wall: 600), Rec("drainer00002", 4, 25, wall: 600));
+        // the starvation rule goes past the cores and the memory budget, never past the slots
+        (stays.AdmittedSlots, never.AdmittedSlots) = (1, 2);
+        Assert.Equal([second], Admission.StampCutoffs([never, second], null, [stays], null, Eight with { Slots = 2 }, DateTime.UtcNow));
+        Assert.Null(never.CutoffSeconds);
+    }
+
+    [Fact]
+    public void AHoldThatOnlyHoldsWaitBehind_KeepsNoRunsCutoffBack()
+    {
+        var running = Rec("running00001", 5, 40, admitted: true, wall: 3600);
+        var (one, two) = (CiHold("hold00000001", 6, 32, wall: 600), CiHold("hold00000002", 6, 31, wall: 600));
+        one.Labels!.Remove("job");
+        two.Labels!.Remove("job");
+        var run = Rec("drainer00001", 6, 30, wall: 600);
+        Assert.Equal([one, run], Admission.StampCutoffs([one, two, run], null, [running], null, Eight, DateTime.UtcNow));
+    }
+
+    [Fact]
     public void PastTheCutoff_ARunThatWouldEndFirst_NoLongerPasses()
     {
         var (d, later, all, admitted) = Line(20);

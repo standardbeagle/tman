@@ -2,11 +2,12 @@
 // harmless if the history holds. Histories do not always hold, and the next run is judged against a start that has moved: with one overrun after
 // another the waiter is passed for ever, though every single pass was sound when it was judged.
 //
-// The rule (docs/design/scheduling.md, S2): when a waiter begins to drain, its projected start plus the slip budget is stamped on it as its
-// cutoff, once. Until then a run that ends first may pass; from then on only one that leaves the waiter's room free beside it.
+// The rule (docs/design/scheduling.md, S2): when a waiter becomes the next one to be drained for, its projected start plus the slip budget is
+// stamped on it as its cutoff, once. Until then a run that ends first may pass; from then on only one that leaves the waiter's room free beside it.
 //
 // Checked with two passers, each followed by the next for ever, and none held to its history: a passer admitted before the cutoff may
 // run on past it. `Way` watches: once the cutoff has passed and nobody stands in the head's way, nobody ever does again.
+// One head is enough: the drainers ahead of it are a closed set and each starts by this same rule, so its turn comes.
 // Not modelled: the projection and the slip budget's arithmetic, and the fits-beside rule itself (backfill.kdl, BackfillTests.cs).
 model "pass-cutoff"
 fixture "past-backfill-until"

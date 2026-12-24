@@ -519,8 +519,7 @@ public static class Arbiter
         effective = effective with { HoldsInFreeMemory = HoldsInFreeMemory };
         // the waiters that hold later runs back get their cutoff before any later run is judged against it
         var reserving = Admission.ReservationHolder(queueName, unheld, now)?.Id;
-        foreach (var w in line)
-            if (w.Arbitrated && Admission.StampCutoff(w, w.Id == reserving, admitted, outside, effective, now)) changed.Add(w);
+        changed.UnionWith(Admission.StampCutoffs(line.Where(w => w.Arbitrated), reserving, admitted, outside, effective, now));
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in line)
