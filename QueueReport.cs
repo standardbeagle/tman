@@ -177,8 +177,19 @@ public static class QueueReport
                 SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
-                w.WriteBoolean("draining", q.Reservation is not null
-                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && Admission.DrainsForRuns(r)));
+                // unless they end before the run it drains for could start, or fit beside it
+                var drainer = Drainer(q, now);
+                w.WriteBoolean("draining", drainer is not null);
+                if (drainer is { } head)
+                {
+                    w.WriteStartObject("drainingFor");
+                    w.WriteString("id", head.Run.Id);
+                    w.WriteString("name", head.Run.Name ?? Path.GetFileName(head.Run.Command));
+                    w.WriteString("reason", head.Reserved ? "reservation" : "past-backfill-until");
+                    w.WriteNumber("inLineSeconds", Math.Floor(Admission.InLine(head.Run, now).TotalSeconds));
+                    w.WriteEndObject();
+                }
+                else w.WriteNull("drainingFor");
                 if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
                 else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
@@ -345,6 +356,10 @@ public static class QueueReport
                         : res.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
                         : $"waiting on {string.Join(", ", res.WaitingOn.Select(Admission.Who))}") +
                     $"; {Admission.DescribeEta(res.Eta, now)}; later runs wait unless predicted to end first");
+            else if (Drainer(q, now) is { } head)
+                sb.AppendLine(
+                    $"  draining for {Admission.Who(head.Run)}: in line for {Canon.Duration(Admission.InLine(head.Run, now))}, past backfill-until " +
+                    $"({Canon.Duration(Admission.BackfillUntil(q.Queue))}); later runs start only if they end before it could, or fit beside it");
             var admitted = q.Admitted.Where(r => Labels.Match(r.Labels, filter)).ToList();
             var waiting = Line(q, filter).ToList();
             if (admitted.Count == 0 && waiting.Count == 0) continue;
@@ -374,6 +389,11 @@ public static class QueueReport
         }
         return sb.ToString().TrimEnd();
     }
+
+    /// <summary>The run the queue drains for: the reservation's holder, else the first in line past backfill-until that holds later runs back.</summary>
+    static (RunRecord Run, bool Reserved)? Drainer(Snapshot q, DateTime now) =>
+        q.Reservation is { } res ? (res.Holder, true)
+        : q.Waiting.FirstOrDefault(r => Admission.PastBackfill(r, q.Queue, now) && Admission.DrainsForRuns(r)) is { } first ? (first, false) : null;
 
     /// <summary>The waiters <paramref name="filter"/> keeps, each with its place in the whole line.</summary>
     static IEnumerable<(RunRecord Run, int Position)> Line(Snapshot q, IReadOnlyDictionary<string, string> filter) =>

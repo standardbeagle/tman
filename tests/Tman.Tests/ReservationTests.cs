@@ -290,6 +290,35 @@ public class ReservationTests : IDisposable
         Assert.False(await Claim(Small("audit"), exclusive: true), "an exclusive run started ahead of a reservation");
     }
 
+    static (string?, string?) Head(JsonElement q) =>
+        (q.GetProperty("drainingFor").GetProperty("id").GetString(), q.GetProperty("drainingFor").GetProperty("reason").GetString());
+
+    [Fact]
+    public void AQueueThatDrainsForARunPastBackfillUntil_NamesTheFirstOfThem_AndOneThatDoesNotDrainNamesNobody()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        Wait("youngwait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(1));
+        Assert.Equal(JsonValueKind.Null, Report(out var quiet).GetProperty("drainingFor").ValueKind);
+        Assert.DoesNotContain("draining for", quiet);
+
+        Wait("oldwait00001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(31));
+        Wait("oldwait00002", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(20));
+        var q = Report(out var text);
+        Assert.True(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(("oldwait00001", "past-backfill-until"), Head(q));
+        Assert.InRange(q.GetProperty("drainingFor").GetProperty("inLineSeconds").GetDouble(), 1860, 1920);
+        Assert.Contains("draining for oldwait00001 (oldwait00001): in line for 31m", text);
+
+        JsonElement Report(out string said)
+        {
+            var now = DateTime.UtcNow;
+            var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, now, surface: Capacity.Compute(null, null));
+            said = QueueReport.Text([snap], new Dictionary<string, string>(), now);
+            using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
+            return doc.RootElement.GetProperty("queues")[0].Clone();
+        }
+    }
+
     // ---- backfill: a later run passes a draining waiter only if it ends first ----
 
     [UnixFact("writes records this process's runner owns")]
@@ -454,6 +483,7 @@ public class ReservationTests : IDisposable
         Assert.True(q.GetProperty("waiting")[1].TryGetProperty("predictedStartInSeconds", out _));
         Assert.True(q.GetProperty("probe").TryGetProperty("expectedStartInSeconds", out _));
         Assert.True(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(("reserver0001", "reservation"), Head(q));
         var res = q.GetProperty("reservation");
         Assert.Equal("reserver0001", res.GetProperty("holderId").GetString());
         Assert.Equal("finite000001", res.GetProperty("waitingOn")[0].GetString());

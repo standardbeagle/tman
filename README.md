@@ -588,8 +588,8 @@ A reservation does not pass an earlier run the queue already drains for. A holde
 run names it, and its estimate is then that run's (`reservation.behind` in the JSON).
 
 `tman list` shows the holder as `reserving #N` and prints a line per draining queue; `tman queue`
-names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining` and
-`reservation` (`holderId`, `waitingOn`, `eta`, `etaSeconds`, `lapsesAt`) per queue, and `tman list --json`
+names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining`, `drainingFor`
+(`id`, `name`, `reason`: `reservation` or `past-backfill-until`, `inLineSeconds`) and `reservation` (`holderId`, `waitingOn`, `eta`, `etaSeconds`, `lapsesAt`) per queue, and `tman list --json`
 and `tman hold --wait --json` carry `reserve`, `reservedAt` and `reservation` on each run.
 
 ### Count budgets (slots)
