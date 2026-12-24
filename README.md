@@ -1818,7 +1818,7 @@ fine — but it will not be the thing keeping that fleet in order.
 ```sh
 ./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
 ./test --tier models        # the statewalk models: the four models-* tiers (named only; CI runs each as its own job on every PR and push to main)
-./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
+./test --tier admission     # what starts past the bookings, on replayed fleet numbers: the two admission-* tiers, ~50 min (named only; CI runs each as its own job)
 ./test --tier races         # the race models: the three races-* tiers (named only; CI runs each as its own job too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers

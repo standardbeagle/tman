@@ -126,7 +126,7 @@ Two models of what starts past the bookings, and of what still holds it, on numb
   and an exclusive waiter, asked to start now or not, which starts once no admitted run that ends by itself is left. It is here and
   not in `admission.kdl` because only here the holder can end, so both halves of that rule show.
 
-They are the `admission` tier of testwalk.kdl (named only: `./test --tier admission`; `.github/workflows/models.yml` runs it
+They are the `admission-rooms` and `admission-lane` tiers of testwalk.kdl (named only: `./test --tier admission` runs both; `.github/workflows/models.yml` runs each
 as a job of its own, on every push to main, and on a pull request that touches a file a pass reads), and their TLC runs in the `tlc` tier.
 
 statewalk's guards read states only, so each model is written by a script of its name (`admission.py`, `admission_lane.py`),
