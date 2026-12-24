@@ -264,9 +264,9 @@ is nothing to outrun.
 
 #### Which waits `--stall` protects
 
-On Linux a silent run counts as active if its tree used at least 1% of one core, or moved at least 16 bytes a
-second of `rchar`/`wchar`, over a minute (over half of `--stall` where that is shorter); if one of its processes
-ended; or if any process in it sits in state `D` (uninterruptible sleep — the kernel is servicing an io request).
+A silent run counts as active if its tree used at least 1% of one core, or moved at least 16 bytes a second of
+the io counter, over a minute (over half of `--stall` where that is shorter); if one of its processes ended; or,
+on Linux, if any process in it sits in state `D` (uninterruptible sleep — the kernel is servicing an io request).
 The floors are there because an idle runtime is not still: a hung .NET test host and its runner use about 0.2% of
 a core and move about 3 bytes a second on their timers alone, and without a floor that kept a hung suite alive
 until `--max-time`. So:

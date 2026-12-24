@@ -97,6 +97,23 @@ public class TreeActivityTests
     }
 
     [Fact]
+    public void AProcessItsParentWaitedFor_IsProgress()
+    {
+        // the parent takes the child's counters over, so the sums stand still and only the count falls
+        var two = new TreeSample(100, 500, 8, 2, "SS");
+        Assert.True(ShowsProgress(two, two with { Procs = 1, States = "S" }));
+        Assert.False(ShowsProgress(two, two with { Procs = 3, States = "SSS" }));
+    }
+
+    [Fact]
+    public void ANoWaitStall_StillNeedsASignOfLife()
+    {
+        var activity = new TreeActivity(TimeSpan.Zero);
+        Assert.False(activity.Observe(Tick("S"), Tick("S"), 1));
+        Assert.True(activity.Observe(Tick("S", cpu: 100), Tick("S", cpu: 101), 1));
+    }
+
+    [Fact]
     public void WithoutStates_TheCountersCarryTheVerdictAlone()
     {
         // Off Linux a sample carries no states at all; the D signal must simply be unavailable

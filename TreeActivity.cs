@@ -6,8 +6,8 @@ namespace Tman;
 /// <list type="bullet">
 /// <item>the tree used at least <see cref="CoresFloor"/> of a core, or moved at least <see cref="IoBytesPerSecondFloor"/>, over a
 /// <see cref="Span"/>;</item>
-/// <item>a counter fell: a process takes its own share of the sums with it, so one ended or left the tree. It cannot keep a hung tree alive
-/// for good, because a sum can only fall by what it rose before;</item>
+/// <item>a process ended or left the tree: there are fewer, or a counter fell, because one that nobody has waited for yet takes its share of
+/// the sums with it. The count is needed beside the sums: a parent that waits for its child takes the child's counters over;</item>
 /// <item>some process sits in <c>D</c>, where the kernel is servicing an io request on its behalf (Linux only).</item>
 /// </list>
 /// <para>
@@ -46,10 +46,10 @@ internal sealed class TreeActivity(TimeSpan? stall)
         _jiffies += Math.Max(0, now.CpuJiffies - prev.CpuJiffies);
         _ioBytes += Math.Max(0, now.IoBytes - prev.IoBytes);
 
-        var progressed = now.CpuJiffies < prev.CpuJiffies || now.IoBytes < prev.IoBytes
+        var progressed = now.Procs < prev.Procs || now.CpuJiffies < prev.CpuJiffies || now.IoBytes < prev.IoBytes
             || TreeStats.InKernelIoWait(now)
-            || _jiffies >= CoresFloor * Runner.JiffiesPerSecond * Span.TotalSeconds
-            || _ioBytes >= IoBytesPerSecondFloor * Span.TotalSeconds;
+            || _jiffies >= Math.Max(1, CoresFloor * Runner.JiffiesPerSecond * Span.TotalSeconds)
+            || _ioBytes >= Math.Max(1, IoBytesPerSecondFloor * Span.TotalSeconds);
         if (progressed || _elapsed >= Span.TotalSeconds) (_elapsed, _jiffies, _ioBytes) = (0, 0, 0);
         return progressed;
     }
