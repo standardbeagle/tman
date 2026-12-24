@@ -395,8 +395,8 @@ public static class Runner
 
         Store.ClearStarting(record.Id);
         long outputBytes = 0;
-        var outPump = PumpAsync(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct);
-        var errPump = PumpAsync(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct);
+        var outPump = new OutputPump(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
+        var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
 
         string? killReason = null;
         RunState killState = RunState.Killed;
@@ -621,13 +621,13 @@ public static class Runner
 
             if (killReason is not null)
             {
-                Console.Error.WriteLine($"tman: killing pid {record.Pid}: {killReason}");
+                Say($"tman: killing pid {record.Pid}: {killReason}");
                 // through the object that started it: its pid cannot have been handed on while it is held
                 ProcUtil.KillTree(proc);
             }
 
             await proc.WaitForExitAsync();
-            await DrainOutput(Task.WhenAll(outPump, errPump), outputPipes);
+            await DrainOutput([outPump, errPump], outputPipes);
             // after the drain: a process the run left behind holding its output was killed there,
             // and one still writing into the temp dir would race its removal
             if (privateTmp is { } done) PrivateTmp.Remove(done.Dir);
@@ -655,7 +655,7 @@ public static class Runner
                     record.PeakMemMb = Math.Max(record.PeakMemMb, limitMb);
                     verdict = BookingLimits.KillMessage(record);
                 }
-                Console.Error.WriteLine($"tman: pid {record.Pid} ended: {verdict}");
+                Say($"tman: pid {record.Pid} ended: {verdict}");
                 killReason = verdict;
                 killState = RunState.Culled;
                 culledBy = "limit-mem";
@@ -692,13 +692,16 @@ public static class Runner
             {
                 record.State = RunState.Killed;
                 record.KillReason = ExitStatusUnknownReason;
-                Console.Error.WriteLine($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
+                Say($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
             }
 #if TMAN_STATEWALK_SEAMS
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
 #endif
             SaveOutcome(record, log);
+            if (outPump.SinkStuck || errPump.SinkStuck)
+                Say("tman: whatever reads tman's output stopped reading it, so the end of the run's output was not shown" +
+                    (log is null ? "" : $"; {log.LogPath} has it"));
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
@@ -757,13 +760,18 @@ public static class Runner
     /// by the pipes themselves and killed; elsewhere tman cannot name them, says so, and stops
     /// waiting — exiting closes its end, and the next write they make fails.
     /// </summary>
-    static async Task DrainOutput(Task pumps, string[] outputPipes)
+    /// <remarks>
+    /// Output can also be late because tman's own stream is not being read: a pump then waits in its write, not in its
+    /// read, and no process holds anything. A pump found in a write after the grace goes on without tman's stream, and
+    /// what is left in its pipe goes to the log alone (<see cref="OutputPump.GiveUpStuckSink"/>).
+    /// </remarks>
+    static async Task DrainOutput(OutputPump[] pumps, string[] outputPipes)
     {
-        if (await Ends(pumps)) return;
+        if (await Ends()) return;
+        if (GiveUpStuckSinks() && await Ends()) return;
         if (outputPipes.Length == 0)
         {
-            Console.Error.WriteLine(
-                "tman: a process the run left behind still holds its output; not waiting for it");
+            Say("tman: a process the run left behind still holds its output; not waiting for it");
             return;
         }
         foreach (var pid in ProcUtil.PipeHolders(outputPipes))
@@ -771,21 +779,28 @@ public static class Runner
             try
             {
                 using var holder = Process.GetProcessById(pid);
-                Console.Error.WriteLine(
-                    $"tman: killing pid {pid} ({holder.ProcessName}): still holds the run's output after it exited");
+                Say($"tman: killing pid {pid} ({holder.ProcessName}): still holds the run's output after it exited");
                 ProcUtil.KillTree(holder);
             }
             catch (Exception e) when (ProcUtil.VerdictFor(e) is not null || e is InvalidOperationException) { }
         }
-        if (!await Ends(pumps))
-            Console.Error.WriteLine("tman: the run's output is still held open after its leftovers were killed; not waiting for it");
+        if (!await Ends() && !(GiveUpStuckSinks() && await Ends()))
+            Say("tman: the run's output is still held open after its leftovers were killed; not waiting for it");
 
-        static async Task<bool> Ends(Task pumps)
+        bool GiveUpStuckSinks() => pumps.Count(p => p.GiveUpStuckSink()) > 0;
+
+        async Task<bool> Ends()
         {
-            try { await pumps.WaitAsync(OutputDrainGrace); return true; }
+            try { await Task.WhenAll(pumps.Select(p => p.Read)).WaitAsync(OutputDrainGrace); return true; }
             catch (TimeoutException) { return false; }
         }
     }
+
+    /// <summary>
+    /// A line on stderr from a run that is ending. Where nobody reads tman's stderr the write waits for good, and the run's
+    /// outcome, and its slot, would wait with it: it is given <see cref="OutputDrainGrace"/>, and the run ends without it.
+    /// </summary>
+    internal static void Say(string line) => Task.Run(() => Console.Error.WriteLine(line)).Wait(OutputDrainGrace);
 
     /// <summary>
     /// A read of the child's counters failed because the child exited under it: the runtime raises
@@ -807,25 +822,5 @@ public static class Runner
         var injected = sampler(pid);
         sample = injected ?? default;
         return injected is not null;
-    }
-
-    static async Task PumpAsync(
-        StreamReader reader, TextWriter sink, RunLog? log, Action<int> onData, CancellationToken ct)
-    {
-        var buf = new char[4096];
-        try
-        {
-            int n;
-            while ((n = await reader.ReadAsync(buf.AsMemory(), ct)) > 0)
-            {
-                onData(n);
-                sink.Write(buf.AsSpan(0, n));
-                log?.Write(buf.AsSpan(0, n));
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (IOException) { }
-        // the run stopped waiting for this pump and disposed the pipe under it
-        catch (ObjectDisposedException) { }
     }
 }

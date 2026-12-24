@@ -231,8 +231,8 @@ public sealed class RunLog : IDisposable
                 // whatever became of the digest, the outcome is saved
                 save?.Invoke();
             }
-            // said only now: a stderr nobody reads blocks whoever writes to it, and must not hold the outcome back
-            if (written) Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
+            // said only now: a stderr nobody reads must not hold the outcome back
+            if (written) Runner.Say($"tman: failures logged to {DigestPath}");
             KeepToPolicy(passed);
         }
         finally
