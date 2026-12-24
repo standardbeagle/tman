@@ -510,6 +510,24 @@ public class SlotGateTests : IDisposable
         string.Join("; ", runs.Select(r => $"{r.StartedUtc:O}..{r.HeartbeatUtc:O}"));
 
     /// <summary>
+    /// A record whose heartbeat is not after its start (its child finished inside one clock tick, or the wall
+    /// clock stepped back) ran all the same. It counts as one run, and as two beside a run it started within.
+    /// </summary>
+    [Fact]
+    public void PeakOverlap_MeasuresARecordByTheLaterOfItsHeartbeatAndItsStart()
+    {
+        var at = new DateTime(2026, 10, 13, 0, 0, 0, DateTimeKind.Utc);
+        var inside = at + TimeSpan.FromMilliseconds(500);
+        var second = TimeSpan.FromSeconds(1);
+        Assert.Equal(1, PeakOverlap([Record(at, TimeSpan.Zero)]));
+        Assert.Equal(1, PeakOverlap([Record(at, TimeSpan.FromSeconds(-1))]));
+        Assert.Equal(2, PeakOverlap([Record(at, second), Record(inside, TimeSpan.Zero)]));
+        Assert.Equal(2, PeakOverlap([Record(at, second), Record(inside, TimeSpan.FromMilliseconds(-200))]));
+        // one after the other is still no overlap
+        Assert.Equal(1, PeakOverlap([Record(at, second), Record(at + second, second)]));
+    }
+
+    /// <summary>
     /// The recorded gate failure: one run whose child finished inside one clock tick has no width
     /// at all (heartbeat not after start), and the edge sweep that reads overlap orders the end edge
     /// before the start edge at equal timestamps — so such a lone run once read as an overlap of 0
