@@ -506,17 +506,9 @@ public static class Arbiter
         // the room a CI job's hold needs to start past the core limit beside work that never ends (Admission.JobHoldStartsBeside): really
         // free, by this pass's readings, on the machine its work runs on. No reading there is no room. Also where measured admission or the
         // machine's account only watches: it can keep a start back, never make one
-        bool HoldsInFreeMemory(RunRecord hold)
-        {
-            var c = Admission.CostOf(hold);
-            var account = effective.Machine ?? watched?.Machine;
-            if (c.OnPeer ? account is not { Unreadable: null } : account is { Unreadable: not null }) return false;
-            if (MachineMemory.Block(c, account, machineTaken) is not null) return false;
-            var free = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
-            // what runs on Windows takes nothing of this VM's memory, which is what the room measures
-            return free.Closed is null && (c.OnPeer || c.MemMb <= free.FreeMemMb);
-        }
         effective = effective with { HoldsInFreeMemory = HoldsInFreeMemory };
+        bool HoldsInFreeMemory(RunRecord hold) => HoldIsFree(hold, effective.Machine ?? watched?.Machine, machineTaken,
+            () => room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad));
         // the waiters that drain the queue get their cutoff before any later run is judged against it. Recorded only (scheduling.md §17.1), so a
         // fault here costs the record and never the pass
         try
@@ -595,6 +587,7 @@ public static class Arbiter
             // passing the line is all it asks for: an exclusive run still runs alone, so it waits for the finite runs admitted here
             // to end (past the starvation bound the line itself starts it beside them, and names them)
             var waitsToRunAlone = w.Exclusive && admitted.Any(r => !Admission.Undrainable(r));
+            RunRecord? passedByUser = null;
             if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && !waitsToRunAlone)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
@@ -605,26 +598,36 @@ public static class Arbiter
                     && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective))
                 {
                     forced = true;
-                    // S6, recorded only: until the window can prove that the user asked (O4) nothing is refused, so his own click never is
-                    // A waiter its class holds could not start now anyway, so it is not asked for
-                    try
-                    {
-                        if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is { } delay)
-                            Measured.Log("start-now-would-refuse", w, measuredMode, r0, now, l =>
-                            {
-                                (l["by"], l["delays"], l["delaysName"]) = (w.StartNowBy, delay.Waiter.Id, delay.Waiter.Name);
-                                l["delaysWaitedSeconds"] = Math.Round((now - delay.Waiter.QueuedUtc!.Value).TotalSeconds, 1);
-                                l["startsInSeconds"] = Math.Round((delay.StartUtc - now).TotalSeconds, 1);
-                                l["wouldStartInSeconds"] = delay.WouldStartUtc is { } late ? Math.Round((late - now).TotalSeconds, 1) : null;
-                            });
-                    }
+                    // S6: past a protected waiter only on the window's grant (O4). Where no window key is installed nothing can prove that
+                    // the user asked, so nothing is refused and the delay is recorded only. A waiter its class holds could not start now
+                    // anyway, so it is not asked for. A fault in judging it refuses nothing: the request is the one thing known
+                    Admission.StartNowDelay? asked = null;
+                    try { asked = Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts); }
                     catch (Exception e) { Measured.Fault("start-now-limit", e, now); }
-                    if (!ReferenceEquals(r0, room)) r0.Take(real);
-                    Measured.Log("start-now", w, measuredMode, r0, now, l =>
+                    if (asked is { } delay)
                     {
-                        l["by"] = w.StartNowBy;
-                        l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
-                    });
+                        forced = w.StartNowGranted == true || !WindowGrant.KeyInstalled();
+                        LogDelay(!forced ? "start-now-refused" : w.StartNowGranted == true ? "start-now-over" : "start-now-would-refuse", w, delay, measuredMode, r0, now);
+                        if (!forced)
+                        {
+                            // it keeps its place, and is judged as any other waiter from here on
+                            (w.StartNowUtc, w.StartNowBy, w.StartNowRefused) = (null, null, DescribeDelay(delay, now));
+                            changed.Add(w);
+                        }
+                        else if (w.StartNowGranted == true)
+                        {
+                            passedByUser = delay.Waiter;     // said on its record once the run has started
+                        }
+                    }
+                    if (forced)
+                    {
+                        if (!ReferenceEquals(r0, room)) r0.Take(real);
+                        Measured.Log("start-now", w, measuredMode, r0, now, l =>
+                        {
+                            l["by"] = w.StartNowBy;
+                            l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
+                        });
+                    }
                 }
             }
             // asked before the real judgement, whose note of a pass past a drainer (Admission.TakePassNote) must be the last one written
@@ -795,6 +798,11 @@ public static class Arbiter
                 // saved over that end brought a finished run back as admitted, booking a slot for a runner
                 // that had exited until a sweep ended it again, with its kill request gone
                 if (!Store.SaveIfStill(w, StillWaiting)) continue;
+                if (passedByUser is not null)
+                {
+                    passedByUser.PassedByUser = w.Id;
+                    changed.Add(passedByUser);
+                }
                 // admitted in every queue it books, in this one write: from here an older tman reads it as it reads any run
                 if (joint) admittedJoint.Add(w);   // saved as an ordinary run: the schema follows the state in Store.Save
                 // the rest of the line is judged beside it, as the next waiter's attempt used to be
@@ -846,7 +854,7 @@ public static class Arbiter
                     : w.StartNowUtc is not null && waitsToRunAlone ? "asked to start now; it runs alone (--exclusive), so it waits for the runs admitted here to end"
                     : heldByPeer is not null ? (w.StartNowUtc is null ? "" : "asked to start now, which does not pass it; ") + heldByPeer
                     : w.StartNowUtc is not null ? $"asked to start now; the room the machine really has does not fit it yet: {(room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad)).Describe()}"
-                    : starvesPastTheCores,
+                    : starvesPastTheCores ?? w.StartNowRefused,
                 Reservation = reservation is null ? null : Admission.DescribeReservation(reservation, w, queueName, now),
             };
             if (blocked == w.WaitingForOutside && note == w.Waiting && !changed.Contains(w)) continue;
@@ -910,6 +918,70 @@ public static class Arbiter
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>What a `start-now` would do to the protected waiter it delays, for the caller, the wait note and the record.</summary>
+    internal static string DescribeDelay(Admission.StartNowDelay d, DateTime now) =>
+        $"start-now refused: it would delay {d.Waiter.Name ?? d.Waiter.Id} ({d.Waiter.Id}), which has waited {Canon.Duration(Whole(now - d.Waiter.QueuedUtc!.Value))}"
+        + $" and is expected to start in {Canon.Duration(Whole(d.StartUtc - now))}";
+
+    static TimeSpan Whole(TimeSpan d) => TimeSpan.FromSeconds(Math.Max(0, Math.Round(d.TotalSeconds)));
+
+    internal static void LogDelay(string what, RunRecord w, Admission.StartNowDelay delay, Config.Switch mode, Measured.Room? room, DateTime now) =>
+        Measured.Log(what, w, mode, room, now, l =>
+        {
+            (l["by"], l["delays"], l["delaysName"]) = (w.StartNowBy, delay.Waiter.Id, delay.Waiter.Name);
+            l["delaysWaitedSeconds"] = Math.Round((now - delay.Waiter.QueuedUtc!.Value).TotalSeconds, 1);
+            l["startsInSeconds"] = Math.Round((delay.StartUtc - now).TotalSeconds, 1);
+            l["wouldStartInSeconds"] = delay.WouldStartUtc is { } late ? Math.Round((late - now).TotalSeconds, 1) : null;
+        });
+
+    /// <summary>
+    /// Whom a `start-now` of the waiting run <paramref name="id"/> would delay, judged as the next pass would (<see cref="Admission.DelayedByStartNow"/>)
+    /// and when the run is expected to fit; null when it delays nobody protected, or the queue has no definition here (the pass judges it
+    /// again in any case). Under the queue's gate; the lock both sides of a machine share is not taken, since nothing is admitted here.
+    /// </summary>
+    internal static (Admission.StartNowDelay Delay, DateTime? FitsUtc)? StartNowWouldDelay(string id, string queueName, DateTime now)
+    {
+        if (LiveQueue.ForArbiter(queueName) is not { } live) return null;
+        using var linePriority = Admission.UsePassPriority(live.Priority);
+        var all = Store.LoadLive();
+        if (all.FirstOrDefault(r => r.Id == id) is not { } w) return null;
+        var admitted = Admission.AdmittedRuns(queueName, all);
+        var surface = live.Surface();
+        var effective = Capacity.Effective(live.Queue, surface);
+        var host = Admission.MeasureHost();
+        var outside = Admission.OutsideLoad(admitted, surface, host);
+        var (mode, margin) = Measured.Settings();
+        var pressure = PressureState.Current(now);
+        var room = Measured.RoomOf(effective, admitted, pressure, host, margin, now, Admission.ReserveLoad(admitted, surface, host));
+        // the rest of what the pass judges by: without it a CI hold that starts past the cores (S3b) had no projected start here
+        var account = effective.Machine ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, live.Queue, surface, m).Machine : null);
+        effective = effective with
+        {
+            CapsCpu = Confinement.CanHoldCpuQuota && CpuCapping(mode) == Config.Switch.On,
+            Slowed = pressure?.Slowed == true,
+            HoldsInFreeMemory = h => HoldIsFree(h, account, 0, () => room),
+        };
+        Func<RunRecord, RunRecord?, DateTime?>? starts = mode == Config.Switch.On ? (head, beside) => Measured.StartEta(room, head, beside, admitted, effective, now) : null;
+        // as the pass does: a waiter its class holds could not start now anyway
+        var held = live.Classes.ToDictionary(c => c, c => c.HeldMb(all), ReferenceEqualityComparer.Instance);
+        var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => held[c], now, Admission.BackfillUntil(live.Queue));
+        var unheld = classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList();
+        if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is not { } delay) return null;
+        var waiting = all.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queueName);
+        return (delay, Measured.ExpectedStart(room, w, waiting, admitted, effective, now));
+    }
+
+    /// <summary>Whether a hold's memory is really free: on the machine's account where one is read, and here where its work runs here.</summary>
+    static bool HoldIsFree(RunRecord hold, HostAccount? account, long machineTaken, Func<Measured.Room> roomNow)
+    {
+        var c = Admission.CostOf(hold);
+        if (c.OnPeer ? account is not { Unreadable: null } : account is { Unreadable: not null }) return false;
+        if (MachineMemory.Block(c, account, machineTaken) is not null) return false;
+        var free = roomNow();
+        // what runs on Windows takes nothing of this VM's memory, which is what the room measures
+        return free.Closed is null && (c.OnPeer || c.MemMb <= free.FreeMemMb);
+    }
+
     /// <summary>A waiter's record as the arbiter may write it: still queued, not yet admitted, not ended.</summary>
     static bool StillWaiting(RunRecord disk) => disk is { State: RunState.Queued, AdmittedUtc: null };
 
@@ -929,7 +1001,8 @@ public static class Arbiter
         mine.Waiting = disk.Waiting;
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
         mine.Priority = disk.Priority;
-        (mine.StartNowUtc, mine.StartNowBy) = (disk.StartNowUtc, disk.StartNowBy);
+        (mine.StartNowUtc, mine.StartNowBy, mine.StartNowGranted) = (disk.StartNowUtc, disk.StartNowBy, disk.StartNowGranted);
+        (mine.StartNowRefused, mine.PassedByUser) = (disk.StartNowRefused, disk.PassedByUser);
         // the light lane's booking and mark are the arbiter's: without them the run books what it asked for, and is not counted in its lane
         if (disk.OnLightLane == true)
             (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);

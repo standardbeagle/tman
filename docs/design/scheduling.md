@@ -426,7 +426,7 @@ Every policy below applies one of these.
   | promised | starts by its moment | its moment + grace | a miss (§15) |
   | exclusive | ≤ `S0` + the admitted runs' remaining p90 | starts once no finite run is admitted, or past `S0` beside unfinished finite runs too (checked: `Admits` exclusive branch), never beside another exclusive run or ahead of an earlier reservation holder | 2 × `S0` + the longest admitted p90 |
   | hold (not CI) | as finite | as finite, but drains nothing | as small |
-  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it, and where it would delay a protected waiter that is recorded (S6) | the reason, shown at once |
+  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it, and where it would delay a protected waiter it is refused on a machine with the window's key, else recorded (S6) | the reason, shown at once |
 
   **The closure property for a finite drainer.** Let `T_pre` be the latest actual end of the finite
   runs admitted before the drainer's cutoff `C` (every run admitted before `C`, whether it was ahead of
@@ -455,6 +455,8 @@ Every policy below applies one of these.
   - A `start-now` is refused while the run would delay a protected waiter: that waiter has a projected start, and it is later with the
     asked run beside it for ever (the *fits beside* test of S2). The refusal names the waiter, how long it has waited, its projected start
     and when the asked run is expected to fit; the command exits 5 and leaves the run its place in line.
+  - A refusal takes away the request and nothing else. While the cutoff and a CI hold's drain only record (§17.1), the ordinary rules may
+    still start the run past that waiter, as they would have without the request.
   - The user's own request, proven by the window's token (O4), starts it all the same, and is recorded on the waiter it passed. A
     `--reason` is text: it is recorded and decides nothing, and so is a caller's word that it is the user or the window.
   - *Record-only until a machine takes the token.* The user's own click must never be refused for want of a token, so the limit and
@@ -2170,7 +2172,7 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
 - **O4. Overrides belong to the user; identity is a trust boundary.** `start-now`, positive `prio` and
   `--waited-seconds` change the line, so tman needs to know who asked. An agent may ask for its own run's `start-now` within S6; past a
   protected waiter it is the user's alone.
-  - *Mechanism:* tman takes these only as `tman ctl <verb>` over the same ssh connection fleet-run and
+  - *Mechanism* (built: the window's grant, as `tman start-now <id> --grant -`; the rest is the design): tman takes these only as `tman ctl <verb>` over the same ssh connection fleet-run and
     the daemon already use, with the token on stdin (never on the command line, which `ps` shows). fleet-run presents a token tman minted for it (`tman token issue --for fleet-run`, stored
     0600 in its config); the window presents one it signs for a single request (next point). fleet-run's token permits `--waited-seconds` and moves, never positive
     priority. A plain ssh caller with no token may lower its own run and nothing else. An agent's `start-now`
@@ -2184,7 +2186,11 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
   - *Limits, stated:* a process of the same uid could replace the public key on a runner, or ask the credential store on the user's
     own computer; and anyone with the same uid on the runner can read fleet-run's token file. The threat closed is
     an agent naming a precedence it was not given through its own tools, not a hostile user.
-  - *Until shipped:* tman records `by` (the caller's claim) on both, and the state review logs any
+  - *The grant:* `<payload>.<signature>`, both base64url. The payload is JSON: `verb`, `run` (the full id), `host` (`host.name` of `tman queue
+    --json`), `exp` (unix seconds, at most a minute ahead) and `nonce`. The signature is ECDSA P-256 with SHA-256 over
+    `tman-window-grant-v1` and a newline, then the payload. The public keys are in `window-keys` in the store, which nobody but its owner may
+    write. An older tman that rewrites the record drops the proof, and the request is then an ordinary one.
+  - *Until shipped for `prio`:* tman records `by` (the caller's claim) on both, and the state review logs any
     positive priority not from the window as a finding.
 - **O5. The launching agent hears first** (the over-use rule, kept). The user hears when the agent
   cannot resolve it, or for an SLO breach that no agent owns.
@@ -2541,6 +2547,8 @@ What is recorded, in `measured.jsonl`: `pass-would-wait` when a run starts that 
 `cutoff+drain` when only the two together would; `behind`: the waiter it would have waited for), and `drainer-started` when such a waiter starts (`lateSeconds` against the
 start first projected for it, `pastCutoffSeconds` against its cutoff). After three ordinary days each part is decided on that data: it acts, or its
 code is removed. There is no alert of its own; one long delay shows in the fleet's waiting-run alert.
+A run started with its cores capped is not judged by these limits and leaves no `pass-would-wait`, so where measured admission is on the count is too
+low: a decision to remove the code may not rest on that machine's count alone.
 
 **Past a drainer that is itself kept out (issue #127).** A drainer that fits, but is kept out by an earlier waiter, is projected to start
 "now", so no later run can end before it and the line stands still: on the largest runner on 22 Dec, 18:00:25 to 18:06:04 UTC, nothing started

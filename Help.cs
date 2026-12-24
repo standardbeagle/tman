@@ -377,7 +377,7 @@ public static class Help
             exit: 0, or 3 when no waiting run matched.
             """),
         new("start-now",
-            ["tman start-now <id|name|--label K=V>... [--reason R] [--json]"],
+            ["tman start-now <id|name|--label K=V>... [--reason R] [--json]", "tman start-now <full id> --grant - [--json]"],
             "start a waiting run now, on the room the machine really has",
             """
             Overrides the line and the bookings for one waiting run: it starts at the next admission pass if
@@ -386,7 +386,12 @@ public static class Help
             the memory floor and slot budgets still stand: in trouble it waits, and tman queue says why.
             Logged to measured.jsonl as start-now, with who asked and --reason.
 
-            exit: 0, or 3 when no waiting run matched.
+            Where the user's window has installed its key (~/.tman/window-keys), a run that would delay a protected
+            waiter (a CI hold, a run past backfill-until, the reservation's holder) is refused and keeps its place;
+            the refusal names that waiter. Only the window's own grant, read from stdin with --grant -, starts it
+            all the same. A --reason decides nothing. Without a key the delay is only logged (start-now-would-refuse).
+
+            exit: 0, 3 when no waiting run matched, or 5 when it was refused.
             """),
         new("probe",
             ["tman probe --pid <pid> [--start-ticks <ticks>]"],

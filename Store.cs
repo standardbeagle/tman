@@ -172,6 +172,12 @@ public sealed class RunRecord
     /// </summary>
     public DateTime? StartNowUtc { get; set; }
     public string? StartNowBy { get; set; }
+    /// <summary>The request is the user's own, proven by the window's grant (<see cref="WindowGrant"/>): it may delay a protected waiter. Null for any other.</summary>
+    public bool? StartNowGranted { get; set; }
+    /// <summary>Why the last `start-now` was refused, naming the waiter it would have delayed (scheduling.md §3, S6). Null once asked again.</summary>
+    public string? StartNowRefused { get; set; }
+    /// <summary>The run the user started past this protected waiter with a granted `start-now`.</summary>
+    public string? PassedByUser { get; set; }
     /// <summary>When measured admission first found room for this waiter that its booking did not (<see cref="Measured"/>). Null for none.</summary>
     public DateTime? MeasuredSinceUtc { get; set; }
     /// <summary>
