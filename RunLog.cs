@@ -224,15 +224,15 @@ public sealed class RunLog : IDisposable
         try
         {
             var passed = record.State == RunState.Exited && record.ExitCode == 0;
-            try
-            {
-                if (!passed) WriteDigest(record);
-            }
+            var written = false;
+            try { written = !passed && TryWriteDigest(record); }
             finally
             {
                 // whatever became of the digest, the outcome is saved
                 save?.Invoke();
             }
+            // said only now: a stderr nobody reads blocks whoever writes to it, and must not hold the outcome back
+            if (written) Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
             KeepToPolicy(passed);
         }
         finally
@@ -241,16 +241,16 @@ public sealed class RunLog : IDisposable
         }
     }
 
-    /// <summary>The digest beside the log, and where it is on stderr. One that cannot be written fails nothing.</summary>
-    void WriteDigest(RunRecord record)
+    /// <summary>Writes the digest beside the log; false when it could not be, which fails nothing.</summary>
+    bool TryWriteDigest(RunRecord record)
     {
         try
         {
             File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
-            Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>
