@@ -259,7 +259,7 @@ public class HelpTextTests : IDisposable
     {
         var entry = FlagEntry(await ResolvedHelp(), "--stall");
 
-        // TreeStats.ShowsProgress treats a tree containing an uninterruptible-sleep process as
+        // TreeActivity treats a tree containing an uninterruptible-sleep process as
         // progressing, so a run blocked in the kernel is not killed for being quiet.
         Assert.Matches(new Regex("io-wait", RegexOptions.IgnoreCase), entry);
     }

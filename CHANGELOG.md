@@ -31,6 +31,12 @@ below 1.0, behavior changes land in minor releases.
   copy they had read when they looked for it. A `tman hold transfer` under way could then save the hold as live again, and one just completed was undone in
   the ended record. An end by the sweep and a release could replace each other, with the figures the release reported. All of them now take the
   hold's lock and read it again first; a release or kill that cannot, for 5 s, says so and exits 1. Model `tests/Statewalk/models/race-hold-end.kdl`.
+- **Two runs of the same work that end together both count towards its next booking.** Each read the history file and replaced it, so the second dropped the
+  first one's measurements; when that was the higher peak, the next run could be booked too small.
+- **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
+  so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
+- **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
+  which is when a hung run's log is read.
 
 ## [0.29.0] - 2026-12-24
 

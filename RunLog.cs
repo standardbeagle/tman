@@ -112,7 +112,8 @@ public sealed class RunLog : IDisposable
                 // honest state is "this run has produced no verdict yet", not the previous run's.
                 try { File.Delete(digestPath); } catch (IOException) { }
 
-                var writer = new StreamWriter(openLog(logPath));
+                // each chunk reaches the file as it comes: the log is read while the run goes on, above all when it hangs
+                var writer = new StreamWriter(openLog(logPath)) { AutoFlush = true };
                 return new RunLog(writer, hold, logPath, digestPath);
             }
             catch
@@ -196,6 +197,8 @@ public sealed class RunLog : IDisposable
         {
             if (_closed) return;
             _closed = true;
+            // the tail goes out a character at a time, and is flushed once below
+            _writer.AutoFlush = false;
             if (_captureError is null)
             {
                 try
