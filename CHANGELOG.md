@@ -25,6 +25,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **Two runs of the same work that end together both count towards its next booking.** Each read the history file and replaced it, so the second dropped the
+  first one's measurements; when that was the higher peak, the next run could be booked too small.
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run

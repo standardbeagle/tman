@@ -418,8 +418,8 @@ public static class History
         var wall = Math.Round((r.HeartbeatUtc - at).TotalSeconds, 1);
         // a peer job's hold ends by its job-completed hook's release; one that ended any other way (its owner gone, killed) did not last
         // its job, and each such end would pull the job's p90 down, the side that lets a hold pass a waiter it then holds back. Its record
-        // is saved again by a release that reports figures, and the store files a finished peer hold on every save: once per run
-        if (wallOnly && (wall <= 0 || !r.Released || KeyRuns(key).Any(e => e.RunId == r.Id))) return;
+        // is saved again by a release that reports figures, and the store files a finished peer hold on every save: once per run (Append)
+        if (wallOnly && (wall <= 0 || !r.Released)) return;
         try
         {
             Append(new Entry
@@ -469,9 +469,32 @@ public static class History
     /// <summary>True when <paramref name="r"/>'s caller says it learned its size (<see cref="SizeLearnedLabel"/>=1).</summary>
     internal static bool SizeLearned(RunRecord r) => r.Labels is { } l && l.TryGetValue(SizeLearnedLabel, out var v) && v == "1";
 
+    /// <summary>
+    /// The lock a key's file is read, added to and replaced under: without it two runs of the same work that ended together
+    /// both read the file, and the second rename dropped the first run's line, its peak with it. One for every key; each
+    /// holder reads and writes one small file.
+    /// </summary>
+    static string LockPath => Path.Combine(Store.RunsDir, "history.lock");
+
+    static readonly TimeSpan LockWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>Test seam, of the test's own flow only: runs once the key's file is read and before it is replaced.</summary>
+    internal static readonly AsyncLocal<Action?> ReadForTest = new();
+
+    /// <summary>True when an append is under way, so another has to wait for it. For <see cref="ReadForTest"/>.</summary>
+    internal static bool Appending
+    {
+        get { using var held = Store.TryClaimLock(LockPath); return held is null; }
+    }
+
+    /// <summary>Adds <paramref name="entry"/> to its key's file, unless it names a run (<see cref="Entry.RunId"/>) the key has already.</summary>
+    /// <exception cref="IOException">The sample is not filed: the file cannot be written, or the lock stayed held.</exception>
     internal static void Append(Entry entry)
     {
         Directory.CreateDirectory(Dir);
+        Directory.CreateDirectory(Store.RunsDir);
+        using var held = Retention.ClaimLock(LockPath, LockWait) ?? throw new IOException("the run history is being written by another tman");
+        if (entry.RunId is { } once && KeyRuns(entry.Key).Any(e => e.RunId == once)) return;
         var file = FileOf(entry.Key, entry.Repo);
         var lines = File.Exists(file) ? File.ReadAllLines(file).Where(l => l.Length > 0).ToList() : [];
         // a bucket key's runs from before its file was named by its repository move into it, so the repository's glob finds them
@@ -482,6 +505,7 @@ public static class History
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { legacy = file; }
         }
         else legacy = file;
+        ReadForTest.Value?.Invoke();
         lines.Add(JsonSerializer.Serialize(entry, HistoryJson.Default.Entry));
         if (lines.Count > Depth) lines = lines[^Depth..];
         var tmp = file + "." + Environment.ProcessId + ".tmp";
