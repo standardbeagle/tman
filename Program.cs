@@ -44,7 +44,7 @@ public static partial class Program
                 case "predict": return CmdPredict(rest);
                 case "prio": return CmdPrio(rest);
                 case "start-now": return CmdStartNow(rest);
-                case "release": return await CmdRelease(rest);
+                case "release": return CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
                 // started by a waiting run, never by a person: one admission pass for a queue's line
                 case Arbiter.Command: return Arbiter.Cmd(rest);
@@ -434,7 +434,12 @@ public static partial class Program
             e.Cancel = true;
             interrupt.Cancel();
         };
-        Action onStop = interrupt.Cancel;
+        Action onStop = () =>
+        {
+            // a signal can be handled just as the run ends, on a thread of its own
+            try { interrupt.Cancel(); }
+            catch (ObjectDisposedException) { }
+        };
         Interrupt.Listen(onCancel, onStop);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
@@ -736,8 +741,20 @@ public static partial class Program
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
 
         using var interrupt = new CancellationTokenSource();
+        // SIGTERM and SIGHUP end the hold as Ctrl+C does, with a record saying so: by their default they ended tman where
+        // it stood, and the booking stayed until some later sweep recorded a lost run
         ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; interrupt.Cancel(); };
-        Interrupt.Listen(onCancel);
+        Action onStop = () =>
+        {
+            // a signal can be handled just as the hold ends, on a thread of its own
+            try { interrupt.Cancel(); }
+            catch (ObjectDisposedException) { }
+#if TMAN_STATEWALK_SEAMS
+            // the stop is known to the hold: the driver lets the hold go on only once it is
+            Seams.Pause("hold.stopped");
+#endif
+        };
+        Interrupt.Listen(onCancel, onStop);
         // an owner that exits while the hold still waits takes the wait with it
         var ownerLeft = false;
         using var watching = CancellationTokenSource.CreateLinkedTokenSource(interrupt.Token);
@@ -790,11 +807,6 @@ public static partial class Program
                     record.KillReason = $"owner pid {owner!.Value.Pid} exited while queued";
                     Store.Save(record);
                 }
-                if (record.KillReason?.StartsWith(ReleasedReason, StringComparison.Ordinal) == true)
-                {
-                    record.Released = true;
-                    Store.Save(record);
-                }
                 if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadLive(), rev: null));
                 return Runner.ExitCodeFor(record);
             }
@@ -823,7 +835,31 @@ public static partial class Program
                 record.ChildStartTicks = null;
                 record.State = RunState.Running;
                 record.HeartbeatUtc = DateTime.UtcNow;
+#if TMAN_STATEWALK_SEAMS
+                // admitted, and on disk still this process's own; what it does next is detach and exit
+                Seams.Pause("hold.detach");
+#endif
                 Store.Save(record);
+                // stopped since it was admitted: whoever stopped it was told no id and will not release it. Looked at after the
+                // save, so a signal that came before it is never missed
+                if (interrupt.IsCancellationRequested)
+                {
+                    var end = Reaper.EndDetachedHold(record.Id, HoldTransfer.LockWait, now =>
+                    {
+                        // handed to another process since (`tman hold transfer`): it is that one's, and stays
+                        if (now.RunnerPid != w.Pid || now.RunnerStartUtc != w.Utc || now.RunnerStartTicks != w.Ticks) return false;
+                        EndAsStopped(now);
+                        return true;
+                    });
+                    if (end is not (Reaper.HoldEnd.Ended or Reaper.HoldEnd.AlreadyEnded))
+                    {
+                        Console.Error.WriteLine($"tman: hold {record.Id} was stopped and still holds {held}: " +
+                            $"{Reaper.NotLookedAt(end) ?? "it was handed to another process"}; `tman release {record.Id}` gives it back");
+                        return Runner.ExitKilled;
+                    }
+                    if (json) Console.WriteLine(JsonReport.Event("ended", Store.Load(record.Id) ?? record, Store.LoadLive(), rev: null));
+                    return Runner.ExitKilled;
+                }
                 Console.Error.WriteLine(
                     $"tman: holding {held} in queue '{join.Queue.Name}' for pid {w.Pid}; `tman release {record.Id}` gives it back");
                 Console.WriteLine(json ? JsonReport.Event("admitted", record, Store.LoadLive(), rev: null) : record.Id);
@@ -844,29 +880,14 @@ public static partial class Program
                     record.ExitCode = 0;
                     break;
                 }
-                if (Store.ReadKillRequest(record.Id) is { } requested)
-                {
-                    if (requested.StartsWith(ReleasedReason, StringComparison.Ordinal))
-                    {
-                        record.State = RunState.Exited;
-                        record.ExitCode = 0;
-                        record.KillReason = requested;
-                        record.Released = true;
-                    }
-                    else record.EndOnKillRequest(requested);
-                    break;
-                }
+                if (EndAsAsked(record)) break;
                 try { await Task.Delay(500, interrupt.Token); }
                 catch (OperationCanceledException) { break; }
                 record.HeartbeatUtc = DateTime.UtcNow;
                 HoldUsage.SampleOwn(record);
                 Store.Save(record);
             }
-            if (interrupt.IsCancellationRequested && record.State == RunState.Running)
-            {
-                record.State = RunState.Killed;
-                record.KillReason = "cancelled";
-            }
+            if (interrupt.IsCancellationRequested && record.State == RunState.Running) EndAsStopped(record);
             record.HeartbeatUtc = DateTime.UtcNow;
             Store.Save(record);
             return record.State == RunState.Exited ? 0 : Runner.ExitCodeFor(record);
@@ -874,7 +895,30 @@ public static partial class Program
         finally
         {
             watching.Cancel();
-            Interrupt.Unlisten(onCancel);
+            Interrupt.Unlisten(onCancel, onStop);
+        }
+
+        // a release or a kill asked for names the end, also where a signal stops the hold before it looked
+        static void EndAsStopped(RunRecord r)
+        {
+            if (EndAsAsked(r)) return;
+            r.State = RunState.Killed;
+            // a run's words for the same stops, which a reader of outcomes knows as the owner's cancel (RunOutcome)
+            r.KillReason = Interrupt.StopWords ?? "interrupted";
+        }
+
+        static bool EndAsAsked(RunRecord r)
+        {
+            if (Store.ReadKillRequest(r.Id) is not { } requested) return false;
+            if (requested.StartsWith(ReleasedReason, StringComparison.Ordinal))
+            {
+                r.State = RunState.Exited;
+                r.ExitCode = 0;
+                r.KillReason = requested;
+                r.Released = true;
+            }
+            else r.EndOnKillRequest(requested);
+            return true;
         }
     }
 
@@ -884,10 +928,10 @@ public static partial class Program
     /// <summary>
     /// `tman release <hold-id>...`: gives a hold's booking back. A detached hold (`hold --wait`) is
     /// ended here; a hold a tman process keeps is asked to end, which it does within half a second,
-    /// and is killed like any run if it has not after <see cref="ReleaseGrace"/>. Refuses anything
+    /// and is killed like any run if it has not after <see cref="Reaper.HoldGrace"/>. Refuses anything
     /// that is not a hold: ending a run is `tman kill`.
     /// </summary>
-    static async Task<int> CmdRelease(string[] argv)
+    static int CmdRelease(string[] argv)
     {
         Reaper.Sweep(Retention(), quiet: true);
         string? why = null;
@@ -1004,31 +1048,24 @@ public static partial class Program
                     }
                 }
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
-                if (r.Detached)
+                var ended = Reaper.EndHold(r, reason, now =>
                 {
                     // in the one write that ends it: a live hold's record is rewritten whole by whoever releases, transfers or ends it
-                    if (reported) ApplyReported(r, cpuSeconds, peakMemMb);
-                    Reaper.EndDetachedHold(r, RunState.Exited, reason, released: true);
-                    continue;
-                }
-                Store.RequestKill(r.Id, reason);
-                if (r.Queue is { } q) Store.TouchQueue(Admission.QueueKey(q));
-                foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
-                var since = Stopwatch.GetTimestamp();
-                while (Store.Load(r.Id) is { IsFinished: false } && Stopwatch.GetElapsedTime(since) < ReleaseGrace)
-                    await Task.Delay(100);
-                if (Store.Load(r.Id) is { IsFinished: false } && !Reaper.KillRun(r, reason))
+                    if (reported) ApplyReported(now, cpuSeconds, peakMemMb);
+                    now.State = RunState.Exited;
+                    now.ExitCode = 0;
+                    now.KillReason = reason;
+                    now.Released = true;
+                });
+                if (!ended)
                 {
                     // the hold lives on: work may nest under it again
-                    Store.ClearReleasing(releasing!);
+                    if (releasing is not null) Store.ClearReleasing(releasing);
                     failed++;
                 }
-                // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
-                else if (reported && Store.Load(r.Id) is { IsFinished: true } done)
-                {
-                    ApplyReported(done, cpuSeconds, peakMemMb);
-                    Store.Save(done);
-                }
+                // a kept hold writes its own end, and so does the sweep that found the owner gone first: the figures
+                // go on the finished record, which nothing rewrites after
+                else if (reported) ReportEnded(r.Id, cpuSeconds, peakMemMb);
             }
         }
         return failed == 0 ? 0 : 1;
@@ -1046,8 +1083,15 @@ public static partial class Program
         r.UsageReported = true;
     }
 
-    /// <summary>How long a kept hold is given to end itself on a release before it is killed.</summary>
-    static readonly TimeSpan ReleaseGrace = TimeSpan.FromSeconds(5);
+    /// <summary>Puts the owner's figures on a hold someone else has ended, unless its end carries them; the outcome they wrote stands.</summary>
+    static void ReportEnded(string id, double? cpuSeconds, long? peakMemMb)
+    {
+        // two releases of one hold can both bring figures: the first in keeps its own
+        using var held = Store.ClaimRecordLock(Store.RecordLockWait);
+        if (Store.Load(id) is not { IsFinished: true, UsageReported: false } done) return;
+        ApplyReported(done, cpuSeconds, peakMemMb);
+        Store.Save(done);
+    }
 
     /// <summary>
     /// `tman queue`: the machine queues as admission sees them, for a scheduler choosing what to

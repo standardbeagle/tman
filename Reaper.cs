@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Tman;
 
 public static class Reaper
@@ -25,7 +27,8 @@ public static class Reaper
         var reaped = ReapOrphans(quiet);
         // a runner that died between marking its start and saving its record left a mark nothing takes back: a child naming
         // it would wait out ParentStartDeadline for a record that is not coming, and a release of its hold would see it for good
-        Store.SweepStartingMarks();
+        // (the command it had started, if it got that far, is ended with it)
+        Store.SweepStartingMarks(quiet);
         // and a release killed mid-scan left its mark: once its releaser is gone it stops no run, and goes
         Store.SweepReleasingMarks();
         History.Sweep();
@@ -68,12 +71,15 @@ public static class Reaper
     internal static List<RunRecord> ReapOrphans(IEnumerable<RunRecord> seen, bool quiet)
     {
         var reaped = new List<RunRecord>();
-        foreach (var r in seen)
+        foreach (var was in seen)
         {
-            if (r.IsFinished) continue;
+            if (was.IsFinished) continue;
             // a live runner owns its record, outcome included: it saves the copy it holds every
             // tick, so an outcome written here would be lost to its next save
-            if (RunnerAlive(r)) continue;
+            if (RunnerAlive(was)) continue;
+            // that runner is gone, so what the record says now is the last it wrote: a run read while it was queued may
+            // have started its command since, which the copy does not name
+            if (!Store.TryLoad(was.Id, out var last) || last is not { IsFinished: false } r || RunnerAlive(r)) continue;
 
             if (r.Detached)
             {
@@ -85,21 +91,35 @@ public static class Reaper
 
             // a child still running under a dead runner is killed first, outside the record lock: a kill
             // is not a record write, and a tree slow to die must not hold every other writer up
-            var childAlive = r.State != RunState.Queued
-                             && ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine;
+            // a queued record names no child, but its runner may have died between the child's start and the save that says so:
+            // the starting mark names it then (Store.MarkStarted)
+            Store.StartingMark? mark = null;
+            // a mark that is there and cannot be read may name a command: the next sweep looks again
+            if (r.State == RunState.Queued && !Store.TryReadStarting(r.Id, out mark)) continue;
+            var (childPid, childStartUtc, childStartTicks) = r.State != RunState.Queued ? (r.Pid, r.ChildStartUtc, r.ChildStartTicks)
+                : (mark?.ChildPid ?? 0, mark?.ChildStartUtc, mark?.ChildStartTicks);
+            var started = r.State != RunState.Queued || childPid > 0;
+            var childAlive = started && ProcUtil.Identify(childPid, childStartUtc, childStartTicks) == ProcessIdentity.Mine;
             if (childAlive)
             {
                 if (!quiet)
-                    Console.Error.WriteLine($"tman: reaping orphan pid {r.Pid} ({r.Command}, id {r.Id})");
+                    Console.Error.WriteLine($"tman: reaping orphan pid {childPid} ({r.Command}, id {r.Id})");
                 // part of the tree survived and said why on stderr: the record stays running, so the
                 // next sweep finds whatever is left rather than a run marked reaped that is not
-                if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) continue;
+                if (!ProcUtil.KillTree(childPid, childStartUtc, childStartTicks)) continue;
             }
 
             var ended = Store.ChangeIfStill(r.Id, now =>
             {
                 // judged again on the record as it is: a transfer or a new runner can have made it live
                 if (now.Detached || RunnerAlive(now)) return false;
+                if (now.State == RunState.Queued && started)
+                {
+                    // the save its runner died before: this run was no longer waiting, and its end is a started run's
+                    now.State = RunState.Running;
+                    (now.Pid, now.ChildStartUtc, now.ChildStartTicks) = (childPid, childStartUtc, childStartTicks);
+                    if (childStartUtc is { } at) now.StartedUtc = at;
+                }
                 if (now.State == RunState.Queued)
                 {
                     // a waiter has no child: nothing to kill, only an outcome nobody else will write
@@ -123,6 +143,8 @@ public static class Reaper
                 now.HeartbeatUtc = DateTime.UtcNow;
                 return true;
             });
+            // the mark has said what it was for: the command it names is over, and the record says so
+            if (ended is not null) Store.ClearStarting(ended.Id);
             if (ended is { State: RunState.Reaped }) reaped.Add(ended);
         }
         return reaped;
@@ -137,12 +159,14 @@ public static class Reaper
     /// </summary>
     internal static bool EndIfOwnerGone(RunRecord seen)
     {
-        using var held = HoldTransfer.ClaimOwnerLock(TimeSpan.FromMilliseconds(500));
-        if (held is null) return false;
-        var r = Store.Load(seen.Id);
-        if (r is null || r.IsFinished || !r.Detached || RunnerAlive(r)) return false;
-        EndDetachedHold(r, RunState.Exited, $"owner pid {r.RunnerPid} exited", released: false);
-        return true;
+        return EndDetachedHold(seen.Id, TimeSpan.FromMilliseconds(500), r =>
+        {
+            if (RunnerAlive(r)) return false;
+            r.State = RunState.Exited;
+            r.ExitCode = 0;
+            r.KillReason = $"owner pid {r.RunnerPid} exited";
+            return true;
+        }) == HoldEnd.Ended;
     }
 
     internal static bool RunnerAlive(RunRecord r) =>
@@ -157,20 +181,8 @@ public static class Reaper
     /// </summary>
     public static bool KillRun(RunRecord r, string reason)
     {
-        // a detached hold has no process of its own — Pid is 0, and its runner fields name the
-        // owner, which a kill of the hold must never touch — so its record is ended here
-        if (r.Detached)
-        {
-            EndDetachedHold(r, RunState.Killed, reason, released: false);
-            return true;
-        }
-        Store.RequestKill(r.Id, reason);
-        // a queued waiter parks on its queue's event file, so the request alone reaches a running
-        // child's runner but never a waiter: touch the queue so the waiter wakes now rather than at
-        // the backstop. Covers `tman kill <id|name|all>` and both --replace sites, which all kill
-        // through here.
-        if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
-        foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
+        if (r.Hold) return EndHold(r, reason, now => now.EndOnKillRequest(reason));
+        AskToEnd(r, reason);
         // an elevated run this tman may not end: its own runner, elevated too, reads the request on its next tick and ends it
         if (RunnerAlive(r) && ProcUtil.IsMineButClosed(r.Pid, r.ChildStartUtc, r.ChildStartTicks))
         {
@@ -192,19 +204,124 @@ public static class Reaper
     }
 
     /// <summary>
-    /// Ends a detached hold's record. No runner writes it — the hold has none — so whoever ends it
-    /// writes the outcome: the sweep when the owner is gone, `tman kill`, `tman release`. Saving a
-    /// finished queue member touches the queue, which wakes its waiters.
+    /// Leaves the kill request and wakes whoever reads it. A queued waiter parks on its queue's event file, so
+    /// the request alone reaches a running child's runner but never a waiter: the queue is touched so the waiter
+    /// wakes now rather than at the backstop.
     /// </summary>
-    internal static void EndDetachedHold(RunRecord r, RunState state, string reason, bool released)
+    static void AskToEnd(RunRecord r, string reason)
     {
-        r.State = state;
-        r.KillReason = reason;
-        r.KillRequested = state == RunState.Killed;
-        r.Released = released;
-        if (state == RunState.Exited) r.ExitCode = 0;
+        Store.RequestKill(r.Id, reason);
+        if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
+        foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
+    }
+
+    /// <summary>
+    /// How long a hold a tman process keeps is given to end itself before that process is killed. One still waiting in
+    /// line gets three times that: it sees the request when it wakes, at its backstop (10 s) if the wake was missed.
+    /// </summary>
+    internal static TimeSpan HoldGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long a killed process is waited for: it is gone a moment later, or the kernel is still at it.</summary>
+    static readonly TimeSpan GoneWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Ends a hold for `tman release` and `tman kill`: true once it has ended, false when it still lives, which is
+    /// said on stderr. A hold with a tman process is asked first, and given <see cref="HoldGrace"/>: that process
+    /// writes the outcome, tells its caller (`hold --json`'s <c>ended</c> line) and exits with tman's own code, none
+    /// of which it can do once killed. <paramref name="seen"/> only says which hold is meant. A `hold --wait` that
+    /// is being admitted detaches and exits without looking at the request, so what the hold is — kept or detached —
+    /// is read again until it has ended: a detached one is ended here, by <paramref name="endDetached"/>. A record that
+    /// cannot be read is no news: the hold counts as what it last was.
+    /// </summary>
+    internal static bool EndHold(RunRecord seen, string reason, Action<RunRecord> endDetached)
+    {
+        if (!seen.Detached)
+        {
+            AskToEnd(seen, reason);
+            var kept = seen;
+            var since = Stopwatch.GetTimestamp();
+            while (StillKept() && RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < (kept.State == RunState.Queued ? 3 * HoldGrace : HoldGrace))
+                Thread.Sleep(50);
+            if (StillKept())
+            {
+                if (!ProcUtil.KillTree(kept.Pid, kept.ChildStartUtc, kept.ChildStartTicks)) return false;
+                // from the moment it is gone the record is what it last wrote
+                since = Stopwatch.GetTimestamp();
+                while (RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < GoneWait) Thread.Sleep(10);
+            }
+
+            bool StillKept()
+            {
+                if (Store.TryLoad(seen.Id, out var now))
+                {
+                    if (now is not { IsFinished: false, Detached: false }) return false;
+                    kept = now;
+                }
+                return true;
+            }
+        }
+        var end = EndDetachedHold(seen.Id, HoldTransfer.LockWait, now => { endDetached(now); return true; });
+        if (end is HoldEnd.Ended or HoldEnd.AlreadyEnded) return true;
+        // kept to the last by a process that is gone and wrote no outcome
+        if (end is HoldEnd.Left && Store.ChangeIfStill(seen.Id, now =>
+            {
+                if (now.Detached || RunnerAlive(now)) return false;
+                now.EndOnKillRequest(reason);
+                now.HeartbeatUtc = DateTime.UtcNow;
+                return true;
+            }) is not null) return true;
+        if (Store.TryLoad(seen.Id, out var left) && left is not { IsFinished: false }) return true;
+        Console.Error.WriteLine($"tman: hold {seen.Id} has not ended: {NotLookedAt(end) ?? "its record could not be changed; try again"}");
+        return false;
+    }
+
+    /// <summary>What became of an attempt to end a detached hold (<see cref="EndDetachedHold"/>).</summary>
+    internal enum HoldEnd
+    {
+        /// <summary>Ended here, with the outcome the caller wrote.</summary>
+        Ended,
+        /// <summary>It had ended already: whoever did it wrote the outcome, and it stands.</summary>
+        AlreadyEnded,
+        /// <summary>Live, and left so: not detached, or the caller declined it on the record as it is now.</summary>
+        Left,
+        /// <summary>The owner lock stayed held; nothing was read or written.</summary>
+        Busy,
+        /// <summary>Its record is there and could not be read; it may well be live.</summary>
+        Unreadable,
+    }
+
+    /// <summary>Why an attempt to end a hold could not say what became of it, for the user; null when it could.</summary>
+    internal static string? NotLookedAt(HoldEnd end) => end switch
+    {
+        HoldEnd.Busy => HoldTransfer.LockBusy,
+        HoldEnd.Unreadable => "its record could not be read; try again",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Ends the detached hold <paramref name="id"/>. No runner writes its record — the hold has none — so
+    /// whoever ends it does: the sweep when the owner is gone, `tman kill`, `tman release`. They and
+    /// `tman hold transfer` can meet on one hold, so each judges and writes the record as it is NOW, under the
+    /// hold-owner lock (<see cref="HoldTransfer"/>). A copy read earlier is a guess: saved over a transfer it
+    /// put the old owner back, saved over another end it replaced that outcome, and saved while a transfer held
+    /// the record it was itself replaced, so a hold reported released was booked again under the new owner.
+    /// <paramref name="end"/> writes the outcome on the fresh record, or returns false to leave the hold live.
+    /// Saving a finished queue member touches the queue, which wakes its waiters.
+    /// </summary>
+    internal static HoldEnd EndDetachedHold(string id, TimeSpan wait, Func<RunRecord, bool> end)
+    {
+#if TMAN_STATEWALK_SEAMS
+        // the hold was found, and possibly read, before this; nothing is locked or read again yet
+        Seams.Pause("hold.end");
+#endif
+        using var held = HoldTransfer.ClaimOwnerLock(wait);
+        if (held is null) return HoldEnd.Busy;
+        if (!Store.TryLoad(id, out var now)) return HoldEnd.Unreadable;
+        if (now is not { IsFinished: false } r) return HoldEnd.AlreadyEnded;
+        if (!r.Detached || !end(r)) return HoldEnd.Left;
         r.HeartbeatUtc = DateTime.UtcNow;
         Store.Save(r);
+        return HoldEnd.Ended;
     }
 
     /// <summary>Runs that are under way: a running child that is still the one recorded, or a waiter still waiting.</summary>
