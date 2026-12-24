@@ -790,11 +790,6 @@ public static partial class Program
                     record.KillReason = $"owner pid {owner!.Value.Pid} exited while queued";
                     Store.Save(record);
                 }
-                if (record.KillReason?.StartsWith(ReleasedReason, StringComparison.Ordinal) == true)
-                {
-                    record.Released = true;
-                    Store.Save(record);
-                }
                 if (json) Console.WriteLine(JsonReport.Event("ended", record, Store.LoadLive(), rev: null));
                 return Runner.ExitCodeFor(record);
             }
@@ -1046,6 +1041,8 @@ public static partial class Program
     /// <summary>Puts the owner's figures on a hold someone else has ended, unless its end carries them; the outcome they wrote stands.</summary>
     static void ReportEnded(string id, double? cpuSeconds, long? peakMemMb)
     {
+        // two releases of one hold can both bring figures: the first in keeps its own
+        using var held = Store.ClaimRecordLock(Store.RecordLockWait);
         if (Store.Load(id) is not { IsFinished: true, UsageReported: false } done) return;
         ApplyReported(done, cpuSeconds, peakMemMb);
         Store.Save(done);

@@ -89,7 +89,7 @@ public static class HoldTransfer
         var deadline = DateTime.UtcNow + wait;
         for (;;)
         {
-            var held = Store.TryClaimLock(Store.HoldOwnerLockPath);
+            var held = Store.Writing(() => Store.TryClaimLock(Store.HoldOwnerLockPath));
             if (held is not null) return held;
             if (DateTime.UtcNow >= deadline) return null;
             Thread.Sleep(5);
