@@ -2,7 +2,7 @@
 
 **Runaway tests, meet the reaper.** A single NativeAOT binary that supervises every process it launches — killing runs that have genuinely hung, capping time, memory, and CPU when you ask it to, and automatically reaping the orphans your LLM agents leave behind when they hang, get distracted, or your machine suspends.
 
-[![npm](https://img.shields.io/npm/v/@standardbeagle/tman?color=58d68d&label=npm)](https://www.npmjs.com/package/@standardbeagle/tman)
+[![release](https://img.shields.io/github/v/release/standardbeagle/tman?color=58d68d&label=release)](https://github.com/standardbeagle/tman/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-58d68d)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-dev.standardbeagle.com%2Ftman-58d68d)](https://dev.standardbeagle.com/tman/)
 
@@ -41,14 +41,14 @@ LLM agents start test suites and then hang, get distracted, or survive a machine
 
 ## Install
 
-**npm**
-```sh
-npm install -g @standardbeagle/tman
-```
-
-**shell one-liner**
+**Linux and macOS**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/tman/main/install.sh | sh
+```
+
+**Windows** (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex
 ```
 
 **from source** — requires the [.NET 10 SDK](https://dot.net), and on Linux and macOS a C compiler (`cc`) for the
@@ -264,21 +264,23 @@ is nothing to outrun.
 
 #### Which waits `--stall` protects
 
-On Linux a tick counts as activity if the tree's CPU jiffies moved, its `rchar`/`wchar` moved, or
-any process in it sits in state `D` (uninterruptible sleep — the kernel is servicing an io request).
-So:
+A silent run counts as active if its tree used at least 1% of one core, or moved at least 16 bytes a second of
+the io counter, over a minute (over half of `--stall` where that is shorter); if one of its processes ended; or,
+on Linux, if any process in it sits in state `D` (uninterruptible sleep — the kernel is servicing an io request).
+The floors are there because an idle runtime is not still: a hung .NET test host and its runner use about 0.2% of
+a core and move about 3 bytes a second on their timers alone, and without a floor that kept a hung suite alive
+until `--max-time`. So:
 
 | The run is… | Protected? | Why |
 | --- | --- | --- |
-| burning CPU silently (`go build`, a compile) | yes | cpu jiffies advance |
+| burning CPU silently (`go build`, a compile) | yes | cpu jiffies advance, by 1% of a core or more |
 | reading/writing files silently | yes | `rchar`/`wchar` advance |
 | blocked on disk or NFS io | yes — see the caveat below | state `D` |
-| streaming over a socket, even slowly | yes | socket bytes move `rchar`/`wchar` |
+| streaming over a socket, 16 bytes a second or more | yes | socket bytes move `rchar`/`wchar` |
 | **waiting on a peer that has sent nothing yet** | **no** | zero bytes, zero CPU, and it parks in `S` — indistinguishable from `sleep 3600` |
 | genuinely idle or hung | no — killed, as intended | same signals, correctly absent |
 
-**The `D` row is level-triggered, and that has a cost.** CPU and io count only when they *move*
-between ticks; `D` counts whenever it is merely *present*. A process wedged permanently in `D` — a
+**The `D` row is level-triggered, and that has a cost.** CPU and io count only by how much they *rise*; `D` counts whenever it is merely *present*. A process wedged permanently in `D` — a
 dead NFS server, a failing disk — therefore looks alive to `--stall` on every tick forever. That is
 a real hang that `--stall` will never kill, and `--max-time` is the only thing that bounds it. If
 you touch network filesystems, do not run with `--stall` as your sole backstop.
@@ -292,8 +294,7 @@ this taken too long?", and only the second can bound a wait that looks identical
 Two Linux-only caveats. State `D` is read from `/proc`, so on macOS and Windows the disk/NFS row
 falls back to output-only detection like everything else. And WSL2 under-reports socket bytes in
 `/proc/<pid>/io` by roughly 5000x (6MB received moved `rchar` by 1187 bytes), so the streaming-socket
-row still holds there but with far less margin — a run trickling a few bytes a minute can round to
-no observable delta. File io accounting is exact on WSL2.
+row mostly does not hold there: a silent run that only receives has to be seen by the CPU it uses. File io accounting is exact on WSL2.
 
 ### Buckets
 

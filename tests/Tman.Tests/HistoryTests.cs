@@ -53,6 +53,30 @@ public sealed class HistoryTests : IDisposable
         Assert.Contains("\"peakMemMb\":1008", lines[0]);
     }
 
+    /// <summary>
+    /// The second run ends after the first has read the file and before it replaces it. Where an append keeps others out,
+    /// the second waits for it; where it does not, the second is let finish first, and the first drops its line.
+    /// </summary>
+    [Fact]
+    public async Task TwoRunsOfTheSameWorkEndingTogether_AreBothRecorded()
+    {
+        Task? second = null;
+        await Task.Run(() =>
+        {
+            History.ReadForTest.Value = () =>
+            {
+                using (ExecutionContext.SuppressFlow()) second = Task.Run(() => History.Record(Finished(Work(), 5000, 100, 50)));
+                if (!History.Appending) second.Wait();
+            };
+            History.Record(Finished(Work(), 1000, 100, 50));
+        });
+        await second!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var lines = File.ReadAllLines(Assert.Single(Directory.GetFiles(History.Dir, "*.jsonl")));
+        Assert.Equal(2, lines.Length);
+        Assert.Contains(lines, l => l.Contains("\"peakMemMb\":5000"));
+    }
+
     [Fact]
     public void AKilledOrNestedRunIsNotRecorded()
     {
