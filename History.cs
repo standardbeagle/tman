@@ -476,7 +476,8 @@ public static class History
     /// </summary>
     static string LockPath => Path.Combine(Store.RunsDir, "history.lock");
 
-    static readonly TimeSpan LockWait = TimeSpan.FromSeconds(5);
+    /// <summary>An append takes milliseconds; a run that ends does not wait longer than this for one that is stuck.</summary>
+    static readonly TimeSpan LockWait = Store.RecordLockWait;
 
     /// <summary>Test seam, of the test's own flow only: runs once the key's file is read and before it is replaced.</summary>
     internal static readonly AsyncLocal<Action?> ReadForTest = new();
