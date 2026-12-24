@@ -373,6 +373,12 @@ public static class Runner
             log?.Dispose();
             throw;
         }
+        // a tman killed from here to the save below leaves a command only the mark knows of
+        if (childStart is { } began) Store.MarkStarted(record.Id, record.ParentId, record.OuterId, proc.Id, began.Utc, began.Ticks);
+#if TMAN_STATEWALK_SEAMS
+        // the command runs and no record says so
+        Seams.Pause("runner.started");
+#endif
         record.Pid = proc.Id;
         record.ChildStartUtc = childStart?.Utc;
         record.ChildStartTicks = childStart?.Ticks;

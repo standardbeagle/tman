@@ -78,13 +78,14 @@ processes racing for the same record or lock: each instance is a process (a runn
 pass, a second `--replace`), each action one atomic step of it, and the invariants the safety properties
 the protection exists for. `check` and TLC explore every interleaving; the driver then forces each generated
 one through real tman processes, by holding them at pause points. They are three tiers of testwalk.kdl
-(`races-outcome`, `races-admit`, and `races-replace`, which runs `race-hold-end` and `race-hold-detach` too; named only: `./test --tier races` runs all three, and
+(`races-outcome`, which runs `race-start` too, `races-admit`, and `races-replace`, which runs `race-hold-end` and `race-hold-detach` too; named only: `./test --tier races` runs all three, and
 `.github/workflows/models.yml` runs each as its own job beside the models), and their TLC runs in the
 `tlc` tier with the others.
 
 | model | the race | the protection it holds tman to |
 |---|---|---|
 | `race-outcome.kdl` | a sweep that read a run before its runner wrote "killed" and exited saved its stale copy as "child exit status unknown": exit 130 for a kill (the beagle-ab run.kdl failures) | a record is changed by anyone but its live runner only under the record lock, after reading it again, never once finished (`Store.ChangeIfStill`) |
+| `race-start.kdl` | a runner killed between its command's start and the save of its record: the sweep ended the run as one that never started, and the command ran on where nothing could see it | the starting mark names the command, and a sweep that finds the runner gone ends it first (`Store.MarkStarted`) |
 | `race-admit.kdl` | an admission pass that read a waiter saved the admission over the waiter's own end, written without the gate the pass held | the pass writes a waiter only while it is still waiting, read again under the record lock, which the waiter's ungated end takes too (`Store.SaveIfStill`) |
 | `race-replace.kdl` | `--replace` against a holder with the name and no record yet killed nothing, and waited for a name nobody was told to give back | the replace kills whatever live run holds the name as it shows up (`Program.AwaitNameLock`) |
 | `race-hold-end.kdl` | `tman release`, `tman kill` and the sweep each saved the copy of a detached hold they had read: a transfer that had loaded it brought a released hold back, and one that had completed was undone in the ended record | whoever ends a detached hold does it under the hold-owner lock a transfer holds, after reading it again, never once finished (`Reaper.EndDetachedHold`) |
@@ -115,6 +116,7 @@ after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 |---|---|---|
 | `reap.loaded` | `Reaper.ReapOrphans`, after the store is read | a sweep with its copy of every record (`tman list` here) |
 | `runner.final` | `Runner.Supervise`, outcome decided, before its save | a runner that has not yet written the outcome |
+| `runner.started` | `Runner.RunAsync`, the command started and marked | the command runs and its record does not say so |
 | `arbiter.admit` | `Arbiter.PassHeld`, admission decided, before its write | a pass holding the queue's gate (`tman _arbitrate q` here) |
 | `run.named` | `Program.GatedRun`, name lock taken, before any record | a named run that holds the name and has no record |
 | `transfer.loaded` | `HoldTransfer.Transfer`, hold read, before its new owner is written | a `tman hold transfer` holding the hold-owner lock |

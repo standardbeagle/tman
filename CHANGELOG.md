@@ -25,6 +25,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A command whose tman is killed just as it starts it is ended like any other orphan.** Until the run's record was saved nothing named the command, so it
+  ran on where `tman list` and `tman kill` could not see it, its booking given back. The start is now noted beside the record, and the next tman command
+  ends what the note names.
 - **A `tman hold` stopped with SIGTERM or by a closed terminal gives its booking back at once.** The signal ended tman where it stood, so the booking stayed
   until a later command's sweep, which recorded a lost run. The hold now ends as it does on Ctrl+C, and its record says `terminated`, `its terminal closed`
   or `interrupted`, which reads as the owner's cancel. A `hold --wait` stopped just as it is admitted ends too, instead of detaching and exiting 0.
