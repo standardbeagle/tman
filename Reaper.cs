@@ -195,8 +195,14 @@ public static class Reaper
         foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
     }
 
-    /// <summary>How long a hold a tman process keeps, or waits in line with, is given to end itself before that process is killed.</summary>
+    /// <summary>
+    /// How long a hold a tman process keeps is given to end itself before that process is killed. One still waiting in
+    /// line gets three times that: it sees the request when it wakes, at its backstop (10 s) if the wake was missed.
+    /// </summary>
     internal static TimeSpan HoldGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long a killed process is waited for: it is gone a moment later, or the kernel is still at it.</summary>
+    static readonly TimeSpan GoneWait = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Ends a hold for `tman release` and `tman kill`: true once it has ended, false when it still lives, which is
@@ -204,22 +210,34 @@ public static class Reaper
     /// writes the outcome, tells its caller (`hold --json`'s <c>ended</c> line) and exits with tman's own code, none
     /// of which it can do once killed. <paramref name="seen"/> only says which hold is meant. A `hold --wait` that
     /// is being admitted detaches and exits without looking at the request, so what the hold is — kept or detached —
-    /// is read again until it has ended: a detached one is ended here, by <paramref name="endDetached"/>.
+    /// is read again until it has ended: a detached one is ended here, by <paramref name="endDetached"/>. A record that
+    /// cannot be read is no news: the hold counts as what it last was.
     /// </summary>
     internal static bool EndHold(RunRecord seen, string reason, Action<RunRecord> endDetached)
     {
         if (!seen.Detached)
         {
             AskToEnd(seen, reason);
+            var kept = seen;
             var since = Stopwatch.GetTimestamp();
-            RunRecord? kept;
-            while ((kept = Kept()) is not null && RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < HoldGrace) Thread.Sleep(50);
-            if (kept is not null)
+            while (StillKept() && RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < (kept.State == RunState.Queued ? 3 * HoldGrace : HoldGrace))
+                Thread.Sleep(50);
+            if (StillKept())
             {
                 if (!ProcUtil.KillTree(kept.Pid, kept.ChildStartUtc, kept.ChildStartTicks)) return false;
-                // a killed process is gone a moment later; from then on the record is what it last wrote
+                // from the moment it is gone the record is what it last wrote
                 since = Stopwatch.GetTimestamp();
-                while (RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < HoldGrace) Thread.Sleep(10);
+                while (RunnerAlive(kept) && Stopwatch.GetElapsedTime(since) < GoneWait) Thread.Sleep(10);
+            }
+
+            bool StillKept()
+            {
+                if (Store.TryLoad(seen.Id, out var now))
+                {
+                    if (now is not { IsFinished: false, Detached: false }) return false;
+                    kept = now;
+                }
+                return true;
             }
         }
         var end = EndDetachedHold(seen.Id, HoldTransfer.LockWait, now => { endDetached(now); return true; });
@@ -232,12 +250,9 @@ public static class Reaper
                 now.HeartbeatUtc = DateTime.UtcNow;
                 return true;
             }) is not null) return true;
-        if (Store.Load(seen.Id) is not { IsFinished: false }) return true;
-        Console.Error.WriteLine($"tman: hold {seen.Id} has not ended: " +
-            (end is HoldEnd.Busy ? HoldTransfer.LockBusy : "its record could not be changed; try again"));
+        if (Store.TryLoad(seen.Id, out var left) && left is not { IsFinished: false }) return true;
+        Console.Error.WriteLine($"tman: hold {seen.Id} has not ended: {NotLookedAt(end) ?? "its record could not be changed; try again"}");
         return false;
-
-        RunRecord? Kept() => Store.Load(seen.Id) is { IsFinished: false, Detached: false } now ? now : null;
     }
 
     /// <summary>What became of an attempt to end a detached hold (<see cref="EndDetachedHold"/>).</summary>
@@ -251,7 +266,17 @@ public static class Reaper
         Left,
         /// <summary>The owner lock stayed held; nothing was read or written.</summary>
         Busy,
+        /// <summary>Its record is there and could not be read; it may well be live.</summary>
+        Unreadable,
     }
+
+    /// <summary>Why an attempt to end a hold could not say what became of it, for the user; null when it could.</summary>
+    internal static string? NotLookedAt(HoldEnd end) => end switch
+    {
+        HoldEnd.Busy => HoldTransfer.LockBusy,
+        HoldEnd.Unreadable => "its record could not be read; try again",
+        _ => null,
+    };
 
     /// <summary>
     /// Ends the detached hold <paramref name="id"/>. No runner writes its record — the hold has none — so
@@ -271,7 +296,8 @@ public static class Reaper
 #endif
         using var held = HoldTransfer.ClaimOwnerLock(wait);
         if (held is null) return HoldEnd.Busy;
-        if (Store.Load(id) is not { IsFinished: false } r) return HoldEnd.AlreadyEnded;
+        if (!Store.TryLoad(id, out var now)) return HoldEnd.Unreadable;
+        if (now is not { IsFinished: false } r) return HoldEnd.AlreadyEnded;
         if (!r.Detached || !end(r)) return HoldEnd.Left;
         r.HeartbeatUtc = DateTime.UtcNow;
         Store.Save(r);
