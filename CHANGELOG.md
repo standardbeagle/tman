@@ -9,6 +9,11 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
+  decided by it.
+
 ### Fixed
 
 - **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
