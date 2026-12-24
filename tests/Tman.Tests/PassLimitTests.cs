@@ -257,6 +257,13 @@ public sealed class PassLimitTests : IDisposable
         var busy = Roomy with { Cores = 1.73, MemMb = 41938 };
         Assert.False(Admits(hold, [container, hold, later], [container], busy), "the hold could start, so the case shows nothing");
         Assert.True(Admits(later, [container, hold, later], [container], busy), "nothing starts until the hold has waited 15 minutes");
+        // within a quarter of 4 cores, so it could start now; it never ends, and the hold would find the bookings past the budget for good
+        var (four, service) = (Roomy with { Cores = 4 }, Rec("service00001", 4.2, 6));
+        service.Service = true;
+        var bigger = CiHold("cihold000004", 5, 7);
+        Assert.True(Admits(service, [container, service], [container], four), "the service could not start here at all");
+        Assert.False(Admits(bigger, [container, bigger, service], [container], four));
+        Assert.False(Admits(service, [container, bigger, service], [container], four), "a service took the hold's place for good");
         var ends = Rec("running00001", 0.5, 10, admitted: true, wall: 1800);
         Assert.True(Admission.StartReachable(hold, busy, [container, ends], null), "beside a run that ends it may be past backfill-until once that has");
         Assert.True(Admission.StartReachable(CiHold("cihold000002", 3, 16), busy, [container], null));

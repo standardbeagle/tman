@@ -384,7 +384,7 @@ Every policy below applies one of these.
   Windows machine's). With no fresh reading, or no room in it, it keeps its place and its note says which. The started hold does end, so the
   next starved hold no longer finds only never-ending work: one at a time per queue, also when several starve at the same check.
   **It keeps a place in line only for a start it can make** (INV-D3): with nothing admitted that ends, a hold the limit past the cores still
-  keeps back holds no later run back. The head start put a hold of 7 minutes before a run of 16 that could start, and nothing would
+  keeps back holds no later run back, except one that never ends (a service would keep it out for good). The head start put a hold of 7 minutes before a run of 16 that could start, and nothing would
   have started until the hold was 15 minutes old.
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine
@@ -493,7 +493,7 @@ Every policy below applies one of these.
   peer surface's work (of what never ends there, only its memory: A7), the user reserve, the guard, a maintenance drain or a promise's moment holds it.
 - `INV-S3b starved-hold-starts-alone`: a CI job's hold started past the booked cores stands beside never-ending work only, at most one such
   start is unfinished in a queue, and no such start takes the memory booked past the budget or the memory really free below the reserve.
-  While the hold may not start yet and nothing admitted ends, it holds no run back. Models: `starved-ci-hold.kdl`, `ci-hold-place.kdl`.
+  While the hold may not start yet and nothing admitted ends, it holds no run back that ends. Models: `starved-ci-hold.kdl`, `ci-hold-place.kdl`.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
