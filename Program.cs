@@ -1167,7 +1167,7 @@ public static partial class Program
         var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now, slots, surface)).ToList();
         // the classes of runs and their ceilings, judged as a pass judges them (a class drains past the machine's backfill-until)
         var classes = RunClass.Report(Config.MachineClasses(), all, now, Admission.BackfillUntil(Config.MachineSwitches().BackfillUntil));
-        var errors = Config.MachineConfigErrors();
+        IReadOnlyList<string> errors = [.. Config.MachineConfigErrors(), .. WindowGrant.Ignored() is { } ignored ? new[] { ignored } : []];
         if (args.Switches.Contains("--json"))
             Console.WriteLine(QueueReport.Json(snapshots, args.Filter, now, surface, classes, errors));
         else if (snapshots.Count == 0)
@@ -1341,7 +1341,9 @@ public static partial class Program
     /// Changes waiting runs' records under their queue's gate, as the arbiter does, then wakes the line. <paramref name="targets"/>
     /// are ids or names, or <c>--label K=V</c> pairs that match every waiting run carrying them. Returns the exit code.
     /// </summary>
-    static int ChangeWaiters(string verb, List<string> targets, Action<RunRecord> change, Func<RunRecord, string> said, bool json)
+    /// <param name="refuses">Judges one run under the gate before it is changed; a run it returns a refusal for is left as it is.</param>
+    static int ChangeWaiters(string verb, List<string> targets, Action<RunRecord> change, Func<RunRecord, string> said, bool json,
+        Func<RunRecord, (Admission.StartNowDelay Delay, DateTime? FitsUtc)?>? refuses = null, bool fullId = false)
     {
         Reaper.Sweep(Retention(), quiet: true);
         var labels = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1355,14 +1357,16 @@ public static partial class Program
             i++;
         }
         if (names.Count == 0 && labels.Count == 0) throw new FormatException($"{verb} needs a run id or name, or --label K=V");
-        var waiting = Store.LoadLive().Where(r => r is { State: RunState.Queued, AdmittedUtc: null, Queue: not null }).ToList();
+        var waiting = Store.LoadLive().Where(r => r is { State: RunState.Queued, AdmittedUtc: null, Queue: not null } && (!fullId || r.Id == names[0])).ToList();
         var matches = waiting.Where(r => names.Any(r.Matches) || (labels.Count > 0 && Labels.Match(r.Labels, labels))).ToList();
         var done = new List<RunRecord>();
+        var refused = new List<(RunRecord Run, Admission.StartNowDelay Delay, DateTime? FitsUtc)>();
         foreach (var r in matches)
         {
             using var gate = Admission.ClaimGate(Admission.QueueKey(r.Queue!), TimeSpan.FromSeconds(5));
             if (gate is null) { Console.Error.WriteLine($"tman: queue '{r.Queue}' is busy; {r.Id} was left as it is"); continue; }
             if (Store.Load(r.Id) is not { State: RunState.Queued, AdmittedUtc: null } now) continue;
+            if (refuses?.Invoke(now) is { } no) { refused.Add((now, no.Delay, no.FitsUtc)); continue; }
             change(now);
             if (Store.SaveIfStill(now, d => d is { State: RunState.Queued, AdmittedUtc: null })) done.Add(now);
         }
@@ -1383,17 +1387,46 @@ public static partial class Program
                     JsonReport.String(w, "queue", r.Queue);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
+                    if (refuses is not null) w.WriteBoolean("startNowGranted", r.StartNowGranted == true);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
+                if (refuses is not null) Refusals(w, refused);
                 w.WriteEndObject();
             }
             Console.WriteLine(System.Text.Encoding.UTF8.GetString(ms.ToArray()));
         }
         else foreach (var r in done) Console.WriteLine($"tman: {r.Name ?? r.Id} ({r.Id}): {said(r)}");
+        foreach (var (r, delay, fits) in refused)
+            Console.Error.WriteLine($"tman: {r.Name ?? r.Id} ({r.Id}): {Arbiter.DescribeDelay(delay, DateTime.UtcNow)}. It keeps its place in line"
+                + (fits is { } at ? $" and is expected to fit in {Canon.Duration(TimeSpan.FromSeconds(Math.Max(0, Math.Round((at - DateTime.UtcNow).TotalSeconds))))}." : "."));
         if (done.Count > 0) return 0;
+        if (refused.Count > 0) return ExitRefused;
         Console.Error.WriteLine($"tman: no waiting run matches {string.Join(" ", targets)}");
         return ExitNotQueued;
+    }
+
+    static void Refusals(System.Text.Json.Utf8JsonWriter w, List<(RunRecord Run, Admission.StartNowDelay Delay, DateTime? FitsUtc)> refused)
+    {
+        var now = DateTime.UtcNow;
+        w.WriteStartArray("refused");
+        foreach (var (r, delay, fits) in refused)
+        {
+            w.WriteStartObject();
+            w.WriteString("id", r.Id);
+            JsonReport.String(w, "name", r.Name);
+            w.WriteString("why", Arbiter.DescribeDelay(delay, now));
+            w.WriteStartObject("delays");
+            w.WriteString("id", delay.Waiter.Id);
+            JsonReport.String(w, "name", delay.Waiter.Name);
+            w.WriteNumber("waitedSeconds", Math.Round((now - delay.Waiter.QueuedUtc!.Value).TotalSeconds, 1));
+            JsonReport.Time(w, "startsAt", delay.StartUtc, now);
+            JsonReport.Time(w, "wouldStartAt", delay.WouldStartUtc, now);
+            w.WriteEndObject();
+            JsonReport.Time(w, "fitsAt", fits, now);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
     }
 
     /// <summary>`tman prio &lt;id|name|--label K=V&gt;... &lt;n&gt;`: a waiting run's priority, -9 to 9 (Admission.PriorityOf).</summary>
@@ -1408,21 +1441,66 @@ public static partial class Program
             r => $"priority {n} ({Canon.Duration(Admission.PriorityStep * Math.Abs(n))} {(n >= 0 ? "ahead" : "behind")} its join time)", json);
     }
 
-    /// <summary>`tman start-now &lt;id|name|--label K=V&gt;... [--reason R]`: start past the line on the room the machine really has (Measured).</summary>
+    /// <summary>
+    /// `tman start-now &lt;id|name|--label K=V&gt;... [--reason R] [--grant -]`: start past the line on the room the machine really has
+    /// (Measured), but past a protected waiter only on the window's grant, read from stdin (scheduling.md §3 S6, §14 O4).
+    /// </summary>
     static int CmdStartNow(string[] argv)
     {
         var json = argv.Contains("--json");
         var rest = new List<string>();
         string? reason = null;
+        var grantOnStdin = false;
         for (var i = 0; i < argv.Length; i++)
         {
             if (argv[i] == "--json") continue;
+            if (argv[i] == "--grant")
+            {
+                // never as an argument: `ps` shows those
+                if (i + 1 >= argv.Length || argv[++i] != "-") throw new FormatException("--grant takes -: the window's grant is read from stdin");
+                grantOnStdin = true;
+                continue;
+            }
             if (argv[i] == "--reason") { reason = i + 1 < argv.Length ? argv[++i] : throw new FormatException("--reason needs the text"); continue; }
             rest.Add(argv[i]);
         }
         var by = $"{Environment.UserName}{(reason is null ? "" : ": " + reason)}";
-        return ChangeWaiters("start-now", rest, r => (r.StartNowUtc, r.StartNowBy) = (DateTime.UtcNow, by),
-            _ => "asked to start now; it starts at the next pass if the room the machine really has fits it (tman queue says what it waits on)", json);
+        if (grantOnStdin && (rest.Count != 1 || rest[0] == "--label")) throw new FormatException("--grant is for one run, named by its full id");
+        var grant = grantOnStdin ? WindowGrant.Read(Console.In) : null;
+        var limited = WindowGrant.KeyInstalled();
+        if (WindowGrant.Ignored() is { } ignored) Console.Error.WriteLine($"tman: {ignored}");
+        // a grant that proves nothing leaves an ordinary request, and says so
+        bool Granted(RunRecord r)
+        {
+            if (!grantOnStdin) return false;
+            if (WindowGrant.Refusal(grant, WindowGrant.StartNow, r.Id, DateTime.UtcNow) is not { } why) return true;
+            Console.Error.WriteLine($"tman: the window's grant was not accepted: {why}. {r.Id} is asked for as by any other caller");
+            return false;
+        }
+        var granted = false;
+        return ChangeWaiters("start-now", rest,
+            r =>
+            {
+                // the user's own request stands, whoever asks after it
+                if (r is { StartNowUtc: not null, StartNowGranted: true } && !granted) return;
+                (r.StartNowUtc, r.StartNowBy, r.StartNowGranted, r.StartNowRefused) = (DateTime.UtcNow, granted ? "window" : by, granted ? true : null, null);
+            },
+            _ => "asked to start now; it starts at the next pass if the room the machine really has fits it (tman queue says what it waits on)", json,
+            r =>
+            {
+                granted = Granted(r);
+                if (granted || !limited || r is { StartNowUtc: not null, StartNowGranted: true }) return null;
+                var now = DateTime.UtcNow;
+                (Admission.StartNowDelay Delay, DateTime? FitsUtc)? judged = null;
+                try { judged = Arbiter.StartNowWouldDelay(r.Id, r.Queue!, now); }
+                catch (Exception e) { Measured.Fault("start-now-limit", e, now); }   // the pass judges it again
+                if (judged is not { } no) return null;
+                var asked = r.StartNowBy;
+                r.StartNowBy = by;
+                Arbiter.LogDelay("start-now-refused", r, no.Delay, Measured.Settings().Mode, null, now);
+                r.StartNowBy = asked;
+                return no;
+            }, fullId: grantOnStdin);
     }
 
     static int TakeOutOfLine(string target, List<RunRecord> matches, string reason)
@@ -1460,6 +1538,9 @@ public static partial class Program
 
     /// <summary>`kill --queued` on a run that is admitted, running or gone: nothing was done.</summary>
     const int ExitNotQueued = 3;
+
+    /// <summary>`start-now` on a run that would delay a protected waiter: it keeps its place in line.</summary>
+    const int ExitRefused = 5;
 
     static int CmdClean(string[] argv)
     {

@@ -17,7 +17,10 @@ below 1.0, behavior changes land in minor releases.
   `scheduler { slip-budget "5m" }`. `measured.jsonl` gets `pass-would-wait` when a later run starts that would end after it, or that a waiting CI
   job's hold would have held back, and `drainer-started` with how late the waiting run starts. Nothing is held back by either.
 - **`start-now` records whom it delays.** `measured.jsonl` gets `start-now-would-refuse` when the run would delay a CI hold, a run past
-  `backfill-until` or the reservation's holder. Nothing is refused yet.
+  `backfill-until` or the reservation's holder.
+- **Only the user's window may start a run past such a waiter.** Once the window's public key is in `~/.tman/window-keys`, `start-now`
+  refuses the run (exit 5) and names the waiter it would delay. The window's signed grant, read from stdin with `--grant -`, starts it all
+  the same: one run, one machine, once, within a minute and a half. Without a key nothing is refused.
 
 ### Fixed
 

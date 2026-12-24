@@ -882,7 +882,11 @@ the bookings, if the measured room fits it — whatever the `measured` switch sa
 less what a would-start was logged as taking; the pressure watcher, the floor, slot budgets and an admitted exclusive run
 (which holds the queue until it exits) still stand, an `--exclusive` run asked to start still waits for the admitted runs to end, and it is logged (`start-now`, with who asked). When it
 delays a waiter that is owed its start (a CI hold, a run past `backfill-until` or the reservation's holder), that is logged as
-`start-now-would-refuse`, with the waiter and both projected starts; nothing is refused yet. `tman prio <id|name|--label K=V> <n>` sets a waiting run's
+`start-now-would-refuse`, with the waiter and both projected starts. Where the user's window has installed its public key
+(`~/.tman/window-keys`: one base64 ECDSA P-256 key a line, writable by its owner only) it is refused instead (exit 5, the waiter named, the run
+keeps its place; `start-now-refused`), unless the window signed the request: `tman start-now <full id> --grant -` reads that grant from
+stdin, for one run on one machine, once, within a minute and a half (`start-now-over`). tman never prints or stores a grant. `tman queue --json` says
+`host.name` and `host.takesWindowGrants`, and `startNowGranted`, `startNowRefused` and `passedByUser` on each waiter. `tman prio <id|name|--label K=V> <n>` sets a waiting run's
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and

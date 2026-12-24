@@ -132,6 +132,9 @@ public static class QueueReport
             // this machine's clock: every *At below is in it, and has an *InSeconds beside it relative to this (N5)
             JsonReport.Time(w, "now", now);
             w.WriteStartObject("host");
+            // the name a window's grant for a run here must carry (WindowGrant), and whether this machine can check one
+            w.WriteString("name", Environment.MachineName);
+            w.WriteBoolean("takesWindowGrants", WindowGrant.KeyInstalled());
             w.WriteNumber("cores", Host.Cores);
             w.WriteNumber("memMb", Host.MemMb);
             if (surface?.Reserve is { } reserve) Cost(w, "userReserve", reserve.Cores, reserve.MemMb);
@@ -293,6 +296,9 @@ public static class QueueReport
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
                     JsonReport.String(w, "startNowBy", r.StartNowBy);
+                    w.WriteBoolean("startNowGranted", r.StartNowGranted == true);
+                    JsonReport.String(w, "startNowRefused", r.StartNowRefused);
+                    JsonReport.String(w, "passedByUser", r.PassedByUser);
                     JsonReport.String(w, "waitingOn", r.Waiting?.Gate);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
