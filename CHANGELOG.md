@@ -9,6 +9,13 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
+  so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
+- **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
+  which is when a hung run's log is read.
+
 ## [0.29.0] - 2026-12-24
 
 ### Added
@@ -29,10 +36,6 @@ below 1.0, behavior changes land in minor releases.
 
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
-- **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
-  so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
-- **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
-  which is when a hung run's log is read.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
   can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
 - **A quiet moment no longer counts as free cores.** Measured admission started a run past the booked cores on what was free that second, between two busy
