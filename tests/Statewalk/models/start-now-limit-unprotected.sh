@@ -25,19 +25,23 @@ variant() {
   fi
 }
 over='only-the-user-starts-over-a-protected-waiter'
-delays='(p is Waits and room is ForOne and block is Ends and kind is Plain)'
+delays='(p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))'
 # 0.28: start-now passes everyone, whoever asks (beagle-ab 2026-12-24: 1b587275, 68dabffb)
-variant no-limit "$over" 'requires "(who is User) and' 'requires "(who is User or who is Agent) and'
+variant no-limit "$over" 'requires "(who is User) and' 'requires "(who is Unset or not (who is Unset)) and'
 # the caller's own words taken for the user's
 variant reason-overrides "$over" 'requires "(who is User) and' 'requires "(who is User or why is Given) and'
+# a terminal or an agent that says it is the user or the window
+variant claimed-user "$over" 'requires "(who is User) and' 'requires "(who is User or who is ClaimsUser) and'
+# the id of an admitted run taken at the caller's word: any run passes by setting TMAN_RUN_ID
+variant claimed-work 'claimed-work-passes-nobody' '(kind is Plain or kind is ClaimsWork)' '(kind is Plain)'
 # judged when it is asked for, not at the pass that starts it: a waiter protected in between is passed
 variant judged-only-when-asked "$over" \
   'not (why is Unset)"' "not (why is Unset) and (who is User or not $delays)\"" \
-  'requires "(who is User) and' 'requires "(who is User or who is Agent) and'
+  'requires "(who is User) and' 'requires "(who is Unset or not (who is Unset)) and'
 # the work of an admitted run refused as any other: the protected waiter waits for that run, which waits for its work
-variant own-work-refused 'deadlock|NoDeadlock' 'block is Ends and kind is Plain)' 'block is Ends and not (kind is Older))'
+variant own-work-refused 'deadlock|NoDeadlock' 'block is Ends and (kind is Plain or kind is ClaimsWork))' 'block is Ends and not (kind is Older))'
 # refused behind a waiter nothing will start: it serves nobody
-variant refused-for-a-dead-waiter 'no-refusal-that-serves-nobody' 'room is ForOne and block is Ends and kind is Plain)' 'room is ForOne and kind is Plain)'
+variant refused-for-a-dead-waiter 'no-refusal-that-serves-nobody' 'room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))' 'room is ForOne and (kind is Plain or kind is ClaimsWork))'
 # refused though it fits beside the protected waiter: the machine idles for nothing
-variant refused-though-it-fits-beside 'no-refusal-that-serves-nobody' 'p is Waits and room is ForOne and block is Ends and kind is Plain)' 'p is Waits and block is Ends and kind is Plain)'
+variant refused-though-it-fits-beside 'no-refusal-that-serves-nobody' 'p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))' 'p is Waits and block is Ends and (kind is Plain or kind is ClaimsWork))'
 exit $failed

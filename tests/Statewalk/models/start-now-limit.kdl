@@ -9,7 +9,7 @@
 // gate, not only when it is asked for: a protected waiter may join in between.
 //
 // Never refused, for the wait could not end or would serve nobody: the work of an admitted run (the protected waiter may wait for that
-// very run), a run that is itself an earlier commitment than the protected waiter (the held-up run itself), and any run while the
+// very run; tman's own record of that run's processes says so, not the id the caller names), a run that is itself an earlier commitment than the protected waiter (the held-up run itself), and any run while the
 // protected waiter has no projected start (what holds it never ends) or starts no later with the run beside it.
 //
 // The admitted run ends once the work it took has run, so refusing that work leaves a world with no step (deadlock). A refusal that
@@ -27,6 +27,7 @@ machine "Asked" {
     state "RefusedForNothing" terminal=#true observe="witness: refused though it would delay nobody"
     state "Started" observe="admitted, and no delay to a protected waiter"
     state "StartedOver" observe="admitted, and a protected waiter starts later for it"
+    state "StartedOnAClaim" terminal=#true observe="witness: passed a protected waiter by naming a run it is not the work of"
     state "Done" terminal=#true
     instance "w"
     action "asks" environment=#true {
@@ -35,22 +36,27 @@ machine "Asked" {
         roles "work"
     }
     action "starts" {
-        requires "not (p is Waits and room is ForOne and block is Ends and kind is Plain)"
+        requires "not (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))"
         move from="Requested" to="Started"
         roles "pass"
     }
+    action "startsOnAClaim" description="witness: only a rule that takes the caller's word for whose work it is enables this" {
+        requires "not (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork)) and p is Waits and room is ForOne and block is Ends and kind is ClaimsWork"
+        move from="Requested" to="StartedOnAClaim"
+        roles "pass"
+    }
     action "startsOver" description="past a protected waiter: the user's alone" {
-        requires "(who is User) and (p is Waits and room is ForOne and block is Ends and kind is Plain)"
+        requires "(who is User) and (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))"
         move from="Requested" to="StartedOver"
         roles "pass"
     }
     action "refused" {
-        requires "who is Agent and (p is Waits and room is ForOne and block is Ends and kind is Plain)"
+        requires "not (who is User) and (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))"
         move from="Requested" to="Refused"
         roles "pass"
     }
     action "refusedForNothing" description="witness: only a rule that refuses too much enables this" {
-        requires "who is Agent and (p is Waits and room is ForOne and block is Ends and kind is Plain) and not (p is Waits and room is ForOne and block is Ends)"
+        requires "not (who is User) and (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork)) and not (p is Waits and room is ForOne and block is Ends)"
         move from="Requested" to="RefusedForNothing"
         roles "pass"
     }
@@ -69,10 +75,15 @@ machine "Asked" {
 machine "Who" {
     state "Unset" initial=#true
     state "Agent" terminal=#true observe="any caller without the window's token"
+    state "ClaimsUser" terminal=#true observe="a terminal or an agent that says it is the user or the window, without the token"
     state "User" terminal=#true observe="the user's click, with the window's token"
     instance "who"
     action "isAgent" environment=#true {
         move from="Unset" to="Agent"
+        roles "work"
+    }
+    action "claimsUser" environment=#true {
+        move from="Unset" to="ClaimsUser"
         roles "work"
     }
     action "isUser" environment=#true {
@@ -99,7 +110,8 @@ machine "Reason" {
 machine "Kind" {
     state "Unset" initial=#true
     state "Plain" terminal=#true observe="any other run, or a later commitment than the protected waiter"
-    state "Work" terminal=#true observe="taken by the admitted run's own work (WithinRun)"
+    state "Work" terminal=#true observe="the admitted run's own work, by tman's record of that run's processes"
+    state "ClaimsWork" terminal=#true observe="names the admitted run (TMAN_RUN_ID) and is not its work"
     state "Older" terminal=#true observe="itself protected, and an earlier commitment: the held-up run itself"
     instance "kind"
     action "isPlain" environment=#true {
@@ -108,6 +120,10 @@ machine "Kind" {
     }
     action "isWork" environment=#true {
         move from="Unset" to="Work"
+        roles "work"
+    }
+    action "claimsWork" environment=#true {
+        move from="Unset" to="ClaimsWork"
         roles "work"
     }
     action "isOlder" environment=#true {
@@ -151,7 +167,7 @@ machine "Admitted" {
     state "Ended" terminal=#true
     instance "r"
     action "admittedEnds" environment=#true description="once the work it took here has run" {
-        requires "kind is Plain or kind is Older or (kind is Work and w is Done)"
+        requires "not (kind is Work) or w is Done"
         move from="Runs" to="Ended"
         roles "work"
     }
@@ -182,3 +198,4 @@ machine "Protected" {
 // INV-S6: only the user starts a run over a protected waiter
 invariant "only-the-user-starts-over-a-protected-waiter" "not (w is StartedOver and not (who is User))"
 invariant "no-refusal-that-serves-nobody" "not (w is RefusedForNothing)"
+invariant "claimed-work-passes-nobody" "not (w is StartedOnAClaim)"

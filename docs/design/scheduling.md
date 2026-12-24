@@ -432,11 +432,19 @@ Every policy below applies one of these.
     asked run beside it for ever (the *fits beside* test of S2). The refusal names the waiter, how long it has waited, its projected start
     and when the asked run is expected to fit; the command exits 5 and leaves the run its place in line.
   - The user's own request, proven by the window's token (O4), starts it all the same, and is recorded on the waiter it passed. A
-    `--reason` is text: it is recorded and decides nothing. Until the token exists nobody has the override, whoever asks.
+    `--reason` is text: it is recorded and decides nothing, and so is a caller's word that it is the user or the window.
+  - *Record-only until a machine takes the token.* The user's own click must never be refused for want of a token, so the limit and
+    the token are installed together. Where tman has no window key yet, it logs what it would have refused
+    (`start-now-would-refuse`, with the protected waiter and both projected starts) and starts the run as before.
   - Never refused: a run that is itself a protected waiter and an earlier commitment than the one it would delay (the one total order
-    of S2: the held-up run itself may be started, but not past an older one); the work of an admitted run (`WithinRun`), since the
+    of S2: the held-up run itself may be started, but not past an older one); the work of an admitted run, since the
     protected waiter may be waiting for that very run; and any run while the protected waiter has no projected start (S3), for
     refusing it would serve nobody.
+  - *Whose work a run is* is read from tman's own record, never from the caller: `TMAN_RUN_ID` is a string anyone can set, and today's
+    `WithinRun` is that string. A run counts as the work of admitted run P only when tman finds the asking process, as it joins, in the
+    memory scope P's record made (`Nesting.ProvenScope`) or below a process P's record names by pid and start time. The finding is stored
+    with the run. Without it (another id, a peer's run that cannot be checked here) the run is an ordinary one for S6; it still has its
+    ordinary place in line, so real work that could not be proven is never stuck because of S6.
   - It is judged under the queue's gate twice, by one function: when it is asked, so that the caller hears it at once, and at the pass
     that would start the run, since a waiter may join or become protected in between. Refused at the pass, the request is taken off the
     record with the same reason, and logged (`start-now-refused`).
@@ -464,7 +472,7 @@ Every policy below applies one of these.
   owner. Several starving waiters are admitted one pass at a time, in commitment order. Removing the
   cutoff must break `no-pass-after-cutoff` (safety), which is the protection-removed check.
 - `INV-S6 start-now-delays-nobody-protected`: no run started by a `start-now` without the window's token gives a protected waiter a later
-  projected start, except as an earlier commitment or as an admitted run's own work; and none is refused when it would not.
+  projected start, except as an earlier commitment or as an admitted run's own work by tman's record; and none is refused when it would not.
 - **Day-long holds are outside the bounded-wait claims.** Agent holds and container holds legitimately
   last for days. They are not waiters the bounds speak of, and the bounds do not assume they end. Their
   own rule: such a hold is admitted like any hold, it never queues behind itself (its own work runs on
@@ -474,8 +482,8 @@ Every policy below applies one of these.
   reason and the state review's alarm.
 
 **Verified by.**
-- Model: `tests/Statewalk/models/start-now-limit.kdl` (S6); its variants without the limit, with a reason taken for the user's word, judged only when
-  asked, refusing an admitted run's own work, and refusing where nobody is delayed must each fail. Replay cases, beagle-ab 2026-12-24:
+- Model: `tests/Statewalk/models/start-now-limit.kdl` (S6); its variants without the limit, with a reason, a claimed
+  user or a claimed parent run taken at the caller's word, judged only when asked, refusing an admitted run's own work, and refusing where nobody is delayed must each fail. Replay cases, beagle-ab 2026-12-24:
   `1b587275` (01:40Z) and `68dabffb` (01:44Z), started by `start-now` past `e297c2b1` and the CI hold `86bd45f1`; and for the cutoff
   (S2) the CI hold `c681bd70` (01:16Z), let past `e297c2b1` 18 min after that one joined.
 - Model: extend `tests/Statewalk/models/backfill.kdl` with a `Cutoff` machine (Before, After), a
@@ -2121,12 +2129,18 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
   `--waited-seconds` change the line, so tman needs to know who asked. An agent may ask for its own run's `start-now` within S6; past a
   protected waiter it is the user's alone.
   - *Mechanism:* tman takes these only as `tman ctl <verb>` over the same ssh connection fleet-run and
-    the daemon already use, with the token on stdin (never on the command line, which `ps` shows). Each caller presents a token tman minted for it (`tman token issue --for window|fleet-run`,
-    stored 0600 in the caller's config): the window's token is held by the BeagleTerm daemon and used
-    only on the user's click; fleet-run's token permits `--waited-seconds` and moves, never positive
+    the daemon already use, with the token on stdin (never on the command line, which `ps` shows). fleet-run presents a token tman minted for it (`tman token issue --for fleet-run`, stored
+    0600 in its config); the window presents one it signs for a single request (next point). fleet-run's token permits `--waited-seconds` and moves, never positive
     priority. A plain ssh caller with no token may lower its own run and nothing else. An agent's `start-now`
     needs no token and is bounded by S6; only the window's token starts a run past a protected waiter.
-  - *Limit, stated:* anyone with the same uid on the runner can read a token file. The threat closed is
+  - *For the window, a file is not enough.* Agents run under the user's uid on the hub and the runners, so a stored token there proves
+    nothing about the window. The window signs instead: its private key stays on the user's own computer, in the system's credential
+    store, and signs one request on the user's click (verb, run id, machine, a random number, an expiry of a minute). tman holds the
+    public key, checks the signature against the run it would start, and takes each signature once. It arrives on stdin, and neither it
+    nor the key is ever printed, logged or put in a record: those say `by: window` and nothing more. A caller that says `window`, `user`
+    or a user name without a valid signature is an ordinary caller.
+  - *Limits, stated:* a process of the same uid could replace the public key on a runner, or ask the credential store on the user's
+    own computer; and anyone with the same uid on the runner can read fleet-run's token file. The threat closed is
     an agent naming a precedence it was not given through its own tools, not a hostile user.
   - *Until shipped:* tman records `by` (the caller's claim) on both, and the state review logs any
     positive priority not from the window as a finding.
@@ -2628,7 +2642,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
-| `start-now-limit.kdl` (new) | tman | `only-the-user-starts-over-a-protected-waiter`, `no-refusal-that-serves-nobody` | 3, 14 |
+| `start-now-limit.kdl` (new) | tman | `only-the-user-starts-over-a-protected-waiter`, `claimed-work-passes-nobody`, `no-refusal-that-serves-nobody` | 3, 14 |
 | `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
 | `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
 | `peak-projection.kdl` (new) | tman | `no-run-let-in-on-a-quiet-moment-holds-the-head` | 1 |
