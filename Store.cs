@@ -1022,7 +1022,8 @@ public static class Store
     /// Says in the starting mark that the command runs, as <paramref name="pid"/>: until the record is saved the mark is all that
     /// knows of it, and should the runner die there, the next sweep ends the process it names (<see cref="SweepStartingMarks"/>,
     /// <see cref="Reaper.ReapOrphans(bool)"/>) rather than leave it running with nothing that lists it, kills it or books it.
-    /// What is left is the moment between the process's start and this. Best effort, as an optional <see cref="MarkStarting"/> is.
+    /// What is left is the moment between the process's start and this, and the sweep of an older tman, which drops the mark
+    /// unread. Best effort, as an optional <see cref="MarkStarting"/> is.
     /// </summary>
     internal static void MarkStarted(string id, string? parentId, string? outerId, int pid, DateTime startUtc, long? startTicks)
     {
@@ -1082,6 +1083,13 @@ public static class Store
 
     /// <summary>The starting mark of run <paramref name="id"/>, or null when there is none (or it cannot be read).</summary>
     internal static StartingMark? ReadStarting(string id) => ReadStartingAt(StartingPathFor(id), id);
+
+    /// <summary>As <see cref="ReadStarting"/>, but false where a mark is there and cannot be read just now.</summary>
+    internal static bool TryReadStarting(string id, out StartingMark? mark)
+    {
+        mark = ReadStarting(id);
+        return mark is not null || !File.Exists(StartingPathFor(id));
+    }
 
     static StartingMark? ReadStartingAt(string path, string id)
     {
@@ -1154,9 +1162,10 @@ public static class Store
 
     /// <summary>
     /// Removes the starting marks no start is behind any more: the runner died before it could take its mark back, so nothing
-    /// will. A run whose record is saved never needed its mark, and loses it too, unless the mark names its command: that
-    /// record is the one it queued with, which does not. A command whose runner is gone is ended first; where part of it could
-    /// not be, the mark stays, for the next sweep. Returns how many went.
+    /// will. A command such a mark names is ended first; where part of it could not be, the mark stays, for the next sweep.
+    /// While an unfinished record of the run is there the mark stays too: a live runner may be about to write its command into
+    /// it, and with the runner gone it is <see cref="Reaper.ReapOrphans(bool)"/> that ends the command and says so in the
+    /// record. A live runner's mark goes once its record is past the queue: that one names the command. Returns how many went.
     /// </summary>
     internal static int SweepStartingMarks(bool quiet = true)
     {
@@ -1164,11 +1173,12 @@ public static class Store
         foreach (var path in StartingMarkPaths())
         {
             var id = Path.GetFileNameWithoutExtension(path);
-            if (ReadStartingAt(path, id) is not { } m) continue;
+            if (ReadStartingAt(path, id) is not { } m || !TryLoad(id, out var record)) continue;
             if (StartUnderWay(m))
             {
-                if (m.ChildPid > 0 || !File.Exists(Path.Combine(RunsDir, id + ".json"))) continue;
+                if (record is null or { State: RunState.Queued }) continue;
             }
+            else if (record is { IsFinished: false }) continue;
             else if (m.ChildPid > 0 && ProcUtil.Identify(m.ChildPid, m.ChildStartUtc, m.ChildStartTicks) == ProcessIdentity.Mine)
             {
                 if (!quiet) Console.Error.WriteLine($"tman: reaping orphan pid {m.ChildPid} (id {id}): its tman died before it recorded it");

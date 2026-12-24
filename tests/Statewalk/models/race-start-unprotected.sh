@@ -28,4 +28,15 @@ open(out, "w").write(s)' "$model" "$tmp/$name.kdl" "$@" || { echo "race-start-un
 # the sweep ends the run on its record alone, which names no command
 variant mark-names-no-command an-ended-runs-command-is-over \
   'move from="Orphan" to="Reaped"' 'move from="Orphan" to="Unowned"'
+# a sweep while the run starts takes the mark with it, and then its runner dies
+variant sweep-takes-the-mark an-ended-runs-command-is-over \
+  'state "Orphan" observe-as' 'state "Unmarked" observe="starting, and no mark names its command"
+    state "Orphan" observe-as' \
+  'action "swept"' 'action "runnerKilledUnmarked" environment=#true description="the runner is SIGKILLed before the save" {
+        move from="Unmarked" to="Unowned"
+        roles "caller"
+    }
+    action "swept"' \
+  'requires "r1 is Starting" bound=#true' 'requires "r1 is Starting" bound=#true
+        effect instance="r1" from="Starting" to="Unmarked"'
 exit $failed

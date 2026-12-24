@@ -79,6 +79,76 @@ public sealed class StartingOrphanTests : IDisposable
         Assert.False(File.Exists(MarkPath));
     }
 
+    void EndCommand()
+    {
+        _command.Kill();
+        _command.WaitForExit();
+    }
+
+    /// <summary>It was no longer waiting: nobody read how its command ended, which is not the owner's cancel.</summary>
+    [UnixFact("runs the sleep binary")]
+    public void AQueuedRunWhoseCommandHadExited_EndsAsAStartedRun_NotAsACancelledOne()
+    {
+        var runner = Gone();
+        SaveQueued(runner);
+        Mark(runner);
+        EndCommand();
+        Sweep();
+        var run = Store.Load(_id)!;
+        Assert.Equal((RunState.Killed, Runner.ExitStatusUnknownReason, false), (run.State, run.KillReason, run.Cancelled));
+        Assert.Equal(_command.Id, run.Pid);
+    }
+
+    /// <summary>The sweep of marks alone, with the record still to be judged: the record is where the end is said.</summary>
+    [UnixFact("runs the sleep binary")]
+    public void AMarkOfARunStillOnRecord_IsLeftToTheReap()
+    {
+        var runner = Gone();
+        SaveQueued(runner);
+        Mark(runner);
+        Store.SweepStartingMarks();
+        Assert.True(File.Exists(MarkPath));
+        Assert.False(_command.HasExited);
+    }
+
+    /// <summary>What the sweep read says queued; the run started and saved its command since, and its runner died.</summary>
+    [UnixFact("runs the sleep binary")]
+    public void ASweepsQueuedCopy_OfARunThatStartedSince_EndsItsCommand()
+    {
+        SaveQueued(Gone());
+        var seen = Store.LoadLive();
+        var run = Store.Load(_id)!;
+        var child = ProcUtil.StartStamp(_command);
+        run.State = RunState.Running;
+        (run.Pid, run.ChildStartUtc, run.ChildStartTicks) = (_command.Id, child.Utc, child.Ticks);
+        Store.Save(run);
+        Reaper.ReapOrphans(seen, quiet: true);
+        Assert.True(_command.WaitForExit(10_000), "the run was ended and its command runs on");
+        Assert.Equal(RunState.Reaped, Store.Load(_id)!.State);
+    }
+
+    /// <summary>The runner has marked its start and is about to name the command in the mark: what a sweep deletes here may be that.</summary>
+    [Fact]
+    public void ASweepBeforeAQueuedRunNamesItsCommand_LeavesTheMark()
+    {
+        var me = ProcUtil.OwnStart();
+        SaveQueued((Environment.ProcessId, me.Utc, me.Ticks));
+        Store.MarkStarting(_id);
+        Sweep();
+        Assert.True(File.Exists(MarkPath));
+    }
+
+    [UnixFact("runs the sleep binary")]
+    public void TheMarkOfAStart_ReadsBackAsItWasWritten()
+    {
+        var child = ProcUtil.StartStamp(_command);
+        Store.MarkStarted(_id, "parent1", null, _command.Id, child.Utc, child.Ticks);
+        var mark = Store.ReadStarting(_id)!;
+        Assert.True(Store.StartUnderWay(mark));
+        Assert.Equal(("parent1", null, _command.Id, child.Utc, child.Ticks),
+            (mark.ParentId, mark.OuterId, mark.ChildPid, mark.ChildStartUtc!.Value, mark.ChildStartTicks));
+    }
+
     [UnixFact("runs the sleep binary")]
     public void ASweepWhileARunStarts_LeavesTheCommand_AndTheMarkThatNamesIt()
     {
