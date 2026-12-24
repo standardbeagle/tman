@@ -62,6 +62,9 @@ public sealed class RunLog : IDisposable
     /// </summary>
     string? _captureError;
 
+    /// <summary>True while everything written to the log has reached it.</summary>
+    internal bool IsWhole => _captureError is null;
+
     public string LogPath { get; }
     public string DigestPath { get; }
 

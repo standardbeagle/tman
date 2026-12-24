@@ -1255,7 +1255,7 @@ public static class Store
         try { writtenUtc = File.Exists(ExitHintPathFor(id)) ? File.GetLastWriteTimeUtc(ExitHintPathFor(id)) : null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { writtenUtc = null; }
         var hint = TakeExitHint(id, out string? refused);
-        if (refused is not null) Console.Error.WriteLine($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
+        if (refused is not null) Runner.Say($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
         return hint;
     }
 

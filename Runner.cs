@@ -102,7 +102,7 @@ public static class Runner
             : writtenUtc is not { } at || nowUtc - at > LimitHintFreshFor ? $"run {id} ended more than {LimitHintFreshFor.TotalSeconds:0}s before this one did"
             : null;
         if (why is null) return cause;
-        Console.Error.WriteLine($"tman: this run's outcome does not take {cause} from a nested run: {why}, so it is not why this one ended");
+        Say($"tman: this run's outcome does not take {cause} from a nested run: {why}, so it is not why this one ended");
         return null;
     }
 
@@ -122,13 +122,13 @@ public static class Runner
         if (RunOutcome.Of(record) is not { Cause: { } cause } || !RunOutcome.LimitHints.Contains(cause)) return;
         if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(Store.ExitHintPathFor(parent)), StringComparison.Ordinal))
         {
-            Console.Error.WriteLine($"tman: not telling the outer run why this one ended: its exit hint file is not run {parent}'s in this store");
+            Say($"tman: not telling the outer run why this one ended: its exit hint file is not run {parent}'s in this store");
             return;
         }
         try { File.WriteAllText(path, $"{cause}-{record.Id}"); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"tman: could not tell the outer run why this one ended ({e.Message}); its outcome reads only the exit");
+            Say($"tman: could not tell the outer run why this one ended ({e.Message}); its outcome reads only the exit");
         }
     }
 
@@ -401,8 +401,8 @@ public static class Runner
 
         Store.ClearStarting(record.Id);
         long outputBytes = 0;
-        var outPump = PumpAsync(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct);
-        var errPump = PumpAsync(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct);
+        var outPump = new OutputPump(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
+        var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
 
         string? killReason = null;
         RunState killState = RunState.Killed;
@@ -509,14 +509,14 @@ public static class Runner
                         record.AdmittedCores = grant;
                         var own = caps.MaxCpuPct is { } pct && !caps.KillsOnCpu() ? pct / 100.0 * Host.MachineCpus : (double?)null;
                         if (confinement.RaiseCpuQuota(grant, own) is { } heldNow) record.CpuLimitCores = Math.Round(heldNow, 2);
-                        Console.Error.WriteLine($"tman: raised to {grant:0.#} of its predicted {capFrom:0.#} cores: a waiter needs what it holds");
+                        Say($"tman: raised to {grant:0.#} of its predicted {capFrom:0.#} cores: a waiter needs what it holds");
                     }
                 }
                 if (memPressure.Sample(record.Pid) is { } held)
                 {
                     record.MemHighEvents = held.HighEvents;
                     if (held.Held && !record.MemThrottledNow)
-                        Console.Error.WriteLine(
+                        Say(
                             $"tman: pid {record.Pid} is held at its memory.high (reclaim; full pressure {held.FullAvg10:0.#}%): it runs, slowly");
                     record.MemThrottledNow = held.Held;
                 }
@@ -592,7 +592,7 @@ public static class Runner
                     }
                     if (!saidHeld)
                     {
-                        Console.Error.WriteLine(
+                        Say(
                             $"tman: this run's record is held by another process ({refusal.Message}); " +
                             $"the run continues and tman saves it again next heartbeat (gives up after {Canon.Duration(HeldRecordGrace)})");
                         saidHeld = true;
@@ -600,7 +600,7 @@ public static class Runner
                 }
                 else if (heldSince is { } since)
                 {
-                    Console.Error.WriteLine(
+                    Say(
                         $"tman: this run's record is saved again after {Canon.Duration(clock.GetElapsedTime(since, clock.GetTimestamp()))}");
                     heldSince = null;
                     saidHeld = false;
@@ -628,13 +628,13 @@ public static class Runner
 
             if (killReason is not null)
             {
-                Console.Error.WriteLine($"tman: killing pid {record.Pid}: {killReason}");
                 // through the object that started it: its pid cannot have been handed on while it is held
                 ProcUtil.KillTree(proc);
+                Say($"tman: killing pid {record.Pid}: {killReason}");
             }
 
             await proc.WaitForExitAsync();
-            await DrainOutput(Task.WhenAll(outPump, errPump), outputPipes);
+            await DrainOutput([outPump, errPump], outputPipes);
             // after the drain: a process the run left behind holding its output was killed there,
             // and one still writing into the temp dir would race its removal
             if (privateTmp is { } done) PrivateTmp.Remove(done.Dir);
@@ -662,7 +662,7 @@ public static class Runner
                     record.PeakMemMb = Math.Max(record.PeakMemMb, limitMb);
                     verdict = BookingLimits.KillMessage(record);
                 }
-                Console.Error.WriteLine($"tman: pid {record.Pid} ended: {verdict}");
+                Say($"tman: pid {record.Pid} ended: {verdict}");
                 killReason = verdict;
                 killState = RunState.Culled;
                 culledBy = "limit-mem";
@@ -699,13 +699,16 @@ public static class Runner
             {
                 record.State = RunState.Killed;
                 record.KillReason = ExitStatusUnknownReason;
-                Console.Error.WriteLine($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
+                Say($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
             }
 #if TMAN_STATEWALK_SEAMS
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
 #endif
             SaveOutcome(record, log);
+            if (outPump.SinkStuck || errPump.SinkStuck)
+                Say("tman: whatever reads tman's output stopped reading it, so the end of the run's output was not shown" +
+                    (log is { IsWhole: true } && outPump.Read.IsCompleted && errPump.Read.IsCompleted ? $"; {log.LogPath} has it" : ""));
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
@@ -724,7 +727,7 @@ public static class Runner
     /// </summary>
     static int RecordStartFailure(RunRecord record, string reason, RunLog? log)
     {
-        Console.Error.WriteLine($"tman: {reason}");
+        Say($"tman: {reason}");
         record.State = RunState.StartFailed;
         record.KillReason = reason;
         log?.Write($"tman: {reason}{Environment.NewLine}");
@@ -779,13 +782,17 @@ public static class Runner
     /// by the pipes themselves and killed; elsewhere tman cannot name them, says so, and stops
     /// waiting — exiting closes its end, and the next write they make fails.
     /// </summary>
-    static async Task DrainOutput(Task pumps, string[] outputPipes)
+    /// <remarks>
+    /// Output can also be late because tman's own stream is not being read: a pump then waits in its write, not in its
+    /// read, and no process holds anything. A pump that stood in one write for the whole grace goes on without tman's
+    /// stream, and what is left in its pipe goes to the log alone (<see cref="OutputPump.GoesOnAfterGrace"/>).
+    /// </remarks>
+    static async Task DrainOutput(OutputPump[] pumps, string[] outputPipes)
     {
-        if (await Ends(pumps)) return;
+        if (await Ends()) return;
         if (outputPipes.Length == 0)
         {
-            Console.Error.WriteLine(
-                "tman: a process the run left behind still holds its output; not waiting for it");
+            Say("tman: a process the run left behind still holds its output; not waiting for it");
             return;
         }
         foreach (var pid in ProcUtil.PipeHolders(outputPipes))
@@ -793,21 +800,37 @@ public static class Runner
             try
             {
                 using var holder = Process.GetProcessById(pid);
-                Console.Error.WriteLine(
-                    $"tman: killing pid {pid} ({holder.ProcessName}): still holds the run's output after it exited");
+                var line = $"tman: killing pid {pid} ({holder.ProcessName}): still holds the run's output after it exited";
                 ProcUtil.KillTree(holder);
+                Say(line);
             }
             catch (Exception e) when (ProcUtil.VerdictFor(e) is not null || e is InvalidOperationException) { }
         }
-        if (!await Ends(pumps))
-            Console.Error.WriteLine("tman: the run's output is still held open after its leftovers were killed; not waiting for it");
+        if (!await Ends())
+            Say("tman: the run's output is still held open after its leftovers were killed; not waiting for it");
 
-        static async Task<bool> Ends(Task pumps)
+        async Task<bool> Ends()
         {
-            try { await pumps.WaitAsync(OutputDrainGrace); return true; }
-            catch (TimeoutException) { return false; }
+            foreach (var p in pumps) p.StartGrace();
+            for (var grace = 1; ; grace++)
+            {
+                try
+                {
+                    await Task.WhenAll(pumps.Select(p => p.Read)).WaitAsync(OutputDrainGrace);
+                    return true;
+                }
+                catch (TimeoutException) { }
+                // every pump is asked: one that is stuck does not wait for one that is only slow
+                if (pumps.Count(p => p.GoesOnAfterGrace(waitForSlowReader: grace < SlowReaderGraces)) == 0) return false;
+            }
         }
     }
+
+    /// <summary>
+    /// The graces a reader of tman's output that is slow, and not stopped, gets for the end of a run's output: a pipe
+    /// holds 64 KB, which a slow link takes in a few seconds.
+    /// </summary>
+    const int SlowReaderGraces = 5;
 
     /// <summary>
     /// A read of the child's counters failed because the child exited under it: the runtime raises
@@ -829,25 +852,5 @@ public static class Runner
         var injected = sampler(pid);
         sample = injected ?? default;
         return injected is not null;
-    }
-
-    static async Task PumpAsync(
-        StreamReader reader, TextWriter sink, RunLog? log, Action<int> onData, CancellationToken ct)
-    {
-        var buf = new char[4096];
-        try
-        {
-            int n;
-            while ((n = await reader.ReadAsync(buf.AsMemory(), ct)) > 0)
-            {
-                onData(n);
-                sink.Write(buf.AsSpan(0, n));
-                log?.Write(buf.AsSpan(0, n));
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (IOException) { }
-        // the run stopped waiting for this pump and disposed the pipe under it
-        catch (ObjectDisposedException) { }
     }
 }
