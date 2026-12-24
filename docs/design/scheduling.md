@@ -177,7 +177,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S6, S2a, S3a, S3b | INV-S1–S6, S3b | `backfill.kdl`, `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S6, S2a, S3a, S3b | INV-S1–S6, S3b | `backfill.kdl`, `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `ci-hold-place.kdl`, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -383,6 +383,9 @@ Every policy below applies one of these.
   bookings, and it fits the memory really free above the reserve in a fresh reading of the machine its job runs on (`on=peer`: the
   Windows machine's). With no fresh reading, or no room in it, it keeps its place and its note says which. The started hold does end, so the
   next starved hold no longer finds only never-ending work: one at a time per queue, also when several starve at the same check.
+  **It keeps a place in line only for a start it can make** (INV-D3): with nothing admitted that ends, a hold the limit past the cores still
+  keeps back holds no later run back, except one that never ends (a service would keep it out for good). The head start put a hold of 7 minutes before a run of 16 that could start, and nothing would
+  have started until the hold was 15 minutes old.
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine
   less the user's reserve and the VM, not what is free now. A run is booked at that most and starts alone once that much is free; a hold, whose figures are what
@@ -490,6 +493,7 @@ Every policy below applies one of these.
   peer surface's work (of what never ends there, only its memory: A7), the user reserve, the guard, a maintenance drain or a promise's moment holds it.
 - `INV-S3b starved-hold-starts-alone`: a CI job's hold started past the booked cores stands beside never-ending work only, at most one such
   start is unfinished in a queue, and no such start takes the memory booked past the budget or the memory really free below the reserve.
+  While the hold may not start yet and nothing admitted ends, it holds no run back that ends. Models: `starved-ci-hold.kdl`, `ci-hold-place.kdl`.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
@@ -2714,6 +2718,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `pass-cutoff.kdl` (new) | tman | `once-clear-the-way-stays-clear` | 3, 6 |
 | `ci-hold-drains.kdl` (new) | tman | `no-later-run-keeps-the-ci-hold-out` | 3, 8 |
 | `starved-ci-hold.kdl` (new) | tman | `one-starved-hold-at-a-time`, `only-beside-what-never-ends`, `never-on-a-guess-at-the-memory` | 3 |
+| `ci-hold-place.kdl` (new) | tman | `no-place-for-a-start-it-cannot-make`, `a-hold-that-can-start-goes-first`, `one-start-past-the-cores` | 3 |
 | `backfill.kdl` + second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
 | `fairness.kdl` (new) | tman | `fair-shift-bounded`, `late-owner-ahead-within-penalty` | 4 |
 | `hold.kdl` + owner starts work | tman | `no-self-wait` | 5, 8 |

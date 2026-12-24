@@ -1,0 +1,74 @@
+// A CI job's hold and a run wait where only never-ending work is admitted. The head start puts the hold first in line although the run has
+// waited longer. Past the starvation bound the hold may start past the booked cores, but far past them only once it has waited past
+// backfill-until (docs/design/scheduling.md, S3b and A9). The run has waited that long already.
+//
+// The rule: the hold keeps its place from the moment it may start, and not before. A place kept for a start it cannot make holds the run
+// back while nothing runs.
+// Not modelled: work that ends (the hold ages while it runs, so it keeps its place then), the memory and the other holds (starved-ci-hold.kdl).
+model "ci-hold-place"
+fixture "a-hold-before-an-older-run"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Hold" {
+    state "Young" initial=#true observe="not past the starvation bound"
+    state "TooFar" observe="past the bound; its start is too far past the cores until backfill-until"
+    state "Due" observe="past backfill-until: it may start"
+    state "Started"
+    state "Done" terminal=#true
+    instance "hold"
+    action "starves" environment=#true {
+        move from="Young" to="TooFar"
+        roles "work"
+    }
+    action "ages" environment=#true {
+        move from="TooFar" to="Due"
+        roles "work"
+    }
+    action "holdStarts" {
+        requires "not (run is Started)"
+        move from="Due" to="Started"
+        roles "pass"
+    }
+    action "holdEnds" environment=#true {
+        move from="Started" to="Done"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="past backfill-until, behind the hold in line"
+    state "HeldBack" observe="refused at a check because the hold is before it"
+    state "Started"
+    state "TookTheStart" terminal=#true observe="witness: started past a hold that could start"
+    state "Done" terminal=#true
+    instance "run"
+    action "refused" {
+        requires "hold is Due"
+        move from="Waits" to="HeldBack"
+        roles "pass"
+    }
+    action "looksAgain" {
+        requires "hold is Done"
+        move from="HeldBack" to="Waits"
+        roles "pass"
+    }
+    action "runStarts" {
+        requires "hold is Young or hold is TooFar or hold is Done"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "takesTheStart" description="witness: only a rule that gives the hold no place enables this" {
+        requires "hold is Due and not (hold is Due)"
+        move from="Waits" to="TookTheStart"
+        roles "pass"
+    }
+    action "runEnds" environment=#true {
+        move from="Started" to="Done"
+        roles "work"
+    }
+}
+
+invariant "no-place-for-a-start-it-cannot-make" "not (run is HeldBack and (hold is Young or hold is TooFar))"
+invariant "a-hold-that-can-start-goes-first" "not (run is TookTheStart)"
+invariant "one-start-past-the-cores" "not (hold is Started and run is Started)"

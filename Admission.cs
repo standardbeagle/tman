@@ -900,7 +900,7 @@ public static class Admission
         // kept by work nothing projects to end or by outside load, or that is larger than the budget while the peer is busy, cannot start
         // now. A waiter nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with
         // room for it (design §8, INV-D3). Judged on every pass: once the load drops, the waiting hold has its place again
-        bool StartReachable(RunRecord w) => Admission.StartReachable(w, queue, admitted, outside);
+        bool StartReachable(RunRecord w) => Admission.StartReachable(w, queue, admitted, outside, before: candidate);
         var holder = ReservationHolder(queue.Name, all, now);
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
         // backfill-until. A reserver whose reservation lapsed is the second kind: it no longer holds the queue, but it drains past
@@ -1150,7 +1150,8 @@ public static class Admission
     /// before later holds. On a machine two surfaces share that includes our own work in other queues and on the other surface, which the
     /// queue's budget has already given away (<see cref="NamedQueue.Reach"/>); what the user's own programs hold stays held.
     /// </summary>
-    internal static bool StartReachable(RunRecord w, NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside)
+    /// <param name="before">The later waiter it would keep its place before. One that never ends would keep a hold that is only too young yet out for good.</param>
+    internal static bool StartReachable(RunRecord w, NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside, RunRecord? before = null)
     {
         queue = OnceTheirWorkEnded(queue);
         if (queue.Machine is { } m)
@@ -1165,8 +1166,11 @@ public static class Admission
         if (w.Hold)
         {
             // the rule that starts a CI job's hold beside what never ends (S3b) starts it whatever the outside load, as it does a run. Not before the
-            // hold starves: it would keep a starving run waiting that can start now, for a hold that cannot
-            if (admitted.Count > 0 && Starving(w) && JobHoldStartsBeside(w, admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).ToList(), queue)) return true;
+            // hold starves, nor before it may go this far past the cores (StarvesPastTheCores, asked once nothing admitted ends: until then the
+            // hold ages): it would keep a starving run waiting that can start now, for a hold that cannot
+            var beside = admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).ToList();
+            if (admitted.Count > 0 && Starving(w) && JobHoldStartsBeside(w, beside, queue)
+                && (beside.Count < admitted.Count || before is not null && NeverEnds(before) || StarvesPastTheCores(w, stays, queue, Clock.UtcNow) is null)) return true;
             if (outside is not { } o) return Fits(need, stays, queue);
             // as Admits judges it with nothing admitted: the starvation rule with the peer idle, else FitsBesideOutside
             if (stays.Count == 0) return queue.PeerBusy ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue) && MemFitsBesideStaying(need, Booked.Of([]), queue);
