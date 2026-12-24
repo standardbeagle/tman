@@ -455,7 +455,10 @@ queue is the only limit they all share. A machine that declares no `default` que
   admitted run, a stale environment, keeps its place like any hold).
   A waiting hold drains nothing for finite runs (its peers' owners may queue theirs behind it), but past
   `backfill-until` it drains for later holds: one passes it only when its history says it ends before the
-  waiting hold could start, or it fits beside it then.
+  waiting hold could start, or it fits beside it then. A CI job's hold (labels `kind=ci` and `job`) ends as its job
+  does, so it drains for later runs as well, except for work that an admitted run is itself waiting for. Once it
+  starves, it also starts past the booked cores, one such hold at a time, when everything admitted is a
+  service or a hold that never ends and its memory fits both the budget and what is really free.
   None ends because the queue waits — a hold ends with its owner's work, which may be queued behind it. `tman list` shows each waiter's place as
   `queued #1`, `queued #2`, and `tman status` shows it as `queue: compile (position 2)`. A waiter
   whose tman died holds no place.
@@ -536,6 +539,7 @@ the queue drains for it. That time is the machine's to set, in `~/.tman/tman.kdl
 ```kdl
 scheduler {
     backfill-until "15m"   // the default; never less than the starvation bound, 5m
+    slip-budget "5m"       // the default; "off" for no cutoff
 }
 ```
 
@@ -567,6 +571,11 @@ measured there: its `predicted` object says `wallOnly: true`, with `cores` and `
 its wall time); other holds and services never end. Past a draining waiter — a reservation or a run past
 `backfill-until` — a run with no history, or behind a hold or service, waits. Past a plain
 waiter with no reservation and no history on either side, the gap is filled as before.
+
+Each such pass is judged on predictions, so many of them in a row can still move the large run's start. When
+it begins to drain it therefore gets a **cutoff**: its projected start plus `slip-budget`. From then on only a run that fits
+beside it passes, and until then only one predicted to end by the cutoff. The cutoff is set once and never moves
+(`cutoffSeconds` in `tman queue --json`, in seconds in line).
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
 
@@ -872,7 +881,9 @@ each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted 
 **Overrides.** `tman start-now <id|name|--label K=V> [--reason R]` starts a waiting run at the next pass, past the line and
 the bookings, if the measured room fits it — whatever the `measured` switch says, and in `observe` on the room itself, never
 less what a would-start was logged as taking; the pressure watcher, the floor, slot budgets and an admitted exclusive run
-(which holds the queue until it exits) still stand, an `--exclusive` run asked to start still waits for the admitted runs to end, and it is logged (`start-now`, with who asked). `tman prio <id|name|--label K=V> <n>` sets a waiting run's
+(which holds the queue until it exits) still stand, an `--exclusive` run asked to start still waits for the admitted runs to end, and it is logged (`start-now`, with who asked). When it
+delays a waiter that is owed its start (a CI hold, a run past `backfill-until` or the reservation's holder), that is logged as
+`start-now-would-refuse`, with the waiter and both projected starts; nothing is refused yet. `tman prio <id|name|--label K=V> <n>` sets a waiting run's
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
 `startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and

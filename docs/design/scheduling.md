@@ -275,8 +275,10 @@ Every policy below applies one of these.
   hold on this surface already carries its job's prediction from the moment it joins (`History.PredictJob`).
   A first version (reviewed as #115) bounded it from `S0` with ends-first alone and kept the two waits §8
   excludes. Model: `hold-starvation-bound.kdl`.
+- *The limit on passes* (after 0.28.8). S2's cutoff, S1 for a CI job's hold, S3 with S3b, and S6 as a record only: what each of the
+  points 1 to 3 below asked for. Models: `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`.
 
-**Falls short.**
+**Falls short.** Points 1 to 3 are how it was up to 0.28.8, and why the limit was made.
 1. *No cutoff once a waiter drains.* Each pass is judged on projections, and every error that
    lengthens the drainer's wait goes uncounted: a passer over its p90 (one in ten by definition), an
    admitted run over its median, a hold admitted past, outside load that grows. Passers keep coming,
@@ -453,7 +455,8 @@ Every policy below applies one of these.
     `--reason` is text: it is recorded and decides nothing, and so is a caller's word that it is the user or the window.
   - *Record-only until a machine takes the token.* The user's own click must never be refused for want of a token, so the limit and
     the token are installed together. Where tman has no window key yet, it logs what it would have refused
-    (`start-now-would-refuse`, with the protected waiter and both projected starts) and starts the run as before.
+    (`start-now-would-refuse`, with the protected waiter and both projected starts) and starts the run as before. Until then it is
+    judged only at the pass that starts the run, since there is nothing to tell the caller.
   - Never refused: a run that is itself a protected waiter and an earlier commitment than the one it would delay (the one total order
     of S2: the held-up run itself may be started, but not past an older one); the work of an admitted run, since the
     protected waiter may be waiting for that very run; and any run while the protected waiter has no projected start (S3), for
