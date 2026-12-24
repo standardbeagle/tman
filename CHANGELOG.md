@@ -11,8 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
-- **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals cover the processes that are alive, so
-  they fall when one ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
+- **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
+  can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
 - **A run that may start with fewer cores keeps that start too.** Where runs are capped (`cpu-capped "on"`), a later run was let past an earlier waiter
   if it did not delay that waiter's start at the cores it asked for. The waiter could have started sooner on fewer, and the later run could
   take that away. Both starts are kept now. Design §6, model `tests/Statewalk/models/fewest-cores.kdl`.

@@ -28,8 +28,8 @@ public static partial class TreeStats
     /// cpu jiffies moved; io bytes moved; or some process sits in <c>D</c>, where the
     /// kernel is servicing an io request on its behalf.
     /// <para>
-    /// A counter that falls counts as well: the sums cover the processes alive at the sample, so a fall
-    /// means one of them ended, which is something happening. It cannot keep a hung tree alive for good,
+    /// A counter that falls counts as well: a process takes its own share of the sums with it, so a fall
+    /// means one ended or left the tree (or could not be read this once). It cannot keep a hung tree alive for good,
     /// because a sum can only fall by what it rose before.
     /// </para>
     /// <para>

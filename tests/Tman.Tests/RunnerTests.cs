@@ -267,6 +267,17 @@ public class RunnerTests : IDisposable
             Interlocked.Increment(ref _reads) == 1 ? base.GetUtcNow() : base.GetUtcNow() + step;
     }
 
+    [UnixFact("sleep is the supervised root; the tree whose processes end is a scripted sampler")]
+    public async Task ATreeWhoseProcessesEnd_IsNotStalled()
+    {
+        // every check finds one busy process fewer, so the sum falls; one check read as silence is a stall at 1s
+        long cpu = 1000;
+        var exit = await Runner.RunAsync("sleep", ["3"], StallOnly(1), null, null, null, default,
+            sampler: _ => new TreeSample(cpu -= 100, 0, 1, 1, ""));
+
+        Assert.Equal(0, exit);
+    }
+
     [UnixFact("supervises the sleep binary")]
     public async Task AWallClockSteppedForward_DoesNotKillARunInsideItsDeadline()
     {
