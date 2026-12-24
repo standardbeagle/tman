@@ -177,7 +177,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S6, S2a, S3a | INV-S1..S6 | `backfill.kdl` + Cutoff, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -402,7 +402,7 @@ Every policy below applies one of these.
   | promised | starts by its moment | its moment + grace | a miss (§15) |
   | exclusive | ≤ `S0` + the admitted runs' remaining p90 | starts once no finite run is admitted, or past `S0` beside unfinished finite runs too (checked: `Admits` exclusive branch), never beside another exclusive run or ahead of an earlier reservation holder | 2 × `S0` + the longest admitted p90 |
   | hold (not CI) | as finite | as finite, but drains nothing | as small |
-  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it | the reason, shown at once |
+  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it, and is refused where it would delay a protected waiter (S6) | the reason, shown at once |
 
   **The closure property for a finite drainer.** Let `T_pre` be the latest actual end of the finite
   runs admitted before the drainer's cutoff `C` (every run admitted before `C`, whether it was ahead of
@@ -423,6 +423,23 @@ Every policy below applies one of these.
 - **S5. A queue timeout is reached only through an alarm.** At half the queue timeout, tman marks the
   waiter `overdue` in `tman queue --json`, and fleet-run's state review raises it, naming the reason
   from the wait note (§14).
+- **S6. `start-now` passes the line, not a protected waiter.** The concern: `start-now` was unbounded. Anyone could ask for it, any
+  number of times, and it passed every waiter. On beagle-ab, 2026-12-24, one agent started two of its own runs that way (3 cores after
+  14 min in line, 2.8 cores after 78 s). Both passed a run that had waited 43 min at the first of them and a merge batch's hold.
+  - *Protected* are a waiter of the kind the queue's `priority` names (the CI holds, a merge batch's among them), a waiter past
+    `backfill-until` (a drainer, S1), and a promised run (§15).
+  - A `start-now` is refused while the run would delay a protected waiter: that waiter has a projected start, and it is later with the
+    asked run beside it for ever (the *fits beside* test of S2). The refusal names the waiter, how long it has waited, its projected start
+    and when the asked run is expected to fit; the command exits 5 and leaves the run its place in line.
+  - The user's own request, proven by the window's token (O4), starts it all the same, and is recorded on the waiter it passed. A
+    `--reason` is text: it is recorded and decides nothing. Until the token exists nobody has the override, whoever asks.
+  - Never refused: a run that is itself a protected waiter and an earlier commitment than the one it would delay (the one total order
+    of S2: the held-up run itself may be started, but not past an older one); the work of an admitted run (`WithinRun`), since the
+    protected waiter may be waiting for that very run; and any run while the protected waiter has no projected start (S3), for
+    refusing it would serve nobody.
+  - It is judged under the queue's gate twice, by one function: when it is asked, so that the caller hears it at once, and at the pass
+    that would start the run, since a waiter may join or become protected in between. Refused at the pass, the request is taken off the
+    record with the same reason, and logged (`start-now-refused`).
 
 **Invariants.**
 - `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one.
@@ -446,6 +463,8 @@ Every policy below applies one of these.
   more than the machine. Under these, every finite waiter is eventually admitted or cancelled by its
   owner. Several starving waiters are admitted one pass at a time, in commitment order. Removing the
   cutoff must break `no-pass-after-cutoff` (safety), which is the protection-removed check.
+- `INV-S6 start-now-delays-nobody-protected`: no run started by a `start-now` without the window's token gives a protected waiter a later
+  projected start, except as an earlier commitment or as an admitted run's own work; and none is refused when it would not.
 - **Day-long holds are outside the bounded-wait claims.** Agent holds and container holds legitimately
   last for days. They are not waiters the bounds speak of, and the bounds do not assume they end. Their
   own rule: such a hold is admitted like any hold, it never queues behind itself (its own work runs on
@@ -455,6 +474,10 @@ Every policy below applies one of these.
   reason and the state review's alarm.
 
 **Verified by.**
+- Model: `tests/Statewalk/models/start-now-limit.kdl` (S6); its variants without the limit, with a reason taken for the user's word, judged only when
+  asked, refusing an admitted run's own work, and refusing where nobody is delayed must each fail. Replay cases, beagle-ab 2026-12-24:
+  `1b587275` (01:40Z) and `68dabffb` (01:44Z), started by `start-now` past `e297c2b1` and the CI hold `86bd45f1`; and for the cutoff
+  (S2) the CI hold `c681bd70` (01:16Z), let past `e297c2b1` 18 min after that one joined.
 - Model: extend `tests/Statewalk/models/backfill.kdl` with a `Cutoff` machine (Before, After), a
   passer that overruns its p90, a second drainer, and a lapsed reserver. Invariants
   `no-pass-after-cutoff` and `drains-by-B`. Add a `head-behind-hold` world for S3 (one admitted finite
@@ -2095,13 +2118,14 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
   - *Not alerts:* bookings over budget, a run over its booking with nobody waiting, a full queue
     with every waiter inside its SLO.
 - **O4. Overrides belong to the user; identity is a trust boundary.** `start-now`, positive `prio` and
-  `--waited-seconds` change the line, so tman needs to know who asked.
+  `--waited-seconds` change the line, so tman needs to know who asked. An agent may ask for its own run's `start-now` within S6; past a
+  protected waiter it is the user's alone.
   - *Mechanism:* tman takes these only as `tman ctl <verb>` over the same ssh connection fleet-run and
     the daemon already use, with the token on stdin (never on the command line, which `ps` shows). Each caller presents a token tman minted for it (`tman token issue --for window|fleet-run`,
     stored 0600 in the caller's config): the window's token is held by the BeagleTerm daemon and used
     only on the user's click; fleet-run's token permits `--waited-seconds` and moves, never positive
-    priority. A plain ssh caller with no token may lower its own run and nothing else. Agents get no `start-now`:
-    the daemon's rule that an agent may start its own run gives way to the user's click.
+    priority. A plain ssh caller with no token may lower its own run and nothing else. An agent's `start-now`
+    needs no token and is bounded by S6; only the window's token starts a run past a protected waiter.
   - *Limit, stated:* anyone with the same uid on the runner can read a token file. The threat closed is
     an agent naming a precedence it was not given through its own tools, not a hostile user.
   - *Until shipped:* tman records `by` (the caller's claim) on both, and the state review logs any
@@ -2113,7 +2137,7 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
 - `INV-O1 one-reason`: every waiter in `tman queue --json` has exactly one primary reason, and it is
   consistent with the pass (a waiter whose reason is `fits-next-pass` is admitted at the next pass,
   unless a newer event changed the room).
-- `INV-O2 user-overrides`: no `start-now` or positive `prio` takes effect without the window's token.
+- `INV-O2 user-overrides`: no `start-now` past a protected waiter (S6), and no positive `prio`, takes effect without the window's token.
 
 **Verified by.**
 - Model: the admission models observe the reason. statewalk compares it with the oracle (`Arbiter`)
@@ -2218,7 +2242,7 @@ both limits are settings.
   as an ordinary one; and the declaring project still pays the fair-share penalty (F2).
 - **PM6. The bypasses, in order of precedence:** a hold of running work is always admitted (the load is
   already there); the user's `start-now` is honoured; a light run passes only if its p90 (≤ 30 s) ends
-  before every moment. Agents cannot `start-now` at all (O4), so none crosses a promise. Any bypass that does cross one
+  before every moment. An agent's `start-now` that would delay a promised run is refused (S6), so none crosses a promise. Any bypass that does cross one
   is recorded as the cause when the promise is missed.
 - **PM7. A missed promise** is a promised run that has not started by `By + grace` (grace = 2 min, one
   pass interval and a little more):
@@ -2604,6 +2628,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
+| `start-now-limit.kdl` (new) | tman | `only-the-user-starts-over-a-protected-waiter`, `no-refusal-that-serves-nobody` | 3, 14 |
 | `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
 | `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
 | `peak-projection.kdl` (new) | tman | `no-run-let-in-on-a-quiet-moment-holds-the-head` | 1 |
