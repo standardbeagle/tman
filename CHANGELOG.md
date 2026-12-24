@@ -11,6 +11,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.
 - **A sweep no longer cuts or deletes the log of a run that failed while the sweep was looking at it.** It decided on the files as they were before it had
   the log's lock, so a failure that landed in between was cut to its tail as a pass. It now looks again once it has the lock.
 - **The end of a run's output reaches its log when nothing reads tman's own output.** With tman's output going to a paused pager or a stalled ssh session,
