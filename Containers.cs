@@ -242,7 +242,7 @@ public static class Containers
             if (kept.Count == 0) return;
             if (owed) SayDeferred(own, BackoffEnds(PendingBackoff), kept);
             else if (OutermostLive(own, byId) is { } outer)
-                Console.Error.WriteLine(
+                Runner.Say(
                     $"tman: {Count(kept.Count)} labelled {Label}={own.Id} {(kept.Count == 1 ? "stays" : "stay")} up until outer run {outer.Id} ends: " +
                     string.Join(", ", kept.Select(c => c.Name)));
         }
@@ -257,7 +257,7 @@ public static class Containers
     static void SayDeferred(RunRecord run, DateTime? untilUtc, IReadOnlyList<LabelledContainer> kept)
     {
         var until = untilUtc is { } u ? $"backoff until {Clock(u)}" : "docker failed";
-        Console.Error.WriteLine(kept.Count == 0
+        Runner.Say(kept.Count == 0
             ? $"tman: docker cleanup deferred ({until}); containers labelled {Label}={run.Id} are removed by the first tman command after it"
             : $"tman: docker cleanup deferred ({until}); {Count(kept.Count)} labelled {Label}={run.Id} {(kept.Count == 1 ? "is" : "are")} removed by the first tman command after it: " +
               string.Join(", ", kept.Select(c => c.Name)));
@@ -330,7 +330,7 @@ public static class Containers
 
         if (!quiet)
             foreach (var run in removed.GroupBy(c => c.RunId))
-                Console.Error.WriteLine(
+                Runner.Say(
                     $"tman: removed {Count(run.Count())} labelled {Label}={run.Key}: " +
                     string.Join(", ", run.Select(c => c.Name)));
         return new PassResult(removed, remaining);
