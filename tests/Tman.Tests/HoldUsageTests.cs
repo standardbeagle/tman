@@ -937,6 +937,9 @@ public class HoldUsageTests : IDisposable
         (r.PeakMemMb, r.UsageAtUtc, r.UsagePeakUtc, r.UsageBusyUtc) = (3, T0.AddHours(3), T0, T0);
         Assert.Null(HoldUsage.IdleSince(r, T0.AddHours(3)));
         Assert.Equal(6144, Measured.ToComeMb(r, T0.AddHours(3)));
+        Assert.Null(HoldUsage.ActiveAt(r, T0.AddHours(3)));            // the owner's work, not the machine's
+        r.UsageVmPid = 4242;
+        Assert.Equal(T0, HoldUsage.ActiveAt(r, T0.AddHours(3)));
     }
 
     [Fact]
