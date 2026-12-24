@@ -587,9 +587,9 @@ tman: holding the reservation in 'default': draining, no later run starts ahead 
 A reservation does not pass an earlier run the queue already drains for. A holder that would fit but waits for such a
 run names it, and its estimate is then that run's (`reservation.behind` in the JSON).
 
-`tman list` shows the holder as `reserving #N` and prints a line per draining queue; `tman queue`
-names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining` and
-`reservation` (`holderId`, `waitingOn`, `eta`, `etaSeconds`, `lapsesAt`) per queue, and `tman list --json`
+`tman list` shows the holder as `reserving #N` and prints a line per queue that drains for a reservation; `tman queue`
+names the reservation, the runs it waits on and its ETA; `tman queue --json` carries `draining`, `drainingFor`
+(the first waiter in line that holds later runs back, whatever `--label` leaves out: `id`, `name`, `reason`: `reservation`, `past-backfill-until` or, for an exclusive run, `past-starvation-bound`, `inLineSeconds`) and `reservation` (`holderId`, `waitingOn`, `eta`, `etaSeconds`, `lapsesAt`) per queue, and `tman list --json`
 and `tman hold --wait --json` carry `reserve`, `reservedAt` and `reservation` on each run.
 
 ### Count budgets (slots)

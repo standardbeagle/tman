@@ -954,12 +954,10 @@ public static class Arbiter
         var pressure = PressureState.Current(now);
         var room = Measured.RoomOf(effective, admitted, pressure, host, margin, now, Admission.ReserveLoad(admitted, surface, host));
         // the rest of what the pass judges by: without it a CI hold that starts past the cores (S3b) had no projected start here
-        var account = effective.Machine ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, live.Queue, surface, m).Machine : null);
-        effective = effective with
+        effective = KnowingFreeMemory(effective, live.Queue, surface, room) with
         {
             CapsCpu = Confinement.CanHoldCpuQuota && CpuCapping(mode) == Config.Switch.On,
             Slowed = pressure?.Slowed == true,
-            HoldsInFreeMemory = h => HoldIsFree(h, account, 0, () => room),
         };
         Func<RunRecord, RunRecord?, DateTime?>? starts = mode == Config.Switch.On ? (head, beside) => Measured.StartEta(room, head, beside, admitted, effective, now) : null;
         // as the pass does: a waiter its class holds could not start now anyway
@@ -969,6 +967,13 @@ public static class Arbiter
         if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is not { } delay) return null;
         var waiting = all.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queueName);
         return (delay, Measured.ExpectedStart(room, w, waiting, admitted, effective, now));
+    }
+
+    /// <summary><paramref name="effective"/> as a pass judges it, able to say whether a hold's memory is really free: for what looks at the line outside a pass.</summary>
+    internal static NamedQueue KnowingFreeMemory(NamedQueue effective, NamedQueue declared, Capacity.Surface surface, Measured.Room room)
+    {
+        var account = effective.Machine ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, declared, surface, m).Machine : null);
+        return effective with { HoldsInFreeMemory = h => HoldIsFree(h, account, 0, () => room) };
     }
 
     /// <summary>Whether a hold's memory is really free: on the machine's account where one is read, and here where its work runs here.</summary>
