@@ -249,6 +249,21 @@ public class HoldWaitTests : IDisposable
         throw new TimeoutException("the hold never held");
     }
 
+    // the kill of a process group: the request is down and the signal arrives before the hold has looked
+    [UnixFact("delivers SIGTERM with `kill` to a kept tman hold")]
+    public async Task AHoldAskedToEnd_ThenSignalled_EndsAsItWasAsked()
+    {
+        using var hold = Start("hold", "--queue", "agents", "--label", "sw=kept");
+        var id = await Kept();
+
+        File.WriteAllText(Path.Combine(_home.Path, "runs", id + ".kill"), Program.ReleasedReason);
+        using (var kill = Process.Start("kill", ["-TERM", hold.Proc.Id.ToString()])!) kill.WaitForExit();
+
+        Assert.True(hold.Proc.WaitForExit(30_000));
+        Assert.Equal(0, hold.Proc.ExitCode);
+        Assert.Equal("released", (await Run(id)).GetProperty("endReason").GetString());
+    }
+
     // the signal ended tman where it stood; the booking stayed until a sweep, which recorded a lost run
     [UnixTheory("delivers SIGTERM/SIGHUP with `kill` to a waiting tman hold")]
     [InlineData("TERM", "terminated")]

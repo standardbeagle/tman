@@ -12,7 +12,7 @@
 //
 // A stop signal (SIGTERM, a closed terminal) in the same place was as good as lost: whoever stopped the hold never saw
 // its id, and a hold that detached all the same stayed booked. The hold looks for a stop after it has saved itself
-// detached, and ends itself.
+// detached, and ends itself; where a release already waits for it, it ends as released, whichever of the two writes it.
 //
 // Each step is one atomic step of one process. The driver pauses the hold admitted, its detached record not yet saved
 // ("hold.detach", Seams.cs). A release waits as long as the hold is paused.
@@ -84,6 +84,14 @@ machine "Signal" {
         roles "caller"
         requires "h1 is Admitted and r1 is Absent" bound=#true
         effect instance="h1" from="Admitted" to="Stopped"
+        add "pg.booked" "-1"
+    }
+    action "stopAsked" creates=#true description="the same with a release waiting: the hold ends as the release asked, not as stopped" {
+        move from="Absent" to="Handled"
+        roles "caller"
+        requires "h1 is Admitted and r1 is Waiting" bound=#true
+        effect instance="r1" from="Waiting" to="Done"
+        effect instance="h1" from="Admitted" to="Released"
         add "pg.booked" "-1"
     }
 }

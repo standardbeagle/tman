@@ -361,7 +361,7 @@ sealed partial class TmanDriver : IAsyncDisposable
                 return Reply.Done();
             }
             // race-hold-detach: SIGTERM to that hold, which goes on once its handler has run
-            case ("Signal", "stop"):
+            case ("Signal", "stop") or ("Signal", "stopAsked"):
             {
                 if (!_launched.TryGetValue("h1", out var l) || !Paused("hold.detach", l.Tman)) return Reply.Unsupported("h1 is not held at hold.detach");
                 Arm("hold.stopped");
