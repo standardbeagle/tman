@@ -1165,8 +1165,11 @@ public static class Admission
         if (w.Hold)
         {
             // the rule that starts a CI job's hold beside what never ends (S3b) starts it whatever the outside load, as it does a run. Not before the
-            // hold starves: it would keep a starving run waiting that can start now, for a hold that cannot
-            if (admitted.Count > 0 && Starving(w) && JobHoldStartsBeside(w, admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).ToList(), queue)) return true;
+            // hold starves, nor before it may go this far past the cores (StarvesPastTheCores, asked once nothing admitted ends: until then the
+            // hold ages): it would keep a starving run waiting that can start now, for a hold that cannot
+            var beside = admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).ToList();
+            if (admitted.Count > 0 && Starving(w) && JobHoldStartsBeside(w, beside, queue)
+                && (beside.Count < admitted.Count || StarvesPastTheCores(w, stays, queue, Clock.UtcNow) is null)) return true;
             if (outside is not { } o) return Fits(need, stays, queue);
             // as Admits judges it with nothing admitted: the starvation rule with the peer idle, else FitsBesideOutside
             if (stays.Count == 0) return queue.PeerBusy ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue) && MemFitsBesideStaying(need, Booked.Of([]), queue);

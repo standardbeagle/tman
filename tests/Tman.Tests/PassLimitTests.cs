@@ -242,6 +242,27 @@ public sealed class PassLimitTests : IDisposable
         Assert.True(Admits(starving, [service, young, starving], [service], Roomy));
     }
 
+    /// <summary>
+    /// The head start puts a hold that has waited 7 minutes before a run that has waited 16. Before backfill-until the hold may not start this
+    /// far past the cores, and the run may: with nothing admitted that ends, the run waited out the hold's 15 minutes and nothing ran.
+    /// </summary>
+    [Fact]
+    public void AStarvedCiHoldTooFarPastTheCores_KeepsNoPlaceUntilItMayStart()
+    {
+        var container = Rec("container001", 0.8, 300, admitted: true);
+        container.Hold = true;
+        container.Labels = new() { ["kind"] = "container" };
+        var hold = CiHold("cihold000001", 3, 7, wall: 596, memMb: 3328);
+        var later = Rec("later0000001", 3, 16, wall: 1421, memMb: 11264);
+        var busy = Roomy with { Cores = 1.73, MemMb = 41938 };
+        Assert.False(Admits(hold, [container, hold, later], [container], busy), "the hold could start, so the case shows nothing");
+        Assert.True(Admits(later, [container, hold, later], [container], busy), "nothing starts until the hold has waited 15 minutes");
+        var ends = Rec("running00001", 0.5, 10, admitted: true, wall: 1800);
+        Assert.True(Admission.StartReachable(hold, busy, [container, ends], null), "beside a run that ends it may be past backfill-until once that has");
+        Assert.True(Admission.StartReachable(CiHold("cihold000002", 3, 16), busy, [container], null));
+        Assert.True(Admission.StartReachable(CiHold("cihold000003", 5, 7), Roomy, [Service("service00001", 4)], null), "within a quarter it may start now");
+    }
+
     /// <summary>What memory the machine keeps for draining waiters is asked with this (MachineGate.KeptFrom), and a run's own word is not enough there.</summary>
     [Fact]
     public void ARunThatOnlyNamesItsOuterRun_IsNotAwaitedByIt()
