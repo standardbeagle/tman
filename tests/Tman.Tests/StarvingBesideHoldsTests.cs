@@ -108,7 +108,7 @@ public class StarvingBesideHoldsTests : IDisposable
         // 6.5 cores booked of 6, by CI holds projected to end: the starvation rule admits nobody past a budget already passed, and admits
         // the run once they end. The measured room has 2 cores free
         var (build, later, all, admitted) = OverByProjectedHolds();
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2;
         Assert.False(Admission.Admits(build, Six, Cost(build), false, all, admitted, null, Room));
         Assert.False(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
             "a later hold passed a starving run the starvation rule could not start");
@@ -122,7 +122,7 @@ public class StarvingBesideHoldsTests : IDisposable
         // #115, finding 1)
         var (_, later, all, admitted) = OverByProjectedHolds();
         later.WithinRun = "cihold000001";
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2;
         Assert.True(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
             "a hold of an admitted run's work kept its place behind a run that waits for that run to end");
     }
@@ -134,7 +134,7 @@ public class StarvingBesideHoldsTests : IDisposable
         // no record has (the CI hooks once wrote ci-<runner>). The hold is no run's work, so nothing ahead can be waiting on it; skipping
         // the line, it passed every waiter for as long as that environment lasted
         var (_, later, all, admitted) = OverByProjectedHolds();
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2;
         foreach (var stale in new[] { "endedrun0001", "build0000001" })
         {
             later.WithinRun = stale;
@@ -150,7 +150,7 @@ public class StarvingBesideHoldsTests : IDisposable
         // and the starving run may be waiting for the peer to go idle, which waits on this hold (review of #117, finding 8)
         var (_, later, all, admitted) = OverByProjectedHolds();
         later.WithinRun = "peer:cihold000009";
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2;
         Assert.True(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
             "a hold of the peer's admitted work kept its place behind a run that waits for the peer");
     }
@@ -168,7 +168,7 @@ public class StarvingBesideHoldsTests : IDisposable
         var build = Record("build0000001", 4, 3072, hold: false, TimeSpan.FromMinutes(50));
         var later = Record("laterhold001", 1, 1024, hold: true, TimeSpan.Zero);
         List<RunRecord> all = [.. admitted, build, later];
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2;
         Assert.False(Admission.Admits(build, Six, Cost(build), false, all, admitted, null, Room));
         Assert.True(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
             "a later hold that fits waited behind a run that can never start");
@@ -180,7 +180,7 @@ public class StarvingBesideHoldsTests : IDisposable
         // an exclusive run starts beside holds too, but never into a queue over its budget: a hold admitted past the budget on the
         // measured room keeps it there and delays the exclusive run as it would a starving one (review of #117, finding 10)
         var (excl, later, all, admitted) = OverByProjectedHolds(laterCores: 2.5, exclusive: true);
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2.5;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2.5;
         Assert.False(Admission.Admits(excl, Six, Cost(excl), true, all, admitted, null, Room));
         Assert.False(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
             "a later hold passed an exclusive run the queue's budget holds back");
@@ -195,7 +195,7 @@ public class StarvingBesideHoldsTests : IDisposable
         all.Remove(other);                                             // the only later hold in line
         var later = Record("laterhold002", 2, 1024, hold: true, TimeSpan.Zero);
         all.Add(later);
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 2;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 2;
         Assert.False(Admission.Admits(later, Six, Cost(later), false, all, admitted, null, Room),
             "a later hold passed a starving run, taking the bookings past the budget the starvation rule needs");
     }

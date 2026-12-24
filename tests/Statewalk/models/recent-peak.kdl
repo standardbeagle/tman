@@ -1,0 +1,160 @@
+// Starts that take the booked cores past the queue's budget (docs/design/scheduling.md §7 A9, INV-A9): on the measured room, or by the
+// starvation rule beside holds. Free cores are what the busiest of the last 75 s left, nothing starts past the cores while the pressure
+// gate says slowed, and the starvation rule goes at most a quarter past them. All of it holds a starving waiter only until backfill-until
+// (15 min): what would hold it longer is a wait that never ends here, so a deadlock.
+//
+// build1 2026-12-23: a 2-core hold started on 3.9 busy cores of 6, a minute after 6.0 were busy; a 5-core run then started by the
+// starvation rule, 7.6 cores booked of 6, and the gate said slowed two minutes later.
+//
+// A start past the bookings is two steps, PastTheCores and Running, and nothing else moves in between ("settled"): the invariants judge the
+// pass that admitted.
+// The gate may stay slowed for good, and the holds stay for good: both happen, and the waiter must still start.
+//
+// recent-peak-unprotected.sh takes each protection out; every variant must fail. check and TLC only: the CLI cannot make a machine busy
+// or move its clock (RecentPeakTests).
+model "tman-recent-peak"
+fixture "none"
+
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Suite" {
+    state "Busy" initial=#true observe="an admitted run that uses its cores"
+    state "Gap" observe="between two of its phases: quiet now, busy within the last 75 s"
+    state "Quiet" observe="quiet for the whole of the last 75 s"
+    state "Ended" terminal=#true
+    instance "suite"
+    action "phaseEnds" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Busy" to="Gap"
+        roles "work"
+    }
+    action "nextPhase" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Gap" to="Busy"
+        move from="Quiet" to="Busy"
+        roles "work"
+    }
+    action "staysQuiet" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Gap" to="Quiet"
+        roles "work"
+    }
+    action "suiteEnds" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Busy" to="Ended"
+        move from="Gap" to="Ended"
+        move from="Quiet" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Gate" {
+    state "Open" initial=#true terminal=#true
+    state "Slowed" terminal=#true observe="the pressure watcher says the CPU is slowed, enforced or only recorded"
+    instance "gate"
+    action "slows" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Open" to="Slowed"
+        roles "work"
+    }
+    action "recovers" environment=#true description="never once the suite has ended: it may stay slowed for good" {
+        requires "suite in (Busy, Gap, Quiet) and not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Slowed" to="Open"
+        roles "work"
+    }
+}
+
+machine "Excess" {
+    state "Unset" initial=#true
+    state "Quarter" terminal=#true observe="with the holds here, the starving run books at most 1.25 times the budget"
+    state "TakenNow" observe="the pass that admits a later hold, after which it books more"
+    state "Beyond" terminal=#true observe="it books more than that, for as long as the holds stay"
+    instance "excess"
+    action "withinAQuarter" environment=#true {
+        move from="Unset" to="Quarter"
+        roles "work"
+    }
+    action "farPast" environment=#true {
+        move from="Unset" to="Beyond"
+        roles "work"
+    }
+    action "aLaterHoldTakesTheRest" {
+        requires "not (starved is Starving) and not (small is PastTheCores or starved is PastTheCores)" // a later hold keeps its place
+        move from="Quarter" to="TakenNow"
+        roles "pass"
+    }
+    action "theHoldRuns" {
+        move from="TakenNow" to="Beyond"
+        roles "work"
+    }
+}
+
+machine "Measured" {
+    state "Waits" initial=#true observe="its cores fit only the measured room"
+    state "PastTheCores" observe="the pass that admits it on the measured room"
+    state "Running"
+    state "Ended" terminal=#true
+    instance "small"
+    action "startsOnTheMeasuredRoom" {
+        requires "suite in (Quiet, Ended) and gate is Open and not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Waits" to="PastTheCores"
+        roles "pass"
+    }
+    action "startsWithinTheBookings" description="what was ahead of it has ended" {
+        requires "suite is Ended and starved is Ended"
+        move from="Waits" to="Running"
+        roles "pass"
+    }
+    action "smallRuns" {
+        move from="PastTheCores" to="Running"
+        roles "work"
+    }
+    action "smallEnds" environment=#true {
+        move from="Running" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Starved" {
+    state "Young" initial=#true observe="waited under 5 min"
+    state "Starving" observe="waited 5 to 15 min"
+    state "Late" observe="waited over 15 min (backfill-until)"
+    state "PastTheCores" observe="the pass that admits it by the starvation rule before 15 min"
+    state "Running"
+    state "Ended" terminal=#true
+    instance "starved"
+    action "waitsFiveMinutes" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Young" to="Starving"
+        roles "work"
+    }
+    action "waitsFifteenMinutes" environment=#true {
+        requires "not (small is PastTheCores or starved is PastTheCores or excess is TakenNow)"
+        move from="Starving" to="Late"
+        roles "work"
+    }
+    action "startsPastTheCores" {
+        requires "suite is Ended and small in (Waits, Ended) and gate is Open and excess is Quarter" // the starvation rule before 15 min
+        move from="Starving" to="PastTheCores"
+        roles "pass"
+    }
+    action "startsWhateverHeldIt" {
+        requires "suite is Ended and small in (Waits, Ended)" // the starvation rule after 15 min
+        move from="Late" to="Running"
+        roles "pass"
+    }
+    action "starvedRuns" {
+        move from="PastTheCores" to="Running"
+        roles "work"
+    }
+    action "starvedEnds" environment=#true {
+        move from="Running" to="Ended"
+        roles "work"
+    }
+}
+
+invariant "a-quiet-moment-is-not-room" "not (small is PastTheCores) or suite in (Quiet, Ended)"
+invariant "no-start-past-the-cores-while-slowed" "not (gate is Slowed) or not (small is PastTheCores or starved is PastTheCores)"
+invariant "at-most-a-quarter-past" "not (starved is PastTheCores) or excess is Quarter"
+invariant "a-later-hold-leaves-the-quarter" "not (excess is TakenNow and starved is Starving)"
