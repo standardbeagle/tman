@@ -698,10 +698,7 @@ public static class Runner
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
 #endif
-            Store.Save(record);
-            // after the record is final: the digest reports the outcome, so it cannot be written
-            // until the outcome is decided, and a killed run needs a digest as much as a failed one
-            log?.Complete(record);
+            SaveOutcome(record, log);
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
@@ -724,9 +721,18 @@ public static class Runner
         record.State = RunState.StartFailed;
         record.KillReason = reason;
         log?.Write($"tman: {reason}{Environment.NewLine}");
-        try { Store.Save(record); }
-        finally { log?.Complete(record); }
+        SaveOutcome(record, log);
         return ExitCodeFor(record);
+    }
+
+    /// <summary>
+    /// Puts a decided outcome on disk, and what the log keeps of it: the digest first, then the record. Whoever
+    /// sees the run ended looks for the digest, and none there reads as a pass.
+    /// </summary>
+    static void SaveOutcome(RunRecord record, RunLog? log)
+    {
+        if (log is null) Store.Save(record);
+        else log.Complete(record, () => Store.Save(record));
     }
 
     /// <summary>The exit a finished <paramref name="record"/> reports, queued runs that never started included.</summary>

@@ -188,13 +188,19 @@ public sealed class RunLog : IDisposable
     /// <summary>
     /// Closes the log and, when the run did not pass, writes the digest beside it. Announces the
     /// digest path on stderr: an agent that only reads the tail of a run's console output still
-    /// learns where the detail is.
+    /// learns where the detail is. <paramref name="save"/> puts the outcome on disk, once the digest is there:
+    /// the record saying the run failed is what sends a reader (`tman watch`, a supervisor) to the digest, whose
+    /// absence reads as a pass. Trimming the logs waits until after it, for no reader needs that.
     /// </summary>
-    public void Complete(RunRecord record)
+    public void Complete(RunRecord record, Action? save = null)
     {
         lock (_gate)
         {
-            if (_closed) return;
+            if (_closed)
+            {
+                save?.Invoke();
+                return;
+            }
             _closed = true;
             if (_captureError is null)
             {
@@ -218,15 +224,14 @@ public sealed class RunLog : IDisposable
         try
         {
             var passed = record.State == RunState.Exited && record.ExitCode == 0;
-            if (!passed)
+            try
             {
-                try
-                {
-                    File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
-                    Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                if (!passed) WriteDigest(record);
+            }
+            finally
+            {
+                // whatever became of the digest, the outcome is saved
+                save?.Invoke();
             }
             KeepToPolicy(passed);
         }
@@ -234,6 +239,18 @@ public sealed class RunLog : IDisposable
         {
             _hold.Dispose();
         }
+    }
+
+    /// <summary>The digest beside the log, and where it is on stderr. One that cannot be written fails nothing.</summary>
+    void WriteDigest(RunRecord record)
+    {
+        try
+        {
+            File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
+            Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>

@@ -25,6 +25,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A failed run's digest is there by the time the run reads as failed.** The record said the run had ended before its `.fail.log` was written, so a
+  `tman watch` reader that looked for the digest at once could find none, which reads as a pass. A record that could not be saved left no digest at all.
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
