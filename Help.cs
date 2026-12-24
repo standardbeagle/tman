@@ -281,7 +281,7 @@ public static class Help
             """
             Ends a hold, recording it released (endReason "released", exit status 0) rather than
             killed. A hold --wait left is ended at once; one a tman process keeps is asked to end
-            and does within a second (killed after 5s if not). Refuses anything that is not a hold:
+            and does within a second (its process is killed after 5s if not). Refuses anything that is not a hold:
             a run is ended with `tman kill`. Holds are named by id or id prefix, never by name.
 
             A hold books for work tman does not run, and the owner tman samples may not be that work

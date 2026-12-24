@@ -1822,11 +1822,11 @@ fine — but it will not be the thing keeping that fleet in order.
 ```sh
 ./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
 ./test --tier models        # the statewalk models: the four models-* tiers (named only; CI runs each as its own job on every PR and push to main)
-./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
+./test --tier admission     # what starts past the bookings, on replayed fleet numbers: the two admission-* tiers, ~50 min (named only; CI runs each as its own job)
 ./test --tier races         # the race models: the three races-* tiers (named only; CI runs each as its own job too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers
-./test all                  # the full suite: every tier
+./test all                  # the full suite: every tier but admission's (./test --tier admission)
 ./test --select <test id>   # the tests whose id contains it, in whichever tier holds them
 tman unit                   # the xUnit suite alone, as plain `dotnet test` (what the ci workflow runs)
 ```

@@ -82,7 +82,7 @@ static class PrivateTmp
         catch (DirectoryNotFoundException) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"tman: could not remove the run's temp dir {dir}: {e.Message}");
+            Runner.Say($"tman: could not remove the run's temp dir {dir}: {e.Message}");
         }
     }
 
