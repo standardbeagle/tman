@@ -27,7 +27,8 @@ public static class Reaper
         var reaped = ReapOrphans(quiet);
         // a runner that died between marking its start and saving its record left a mark nothing takes back: a child naming
         // it would wait out ParentStartDeadline for a record that is not coming, and a release of its hold would see it for good
-        Store.SweepStartingMarks();
+        // (the command it had started, if it got that far, is ended with it)
+        Store.SweepStartingMarks(quiet);
         // and a release killed mid-scan left its mark: once its releaser is gone it stops no run, and goes
         Store.SweepReleasingMarks();
         History.Sweep();
@@ -70,12 +71,15 @@ public static class Reaper
     internal static List<RunRecord> ReapOrphans(IEnumerable<RunRecord> seen, bool quiet)
     {
         var reaped = new List<RunRecord>();
-        foreach (var r in seen)
+        foreach (var was in seen)
         {
-            if (r.IsFinished) continue;
+            if (was.IsFinished) continue;
             // a live runner owns its record, outcome included: it saves the copy it holds every
             // tick, so an outcome written here would be lost to its next save
-            if (RunnerAlive(r)) continue;
+            if (RunnerAlive(was)) continue;
+            // that runner is gone, so what the record says now is the last it wrote: a run read while it was queued may
+            // have started its command since, which the copy does not name
+            if (!Store.TryLoad(was.Id, out var last) || last is not { IsFinished: false } r || RunnerAlive(r)) continue;
 
             if (r.Detached)
             {
@@ -87,21 +91,35 @@ public static class Reaper
 
             // a child still running under a dead runner is killed first, outside the record lock: a kill
             // is not a record write, and a tree slow to die must not hold every other writer up
-            var childAlive = r.State != RunState.Queued
-                             && ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine;
+            // a queued record names no child, but its runner may have died between the child's start and the save that says so:
+            // the starting mark names it then (Store.MarkStarted)
+            Store.StartingMark? mark = null;
+            // a mark that is there and cannot be read may name a command: the next sweep looks again
+            if (r.State == RunState.Queued && !Store.TryReadStarting(r.Id, out mark)) continue;
+            var (childPid, childStartUtc, childStartTicks) = r.State != RunState.Queued ? (r.Pid, r.ChildStartUtc, r.ChildStartTicks)
+                : (mark?.ChildPid ?? 0, mark?.ChildStartUtc, mark?.ChildStartTicks);
+            var started = r.State != RunState.Queued || childPid > 0;
+            var childAlive = started && ProcUtil.Identify(childPid, childStartUtc, childStartTicks) == ProcessIdentity.Mine;
             if (childAlive)
             {
                 if (!quiet)
-                    Console.Error.WriteLine($"tman: reaping orphan pid {r.Pid} ({r.Command}, id {r.Id})");
+                    Console.Error.WriteLine($"tman: reaping orphan pid {childPid} ({r.Command}, id {r.Id})");
                 // part of the tree survived and said why on stderr: the record stays running, so the
                 // next sweep finds whatever is left rather than a run marked reaped that is not
-                if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) continue;
+                if (!ProcUtil.KillTree(childPid, childStartUtc, childStartTicks)) continue;
             }
 
             var ended = Store.ChangeIfStill(r.Id, now =>
             {
                 // judged again on the record as it is: a transfer or a new runner can have made it live
                 if (now.Detached || RunnerAlive(now)) return false;
+                if (now.State == RunState.Queued && started)
+                {
+                    // the save its runner died before: this run was no longer waiting, and its end is a started run's
+                    now.State = RunState.Running;
+                    (now.Pid, now.ChildStartUtc, now.ChildStartTicks) = (childPid, childStartUtc, childStartTicks);
+                    if (childStartUtc is { } at) now.StartedUtc = at;
+                }
                 if (now.State == RunState.Queued)
                 {
                     // a waiter has no child: nothing to kill, only an outcome nobody else will write
@@ -125,6 +143,8 @@ public static class Reaper
                 now.HeartbeatUtc = DateTime.UtcNow;
                 return true;
             });
+            // the mark has said what it was for: the command it names is over, and the record says so
+            if (ended is not null) Store.ClearStarting(ended.Id);
             if (ended is { State: RunState.Reaped }) reaped.Add(ended);
         }
         return reaped;

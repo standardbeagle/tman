@@ -115,6 +115,8 @@ sealed partial class TmanDriver : IAsyncDisposable
     readonly Dictionary<string, Launched> _launched = new();
     /// <summary>The race models' other processes (a sweep, a pass), by instance: paused at a seam, or done.</summary>
     readonly Dictionary<string, Process> _helpers = new();
+    /// <summary>race-start: the pid of a run's command, which says it itself. tman's record does not, and that it may not is the race.</summary>
+    readonly Dictionary<string, int> _commands = new();
     JsonArray? _listCache;
 
     sealed record Launched(Process Tman, string Fifo, string Log, Process? Owner);
@@ -172,6 +174,10 @@ sealed partial class TmanDriver : IAsyncDisposable
             }
         }
         _launched.Clear();
+        foreach (var pid in _commands.Values.Where(Runs))
+            try { using var left = Process.GetProcessById(pid); left.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException) { }
+        _commands.Clear();
         if (_home.Length > 0)
         {
             var dir = Path.GetDirectoryName(_home)!;
@@ -309,6 +315,45 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await TmanAsync(["list"]);
                 await SettleAsync(expect);
                 return Reply.Done();
+
+            // race-start: a run held with its command running and its record not yet saying so
+            case ("Run", "startHeld"):
+            {
+                if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                Arm("runner.started");
+                var l = await StartRunAsync(inst, ["--queue", "q", "--name", inst], script: "echo $$ > \"$0.new\"; mv \"$0.new\" \"$0.pid\"; read x < \"$0\"; exit \"$x\"");
+                if (await HoldAsync("runner.started", l.Tman) is { } why) return Reply.Fault($"{inst} never reached runner.started: {why}");
+                var since = DateTime.UtcNow;
+                while (!File.Exists(l.Fifo + ".pid"))
+                {
+                    if (DateTime.UtcNow - since > Settle) return Reply.Fault($"{inst}'s command has not said its pid after {Settle.TotalSeconds}s");
+                    await Task.Delay(20);
+                }
+                _commands[inst] = int.Parse(await File.ReadAllTextAsync(l.Fifo + ".pid"));
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Run", "recorded") or ("Run", "runnerKilled"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("runner.started", l.Tman)) return Reply.Unsupported($"{inst} is not held at runner.started");
+                if (action == "recorded") Go("runner.started", l.Tman);
+                else
+                {
+                    l.Tman.Kill();   // SIGKILL, tman alone: its command is left running
+                    await l.Tman.WaitForExitAsync();
+                }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Sweep", "sweep"):
+            {
+                if (_helpers.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                var p = Start(_tman, ["list"], null);
+                _helpers[inst] = p;
+                await p.WaitForExitAsync().WaitAsync(Settle);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
 
             // a sweep: `tman list`, held just after it read the store
             case ("Sweep", "read"):
@@ -451,13 +496,13 @@ sealed partial class TmanDriver : IAsyncDisposable
     }
 
     /// <summary>Starts a run of the FIFO command with the given flags, without waiting for its record.</summary>
-    async Task<Launched> StartRunAsync(string inst, string[] flags, string program = "sh")
+    async Task<Launched> StartRunAsync(string inst, string[] flags, string program = "sh", string script = "read x < \"$0\"; exit \"$x\"")
     {
         var fifo = Path.Combine(_work, $"{inst}.ctl");
         var mk = await RunAsync("mkfifo", [fifo], TimeSpan.FromSeconds(5));
         if (mk.Code != 0) throw new InvalidOperationException($"mkfifo: {mk.Err}");
         var log = Path.Combine(_work, $"{inst}.log");
-        List<string> args = ["run", "--max-parallel", "16", "--label", $"sw={inst}", .. flags, "--", program, "-c", "read x < \"$0\"; exit \"$x\"", fifo];
+        List<string> args = ["run", "--max-parallel", "16", "--label", $"sw={inst}", .. flags, "--", program, "-c", script, fifo];
         var tman = Start("/bin/sh", ["-c", "exec \"$@\" </dev/null >\"$SW_LOG\" 2>&1", "sh", _tman, .. args], log);
         var l = new Launched(tman, fifo, log, null);
         _launched[inst] = l;
@@ -649,7 +694,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             foreach (var e in expect)
             {
                 var rec = IsHelper(e.Machine) ? null : await RecordAsync(e.Instance);
-                var seen = rec == null ? HelperState(e.Machine, e.Instance) ?? "Absent" : StateOf(e.Machine, rec);
+                var seen = rec == null ? HelperState(e.Machine, e.Instance) ?? "Absent" : Seen(e.Machine, e.Instance, rec);
                 if (seen != ObservedAs(e.To)) { all = false; break; }
             }
             if (all) return;
@@ -681,7 +726,26 @@ sealed partial class TmanDriver : IAsyncDisposable
         var fields = new Dictionary<string, JsonNode?>();
         if (rec["tmanExit"] is { } exit) fields["exit"] = exit.GetValue<int>();
         fields["reported"] = rec["usageReported"]?.GetValue<bool>() == true ? 1 : 0;
-        return Reply.Ok(StateOf(machine, rec), fields);
+        return Reply.Ok(Seen(machine, inst, rec), fields);
+    }
+
+    /// <summary><see cref="StateOf"/>, and for a run whose command the driver knows (race-start), whether that still runs.</summary>
+    string Seen(string machine, string inst, JsonNode rec)
+    {
+        var state = StateOf(machine, rec);
+        if (!_commands.TryGetValue(inst, out var pid) || !Runs(pid)) return state;
+        return state switch { "Queued" => "Starting", "Running" => state, _ => "Unowned" };
+    }
+
+    /// <summary>True while <paramref name="pid"/> runs; one that has ended and waits to be reaped does not.</summary>
+    static bool Runs(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            return stat[stat.LastIndexOf(')') + 2] is not ('Z' or 'X');
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     static string StateOf(string machine, JsonNode rec)
@@ -721,6 +785,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             (_, "cancelled") => "Cancelled",
             (_, "max-time") => "TimedOut",
             (_, "stall") => "Stalled",
+            (_, "reaped") => "Reaped",
             _ => $"Other({state}/{end}/{killReason})",
         };
     }

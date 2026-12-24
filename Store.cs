@@ -1018,6 +1018,23 @@ public static class Store
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { if (required) throw Unwritable(e); }
     }
 
+    /// <summary>
+    /// Says in the starting mark that the command runs, as <paramref name="pid"/>: until the record is saved the mark is all that
+    /// knows of it, and should the runner die there, the next sweep ends the process it names (<see cref="SweepStartingMarks"/>,
+    /// <see cref="Reaper.ReapOrphans(bool)"/>) rather than leave it running with nothing that lists it, kills it or books it.
+    /// What is left is the moment between the process's start and this, and the sweep of an older tman, which drops the mark
+    /// unread. Best effort, as an optional <see cref="MarkStarting"/> is.
+    /// </summary>
+    internal static void MarkStarted(string id, string? parentId, string? outerId, int pid, DateTime startUtc, long? startTicks)
+    {
+        try
+        {
+            WriteMark(StartingPathFor(id), RunnerLines() + $"parent={parentId ?? ""}\nouter={outerId ?? ""}\n" +
+                $"child={pid}\nchildstart={startUtc.Ticks}\nchildticks={startTicks?.ToString(CultureInfo.InvariantCulture) ?? ""}\n");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     /// <summary>The lines that name this process as a mark's writer: its pid and its start, which a reader checks it still is.</summary>
     static string RunnerLines()
     {
@@ -1057,12 +1074,22 @@ public static class Store
     /// </summary>
     internal static TimeSpan UnnamedMarkLife = TimeSpan.FromSeconds(60);
 
-    /// <summary>What a starting mark says: its runner, and the runs the starting run is the work of.</summary>
+    /// <summary>
+    /// What a starting mark says: its runner, the runs the starting run is the work of, and the command's process once it runs
+    /// (<see cref="MarkStarted"/>; <see cref="ChildPid"/> is 0 before that).
+    /// </summary>
     internal sealed record StartingMark(string Id, int Pid, DateTime? RunnerStartUtc, long? RunnerStartTicks, string? ParentId, string? OuterId,
-        DateTime WrittenUtc);
+        DateTime WrittenUtc, int ChildPid, DateTime? ChildStartUtc, long? ChildStartTicks);
 
     /// <summary>The starting mark of run <paramref name="id"/>, or null when there is none (or it cannot be read).</summary>
     internal static StartingMark? ReadStarting(string id) => ReadStartingAt(StartingPathFor(id), id);
+
+    /// <summary>As <see cref="ReadStarting"/>, but false where a mark is there and cannot be read just now.</summary>
+    internal static bool TryReadStarting(string id, out StartingMark? mark)
+    {
+        mark = ReadStarting(id);
+        return mark is not null || !File.Exists(StartingPathFor(id));
+    }
 
     static StartingMark? ReadStartingAt(string path, string id)
     {
@@ -1071,9 +1098,9 @@ public static class Store
             var written = File.GetLastWriteTimeUtc(path);
             // shared as every store reader is, so a runner renaming its mark over this one is never refused by the read
             var text = ReadShared(path);
-            int pid = 0;
-            DateTime? start = null;
-            long? ticks = null;
+            int pid = 0, childPid = 0;
+            DateTime? start = null, childStart = null;
+            long? ticks = null, childTicks = null;
             string? parent = null, outer = null;
             foreach (var line in text.Split('\n'))
             {
@@ -1083,15 +1110,21 @@ public static class Store
                 switch (key)
                 {
                     case "pid": int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out pid); break;
-                    case "start" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var t)
-                                      && t is >= 0 && t <= DateTime.MaxValue.Ticks:
-                        start = new DateTime(t, DateTimeKind.Utc); break;
-                    case "ticks" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var k): ticks = k; break;
+                    case "child": int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out childPid); break;
+                    case "start" or "childstart" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var t)
+                                                      && t is >= 0 && t <= DateTime.MaxValue.Ticks:
+                        if (key == "start") start = new DateTime(t, DateTimeKind.Utc);
+                        else childStart = new DateTime(t, DateTimeKind.Utc);
+                        break;
+                    case "ticks" or "childticks" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var k):
+                        if (key == "ticks") ticks = k;
+                        else childTicks = k;
+                        break;
                     case "parent" when value.Length > 0: parent = value; break;
                     case "outer" when value.Length > 0: outer = value; break;
                 }
             }
-            return new StartingMark(id, pid, start, ticks, parent, outer, written);
+            return new StartingMark(id, pid, start, ticks, parent, outer, written, childPid, childStart, childTicks);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -1129,16 +1162,28 @@ public static class Store
 
     /// <summary>
     /// Removes the starting marks no start is behind any more: the runner died before it could take its mark back, so nothing
-    /// will. A run whose record is saved never needed its mark, and loses it too. Returns how many went.
+    /// will. A command such a mark names is ended first; where part of it could not be, the mark stays, for the next sweep.
+    /// While an unfinished record of the run is there the mark stays too: a live runner may be about to write its command into
+    /// it, and with the runner gone it is <see cref="Reaper.ReapOrphans(bool)"/> that ends the command and says so in the
+    /// record. A live runner's mark goes once its record is past the queue: that one names the command. Returns how many went.
     /// </summary>
-    internal static int SweepStartingMarks()
+    internal static int SweepStartingMarks(bool quiet = true)
     {
         var removed = 0;
         foreach (var path in StartingMarkPaths())
         {
             var id = Path.GetFileNameWithoutExtension(path);
-            if (ReadStartingAt(path, id) is not { } m) continue;
-            if (StartUnderWay(m) && !File.Exists(Path.Combine(RunsDir, id + ".json"))) continue;
+            if (ReadStartingAt(path, id) is not { } m || !TryLoad(id, out var record)) continue;
+            if (StartUnderWay(m))
+            {
+                if (record is null or { State: RunState.Queued }) continue;
+            }
+            else if (record is { IsFinished: false }) continue;
+            else if (m.ChildPid > 0 && ProcUtil.Identify(m.ChildPid, m.ChildStartUtc, m.ChildStartTicks) == ProcessIdentity.Mine)
+            {
+                if (!quiet) Console.Error.WriteLine($"tman: reaping orphan pid {m.ChildPid} (id {id}): its tman died before it recorded it");
+                if (!ProcUtil.KillTree(m.ChildPid, m.ChildStartUtc, m.ChildStartTicks)) continue;
+            }
             if (Delete(path)) removed++;
         }
         return removed;
