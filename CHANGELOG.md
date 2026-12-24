@@ -27,8 +27,8 @@ below 1.0, behavior changes land in minor releases.
 
 - **The end of a run's output reaches its log when nothing reads tman's own output.** With tman's output going to a paused pager or a stalled ssh session,
   the last lines a run wrote, usually its failure summary, were missing from the log and the digest, and the message blamed a process holding the
-  output. The log is now written first and to the end, and tman says that its output was not being read. A stalled stderr no longer keeps the run's outcome
-  off the record, and its slot taken.
+  output. The log is now written first and to the end, and tman says that its output was not being read. The lines tman itself says while a command
+  runs and as it ends wait two seconds at most, so a stderr nobody reads no longer keeps a finished run off the record and its slot taken.
 - **A failed run's digest is there by the time the run reads as failed.** The record said the run had ended before its `.fail.log` was written, so a
   `tman watch` reader that looked for the digest at once could find none, which reads as a pass. A record that could not be saved left no digest at all.
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so

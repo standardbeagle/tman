@@ -77,4 +77,67 @@ public sealed class OutputEndTests : IDisposable
         Assert.Contains("test_last", digest);
         Assert.Equal(1, record.ExitCode);
     }
+
+    /// <summary>A sink whose every write waits to be let through, and says that it is there.</summary>
+    sealed class Gated : StringWriter
+    {
+        public SemaphoreSlim Entered { get; } = new(0);
+        public SemaphoreSlim LetOne { get; } = new(0);
+        public override void Write(ReadOnlySpan<char> buffer)
+        {
+            Entered.Release();
+            LetOne.Wait();
+            base.Write(buffer);
+        }
+    }
+
+    /// <summary>More than the pump takes in two reads of at most 4096 characters.</summary>
+    static readonly string s_someReads = new string('a', 4096) + new string('b', 4096) + new string('c', 4096);
+
+    static StreamReader Stream(string text) => new(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)));
+
+    static async Task Within(Task task) => await task.WaitAsync(TimeSpan.FromSeconds(60));
+
+    [Fact]
+    public async Task ASlowReader_GetsTheRest_AndOneThatStoppedIsGivenUp()
+    {
+        using var log = RunLog.Open(_repo.Path, "test", "test", "sh")!;
+        var sink = new Gated();
+        using var stop = new CancellationTokenSource();
+        var pump = new OutputPump(Stream(s_someReads), sink, log, _ => { }, stop.Token).Start();
+        await Within(sink.Entered.WaitAsync());
+        pump.StartGrace();
+        sink.LetOne.Release();
+        await Within(sink.Entered.WaitAsync());
+
+        // it took the first read in this grace, and stands in the second
+        Assert.True(pump.GoesOnAfterGrace(waitForSlowReader: true));
+        Assert.False(pump.SinkStuck);
+
+        // nothing in the next. A run stopped by its user still has the end of its output logged
+        stop.Cancel();
+        Assert.True(pump.GoesOnAfterGrace(waitForSlowReader: true));
+        Assert.True(pump.SinkStuck);
+        await Within(pump.Read);
+        log.Dispose();
+        Assert.Equal(s_someReads, File.ReadAllText(log.LogPath));
+        sink.LetOne.Release(3);
+    }
+
+    /// <summary>A sink that fails, as a file on a full disk does.</summary>
+    sealed class Broken : StringWriter
+    {
+        public override void Write(ReadOnlySpan<char> buffer) => throw new IOException("No space left on device");
+    }
+
+    [Fact]
+    public async Task ASinkThatFails_DoesNotEndTheReading()
+    {
+        using var log = RunLog.Open(_repo.Path, "test", "test", "sh")!;
+        var pump = new OutputPump(Stream(s_someReads), new Broken(), log, _ => { }, CancellationToken.None).Start();
+        await Within(pump.Read);
+        log.Dispose();
+        Assert.Equal(s_someReads, File.ReadAllText(log.LogPath));
+        Assert.False(pump.SinkStuck);
+    }
 }

@@ -72,4 +72,49 @@ public sealed class DigestOrderTests : IDisposable
         using var next = RunLog.Open(_repo.Path, "test", "test", "sh");
         Assert.NotNull(next);
     }
+
+    /// <summary>A log whose last lines cannot be written out, as on a disk that filled up at the end.</summary>
+    sealed class FailingFlush : MemoryStream
+    {
+        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("No space left on device");
+        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("No space left on device");
+    }
+
+    /// <summary>A stderr that cannot be written, and that says whether the outcome was saved when it was tried.</summary>
+    sealed class BrokenStderr(Func<bool> saved) : StringWriter
+    {
+        public List<(string Line, bool Saved)> Tried { get; } = [];
+        public override void WriteLine(string? value)
+        {
+            Tried.Add((value ?? "", saved()));
+            throw new IOException("Broken pipe");
+        }
+    }
+
+    [Fact]
+    public void WhatWentWrongWithTheLog_IsSaidOnceTheOutcomeIsSaved_AndAStderrThatFailsCostsNothing()
+    {
+        var log = RunLog.Open(_repo.Path, "test", "test", "sh", path =>
+        {
+            File.WriteAllText(path, "");
+            return new FailingFlush();
+        })!;
+        log.Write("in the writer's buffer until the log is closed");
+        var saved = false;
+        var stderr = new BrokenStderr(() => saved);
+        var prevErr = Console.Error;
+        Console.SetError(stderr);
+        try
+        {
+            log.Complete(new RunRecord { Id = "abc123", Command = "sh", Args = [], State = RunState.Exited, ExitCode = 1 }, () => saved = true);
+        }
+        finally { Console.SetError(prevErr); }
+
+        Assert.Collection(stderr.Tried,
+            t => { Assert.Contains("No space left on device", t.Line); Assert.True(t.Saved); },
+            t => { Assert.Contains("failures logged to", t.Line); Assert.True(t.Saved); });
+        Assert.Contains("capture:  failed", File.ReadAllText(DigestPath));
+        using var next = RunLog.Open(_repo.Path, "test", "test", "sh");
+        Assert.NotNull(next);
+    }
 }
