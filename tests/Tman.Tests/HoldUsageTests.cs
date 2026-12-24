@@ -125,6 +125,9 @@ public class HoldUsageTests : IDisposable
         Assert.Null(HoldUsage.ActiveAt(run, now));                     // a record from a tman before this
         run.ActiveUtc = T0.AddMinutes(5);
         Assert.Equal(T0.AddMinutes(5), HoldUsage.ActiveAt(run, now));
+        run.HeartbeatUtc = now.AddMinutes(-11);                        // its own tman stopped writing
+        Assert.Null(HoldUsage.ActiveAt(run, now));
+        run.HeartbeatUtc = now;
         run.State = RunState.Exited;
         Assert.Null(HoldUsage.ActiveAt(run, now));
     }

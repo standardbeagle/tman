@@ -138,7 +138,8 @@ internal static class HoldUsage
     internal static DateTime? ActiveAt(RunRecord r, DateTime now)
     {
         if (r.IsFinished || Capacity.RunsOnPeer(r)) return null;
-        if (!r.Hold) return r.ActiveUtc;
+        // a runner that stopped writing (stopped, killed, a machine asleep) leaves its last value behind: that is no hung work
+        if (!r.Hold) return Fresh(r.HeartbeatUtc, now) ? r.ActiveUtc : null;
         if (SampledPid(r) is null) return null;
         var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
         return u is { UsageAtUtc: { } at } && Fresh(at, now) ? u.UsageBusyUtc : null;

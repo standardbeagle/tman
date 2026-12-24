@@ -417,6 +417,7 @@ public static class Runner
         var lastJiffies = haveSample ? prevSample.CpuJiffies : -1;
         var prevSampleTick = prevTick;
         var sampleFailures = 0;
+        DateTime? lastActive = null;
         var treeDiag = "unknown";
         var memPressure = new MemPressure();
         var samples = RunSampler.ForRun();
@@ -517,8 +518,11 @@ public static class Runner
                 if (progressed)
                 {
                     lastProgress = now;
-                    record.ActiveUtc = nowUtc;
+                    lastActive = nowUtc;
                 }
+                // a tree tman cannot read may be busy: say nothing of it, as --stall does not judge it by its first failed samples.
+                // The next sample is compared with the last one that worked, so what it did meanwhile still counts
+                record.ActiveUtc = sampleFailures < SampleFailLimit ? lastActive : progressed ? nowUtc : null;
 
                 // the sample fails mostly because the child is exiting, so this read must survive that
                 if (!sampleOk)
