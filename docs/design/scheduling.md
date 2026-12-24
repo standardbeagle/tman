@@ -396,7 +396,8 @@ Every policy below applies one of these.
   does not (INV-D3).
 - **S3d. Every pass says why.** A start that goes before an earlier waiter of its queue writes `passed` to `measured.jsonl`: the first waiter it went before, how many there
   were, how long that one has waited and for what room, and the rule that allowed it. Before this only passes that relied on a drainer's projection, or that a limit
-  would have refused, left a trace, so the reason for the others had to be worked out from the bookings. It decides nothing. **No limit on the number of
+  would have refused, left a trace, so the reason for the others had to be worked out from the bookings. It decides nothing. Not recorded: a hold for
+  work that already runs, a pass in a second queue the run also books, and going before a waiter that its class or another queue's slot holds back. **No limit on the number of
   passes:** the cutoff (S2) is that limit, counted in delay and not in starts, and its replay gave no reason to turn it on (§17.1).
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine

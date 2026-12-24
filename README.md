@@ -578,7 +578,8 @@ in seconds in line). The cutoff holds nothing back: `measured.jsonl` gets `pass-
 would have waited if a CI job's hold drained for runs too, and `drainer-started` with how late the waiting run then starts.
 
 Every start that goes before an earlier waiter is recorded as `passed` in `measured.jsonl`, with that waiter (`behind`), how many were passed
-(`behindCount`) and the rule that allowed it (`why`).
+(`behindCount`) and the rule that allowed it (`why`). Not recorded: a hold for work that already runs, a pass in a second queue the run also books,
+and going before a waiter that its class or another queue's slot holds back.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
 
