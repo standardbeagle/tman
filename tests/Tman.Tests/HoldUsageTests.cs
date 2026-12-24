@@ -886,6 +886,35 @@ public class HoldUsageTests : IDisposable
     }
 
     [Fact]
+    public void AVirtualMachineThatIsGone_IsChargedItsWholeBookingAtOnce()
+    {
+        var r = VmHold();
+        for (var m = 0; m <= 70; m += 5) VmSample(r, T0.AddMinutes(m), 4242, 50_000, 6_000);
+        Assert.Equal(0, Measured.ToComeMb(r, T0.AddMinutes(70)));
+        VmSample(r, T0.AddMinutes(71), null);
+        Assert.Equal(6144, Measured.ToComeMb(r, T0.AddMinutes(71)));
+        Assert.Equal(6_000, r.PeakMemMb);                                        // what the hold reports in the end stays
+    }
+
+    [Fact]
+    public void AVirtualMachineStartedAgain_ThatStillGrows_IsNotLevel()
+    {
+        var r = VmHold();
+        VmSample(r, T0, 4242, 50_000, 6_000);
+        for (var m = 0; m <= 90; m += 5) VmSample(r, T0.AddMinutes(5 + m), 5151, 1_000, 1_000 + 25 * m);
+        Assert.Equal(6144 - 3_250, Measured.ToComeMb(r, T0.AddMinutes(95)));     // far under the last one's peak, and rising
+    }
+
+    [Fact]
+    public void AnOlderTmansReadingOfTheOwner_SaysNothingOfTheMachine()
+    {
+        var r = VmHold();
+        (r.PeakMemMb, r.UsageAtUtc, r.UsagePeakUtc, r.UsageBusyUtc) = (3, T0.AddHours(3), T0, T0);
+        Assert.Null(HoldUsage.IdleSince(r, T0.AddHours(3)));
+        Assert.Equal(6144, Measured.ToComeMb(r, T0.AddHours(3)));
+    }
+
+    [Fact]
     public void ASweepStoresWhatItReadOfAVirtualMachine()
     {
         var r = VmHold();
@@ -895,6 +924,8 @@ public class HoldUsageTests : IDisposable
         HoldUsage.Sampler = p => p == 4242 ? Tree(100, 5_000) : Tree(1, 3);
         HoldUsage.SampleDetached([r]);
         Assert.Equal(1_144, Measured.ToComeMb(r, DateTime.UtcNow));
+        var side = HoldUsage.ReadSide(r.Id)!;
+        Assert.Equal((4242, 5_000L, 5_000L), (side.UsageVmPid, side.UsageVmMemMb, side.UsageVmPeakMb));
     }
 
     [Fact]
@@ -907,5 +938,8 @@ public class HoldUsageTests : IDisposable
         Assert.False(HoldUsage.RunsVm(Argv("-name", "win-a12"), "win-a1"));
         Assert.False(HoldUsage.RunsVm(Argv("-drive", "win-a1"), "win-a1"));
         Assert.False(HoldUsage.RunsVm(Argv("-name"), "win-a1"));
+        Assert.True(HoldUsage.RunsVm(["/usr/bin/kvm", "-name", "win-a1"], "win-a1"));
+        Assert.False(HoldUsage.RunsVm(["/usr/bin/tail", "-name", "win-a1"], "win-a1"));
+        Assert.False(HoldUsage.RunsVm([], "win-a1"));
     }
 }

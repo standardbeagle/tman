@@ -1399,7 +1399,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   happens while the machine is slowed, and a starving one stays within 1.25 × the budget; from `B` nothing in A9 holds a starving waiter (`recent-peak.kdl`:
   `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter`; the waiting without the bound is a deadlock). Tests: `RecentPeakTests`.
 - `INV-A10 a-virtual-machine-is-charged-once`: with a reading of the machine as it is, its hold's memory in use and still to come add up to its booking (or to
-  its use, where that is more); without a reading, all of its booking is still to come.
+  its use, where that is more); without a reading, all of its booking is still to come. Except that a machine whose
+  memory has been level for an hour is expected to take no more, as any hold.
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,

@@ -429,6 +429,8 @@ public sealed class RunRecord
     /// <summary>A virtual machine's hold: the process that ran the machine at <see cref="UsageAtUtc"/>, and the memory it had then.</summary>
     public int? UsageVmPid { get; set; }
     public long? UsageVmMemMb { get; set; }
+    /// <summary>The most memory that process has had: a machine started again rises from nothing, whatever <see cref="PeakMemMb"/> the last one left.</summary>
+    public long? UsageVmPeakMb { get; set; }
     /// <summary>When a sample last showed a hold's highest memory rising: what <see cref="HoldUsage.Level"/> reads.</summary>
     public DateTime? UsagePeakUtc { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
