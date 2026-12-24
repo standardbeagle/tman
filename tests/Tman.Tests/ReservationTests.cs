@@ -341,6 +341,26 @@ public class ReservationTests : IDisposable
         Assert.Contains("past the starvation bound (", text);
     }
 
+    [Fact]
+    public void AReservationItsClassHolds_PassesToTheNextReserver_AndDrainsNothingAlone()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        var held = Wait("classheld001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(3), reserve: true);
+        held.Waiting = new() { Class = "heavy" };
+        Store.Save(held);
+        Wait("reserver0002", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        var q = Report(out var text);
+        Assert.True(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(("reserver0002", "reservation"), Head(q));
+        Assert.Contains("draining for a reservation by reserver0002", text);
+
+        Clear("reserver0002");
+        q = Report(out text);
+        Assert.False(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, q.GetProperty("reservation").ValueKind);
+        Assert.DoesNotContain("draining for", text);
+    }
+
     static JsonElement Report(out string said)
     {
         var now = DateTime.UtcNow;

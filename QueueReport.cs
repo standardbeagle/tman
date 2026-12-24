@@ -99,7 +99,7 @@ public static class QueueReport
         var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits, startOf);
         var admits = mode == Config.Switch.On ? byRoom : booked0;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
-        var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
+        var reservation = Admission.ReservationOf(queue, Admission.LineOnly(all), admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
         var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null;
         admits &= !refused;
@@ -179,7 +179,7 @@ public static class QueueReport
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
                 // unless they end before the run it drains for could start, or fit beside it
-                w.WriteBoolean("draining", q.DrainingFor is not null || q.Reservation is not null);
+                w.WriteBoolean("draining", q.DrainingFor is not null);
                 if (q.DrainingFor is { } head)
                 {
                     w.WriteStartObject("drainingFor");

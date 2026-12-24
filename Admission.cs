@@ -1141,21 +1141,27 @@ public static class Admission
     /// </summary>
     internal static (RunRecord Run, bool Reserved)? DrainingFor(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, DateTime now)
     {
-        var elsewhere = BlockedByAlsoQueue(all);
-        // the class that holds a waiter is what the last pass that judged it recorded
-        var line = all.Where(r => r.Queue == queue.Name && r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
-            && Reaper.RunnerAlive(r) && !elsewhere.Contains(r.Id) && r.Waiting?.Class is null).ToList();
+        var line = LineOnly(all).Where(r => r.Queue == queue.Name && r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
+            && Reaper.RunnerAlive(r)).ToList();
         var holder = ReservationHolder(queue.Name, line, now)?.Id;
         var first = line.Where(r => (r.Id == holder || PastBackfill(r, queue, now) && DrainsForRuns(r))
                 && KeepsPlaceAgainstRuns(r, queue, admitted, w => StartReachable(w, queue, admitted, outside), Fits))
             .OrderBy(r => LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault();
         return first is null ? null : (first, first.Id == holder);
 
-        bool Fits(RunRecord w)
-        {
-            StartEta(CostOf(w), admitted, outside, queue, now, out _, out var fits, waiter: w);
-            return fits;
-        }
+        // by the bookings; one that fits only the measured room starts at the next pass anyway
+        bool Fits(RunRecord w) => StartEta(CostOf(w), admitted, outside, queue, now, out _, out var fits, waiter: w) is { } eta && fits && eta <= now;
+    }
+
+    /// <summary>
+    /// <paramref name="all"/> without the waiters a pass leaves out of the line: those another queue's slot or their class holds, which hold
+    /// nobody back and no reservation. The class is what the last pass recorded, so a report can be one pass behind, and does not know it
+    /// while the pressure gate is shut.
+    /// </summary>
+    internal static List<RunRecord> LineOnly(List<RunRecord> all)
+    {
+        var elsewhere = BlockedByAlsoQueue(all);
+        return all.Where(r => r.AdmittedUtc is not null || !elsewhere.Contains(r.Id) && r.Waiting?.Class is null).ToList();
     }
 
     /// <summary>
