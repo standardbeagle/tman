@@ -1016,9 +1016,9 @@ public static partial class Program
                         now.Released = true;
                         return true;
                     });
-                    if (end == Reaper.HoldEnd.Busy)
+                    if (Reaper.NotLookedAt(end) is { } unknown)
                     {
-                        Console.Error.WriteLine($"tman: hold {r.Id} not released: {HoldTransfer.LockBusy}");
+                        Console.Error.WriteLine($"tman: hold {r.Id} not released: {unknown}");
                         Store.ClearReleasing(releasing!);
                         failed++;
                     }

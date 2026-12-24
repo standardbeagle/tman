@@ -163,8 +163,9 @@ public static class Reaper
         // owner, which a kill of the hold must never touch — so its record is ended here
         if (r.Detached)
         {
-            if (EndDetachedHold(r.Id, HoldTransfer.LockWait, now => { now.EndOnKillRequest(reason); return true; }) != HoldEnd.Busy) return true;
-            Console.Error.WriteLine($"tman: hold {r.Id} not ended: {HoldTransfer.LockBusy}");
+            var end = EndDetachedHold(r.Id, HoldTransfer.LockWait, now => { now.EndOnKillRequest(reason); return true; });
+            if (NotLookedAt(end) is not { } why) return true;
+            Console.Error.WriteLine($"tman: hold {r.Id} not ended: {why}");
             return false;
         }
         Store.RequestKill(r.Id, reason);
@@ -205,7 +206,17 @@ public static class Reaper
         Left,
         /// <summary>The owner lock stayed held; nothing was read or written.</summary>
         Busy,
+        /// <summary>Its record is there and could not be read; it may well be live.</summary>
+        Unreadable,
     }
+
+    /// <summary>Why an attempt to end a hold could not say what became of it, for the user; null when it could.</summary>
+    internal static string? NotLookedAt(HoldEnd end) => end switch
+    {
+        HoldEnd.Busy => HoldTransfer.LockBusy,
+        HoldEnd.Unreadable => "its record could not be read; try again",
+        _ => null,
+    };
 
     /// <summary>
     /// Ends the detached hold <paramref name="id"/>. No runner writes its record — the hold has none — so
@@ -225,7 +236,8 @@ public static class Reaper
 #endif
         using var held = HoldTransfer.ClaimOwnerLock(wait);
         if (held is null) return HoldEnd.Busy;
-        if (Store.Load(id) is not { IsFinished: false } r) return HoldEnd.AlreadyEnded;
+        if (!Store.TryLoad(id, out var now)) return HoldEnd.Unreadable;
+        if (now is not { IsFinished: false } r) return HoldEnd.AlreadyEnded;
         if (!r.Detached || !end(r)) return HoldEnd.Left;
         r.HeartbeatUtc = DateTime.UtcNow;
         Store.Save(r);

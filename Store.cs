@@ -679,7 +679,7 @@ public static class Store
     /// space, a home that is not a directory — reported as <see cref="Unwritable"/>. Only IO faults
     /// map; anything else is a defect and propagates as it is.
     /// </summary>
-    static T Writing<T>(Func<T> write)
+    internal static T Writing<T>(Func<T> write)
     {
         try { return write(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw Unwritable(e); }
@@ -785,7 +785,8 @@ public static class Store
     /// Changes the record <paramref name="id"/> on another's behalf, judged on the record as it is NOW, not
     /// on a copy read earlier. THE RULE: <em>a record is changed by anyone but its own live runner only
     /// under <see cref="RecordLockPath"/>, after reading it again there, and a finished record is never
-    /// changed so.</em> A copy read earlier is a guess: between the read and the save its runner can write
+    /// changed so.</em> (A detached hold has no runner; it is ended, and its owner changed, under
+    /// <see cref="HoldOwnerLockPath"/> instead, by the same rule.) A copy read earlier is a guess: between the read and the save its runner can write
     /// the outcome, archive it and exit (archiving deletes the kill request the outcome was made from), and a
     /// save of the copy then replaced a run killed on request (exit 75) with "child exit status unknown"
     /// (exit 130) — the run.kdl failures on beagle-ab, 2026-12-17. The lock orders this writer against every
@@ -977,6 +978,21 @@ public static class Store
 
     /// <summary>The record for <paramref name="id"/>, live or archived; the live copy wins a duplicate.</summary>
     public static RunRecord? Load(string id) => ReadFile(PathFor(id)) ?? ReadFile(ArchivePathFor(id));
+
+    /// <summary>
+    /// As <see cref="Load"/>, for a caller to whom "there is none" and "it cannot be read just now" are different answers:
+    /// false when a file is there and stayed unreadable (another program has it open, no file handle was to be had).
+    /// </summary>
+    internal static bool TryLoad(string id, out RunRecord? record)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            record = Load(id);
+            if (record is not null || !(File.Exists(PathFor(id)) || File.Exists(ArchivePathFor(id)))) return true;
+            if (attempt == 20) return false;
+            Thread.Sleep(10);
+        }
+    }
 
     /// <summary>The record in the store file at <paramref name="path"/>, or null when it cannot be read.</summary>
     internal static RunRecord? LoadPath(string path) => ReadFile(path);

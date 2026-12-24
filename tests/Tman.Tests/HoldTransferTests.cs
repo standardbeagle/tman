@@ -505,4 +505,20 @@ public class HoldTransferSweepTests : IDisposable
         Assert.False(now.KillRequested);
         Assert.Contains($"owner pid {gonePid} exited", now.KillReason);
     }
+
+    /// <summary>A record that is there and cannot be read says nothing of whether the hold ended, so it is not reported as ended.</summary>
+    [Fact]
+    public void AKill_DoesNotTakeAHoldItCannotRead_ForOneThatEnded()
+    {
+        Store.Save(DetachedHold("transfer0007", Environment.ProcessId, ProcUtil.OwnStart()));
+        var seen = Store.Load("transfer0007")!;
+        var file = Path.Combine(_home.Path, "runs", "transfer0007.json");
+        var whole = File.ReadAllText(file);
+        File.WriteAllText(file, whole[..10]);
+
+        Assert.False(Reaper.KillRun(seen, "killed via tman kill"));
+        File.WriteAllText(file, whole);
+        Assert.True(Reaper.KillRun(seen, "killed via tman kill"));
+        Assert.True(Store.Load("transfer0007")!.IsFinished);
+    }
 }
