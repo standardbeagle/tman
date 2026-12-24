@@ -1,7 +1,7 @@
 name: models
 
 # The statewalk models (testwalk.kdl's four `models-*` tiers), race models (its three `races-*` tiers) and the admission models
-# (its `admission` tier): every model checked and every generated scenario run against the Release tman built from the commit,
+# (its two `admission` tiers): every model checked and every generated scenario run against the Release tman built from the commit,
 # the race models' with the pause points only that build carries. A job per tier. They are named-only, so `./test` (the unit
 # tier) leaves them out; this workflow is where they run on every push to main, and on every pull request that touches a file
 # they can be affected by (the `changes` job below).
@@ -12,14 +12,14 @@ name: models
 # a tier shorter. Measured 2026-12-21 against the fleet's 2-core self-hosted runners, where they ran before: each models
 # tier 6-12 min hosted against 16-38 min there, the whole races tier 25 min against a median 42 (one run 71, ending
 # `unreadable` on a driver fault of a starved machine), and the hosted jobs started within 20 s while the self-hosted ones
-# had queued 43-78 min for one of three runners. Only `admission` stays self-hosted (below).
-# A fork's pull request does not run them (`changes` is skipped, and admission would run a stranger's code on a fleet
-# machine); a maintainer's run of the branch does.
+# had queued 43-78 min for one of three runners. The admission tiers followed on
+# 2026-12-24: 50-60 min each time on a runner of the 32-core build machine, whose scenarios mostly wait, and three at once held 5 GB of the memory 46 runs waited for.
+# A fork's pull request does not run them (`changes` is skipped); a maintainer's run of the branch does.
 #
 # A pull request that is merged or closed has its run cancelled: `closed` is one of the events, the concurrency group is the
 # pull request's number (not github.ref, which is the BASE branch once it is merged: #67's closing run joined main's group), so the closing run cancels the one in progress, and every job skips itself on it. Without that a merged
 # pull request's 40-50 minute run kept one of the three shared fleet-linux runners while main's own run queued behind it
-# (2026-12-20: runs of #61, #62 and #63, all merged or closed, held or queued for every runner). Admission is still self-hosted.
+# (2026-12-20: runs of #61, #62 and #63, all merged or closed, held or queued for every runner).
 on:
   push:
     branches: [main]
@@ -59,7 +59,7 @@ jobs:
   # list is of what is NOT covered, so a new kind of file runs them). Fails open: an API error, 3000+ files, a
   # push to main or a dispatch runs them. Seconds long, and hosted so the hosted jobs never queue behind the self-hosted pool for it.
   # `admission` is the other way round: the files an admission pass reads, writes or is reported by, and the models
-  # themselves, since a third long job on every pull request would hold all three of the shared runners. It fails open
+  # themselves, since they are the longest jobs here. It fails open
   # alike. Program.cs, Runner.cs and tman.csproj are left out although the commands start there: most pull requests and
   # every release touch them, and the push to main runs the job whatever changed.
   changes:
@@ -187,37 +187,48 @@ jobs:
         shell: bash
         run: ./test --tier ${{ matrix.tier }}
 
-  # The admission models (testwalk.kdl `admission` tier): measured admission, start-now, prio, the light lane and the guard,
-  # replayed from build3's traces. A job of its own so neither of the other two nears its timeout,
-  # on every push to main, and on a pull request only for the files listed in `changes`.
+  # The admission models, two testwalk tiers side by side: measured admission, start-now and prio (`admission-rooms`), the light lane and the
+  # guard (`admission-lane`), replayed from the build machine's traces: what a pass reads of its machine comes from the trace, so any machine
+  # with cores to spare will do. Not the 2-core ones (2026-12-20: `tman queue --json` took over 30 s there, and 81 of 97 walks were not run).
+  # On every push to main, and on a pull request only for the files listed in `changes`.
   admission:
     needs: changes
     if: needs.changes.outputs.admission == 'true'
-    # build3's runners (8 cores), not the 2-core fleet-linux ones: there the machine was too starved to judge the models
-    # (2026-12-20: `tman queue --json` took over 30 s, 81 of 97 walks not run, and the tier ran into its timeout).
-    runs-on: [self-hosted, Linux, X64, build3]
-    timeout-minutes: 120
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [admission-rooms, admission-lane]
+    name: ${{ matrix.tier }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
       - name: tools
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Where dev-setup installs them; a runner service's PATH may not carry a login shell's.
-          for d in "$HOME/.local/bin" "$HOME/.dotnet/tools" "$HOME/.dotnet"; do
-            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && PATH="$d:$PATH"
-          done
+          # testwalk and statewalk from nuget.org (as the tlc job), tman from its latest release (`./test` runs testwalk under it).
+          dotnet tool install -g Testwalk --version 0.2.5
+          dotnet tool install -g Statewalk --version 1.3.1
+          mkdir -p "$HOME/.local/bin"
+          gh release download -R "$GITHUB_REPOSITORY" -p tman-linux-x64.tar.gz -D "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/tman-linux-x64.tar.gz" -C "$HOME/.local/bin" tman
+          for d in "$HOME/.local/bin" "$HOME/.dotnet/tools"; do echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; done
+          testwalk --version; statewalk --version; tman --version; nproc; free -m
+      - name: every admission tier has a job
+        shell: bash
+        run: |
+          jobs=" admission-rooms admission-lane "
           missing=()
-          for tool in dotnet tman testwalk statewalk python3; do
-            command -v "$tool" >/dev/null || missing+=("$tool")
-          done
-          if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::this runner ($RUNNER_NAME) lacks ${missing[*]}: install it with the fleet's dev-setup deploy script, not from CI"
-            exit 1
-          fi
-          testwalk --version; statewalk --version; tman --version
+          for t in $(grep -o '^tier "admission-[^"]*"' testwalk.kdl | cut -d'"' -f2); do [[ $jobs == *" $t "* ]] || missing+=("$t"); done
+          if [ ${#missing[@]} -gt 0 ]; then echo "::error::testwalk.kdl has ${missing[*]}, which no job of this workflow runs: add it to the matrix and to this list"; exit 1; fi
       - name: admission
         shell: bash
-        run: ./test --tier admission
+        run: ./test --tier ${{ matrix.tier }}
 
   # TLC's second opinion on every model. It reads the models alone and needs only docker, so it takes a
   # GitHub-hosted runner, with statewalk and testwalk from nuget.org.
