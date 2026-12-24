@@ -461,6 +461,8 @@ Every policy below applies one of these.
     of S2: the held-up run itself may be started, but not past an older one); the work of an admitted run, since the
     protected waiter may be waiting for that very run; and any run while the protected waiter has no projected start (S3), for
     refusing it would serve nobody.
+  - A hold asked for delays an older plain run only by a slot or by the machine's own memory (§7, A7): the starvation rule (S3) starts
+    that run beside a hold past the queue's budget, so the hold does not make it later. Another CI hold it does delay.
   - *Whose work a run is* is read from tman's own record, never from the caller: `TMAN_RUN_ID` is a string anyone can set, and today's
     `WithinRun` is that string. A run counts as the work of admitted run P only when tman finds the asking process, as it joins, in the
     memory scope P's record made (`Nesting.ProvenScope`) or below a process P's record names by pid and start time. The finding is stored

@@ -599,8 +599,8 @@ public class HoldUsageTests : IDisposable
         var eta = Admission.StartEta(Admission.CostOf(head), [.. admitted], null, TwoCores, DateTime.UtcNow, out var on, out var fits, waiter: head);
         Assert.InRange(eta!.Value, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(3));
         Assert.Equal(["running"], on.Select(r => r.Id));
-        Assert.False(fits);
-        Assert.True(Starts(head, [server, admitted[1]]));                  // and then it does start
+        Assert.True(fits);                                                 // the starvation rule starts it then, past the cores (S3)
+        Assert.True(Starts(head, [server, admitted[1]]));                  // and it does
     }
 
     /// <summary>The hub, 2026-12-22: `tman queue --json` gave four runs of `true` a start on 25 December, when an idle web server was projected to end.</summary>

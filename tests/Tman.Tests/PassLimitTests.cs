@@ -133,8 +133,9 @@ public sealed class PassLimitTests : IDisposable
     {
         var running = Rec("running00001", 5, 10, admitted: true, wall: 1800);
         var hold = CiHold("cihold000001", 6, 20, wall: 600);
-        var later = Rec("later0000001", 3, 1, wall: 7200);
-        Assert.False(Admits(later, [running, hold, later], [running]), "a two-hour run passed a CI job's hold past backfill-until");
+        // no history: whatever drains the queue is passed only by a run known to end first, and a plain waiter by one not known to delay it
+        var later = Rec("later0000001", 3, 1);
+        Assert.False(Admits(later, [running, hold, later], [running]), "a run of unknown length passed a CI job's hold past backfill-until");
         hold.Labels!.Remove("job");
         Assert.True(Admits(later, [running, hold, later], [running]), "an agent's hold held a run back");
     }
@@ -170,8 +171,8 @@ public sealed class PassLimitTests : IDisposable
         Assert.False(Admits(b, [service, a, b], [service, a], Roomy));
     }
 
-    static Admission.StartNowDelay? Delayed(RunRecord r, List<RunRecord> all, List<RunRecord> admitted) =>
-        Admission.DelayedByStartNow(r, all, admitted, null, Eight, DateTime.UtcNow);
+    static Admission.StartNowDelay? Delayed(RunRecord r, List<RunRecord> all, List<RunRecord> admitted, NamedQueue? q = null) =>
+        Admission.DelayedByStartNow(r, all, admitted, null, q ?? Eight, DateTime.UtcNow);
 
     [Fact]
     public void StartNow_ThatWouldDelayAnOlderDrainer_NamesIt_WhateverReasonItGives()
@@ -202,8 +203,14 @@ public sealed class PassLimitTests : IDisposable
         var shard = CiHold("cihold000001", 4, 10);
         var younger = Rec("younger00001", 6, 5);
         Assert.Null(Delayed(shard, [running, shard, younger], [running]));
+        // an older shard waits until the cores are free, or only never-ending work is left
+        var olderShard = CiHold("cihold000002", 6, 25);
+        Assert.Equal(olderShard.Id, Delayed(shard, [running, shard, olderShard], [running])?.Waiter.Id);
+        // an older run is delayed by a slot, not by the budget: the starvation rule starts it beside a hold past the budget, never past a slot
         var older = Rec("older0000001", 6, 25);
-        Assert.Equal(older.Id, Delayed(shard, [running, shard, older], [running])?.Waiter.Id);
+        Assert.Null(Delayed(shard, [running, shard, older], [running]));
+        (older.AdmittedSlots, shard.AdmittedSlots) = (1, 1);
+        Assert.Equal(older.Id, Delayed(shard, [running, shard, older], [running], Eight with { Slots = 1 })?.Waiter.Id);
     }
 
     [Fact]
@@ -234,6 +241,9 @@ public sealed class PassLimitTests : IDisposable
     {
         var (d, later, all, _) = Line(20);
         (later.StartNowUtc, later.StartNowBy) = (DateTime.UtcNow, "agent: a reason");
+        // room beside the running 5 cores for the asked run now, and too little for both once those end
+        (d.AdmittedCores, later.AdmittedCores) = (7, 2);
+        Admission.MeasureHost = () => new Host.Usage(0.5, 2000);
         foreach (var r in all) Store.Save(r);
         PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 0), new(DateTime.UtcNow, 0)] });
         Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
