@@ -197,6 +197,8 @@ public sealed class RunLog : IDisposable
         {
             if (_closed) return;
             _closed = true;
+            // the tail goes out a character at a time, and is flushed once below
+            _writer.AutoFlush = false;
             if (_captureError is null)
             {
                 try
