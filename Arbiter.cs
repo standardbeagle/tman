@@ -714,12 +714,12 @@ public static class Arbiter
                 if (!working && !forced && !light)
                     try
                     {
-                        if (Admission.HeldByLimits(() => ByBookings() || byMeasure && ByRoom()) is { } held)
+                        if (Admission.HeldByLimits(() => ByBookings() || byMeasure && ByRoom()) is { } limited)
                             Measured.Log("pass-would-wait", w, measuredMode, room, now, l =>
                             {
-                                (l["limits"], l["behind"], l["behindName"]) = (held.Limits, held.Waiter.Id, held.Waiter.Name);
-                                l["behindInLineSeconds"] = Math.Round(Admission.InLine(held.Waiter, now).TotalSeconds, 1);
-                                l["behindCutoffSeconds"] = held.Waiter.CutoffSeconds;
+                                (l["limits"], l["behind"], l["behindName"]) = (limited.Limits, limited.Waiter.Id, limited.Waiter.Name);
+                                l["behindInLineSeconds"] = Math.Round(Admission.InLine(limited.Waiter, now).TotalSeconds, 1);
+                                l["behindCutoffSeconds"] = limited.Waiter.CutoffSeconds;
                                 l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
                             });
                     }
