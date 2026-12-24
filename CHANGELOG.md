@@ -25,6 +25,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run

@@ -341,12 +341,25 @@ public static class Containers
 
     static string Count(int n) => n == 1 ? "1 container" : $"{n} containers";
 
+    /// <summary>
+    /// Marks an ended run swept, with what was removed for it, on the record as it is now: another pass can have marked
+    /// it, with the names of what it removed, since this one read it, and a save of the copy lost them. A lock that stays
+    /// held leaves the run unswept, for the next sweep.
+    /// </summary>
     static void MarkSwept(RunRecord r, IEnumerable<string> removed)
     {
-        r.ContainersSwept = true;
-        var names = (r.RemovedContainers ?? []).Concat(removed).Distinct().ToArray();
-        r.RemovedContainers = names.Length == 0 ? null : names;
-        Store.Save(r);
+        using var held = Store.ClaimRecordLock(Store.RecordLockWait);
+        if (held is null || Store.Load(r.Id) is not { } now) return;
+        var before = now.RemovedContainers ?? [];
+        var names = before.Concat(removed).Distinct().ToArray();
+        if (!now.ContainersSwept || names.Length > before.Length)
+        {
+            now.ContainersSwept = true;
+            now.RemovedContainers = names.Length == 0 ? null : names;
+            Store.Save(now);
+        }
+        // the caller goes on with its copy: this sweep's prune asks it
+        (r.ContainersSwept, r.RemovedContainers) = (true, now.RemovedContainers);
     }
 
     /// <summary>
