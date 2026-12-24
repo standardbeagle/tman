@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A start that goes before an earlier waiter is recorded.** `measured.jsonl` gets `passed` with the waiter, how long it has waited and the rule that
+  allowed it.
 - **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
   decided by it.
 - **`tman queue` names the run its line drains for, and why.** `drainingFor` in `--json` gives its id, name, reason and time in line. `draining` is now
@@ -18,6 +20,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,
+  and a run queued later was then started past the budget beside the same load. The hold now starts there, if its memory is really free.
 - **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
   machine's memory counted as in use and again as still to come. A hold labelled `kind=vm` and `vm=<name>` is now read from the machine's own process.
 - **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.

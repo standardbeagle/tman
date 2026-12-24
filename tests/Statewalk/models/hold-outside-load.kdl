@@ -1,0 +1,104 @@
+// A CI job's starved hold that fits the budget beside the bookings, kept out by load nobody booked (docs/design/scheduling.md §3, S3c, INV-S3c;
+// Admission.JobHoldStartsPastOutsideLoad, StartReachable). A starving run starts beside such load, a hold did not, and a hold nothing could
+// start kept no place: a 6-core run queued 27 minutes later was started past the budget, and the hold ran out of time (2026-12-24).
+//
+// The budget is 3. Another hold books 1, this one asks 1, the later run asks 3: alone it fits, beside a hold it starts by the starvation rule only.
+// The load may stay for good; so may a short memory. "booked" is what the holds book together.
+//
+// hold-outside-load-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
+// That a hold with no memory holds nobody back is a matter of waiting for ever, which this model has no invariant for: PassLimitTests has it.
+// Not modelled: the peer surface, the slots, the slowed gate. check and TLC only: PassLimitTests holds the figures.
+model "tman-hold-outside-load"
+fixture "none"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Load" {
+    state "There" initial=#true terminal=#true observe="programs nobody booked use the cores the hold needs"
+    state "Eased" terminal=#true
+    instance "load"
+    action "eases" environment=#true {
+        move from="There" to="Eased"
+        roles "work"
+    }
+}
+
+machine "Memory" {
+    state "Short" initial=#true terminal=#true observe="a fresh reading does not show room for the hold"
+    state "Free" terminal=#true
+    instance "memory"
+    action "frees" environment=#true {
+        requires "hold is Starving and run is Waits"
+        move from="Short" to="Free"
+        roles "work"
+    }
+    action "fills" environment=#true {
+        requires "hold is Starving and run is Waits"
+        move from="Free" to="Short"
+        roles "work"
+    }
+}
+
+machine "Other" {
+    state "Absent" initial=#true terminal=#true
+    state "Booked" observe="another job's hold, which books 1"
+    state "Larger" observe="it books 3: the budget is full"
+    state "Done" terminal=#true
+    instance "other"
+    action "joins" environment=#true {
+        requires "hold is Starving and run is Waits"
+        move from="Absent" to="Booked"
+        roles "pass"
+    }
+    action "joinsLarge" environment=#true {
+        requires "hold is Starving and run is Waits"
+        move from="Absent" to="Larger"
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="Booked" to="Done"
+        move from="Larger" to="Done"
+        roles "work"
+    }
+}
+
+machine "Hold" {
+    state "Starving" initial=#true terminal=#true observe="past the starvation bound; it waits on for memory"
+    state "Started"
+    state "Done" terminal=#true
+    instance "hold"
+    action "starts" {
+        requires "memory is Free and not (other is Larger) and not (run is Running)" // protects: within the bookings, into free memory
+        move from="Starving" to="Started"
+        roles "pass"
+    }
+    action "jobEnds" environment=#true {
+        move from="Started" to="Done"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="queued after the hold, and past the starvation bound too"
+    state "Running"
+    state "Done" terminal=#true
+    instance "run"
+    action "startsInTurn" {
+        requires "not (other is Larger) and not (hold is Starving)"
+        move from="Waits" to="Running"
+        roles "pass"
+    }
+    action "passesAHoldThatCannotStart" description="with no memory for it the hold keeps no place, or the run would wait for programs that may never end" {
+        requires "not (other is Larger) and hold is Starving and memory is Short" // protects: the hold keeps its place
+        move from="Waits" to="Running"
+        roles "pass"
+    }
+    action "runEnds" environment=#true {
+        move from="Running" to="Done"
+        roles "work"
+    }
+}
+
+invariant "a-startable-hold-is-not-passed" "not (run is Running and hold is Starving and memory is Free)"
+invariant "holds-stay-within-the-budget" "not (hold is Started and other is Larger)"
+invariant "never-on-a-guess-at-the-memory" "not (hold is Started and memory is Short)"

@@ -230,6 +230,84 @@ public sealed class PassLimitTests : IDisposable
         Assert.True(Admits(later, [container, hold, later], [container], busy), "an agent's hold, which cannot start here, held the later run back");
     }
 
+    // 6.5 cores: another CI job's hold books 2 and a container 0.25, and programs nobody booked use 2 more. The waiting hold asks 2.5, the later run 6
+    static (RunRecord Hold, RunRecord Later, List<RunRecord> Admitted, Admission.AdmissionCost Outside, NamedQueue Queue) BesideOutsideLoad()
+    {
+        var container = Rec("container001", 0.25, 300, admitted: true);
+        container.Hold = true;
+        container.Labels = new() { ["kind"] = "container" };
+        return (CiHold("cihold000001", 2.5, 40, memMb: 4864), Rec("later0000001", 6, 13, memMb: 3584),
+            [container, CiHold("otherhold001", 2, 20, admitted: true)], new(2, 1000), Roomy with { Cores = 6.7 });   // the later run ends up within a quarter past the limit
+    }
+
+    static bool Starts(RunRecord r, List<RunRecord> waiting, List<RunRecord> admitted, Admission.AdmissionCost? outside, NamedQueue q) =>
+        Admission.Admits(r, q, Admission.CostOf(r), false, [.. admitted, .. waiting], admitted, outside);
+
+    /// <summary>
+    /// The hold fitted the budget beside the bookings and waited 40 minutes for load nobody booked to ease. A 6-core run queued 27 minutes after it
+    /// was started past the budget beside that same load, and the hold ran out of time (2026-12-24, 16:19 UTC).
+    /// </summary>
+    [Fact]
+    public void AStarvedCiHoldThatFitsBesideTheBookings_StartsBesideOutsideLoad_AndIsNotPassed()
+    {
+        var (hold, later, admitted, outside, q) = BesideOutsideLoad();
+        Assert.True(Starts(later, [later], admitted, outside, q), "the later run could not start here at all, so the case shows nothing");
+        Assert.True(Starts(hold, [hold, later], admitted, outside, q));
+        Assert.False(Starts(later, [hold, later], admitted, outside, q), "the later run took the start");
+        try
+        {
+            Admission.JobHoldsPassOutsideLoad = false;
+            Assert.False(Starts(hold, [hold, later], admitted, outside, q));
+            Assert.True(Starts(later, [hold, later], admitted, outside, q), "the rule before it no longer shows the fault");
+        }
+        finally { Admission.JobHoldsPassOutsideLoad = true; }
+    }
+
+    [Fact]
+    public void ACiHoldBesideOutsideLoad_WaitsWhereItMustNotStart()
+    {
+        var (hold, _, admitted, outside, q) = BesideOutsideLoad();
+        bool Now(RunRecord h, List<RunRecord>? beside = null, Admission.AdmissionCost? load = null, NamedQueue? queue = null) =>
+            Starts(h, [h], beside ?? admitted, load ?? outside, queue ?? q);
+        Assert.True(Now(hold));
+        Assert.False(Now(CiHold("cihold000002", 4.5, 40)), "past the booked cores, where holds pile up");
+        Assert.False(Now(CiHold("cihold000003", 2.5, 1)), "before the starvation bound");
+        Assert.False(Now(hold, beside: [.. admitted, Rec("run000000001", 1, 5, admitted: true, wall: 600)]), "beside a run that ends and frees its room");
+        Assert.False(Now(hold, load: new(2, 12_000)), "past the memory budget with that load");
+        Assert.False(Now(hold, queue: q with { HoldsInFreeMemory = _ => false }), "without memory really free");
+        Assert.False(Now(hold, queue: q with { HoldsInFreeMemory = null }), "without a reading of it");
+        Assert.False(Now(hold, queue: q with { PeerBusy = true }), "beside the other surface's own work");
+        Assert.True(Now(hold, queue: q with { Slowed = true }), "past backfill-until");
+        Assert.False(Now(CiHold("cihold000004", 2.5, 4), queue: q with { Slowed = true }), "on a slowed machine before backfill-until");
+        hold.Labels!.Remove("job");
+        Assert.False(Now(hold), "an agent's hold");
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void AStartBeforeAnEarlierWaiter_IsLogged_WithTheRuleThatAllowedIt()
+    {
+        var (d, later, all, _) = Line(20);
+        foreach (var r in all) Store.Save(r);
+        Quiet();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.NotNull(Store.Load(later.Id)!.AdmittedUtc);
+        var log = JsonNode.Parse(Lines("\"passed\"").Single())!;
+        Assert.Equal((later.Id, d.Id, 1), ((string?)log["run"], (string?)log["behind"], (int)log["behindCount"]!));
+        Assert.Equal("it ends before the first of them can start", (string?)log["why"]);
+        Assert.InRange((double)log["behindInLineSeconds"]!, 1200, 1260);
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void AStartInTurn_IsNotLoggedAsAPass()
+    {
+        var (d, _, _, _) = Line(20);
+        Store.Save(d);
+        Quiet();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.NotNull(Store.Load(d.Id)!.AdmittedUtc);
+        Assert.Empty(Lines("\"passed\""));
+    }
+
     /// <summary>It got a place from the moment it joined, and a run past the starvation bound that could start at once waited behind it.</summary>
     [Fact]
     public void ACiHoldThatHasNotStarved_KeepsNoPlaceForAStartItCannotMakeYet()

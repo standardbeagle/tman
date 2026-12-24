@@ -177,7 +177,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S6, S2a, S3a, S3b | INV-S1–S6, S3b | `backfill.kdl`, `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `ci-hold-place.kdl`, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S6, S2a, S3a–S3d | INV-S1–S6, S3b, S3c | `backfill.kdl`, `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `hold-outside-load.kdl`, `ci-hold-place.kdl`, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -386,6 +386,19 @@ Every policy below applies one of these.
   **It keeps a place in line only for a start it can make** (INV-D3): with nothing admitted that ends, a hold the limit past the cores still
   keeps back holds no later run back, except one that never ends (a service would keep it out for good). The head start put a hold of 7 minutes before a run of 16 that could start, and nothing would
   have started until the hold was 15 minutes old. A run queued behind a service that waits can still wait that long.
+- **S3c. A starved CI hold starts beside load nobody booked.** A run past `S0` starts beside outside load, because nothing says when that ends. A hold beside other
+  bookings did not, and since nothing could start it, it kept no place either: a 6-core run queued 27 minutes after a 2.5-core hold was started past
+  the budget beside that same load, and the hold ran out of its 45 minutes (12-core runner, 2026-12-24, 16:19 UTC; the outside load of that minute was not recorded,
+  so this is the reading of the rules and the bookings, not of a trace). A CI job's hold past `S0` now starts when only holds and services are
+  admitted, its booking fits the budget beside theirs, and only the outside load keeps it out. The bookings stay within the budget, so holds
+  cannot pile up as they did on 2026-12-12. Memory is not taken past what is there: the hold fits beside the outside load too, and a fresh reading shows its
+  memory free. Not while the peer surface is busy, and on a slowed machine only from `B`. Such a hold keeps its place in line; one without the memory
+  does not (INV-D3).
+- **S3d. Every pass says why.** A start that goes before an earlier waiter of its queue writes `passed` to `measured.jsonl`: the first waiter it went before, how many there
+  were, how long that one has waited and for what room, and the rule that allowed it. Before this only passes that relied on a drainer's projection, or that a limit
+  would have refused, left a trace, so the reason for the others had to be worked out from the bookings. It decides nothing. Not recorded: a hold for
+  work that already runs, a pass in a second queue the run also books, and going before a waiter that its class or another queue's slot holds back. **No limit on the number of
+  passes:** the cutoff (S2) is that limit, counted in delay and not in starts, and its replay gave no reason to turn it on (§17.1).
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine
   less the user's reserve and the VM, not what is free now. A run is booked at that most and starts alone once that much is free; a hold, whose figures are what
@@ -494,6 +507,9 @@ Every policy below applies one of these.
 - `INV-S3b starved-hold-starts-alone`: a CI job's hold started past the booked cores stands beside never-ending work only, at most one such
   start is unfinished in a queue, and no such start takes the memory booked past the budget or the memory really free below the reserve.
   While the hold may not start yet and nothing admitted ends, it holds no run back that ends. Models: `starved-ci-hold.kdl`, `ci-hold-place.kdl`.
+- `INV-S3c startable-hold-is-not-passed`: while a CI job's starved hold fits the budget beside the bookings of holds and services and its memory is really
+  free, the starvation rule starts no later run past the budget (a `start-now`, a light run, an admitted run's own work, a busy peer surface and a
+  slowed machine before `backfill-until` are outside it); and no hold is started past the bookings by S3c. Model: `hold-outside-load.kdl`.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
@@ -2725,6 +2741,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 |---|---|---|---|
 | `pass-cutoff.kdl` (new) | tman | `once-clear-the-way-stays-clear` | 3, 6 |
 | `ci-hold-drains.kdl` (new) | tman | `no-later-run-keeps-the-ci-hold-out` | 3, 8 |
+| `hold-outside-load.kdl` (new) | tman | `a-startable-hold-is-not-passed`, `holds-stay-within-the-budget`, `never-on-a-guess-at-the-memory` | 3 |
 | `starved-ci-hold.kdl` (new) | tman | `one-starved-hold-at-a-time`, `only-beside-what-never-ends`, `never-on-a-guess-at-the-memory` | 3 |
 | `ci-hold-place.kdl` (new) | tman | `no-place-for-a-start-it-cannot-make`, `a-hold-that-can-start-goes-first`, `one-start-past-the-cores` | 3 |
 | `backfill.kdl` + second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
