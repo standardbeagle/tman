@@ -248,6 +248,8 @@ public static class QueueReport
                     w.WriteEndObject();
                     // a run, or a hold's work, that has done nothing for hours: since when; its booked cores are charged to nobody
                     JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
+                    // when it was last seen to do anything, however lately; null when tman cannot tell
+                    JsonReport.Time(w, "activeAt", HoldUsage.ActiveAt(r, now));
                     if (Admission.OverBooking(r) is { } over)
                     {
                         w.WriteStartObject("overBooking");

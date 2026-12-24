@@ -1122,6 +1122,11 @@ A hold for a virtual machine, labelled `kind=vm` and `vm=<name>`, is read on Lin
 admission then expects only the memory the machine has not taken yet. While no such process is found, or a first look finds more than one, the hold keeps its whole booking.
 It still needs an owner pid: a hold without one is not read at all.
 
+`activeAt` on each admitted entry of `tman queue --json` is when tman last saw its work do anything, however lately: for a run, output, CPU
+or io past what an idle runtime's timers use, which is what `--stall` judges by; for a hold, the last sample that showed CPU, or the first
+sample. It is null when tman cannot tell: a run whose own tman stopped writing or cannot read its process tree, a hold without a fresh
+sample, a peer's work. A run that has never shown any activity is null too, so null does not mean that all is well. It is a reading for whoever looks for hung work, and tman decides nothing by it.
+
 A CI job's hold (labels `kind=ci` and `agent=ci:<runner>:<repo>:<workflow>/<job>`) is taken by measured admission at what that job's
 past holds used (p90 peak × 1.25), not at its booking. A caller that sized the hold from its own history already says so with the label
 **`size.learned=1`** (the CI hooks' hold-size.py sets it; a hold left at the hook's default carries no label): tman then takes the booking
