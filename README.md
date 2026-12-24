@@ -1115,6 +1115,11 @@ kernel's CPU count for its own scope and its own tman's readings both show that 
 booking. Every tman command, waiting run and `tman watch` takes the samples. On Windows and macOS a hold's work that runs outside its owner's process
 tree is not seen, so give such a hold no owner pid.
 
+`activeAt` on each admitted entry of `tman queue --json` is when tman last saw its work do anything, however lately: for a run, output, CPU
+or io past what an idle runtime's timers use, which is what `--stall` judges by; for a hold, the last sample that showed CPU, or the first
+sample. It is null when tman cannot tell: a run whose own tman stopped writing or cannot read its process tree, a hold without a fresh
+sample, a peer's work. A run that has never shown any activity is null too, so null does not mean that all is well. It is a reading for whoever looks for hung work, and tman decides nothing by it.
+
 A CI job's hold (labels `kind=ci` and `agent=ci:<runner>:<repo>:<workflow>/<job>`) is taken by measured admission at what that job's
 past holds used (p90 peak × 1.25), not at its booking. A caller that sized the hold from its own history already says so with the label
 **`size.learned=1`** (the CI hooks' hold-size.py sets it; a hold left at the hook's default carries no label): tman then takes the booking

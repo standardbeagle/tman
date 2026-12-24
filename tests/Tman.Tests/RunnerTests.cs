@@ -128,6 +128,26 @@ public class RunnerTests : IDisposable
         Assert.Equal(Runner.ExitStalled, exit);
     }
 
+    [UnixFact("sleep is the supervised root; its samples are scripted")]
+    public async Task ActiveUtc_IsUnknownWhileTheTreeCannotBeSampled_AndBackWithTheNextSample()
+    {
+        var record = Runner.NewRecord("sleep", ["13"], new Caps(), null, null, null, null);
+        var seen = new List<DateTime?>();   // what the record said as each sample was taken: the ticks before it
+        long jiffies = 0;
+        var exit = await Runner.Supervise(record, sampler: _ =>
+        {
+            seen.Add(record.ActiveUtc);
+            return seen.Count is > 3 and < 10 ? null : new TreeSample(jiffies += 100, 0, 1, 1, "R");
+        });
+
+        Assert.Equal(0, exit);
+        Assert.True(seen.Count > 10, $"{seen.Count} samples");
+        Assert.NotNull(seen[3]);            // samples 1-3 showed work
+        Assert.Equal(seen[3], seen[5]);     // one or two failed samples say nothing new
+        Assert.Null(seen[8]);               // five in a row: tman cannot tell
+        Assert.True(seen[10] > seen[3]);    // the tenth worked, and shows what was done meanwhile
+    }
+
     [UnixFact("needs a real, idle sleep child as the root of the sampled tree")]
     public async Task MaxCpu_CullsOnTreeCpu_WhenTheRootIsIdle()
     {

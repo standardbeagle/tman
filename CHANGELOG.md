@@ -9,6 +9,11 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
+  decided by it.
+
 ### Fixed
 
 - **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.

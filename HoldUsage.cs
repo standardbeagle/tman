@@ -132,6 +132,20 @@ internal static class HoldUsage
     }
 
     /// <summary>
+    /// When <paramref name="r"/>'s work was last seen to do anything, for a report alone: nothing here decides by it. A run's own tman says so; a
+    /// hold's comes from the sweep's samples, whose first counts as activity. Null whenever tman cannot tell, never now or the start instead.
+    /// </summary>
+    internal static DateTime? ActiveAt(RunRecord r, DateTime now)
+    {
+        if (r.IsFinished || Capacity.RunsOnPeer(r)) return null;
+        // a runner that stopped writing (stopped, killed, a machine asleep) leaves its last value behind: that is no hung work
+        if (!r.Hold) return Fresh(r.HeartbeatUtc, now) ? r.ActiveUtc : null;
+        if (SampledPid(r) is null) return null;
+        var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
+        return u is { UsageAtUtc: { } at } && Fresh(at, now) ? u.UsageBusyUtc : null;
+    }
+
+    /// <summary>
     /// Whether a run can be idle at all here: only where tman measures the host's load, which is what charges work a run started outside its
     /// own tree (containers, a build server). That is Linux; its trees also count the CPU of processes that ended. Elsewhere a run keeps its cores.
     /// Replaced by a test.
