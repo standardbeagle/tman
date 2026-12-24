@@ -444,7 +444,8 @@ sealed partial class TmanDriver : IAsyncDisposable
                 if (id == null) return Reply.Fault("no record carries the label sw=h1");
                 var p = Start(_tman, ["release", id], null);
                 _helpers[inst] = p;
-                await p.WaitForExitAsync().WaitAsync(Settle);
+                try { await p.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst} did not exit within {Settle.TotalSeconds}s"); }
                 await SettleAsync(expect);
                 return Reply.Done();
             }
