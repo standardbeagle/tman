@@ -209,6 +209,27 @@ public sealed class PassLimitTests : IDisposable
         Assert.False(Admits(hold, [service, hold], [service]), "it started where nothing reads the free memory");
     }
 
+    /// <summary>
+    /// A CI job's hold of 3 cores waited for a run that ended. With only containers left and 1.7 cores of the budget free of other load, a run
+    /// queued ten minutes after it got the start: it could start past the cores, and the hold could not (2026-12-24). Both have waited past
+    /// backfill-until here; before it neither goes more than a quarter past the cores.
+    /// </summary>
+    [Fact]
+    public void ARunQueuedAfterAStarvedCiHold_DoesNotTakeItsStart_WhenOnlyContainersAreLeft()
+    {
+        var container = Rec("container001", 0.8, 300, admitted: true);
+        container.Hold = true;
+        container.Labels = new() { ["kind"] = "container" };
+        var hold = CiHold("cihold000001", 3, 26, wall: 596, memMb: 3328);
+        var later = Rec("later0000001", 3, 16, wall: 1421, memMb: 11264);
+        var busy = Roomy with { Cores = 1.73, MemMb = 41938 };
+        Assert.True(Admits(later, [container, later], [container], busy), "the later run could not start here at all, so the case shows nothing");
+        Assert.True(Admits(hold, [container, hold, later], [container], busy));
+        Assert.False(Admits(later, [container, hold, later], [container], busy), "the later run took the start");
+        hold.Labels!.Remove("job");
+        Assert.True(Admits(later, [container, hold, later], [container], busy), "an agent's hold, which cannot start here, held the later run back");
+    }
+
     /// <summary>It got a place from the moment it joined, and a run past the starvation bound that could start at once waited behind it.</summary>
     [Fact]
     public void ACiHoldThatHasNotStarved_KeepsNoPlaceForAStartItCannotMakeYet()
