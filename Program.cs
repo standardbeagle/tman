@@ -736,8 +736,18 @@ public static partial class Program
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
 
         using var interrupt = new CancellationTokenSource();
+        // SIGTERM and SIGHUP end the hold as Ctrl+C does, with a record saying so: by their default they ended tman where
+        // it stood, and the booking stayed until some later sweep recorded a lost run
         ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; interrupt.Cancel(); };
-        Interrupt.Listen(onCancel);
+        Action onStop = () =>
+        {
+            interrupt.Cancel();
+#if TMAN_STATEWALK_SEAMS
+            // the stop is known to the hold: the driver lets the hold go on only once it is
+            Seams.Pause("hold.stopped");
+#endif
+        };
+        Interrupt.Listen(onCancel, onStop);
         // an owner that exits while the hold still waits takes the wait with it
         var ownerLeft = false;
         using var watching = CancellationTokenSource.CreateLinkedTokenSource(interrupt.Token);
@@ -828,6 +838,19 @@ public static partial class Program
                 Seams.Pause("hold.detach");
 #endif
                 Store.Save(record);
+                // stopped since it was admitted: whoever stopped it was told no id and will not release it. Looked at after the
+                // save, so a signal that came before it is never missed
+                if (interrupt.IsCancellationRequested)
+                {
+                    Reaper.EndDetachedHold(record.Id, HoldTransfer.LockWait, now =>
+                    {
+                        now.State = RunState.Killed;
+                        now.KillReason = StoppedReason();
+                        return true;
+                    });
+                    if (json) Console.WriteLine(JsonReport.Event("ended", Store.Load(record.Id) ?? record, Store.LoadLive(), rev: null));
+                    return Runner.ExitKilled;
+                }
                 Console.Error.WriteLine(
                     $"tman: holding {held} in queue '{join.Queue.Name}' for pid {w.Pid}; `tman release {record.Id}` gives it back");
                 Console.WriteLine(json ? JsonReport.Event("admitted", record, Store.LoadLive(), rev: null) : record.Id);
@@ -869,7 +892,7 @@ public static partial class Program
             if (interrupt.IsCancellationRequested && record.State == RunState.Running)
             {
                 record.State = RunState.Killed;
-                record.KillReason = "cancelled";
+                record.KillReason = StoppedReason();
             }
             record.HeartbeatUtc = DateTime.UtcNow;
             Store.Save(record);
@@ -878,8 +901,11 @@ public static partial class Program
         finally
         {
             watching.Cancel();
-            Interrupt.Unlisten(onCancel);
+            Interrupt.Unlisten(onCancel, onStop);
         }
+
+        // a run's words for the same stops, which a reader of outcomes knows as the owner's cancel (RunOutcome)
+        static string StoppedReason() => Interrupt.StopWords ?? "interrupted";
     }
 
     /// <summary>The reason a hold ended by `tman release` records, before the requester's own `--reason`.</summary>

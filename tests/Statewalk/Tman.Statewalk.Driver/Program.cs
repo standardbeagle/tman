@@ -360,6 +360,20 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await SettleAsync(expect);
                 return Reply.Done();
             }
+            // race-hold-detach: SIGTERM to that hold, which goes on once its handler has run
+            case ("Signal", "stop"):
+            {
+                if (!_launched.TryGetValue("h1", out var l) || !Paused("hold.detach", l.Tman)) return Reply.Unsupported("h1 is not held at hold.detach");
+                Arm("hold.stopped");
+                var kill = Start("kill", ["-TERM", l.Tman.Id.ToString()], null);
+                _helpers[inst] = kill;
+                if (await HoldAsync("hold.stopped", l.Tman) is { } why) return Reply.Fault($"h1 never answered SIGTERM: {why}");
+                Go("hold.detach", l.Tman);
+                try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"h1's tman did not exit within {Settle.TotalSeconds}s of SIGTERM"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
             // race-hold-detach: a release of a hold that still has its tman; its request is down once this returns
             case ("Release", "ask"):
             {
@@ -509,7 +523,7 @@ sealed partial class TmanDriver : IAsyncDisposable
     }
 
     /// <summary>The race models' machines that stand for a tman command other than a run or a hold: no record is theirs.</summary>
-    static bool IsHelper(string machine) => machine is "Sweep" or "Pass" or "Transfer" or "Release";
+    static bool IsHelper(string machine) => machine is "Sweep" or "Pass" or "Transfer" or "Release" or "Signal";
 
     /// <summary>What the driver knows of a process it holds, for the instances tman has no record of.</summary>
     string? HelperState(string machine, string inst)
@@ -519,6 +533,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
             return h.HasExited ? "Done" : "Holding";
         }
+        if (machine == "Signal") return _helpers.ContainsKey(inst) ? "Handled" : "Absent";
         if (machine == "Release")
         {
             if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
@@ -684,6 +699,7 @@ sealed partial class TmanDriver : IAsyncDisposable
                 ("queued", _) => "Waiting",
                 ("running", _) => "Held",
                 (_, "released") => "Released",
+                (_, "killed") when killReason == "terminated" => "Stopped",
                 (_, "killed") => "Killed",
                 (_, "cancelled") => "Cancelled",
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
