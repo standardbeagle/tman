@@ -137,12 +137,14 @@ public static class Reaper
     /// </summary>
     internal static bool EndIfOwnerGone(RunRecord seen)
     {
-        using var held = HoldTransfer.ClaimOwnerLock(TimeSpan.FromMilliseconds(500));
-        if (held is null) return false;
-        var r = Store.Load(seen.Id);
-        if (r is null || r.IsFinished || !r.Detached || RunnerAlive(r)) return false;
-        EndDetachedHold(r, RunState.Exited, $"owner pid {r.RunnerPid} exited", released: false);
-        return true;
+        return EndDetachedHold(seen.Id, TimeSpan.FromMilliseconds(500), r =>
+        {
+            if (RunnerAlive(r)) return false;
+            r.State = RunState.Exited;
+            r.ExitCode = 0;
+            r.KillReason = $"owner pid {r.RunnerPid} exited";
+            return true;
+        }) == HoldEnd.Ended;
     }
 
     internal static bool RunnerAlive(RunRecord r) =>
@@ -161,8 +163,10 @@ public static class Reaper
         // owner, which a kill of the hold must never touch — so its record is ended here
         if (r.Detached)
         {
-            EndDetachedHold(r, RunState.Killed, reason, released: false);
-            return true;
+            var end = EndDetachedHold(r.Id, HoldTransfer.LockWait, now => { now.EndOnKillRequest(reason); return true; });
+            if (NotLookedAt(end) is not { } why) return true;
+            Console.Error.WriteLine($"tman: hold {r.Id} not ended: {why}");
+            return false;
         }
         Store.RequestKill(r.Id, reason);
         // a queued waiter parks on its queue's event file, so the request alone reaches a running
@@ -191,20 +195,53 @@ public static class Reaper
         return true;
     }
 
-    /// <summary>
-    /// Ends a detached hold's record. No runner writes it — the hold has none — so whoever ends it
-    /// writes the outcome: the sweep when the owner is gone, `tman kill`, `tman release`. Saving a
-    /// finished queue member touches the queue, which wakes its waiters.
-    /// </summary>
-    internal static void EndDetachedHold(RunRecord r, RunState state, string reason, bool released)
+    /// <summary>What became of an attempt to end a detached hold (<see cref="EndDetachedHold"/>).</summary>
+    internal enum HoldEnd
     {
-        r.State = state;
-        r.KillReason = reason;
-        r.KillRequested = state == RunState.Killed;
-        r.Released = released;
-        if (state == RunState.Exited) r.ExitCode = 0;
+        /// <summary>Ended here, with the outcome the caller wrote.</summary>
+        Ended,
+        /// <summary>It had ended already: whoever did it wrote the outcome, and it stands.</summary>
+        AlreadyEnded,
+        /// <summary>Live, and left so: not detached, or the caller declined it on the record as it is now.</summary>
+        Left,
+        /// <summary>The owner lock stayed held; nothing was read or written.</summary>
+        Busy,
+        /// <summary>Its record is there and could not be read; it may well be live.</summary>
+        Unreadable,
+    }
+
+    /// <summary>Why an attempt to end a hold could not say what became of it, for the user; null when it could.</summary>
+    internal static string? NotLookedAt(HoldEnd end) => end switch
+    {
+        HoldEnd.Busy => HoldTransfer.LockBusy,
+        HoldEnd.Unreadable => "its record could not be read; try again",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Ends the detached hold <paramref name="id"/>. No runner writes its record — the hold has none — so
+    /// whoever ends it does: the sweep when the owner is gone, `tman kill`, `tman release`. They and
+    /// `tman hold transfer` can meet on one hold, so each judges and writes the record as it is NOW, under the
+    /// hold-owner lock (<see cref="HoldTransfer"/>). A copy read earlier is a guess: saved over a transfer it
+    /// put the old owner back, saved over another end it replaced that outcome, and saved while a transfer held
+    /// the record it was itself replaced, so a hold reported released was booked again under the new owner.
+    /// <paramref name="end"/> writes the outcome on the fresh record, or returns false to leave the hold live.
+    /// Saving a finished queue member touches the queue, which wakes its waiters.
+    /// </summary>
+    internal static HoldEnd EndDetachedHold(string id, TimeSpan wait, Func<RunRecord, bool> end)
+    {
+#if TMAN_STATEWALK_SEAMS
+        // the hold was found, and possibly read, before this; nothing is locked or read again yet
+        Seams.Pause("hold.end");
+#endif
+        using var held = HoldTransfer.ClaimOwnerLock(wait);
+        if (held is null) return HoldEnd.Busy;
+        if (!Store.TryLoad(id, out var now)) return HoldEnd.Unreadable;
+        if (now is not { IsFinished: false } r) return HoldEnd.AlreadyEnded;
+        if (!r.Detached || !end(r)) return HoldEnd.Left;
         r.HeartbeatUtc = DateTime.UtcNow;
         Store.Save(r);
+        return HoldEnd.Ended;
     }
 
     /// <summary>Runs that are under way: a running child that is still the one recorded, or a waiter still waiting.</summary>

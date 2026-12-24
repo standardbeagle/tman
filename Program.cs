@@ -1006,9 +1006,24 @@ public static partial class Program
                 Console.WriteLine($"tman: releasing hold {r.Id} in queue '{r.Queue}'");
                 if (r.Detached)
                 {
-                    // in the one write that ends it: a live hold's record is rewritten whole by whoever releases, transfers or ends it
-                    if (reported) ApplyReported(r, cpuSeconds, peakMemMb);
-                    Reaper.EndDetachedHold(r, RunState.Exited, reason, released: true);
+                    var end = Reaper.EndDetachedHold(r.Id, HoldTransfer.LockWait, now =>
+                    {
+                        // in the one write that ends it: a live hold's record is rewritten whole by whoever releases, transfers or ends it
+                        if (reported) ApplyReported(now, cpuSeconds, peakMemMb);
+                        now.State = RunState.Exited;
+                        now.ExitCode = 0;
+                        now.KillReason = reason;
+                        now.Released = true;
+                        return true;
+                    });
+                    if (Reaper.NotLookedAt(end) is { } unknown)
+                    {
+                        Console.Error.WriteLine($"tman: hold {r.Id} not released: {unknown}");
+                        Store.ClearReleasing(releasing!);
+                        failed++;
+                    }
+                    // the sweep ended it first, its owner gone: the booking is back, which is what was asked, and the figures are still the owner's
+                    else if (end == Reaper.HoldEnd.AlreadyEnded && reported) ReportEnded(r.Id, cpuSeconds, peakMemMb);
                     continue;
                 }
                 Store.RequestKill(r.Id, reason);
@@ -1024,11 +1039,7 @@ public static partial class Program
                     failed++;
                 }
                 // a kept hold writes its own end; the owner's figures go on the finished record, which nothing rewrites after
-                else if (reported && Store.Load(r.Id) is { IsFinished: true } done)
-                {
-                    ApplyReported(done, cpuSeconds, peakMemMb);
-                    Store.Save(done);
-                }
+                else if (reported) ReportEnded(r.Id, cpuSeconds, peakMemMb);
             }
         }
         return failed == 0 ? 0 : 1;
@@ -1044,6 +1055,14 @@ public static partial class Program
         if (cpuSeconds is { } c) r.CpuSeconds = c;
         if (peakMemMb is { } m) r.PeakMemMb = m;
         r.UsageReported = true;
+    }
+
+    /// <summary>Puts the owner's figures on a hold someone else has ended; the outcome they wrote stands.</summary>
+    static void ReportEnded(string id, double? cpuSeconds, long? peakMemMb)
+    {
+        if (Store.Load(id) is not { IsFinished: true } done) return;
+        ApplyReported(done, cpuSeconds, peakMemMb);
+        Store.Save(done);
     }
 
     /// <summary>How long a kept hold is given to end itself on a release before it is killed.</summary>
