@@ -52,7 +52,8 @@ public static class Measured
         var age = r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero;
         if (r.Hold)
         {
-            var seen = HoldUsage.Reported(r).PeakMemMb;
+            // a virtual machine by what it has now, not by its peak: started again, it takes the same memory a second time
+            var seen = Admission.VmOf(r) is null ? HoldUsage.Reported(r).PeakMemMb : HoldUsage.VmMemMb(r, now) ?? 0;
             if (HoldUsage.Level(r, now)) return 0;
             // a hold of work already running is in use already; a new one may not have started its work yet, and takes what its job has taken before
             var rest = Math.Max(0, (r.Prediction is { Source: "job", MemMb: > 0 } job ? Math.Min(booked, job.MemMb) : booked) - seen);

@@ -1071,6 +1071,13 @@ public static class Admission
     internal static bool IsContainer(RunRecord run) => run.Labels is not null && run.Labels.TryGetValue("kind", out var kind) && kind == "container";
 
     /// <summary>
+    /// The virtual machine <paramref name="run"/> books (labels <c>kind=vm</c> and <c>vm=&lt;name&gt;</c>); null for anything else. Its work is not
+    /// under its owner: the machine's process belongs to the service that runs it (<see cref="HoldUsage.VmPid"/>).
+    /// </summary>
+    internal static string? VmOf(RunRecord run) =>
+        run is { Hold: true, Labels: { } l } && l.TryGetValue("kind", out var kind) && kind == "vm" && l.TryGetValue("vm", out var name) && name.Length > 0 ? name : null;
+
+    /// <summary>
     /// A CI job's hold: it books the job a runner is about to start, and ends as the job does. Not a hold of work already running, and not an
     /// agent's or a container's.
     /// </summary>

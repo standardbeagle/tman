@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A9 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `small-vm-reserve.kdl`, `too-large.kdl`, `recent-peak.kdl`, `peak-projection.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A10 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `vm-hold.kdl`, `small-vm-reserve.kdl`, `too-large.kdl`, `recent-peak.kdl`, `peak-projection.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -1202,6 +1202,15 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - **A2. Memory: admit on prediction plus margin, never on hope.** Measured admission stays guarded by
   the floor. The margin is tuned only by the state review, within [0.05, 0.30], at most 20% a step
   (`review_subjects/fleet.py`).
+  - *A virtual machine is charged once.* Its hold (labels `kind=vm`, `vm=<name>`) is owned by a script that waits for the machine, whose own process
+    belongs to another service. Read from the owner, a 6 GB machine showed nothing: its memory was in the host's use and, whole, in what was still to
+    come (32-core runner, 2026-12-24: measured memory at -3.3 GB with 42 runs waiting). tman reads the process that runs the machine instead, and what is still
+    to come is the booking less what that process has *now*, not its peak: a machine started again takes its memory a second time. A
+    machine tman cannot find has no reading, keeps its whole booking and is never idle. Model `vm-hold.kdl`.
+  - *A run past its predicted time keeps its charge* (looked at, not changed). Replayed over recorded need curves at 1,500 starts on the 32-core runner (2026-12-21 to
+    24): the late runs were charged 269 MB on average and grew by 175; charging them nothing freed under 0.1 GB at the median. Charging every
+    warm run the p90 growth of runs like it freed 1 GB at the median, and the runs together outgrew it by over 3.1 GB at 44 starts against 36. Only runs with a curve
+    and a recorded booking were replayed, about 3 of those admitted at a time, so the sums are smaller than the machine's.
 - **A3. Memory shedding: a best-effort mitigation, decided by tman** (§10). It cannot prevent every
   kernel OOM (pressure is sampled every few seconds and memory can grow faster; a killed process may
   release memory slowly), so it is a mitigation with an escalation path, not a guarantee.
@@ -1389,12 +1398,15 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - `INV-A9 past-the-cores-only-on-lasting-room`: a start past the core limit fits what the busiest of the last 75 s left, or is a starving waiter's; before `B` no such start
   happens while the machine is slowed, and a starving one stays within 1.25 × the budget; from `B` nothing in A9 holds a starving waiter (`recent-peak.kdl`:
   `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter`; the waiting without the bound is a deadlock). Tests: `RecentPeakTests`.
+- `INV-A10 a-virtual-machine-is-charged-once`: with a reading of the machine as it is, its hold's memory in use and still to come add up to its booking (or to
+  its use, where that is more); without a reading, all of its booking is still to come. Except that a machine whose
+  memory has been level for an hour is expected to take no more, as any hold.
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
   the written time, real use, the live figure or the kept room each fail; `peer-never-ends.kdl` (INV-A6), whose variants are in
   `peer-never-ends-unprotected.sh`; `small-vm-reserve.kdl` (INV-A7), whose two variants fail;
-  `too-large.kdl` (INV-A8), variants in `too-large-unprotected.sh`. `recent-peak.kdl` (INV-A9), one failing variant for each part and one
+  `too-large.kdl` (INV-A8), variants in `too-large-unprotected.sh`. `vm-hold.kdl` (INV-A10), variants in `vm-hold-unprotected.sh`. `recent-peak.kdl` (INV-A9), one failing variant for each part and one
   without the longest wait. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
