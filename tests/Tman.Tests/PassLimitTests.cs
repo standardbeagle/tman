@@ -415,6 +415,25 @@ public sealed class PassLimitTests : IDisposable
         Assert.InRange((double)log["waitedSeconds"]!, 1200, 1260);
     }
 
+    [UnixFact("identifies runners through /proc and ps")]
+    public void TheQueueReport_WhereACiHoldDrainsForRuns_KeepsThePlaceOfOneThatStartsPastTheCores()
+    {
+        var container = Rec("container001", 6, 300, admitted: true);
+        container.Hold = true;
+        container.Labels = new() { ["kind"] = "container" };
+        Quiet();
+        QueueReport.Snapshot Report(params RunRecord[] line) => Admission.Under(Admission.PassLimits.Drain, () =>
+            QueueReport.Take(Config.Queue("q"), [container, .. line], 1, 256, DateTime.UtcNow, surface: Capacity.Compute(null, null)));
+        Assert.True(Report().AdmitsProbe, "nothing fits here at all, so the case shows nothing");
+        var hold = CiHold("cihold000001", 4, 40);
+        var report = Report(hold);
+        Assert.False(report.AdmitsProbe, "a run queued now would take the start the hold waits for");
+        Assert.Equal(hold.Id, report.DrainingFor?.Run.Id);
+        report = Report(CiHold("cihold000002", 4, 40, memMb: 15_000));
+        Assert.True(report.AdmitsProbe, "a hold whose memory is not free kept a run waiting");
+        Assert.Null(report.DrainingFor);
+    }
+
     static void Quiet()
     {
         Admission.MeasureHost = () => new Host.Usage(0.5, 2000);
