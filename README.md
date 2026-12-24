@@ -2,7 +2,7 @@
 
 **Runaway tests, meet the reaper.** A single NativeAOT binary that supervises every process it launches — killing runs that have genuinely hung, capping time, memory, and CPU when you ask it to, and automatically reaping the orphans your LLM agents leave behind when they hang, get distracted, or your machine suspends.
 
-[![npm](https://img.shields.io/npm/v/@standardbeagle/tman?color=58d68d&label=npm)](https://www.npmjs.com/package/@standardbeagle/tman)
+[![release](https://img.shields.io/github/v/release/standardbeagle/tman?color=58d68d&label=release)](https://github.com/standardbeagle/tman/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-58d68d)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-dev.standardbeagle.com%2Ftman-58d68d)](https://dev.standardbeagle.com/tman/)
 
@@ -41,14 +41,14 @@ LLM agents start test suites and then hang, get distracted, or survive a machine
 
 ## Install
 
-**npm**
-```sh
-npm install -g @standardbeagle/tman
-```
-
-**shell one-liner**
+**Linux and macOS**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/tman/main/install.sh | sh
+```
+
+**Windows** (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex
 ```
 
 **from source** — requires the [.NET 10 SDK](https://dot.net), and on Linux and macOS a C compiler (`cc`) for the
