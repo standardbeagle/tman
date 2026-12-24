@@ -31,7 +31,9 @@ internal sealed class OutputPump(StreamReader reader, TextWriter sink, RunLog? l
 
     public OutputPump Start()
     {
-        _done = PumpAsync(show: true);
+        // on a thread of its own from the first read: one that has output already goes straight on to the write, and the
+        // caller, which holds the run's caps, would wait in it
+        _done = Task.Run(() => PumpAsync(show: true));
         return this;
     }
 
