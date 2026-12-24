@@ -1114,6 +1114,9 @@ kernel's CPU count for its own scope and its own tman's readings both show that 
 booking. Every tman command, waiting run and `tman watch` takes the samples. On Windows and macOS a hold's work that runs outside its owner's process
 tree is not seen, so give such a hold no owner pid.
 
+A hold for a virtual machine, labelled `kind=vm` and `vm=<name>`, is read on Linux from the QEMU process started with that `-name`, not from its owner. Measured
+admission then expects only the memory the machine has not taken yet. While no such process is found, or more than one, the hold keeps its whole booking.
+
 A CI job's hold (labels `kind=ci` and `agent=ci:<runner>:<repo>:<workflow>/<job>`) is taken by measured admission at what that job's
 past holds used (p90 peak × 1.25), not at its booking. A caller that sized the hold from its own history already says so with the label
 **`size.learned=1`** (the CI hooks' hold-size.py sets it; a hold left at the hook's default carries no label): tman then takes the booking

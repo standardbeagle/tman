@@ -20,6 +20,12 @@ namespace Tman;
 /// has the run done nothing for hours (<see cref="IdleSince"/>)? Its own tman measures everything else about it. The sweep asks, not the run's
 /// tman, because a server lives for days: the tman that started it may be older than this rule, and only the reader can be upgraded.
 /// </para>
+/// <para>
+/// A virtual machine's hold (<see cref="Admission.VmOf"/>) is read from the process that runs the machine, never from its owner's tree: the owner
+/// only waits for it. Read there, a machine of 6 GB showed nothing (build3, 2026-12-24): its memory was in the host's use and in what was still
+/// to come, both in full, and after two quiet hours of its owner its cores went to others. A machine tman cannot find has no reading, so its
+/// hold keeps its whole booking. Model: tests/Statewalk/models/vm-hold.kdl.
+/// </para>
 /// </summary>
 internal static class HoldUsage
 {
@@ -36,6 +42,38 @@ internal static class HoldUsage
 
     /// <summary>Replaced by a test: what the kernel counted in a run's own scope.</summary>
     internal static Func<int, string, double?> ScopeCpuSeconds = Confinement.ScopeCpuSeconds;
+
+    /// <summary>Replaced by a test: the process that runs the virtual machine of this name, null when none or more than one does.</summary>
+    internal static Func<string, int?> VmPid = FindVm;
+
+    static int? FindVm(string name)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        int? found = null;
+        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
+            try
+            {
+                // comm first: it is short, and a command line is read for the few that could be one
+                if (!File.ReadAllText(Path.Combine(dir, "comm")).StartsWith("qemu", StringComparison.Ordinal)) continue;
+                if (!RunsVm(File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0'), name)) continue;
+            }
+            // gone since the listing, or not ours to read
+            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { continue; }
+            if (found is not null) return null;
+            found = pid;
+        }
+        return found;
+    }
+
+    /// <summary>Whether QEMU's arguments name the machine: <c>-name x</c>, <c>-name x,debug-threads=on</c> or <c>-name guest=x,…</c>.</summary>
+    internal static bool RunsVm(IReadOnlyList<string> argv, string name)
+    {
+        for (var i = 1; i + 1 < argv.Count; i++)
+            if (argv[i] is "-name" or "--name" && argv[i + 1].Split(',')[0] is var first && (first == name || first == "guest=" + name)) return true;
+        return false;
+    }
 
     static string Marker => Store.MarkerPath("hold-usage.swept");
 
@@ -72,6 +110,8 @@ internal static class HoldUsage
                 UsageAtUtc = d.TryGetProperty("at", out var at) && at.ValueKind == System.Text.Json.JsonValueKind.String && at.TryGetDateTime(out var t) ? t : null,
                 SampleTriedUtc = d.TryGetProperty("triedAt", out var tr) && tr.ValueKind == System.Text.Json.JsonValueKind.String && tr.TryGetDateTime(out var tt) ? tt : null,
                 UsageBusyUtc = d.TryGetProperty("busyAt", out var b) && b.ValueKind == System.Text.Json.JsonValueKind.String && b.TryGetDateTime(out var bt) ? bt : null,
+                UsageVmPid = d.TryGetProperty("vmPid", out var vp) && vp.ValueKind == System.Text.Json.JsonValueKind.Number ? vp.GetInt32() : null,
+                UsageVmMemMb = d.TryGetProperty("vmMemMb", out var vm) && vm.ValueKind == System.Text.Json.JsonValueKind.Number ? vm.GetInt64() : null,
                 UsagePeakUtc = d.TryGetProperty("peakAt", out var pk) && pk.ValueKind == System.Text.Json.JsonValueKind.String && pk.TryGetDateTime(out var pt) ? pt : null,
             };
         }
@@ -86,7 +126,7 @@ internal static class HoldUsage
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         string Time(DateTime? t) => t is { } x ? $"\"{x.ToString("o", inv)}\"" : "null";
         File.WriteAllText(tmp, string.Create(inv,
-            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)}}}"));
+            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)},\"vmPid\":{(u.UsageVmPid is { } vp ? vp.ToString(inv) : "null")},\"vmMemMb\":{(u.UsageVmMemMb is { } vm ? vm.ToString(inv) : "null")}}}"));
         StoreRename.Replace(tmp, path);
     }
 
@@ -175,6 +215,13 @@ internal static class HoldUsage
         return u is { PeakMemMb: > 0, UsageAtUtc: { } at, UsagePeakUtc: { } rose } && Fresh(at, now) && now - rose >= LevelAfter;
     }
 
+    /// <summary>What the virtual machine behind a hold has in use now, MB; null whenever tman cannot tell.</summary>
+    internal static long? VmMemMb(RunRecord r, DateTime now)
+    {
+        var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
+        return u is { UsageVmMemMb: { } mb, UsageAtUtc: { } at } && Fresh(at, now) ? mb : null;
+    }
+
     /// <summary>
     /// Samples the detached holds and the long runs of <paramref name="live"/> that are due, oldest reading first, and removes the side files of those whose
     /// live record is gone (ended by a tman that predates this, or a reading that landed just after the hold's end took its file).
@@ -201,6 +248,7 @@ internal static class HoldUsage
             {
                 var u = side ?? new RunRecord { Id = swept.Id, Command = "hold", Args = [] };
                 u.OwnerPid = SampledPid(swept);
+                (u.Hold, u.Labels) = (swept.Hold, swept.Labels);
                 // asked until a first reading lands, each time anew: the two hours it proves end now
                 if (u.UsageAtUtc is null) u.UsageBusyUtc = MeasuredQuiet(swept, now) ? now - IdleAfter : null;
                 if (!Sample(u, now)) u.SampleTriedUtc = now;
@@ -273,10 +321,26 @@ internal static class HoldUsage
 
     static bool Due(RunRecord r, DateTime now, TimeSpan gap) => r.UsageAtUtc is not { } at || Due(at, now, gap);
 
-    /// <summary>Folds one reading of the owner's tree into <paramref name="r"/>; false when the owner is gone or unreadable.</summary>
+    /// <summary>
+    /// Folds one reading of the owner's tree, or of the process that runs its virtual machine, into <paramref name="r"/>; false when that is gone
+    /// or unreadable.
+    /// </summary>
     internal static bool Sample(RunRecord r, DateTime now)
     {
-        if (r.OwnerPid is not { } pid || Sampler(pid) is not { } s) return false;
+        if (r.OwnerPid is not { } pid) return false;
+        if (Admission.VmOf(r) is { } vm)
+        {
+            if (VmPid(vm) is not { } runs) return false;
+            pid = runs;
+        }
+        if (Sampler(pid) is not { } s) return false;
+        if (Admission.VmOf(r) is not null)
+        {
+            // another process than the last reading's: the machine was started again, or an older tman read the owner. Its CPU is not the last
+            // one's gone on, and it has its memory still to take
+            if (r.UsageVmPid != pid) (r.UsageJiffies, r.UsagePeakUtc, r.UsageBusyUtc) = (null, null, now);
+            (r.UsageVmPid, r.UsageVmMemMb) = (pid, s.RssMb);
+        }
         // a rise of a few MB is a level hold still: only one past LevelWithin starts the clock again
         if (r.UsagePeakUtc is null || s.RssMb > r.PeakMemMb * (1 + LevelWithin) + LevelSlackMb) r.UsagePeakUtc = now;
         if (s.RssMb > r.PeakMemMb) r.PeakMemMb = s.RssMb;

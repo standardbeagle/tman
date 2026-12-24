@@ -9,6 +9,11 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
+  machine's memory counted as in use and again as still to come. A hold labelled `kind=vm` and `vm=<name>` is now read from the machine's own process.
+
 ## [0.29.0] - 2026-12-24
 
 ### Added
