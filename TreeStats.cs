@@ -21,38 +21,12 @@ public static partial class TreeStats
     /// <summary>Linux process state: uninterruptible sleep, i.e. blocked inside a kernel io wait.</summary>
     const char UninterruptibleSleep = 'D';
 
-    /// <summary>
-    /// Whether this tick's sample shows the tree doing work, given the previous tick's sample.
-    /// This is the whole "is it alive?" question for a run that is printing nothing. Three
-    /// positive facts, any one of which is read as progress:
-    /// cpu jiffies moved; io bytes moved; or some process sits in <c>D</c>, where the
-    /// kernel is servicing an io request on its behalf.
-    /// <para>
-    /// A counter that falls counts as well: a process takes its own share of the sums with it, so a fall
-    /// means one ended or left the tree (or could not be read this once). It cannot keep a hung tree alive for good,
-    /// because a sum can only fall by what it rose before.
-    /// </para>
-    /// <para>
-    /// The two counter clauses are edge-triggered — they need movement between ticks — but the
-    /// <c>D</c> clause is level-triggered: the state alone suffices, every tick, forever. So a
-    /// process wedged permanently in <c>D</c> (a dead NFS server, a failing disk) is a genuine
-    /// hang that <c>--stall</c> can never kill, and <c>--max-time</c> is the only bound on it.
-    /// </para>
-    /// <para>
-    /// <c>S</c> is deliberately not a signal: `sleep 120` and a socket parked in recv() are both
-    /// <c>S</c>, so reading it as activity would retire stall detection rather than sharpen it.
-    /// <c>R</c> needs no clause of its own — a runnable process moves the cpu counter.
-    /// Off Linux <see cref="TrySample"/> reports no states at all, so only the counters apply.
-    /// </para>
-    /// </summary>
-    public static bool ShowsProgress(TreeSample prev, TreeSample now) =>
-        now.CpuJiffies != prev.CpuJiffies ||
-        now.IoBytes != prev.IoBytes ||
-        now.States.Contains(UninterruptibleSleep);
+    /// <summary>Whether some process of the tree is blocked inside a kernel io wait (state <c>D</c>, read on Linux only).</summary>
+    internal static bool InKernelIoWait(TreeSample sample) => sample.States.Contains(UninterruptibleSleep);
 
     /// <summary>
     /// Samples <paramref name="rootPid"/>'s tree. False when the root itself is gone. Process states,
-    /// and with them the <c>D</c> clause of <see cref="ShowsProgress"/>, are read on Linux only;
+    /// and with them the <c>D</c> clause of <see cref="TreeActivity"/>, are read on Linux only;
     /// elsewhere <see cref="TreeSample.States"/> is empty and the counters carry the verdict.
     /// </summary>
     public static bool TrySample(int rootPid, out TreeSample sample)
