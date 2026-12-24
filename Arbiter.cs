@@ -503,6 +503,24 @@ public static class Arbiter
         }
         // what this pass started on the machine's memory: its free figure was read before
         long machineTaken = 0;
+        // the room a CI job's hold needs to start past the core limit beside work that never ends (Admission.JobHoldStartsBeside): really
+        // free, by this pass's readings, on the machine its work runs on. No reading there is no room. Also where measured admission or the
+        // machine's account only watches: it can keep a start back, never make one
+        bool HoldsInFreeMemory(RunRecord hold)
+        {
+            var c = Admission.CostOf(hold);
+            var account = effective.Machine ?? watched?.Machine;
+            if (c.OnPeer ? account is not { Unreadable: null } : account is { Unreadable: not null }) return false;
+            if (MachineMemory.Block(c, account, machineTaken) is not null) return false;
+            var free = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
+            // what runs on Windows takes nothing of this VM's memory, which is what the room measures
+            return free.Closed is null && (c.OnPeer || c.MemMb <= free.FreeMemMb);
+        }
+        effective = effective with { HoldsInFreeMemory = HoldsInFreeMemory };
+        // the waiters that hold later runs back get their cutoff before any later run is judged against it
+        var reserving = Admission.ReservationHolder(queueName, unheld, now)?.Id;
+        foreach (var w in line)
+            if (w.Arbitrated && Admission.StampCutoff(w, w.Id == reserving, admitted, outside, effective, now)) changed.Add(w);
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in line)
@@ -767,6 +785,9 @@ public static class Arbiter
             // a starving run that only the limit on starts past the cores still keeps here (A9)
             var starvesPastTheCores = !w.Exclusive && Admission.Starving(w) && admitted.All(Admission.Undrainable) && Admission.Position(w, seen) is 1
                 ? Admission.StarvesPastTheCores(w, admitted.Select(r => Admission.ChargeFor(w, r)), effective, now) : null;
+            // a starving CI hold beside nothing but work that never ends, kept back by the memory really free (S3b)
+            if (starvesPastTheCores is null && Admission.IsJobHold(w) && Admission.Starving(w) && admitted.Count > 0 && admitted.All(Admission.NeverEnds) && !HoldsInFreeMemory(w))
+                starvesPastTheCores = "only work that never ends is admitted here, so it could start past the core limit; the memory really free now, less the reserve, does not hold it";
             var note = new WaitNote
             {
                 Position = Admission.Position(w, seen),
@@ -819,7 +840,7 @@ public static class Arbiter
             if (first is null) return null;
             var need = Admission.CostOf(first);
             return new(now, Admission.LineTime(first), need.Cores, need.OnPeer || effective.Machine?.CountsAll == true ? need.MemMb : 0,
-                first.Hold && first.Id != reserver, first.Id, queueName);
+                !Admission.DrainsForRuns(first) && first.Id != reserver, first.Id, queueName);
         }
     }
 
@@ -864,6 +885,7 @@ public static class Arbiter
         mine.WaitingForOutside = disk.WaitingForOutside;
         mine.AlsoFreeUtc = disk.AlsoFreeUtc;
         mine.ReservedUtc = disk.ReservedUtc;
+        mine.CutoffSeconds = disk.CutoffSeconds;
         mine.Waiting = disk.Waiting;
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
         mine.Priority = disk.Priority;

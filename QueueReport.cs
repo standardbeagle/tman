@@ -175,7 +175,7 @@ public static class QueueReport
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
                 w.WriteBoolean("draining", q.Reservation is not null
-                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && !r.Hold));
+                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && Admission.DrainsForRuns(r)));
                 if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
                 else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
@@ -277,6 +277,8 @@ public static class QueueReport
                     w.WriteBoolean("reserve", r.Reserve);
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
+                    // the time in line from which no later run passes it by ending first; null until it holds later runs back
+                    if (r.CutoffSeconds is { } cutoff) w.WriteNumber("cutoffSeconds", cutoff); else w.WriteNull("cutoffSeconds");
                     JsonReport.WaitingForOutside(w, r);
                     // since when the room the machine really has would have started it (Measured), and how long that is
                     JsonReport.Time(w, "measuredSince", r.MeasuredSinceUtc);

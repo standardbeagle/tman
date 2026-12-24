@@ -81,6 +81,7 @@ public sealed class RunSummary
     public bool Exclusive { get; set; }
     public bool Reserve { get; set; }
     public DateTime? ReservedUtc { get; set; }
+    public double? CutoffSeconds { get; set; }
     public bool Detached { get; set; }
     public bool Released { get; set; }
     public bool UsageReported { get; set; }
@@ -170,6 +171,7 @@ public sealed class RunSummary
             Exclusive = r.Exclusive,
             Reserve = r.Reserve,
             ReservedUtc = r.ReservedUtc,
+            CutoffSeconds = r.CutoffSeconds,
             Detached = r.Detached,
             Released = r.Released,
             UsageReported = r.UsageReported,
@@ -261,6 +263,7 @@ public sealed class RunSummary
         Exclusive = Exclusive,
         Reserve = Reserve,
         ReservedUtc = ReservedUtc,
+        CutoffSeconds = CutoffSeconds,
         Detached = Detached,
         Released = Released,
         UsageReported = UsageReported,
