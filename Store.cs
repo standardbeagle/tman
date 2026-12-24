@@ -759,8 +759,8 @@ public static class Store
     /// <summary>
     /// The lock a record is changed under by anyone who is not its own live runner: the sweep ending an
     /// orphan, `tman kill` ending a run whose runner is gone, the arbiter writing a waiter's admission, a
-    /// waiter ending itself while its queue's gate is held. Store-wide and claimed transiently: each holder
-    /// holds it for one record read and one save (<see cref="ChangeIfStill"/>).
+    /// waiter ending itself while its queue's gate is held, a container sweep marking an ended run. Store-wide
+    /// and claimed transiently: each holder holds it for one record read and one save (<see cref="ChangeIfStill"/>).
     /// </summary>
     internal static string RecordLockPath => Path.Combine(RunsDir, "record.lock");
 
@@ -784,8 +784,9 @@ public static class Store
     /// <summary>
     /// Changes the record <paramref name="id"/> on another's behalf, judged on the record as it is NOW, not
     /// on a copy read earlier. THE RULE: <em>a record is changed by anyone but its own live runner only
-    /// under <see cref="RecordLockPath"/>, after reading it again there, and a finished record is never
-    /// changed so.</em> A copy read earlier is a guess: between the read and the save its runner can write
+    /// under <see cref="RecordLockPath"/>, after reading it again there, and the outcome of a finished one is
+    /// never changed so.</em> (<see cref="Containers"/> adds to a finished record what it removed for the run.) A copy
+    /// read earlier is a guess: between the read and the save its runner can write
     /// the outcome, archive it and exit (archiving deletes the kill request the outcome was made from), and a
     /// save of the copy then replaced a run killed on request (exit 75) with "child exit status unknown"
     /// (exit 130) — the run.kdl failures on beagle-ab, 2026-12-17. The lock orders this writer against every

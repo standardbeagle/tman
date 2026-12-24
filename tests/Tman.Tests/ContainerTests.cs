@@ -347,6 +347,25 @@ public class ContainerSweepTests : IDisposable
     }
 
     [Fact]
+    public void ASweepThatCannotTakeTheRecordLock_StillRecordsWhatItRemoved()
+    {
+        Reaper.Sweep(Retain, quiet: true);
+        var run = Ended();
+        _docker.ListsFor = () => [ContainerOwnershipTests.Box(run.Id, "worktrack2-testpg")];
+        var wait = Containers.NamesWait;
+        Containers.NamesWait = TimeSpan.Zero;
+        try
+        {
+            using var held = Store.ClaimRecordLock(TimeSpan.Zero);
+            Assert.NotNull(held);
+            Reaper.Sweep(Retain, quiet: true, containersNow: true);
+        }
+        finally { Containers.NamesWait = wait; }
+
+        Assert.Equal(["worktrack2-testpg"], Store.Load(run.Id)!.RemovedContainers);
+    }
+
+    [Fact]
     public void ARunWhoseRunnerDied_HasItsContainersRemovedInTheSweepThatFindsIt()
     {
         // suspend or SIGKILL took the runner and its child; no runner is left to clean up after it
