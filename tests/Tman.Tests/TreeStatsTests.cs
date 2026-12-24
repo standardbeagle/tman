@@ -118,6 +118,14 @@ public class TreeStatsTests
     }
 
     [Fact]
+    public void ShowsProgress_AProcessThatEnded_IsProgress()
+    {
+        // it takes its counters out of the sum: `yes` killed under a shell that has not reaped it yet
+        Assert.True(TreeStats.ShowsProgress(Tick("", cpu: 200), Tick("", cpu: 1)));
+        Assert.True(TreeStats.ShowsProgress(Tick("", io: 500), Tick("", io: 0)));
+    }
+
+    [Fact]
     public void ShowsProgress_WithoutStates_FallsBackToCountersAlone()
     {
         // Off Linux a sample carries no states at all; the D signal must simply be unavailable

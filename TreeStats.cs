@@ -25,8 +25,13 @@ public static partial class TreeStats
     /// Whether this tick's sample shows the tree doing work, given the previous tick's sample.
     /// This is the whole "is it alive?" question for a run that is printing nothing. Three
     /// positive facts, any one of which is read as progress:
-    /// cpu jiffies advanced; io bytes advanced; or some process sits in <c>D</c>, where the
+    /// cpu jiffies moved; io bytes moved; or some process sits in <c>D</c>, where the
     /// kernel is servicing an io request on its behalf.
+    /// <para>
+    /// A counter that falls counts as well: the sums cover the processes alive at the sample, so a fall
+    /// means one of them ended, which is something happening. It cannot keep a hung tree alive for good,
+    /// because a sum can only fall by what it rose before.
+    /// </para>
     /// <para>
     /// The two counter clauses are edge-triggered — they need movement between ticks — but the
     /// <c>D</c> clause is level-triggered: the state alone suffices, every tick, forever. So a
@@ -41,8 +46,8 @@ public static partial class TreeStats
     /// </para>
     /// </summary>
     public static bool ShowsProgress(TreeSample prev, TreeSample now) =>
-        now.CpuJiffies > prev.CpuJiffies ||
-        now.IoBytes > prev.IoBytes ||
+        now.CpuJiffies != prev.CpuJiffies ||
+        now.IoBytes != prev.IoBytes ||
         now.States.Contains(UninterruptibleSleep);
 
     /// <summary>
