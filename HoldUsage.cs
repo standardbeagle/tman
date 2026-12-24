@@ -90,10 +90,10 @@ internal static class HoldUsage
     /// </summary>
     static string SideFile(string id) => Store.MarkerPath(SidePrefix + id + SideSuffix);
 
-    static RunRecord? ReadSide(string id) => ReadSide(id, out _);
+    internal static RunRecord? ReadSide(string id) => ReadSide(id, out _);
 
     /// <param name="there">True when the side file is there and could not be read now: its record goes on, so nobody may start a new one.</param>
-    static RunRecord? ReadSide(string id, out bool there)
+    internal static RunRecord? ReadSide(string id, out bool there)
     {
         there = false;
         byte[] bytes;
