@@ -960,7 +960,7 @@ public static class Admission
                 var earlier = EarlierWaiters(candidate, all)
                     .Where(o => candidate.Hold
                         ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
-                        : (!o.Exclusive || Drains(o)) && (Undrainable(o) ? StartReachable(o) || FitsNow(o, CostOf(o)) : MachineReachable(o, queue, admitted) && (o.Exclusive || StayingReachable(o, queue, admitted) || FitsNow(o, CostOf(o)))))
+                        : (!o.Exclusive || Drains(o)) && KeepsPlaceAgainstRuns(o, queue, admitted, StartReachable, w => FitsNow(w, CostOf(w))))
                     .ToList();
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
                 // keeps no place ahead of one
@@ -1125,6 +1125,38 @@ public static class Admission
     /// recorded duration. Other holds and services are projected to stay.
     /// </summary>
     internal static bool Projected(RunRecord run) => !run.Service && (!run.Hold || UnknownTakesItsAge && JobHoldsEnd && run.Prediction is { Source: "job", WallSeconds: > 0 });
+
+    /// <summary>
+    /// Whether an earlier waiter keeps its place against a finite run at all: something can start it. The rule of <see cref="Admits"/>,
+    /// which says why, and of the report (<see cref="DrainingFor"/>).
+    /// </summary>
+    static bool KeepsPlaceAgainstRuns(RunRecord w, NamedQueue queue, List<RunRecord> admitted, Func<RunRecord, bool> startReachable, Func<RunRecord, bool> fitsNow) =>
+        Undrainable(w) ? startReachable(w) || fitsNow(w)
+        : MachineReachable(w, queue, admitted) && (w.Exclusive || StayingReachable(w, queue, admitted) || fitsNow(w));
+
+    /// <summary>
+    /// The waiter <paramref name="queue"/> drains for, against a finite run that would arrive now: the first in line that holds the
+    /// reservation or is past its bound, and that keeps its place. As a pass judges it: a run of another queue that also books here, one
+    /// another queue's slot or its class keeps waiting, and one nothing can start hold nobody back. For reports only.
+    /// </summary>
+    internal static (RunRecord Run, bool Reserved)? DrainingFor(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, DateTime now)
+    {
+        var elsewhere = BlockedByAlsoQueue(all);
+        // the class that holds a waiter is what the last pass that judged it recorded
+        var line = all.Where(r => r.Queue == queue.Name && r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
+            && Reaper.RunnerAlive(r) && !elsewhere.Contains(r.Id) && r.Waiting?.Class is null).ToList();
+        var holder = ReservationHolder(queue.Name, line, now)?.Id;
+        var first = line.Where(r => (r.Id == holder || PastBackfill(r, queue, now) && DrainsForRuns(r))
+                && KeepsPlaceAgainstRuns(r, queue, admitted, w => StartReachable(w, queue, admitted, outside), Fits))
+            .OrderBy(r => LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault();
+        return first is null ? null : (first, first.Id == holder);
+
+        bool Fits(RunRecord w)
+        {
+            StartEta(CostOf(w), admitted, outside, queue, now, out _, out var fits, waiter: w);
+            return fits;
+        }
+    }
 
     /// <summary>
     /// Whether the machine's memory could hold <paramref name="w"/> once our own work has ended (<see cref="StartReachable"/>, of the one

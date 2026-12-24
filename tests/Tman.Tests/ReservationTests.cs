@@ -308,15 +308,46 @@ public class ReservationTests : IDisposable
         Assert.Equal(("oldwait00001", "past-backfill-until"), Head(q));
         Assert.InRange(q.GetProperty("drainingFor").GetProperty("inLineSeconds").GetDouble(), 1860, 1920);
         Assert.Contains("draining for oldwait00001 (oldwait00001): in line for 31m", text);
+    }
 
-        JsonElement Report(out string said)
-        {
-            var now = DateTime.UtcNow;
-            var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, now, surface: Capacity.Compute(null, null));
-            said = QueueReport.Text([snap], new Dictionary<string, string>(), now);
-            using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
-            return doc.RootElement.GetProperty("queues")[0].Clone();
-        }
+    [Fact]
+    public void AnEarlierDrainer_IsNamedBeforeTheReservation_ThatDoesNotPassIt()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        Wait("oldwait00001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(31));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        Assert.Equal(("oldwait00001", "past-backfill-until"), Head(Report(out var text)));
+        Assert.Contains("draining for oldwait00001 (oldwait00001)", text);
+        Assert.Contains("draining for a reservation by reserver0001", text);
+    }
+
+    [Fact]
+    public void AWaiterThatHoldsNobodyBackHere_IsNotNamed()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        var other = Wait("otherqueue01", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(40));
+        (other.Queue, other.AlsoQueues) = ("elsewhere", [new() { Name = "q", Slots = 1 }]);
+        Store.Save(other);
+        var held = Wait("classheld001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(35));
+        held.Waiting = new() { Class = "heavy" };
+        Store.Save(held);
+        var q = Report(out var text);
+        Assert.Equal(JsonValueKind.Null, q.GetProperty("drainingFor").ValueKind);
+        Assert.False(q.GetProperty("draining").GetBoolean());
+        Assert.DoesNotContain("draining for", text);
+
+        Wait("exclusive001", cores: 1, memMb: 1024, joinedAgo: TimeSpan.FromMinutes(7), exclusive: true);
+        Assert.Equal(("exclusive001", "past-starvation-bound"), Head(Report(out text)));
+        Assert.Contains("past the starvation bound (", text);
+    }
+
+    static JsonElement Report(out string said)
+    {
+        var now = DateTime.UtcNow;
+        var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, now, surface: Capacity.Compute(null, null));
+        said = QueueReport.Text([snap], new Dictionary<string, string>(), now);
+        using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
+        return doc.RootElement.GetProperty("queues")[0].Clone();
     }
 
     // ---- backfill: a later run passes a draining waiter only if it ends first ----
