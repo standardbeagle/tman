@@ -103,6 +103,19 @@ public sealed class PassLimitTests : IDisposable
         Assert.Null(old.CutoffSeconds);
     }
 
+    /// <summary>Added to a projected start, a budget of ten million days is no date at all, and the pass that stamps it must not fail on it.</summary>
+    [Theory]
+    [InlineData("10675199d", true)]
+    [InlineData("0s", true)]
+    [InlineData("1d", false)]
+    [InlineData("off", false)]
+    public void ASlipBudget_IsAboveZeroAndUpToADay_OrOff(string value, bool refused)
+    {
+        _home.WriteFile("tman.kdl", $"queue \"q\" {{ cores 8; mem \"16g\" }}\nscheduler {{ slip-budget \"{value}\" }}\n");
+        if (refused) Assert.Contains("slip-budget", Assert.Throws<FormatException>(() => global::Tman.Config.MachineQueues()).Message);
+        else Assert.Single(global::Tman.Config.MachineQueues());
+    }
+
     [Fact]
     public void OnlyTheNextDrainer_IsStamped_AndTheOneBehindItWhenItsTurnComes()
     {
@@ -194,6 +207,30 @@ public sealed class PassLimitTests : IDisposable
         Assert.True(Admits(hold, [service, hold], [service], Roomy));
         Assert.False(Admits(hold, [service, hold], [service], Eight with { HoldsInFreeMemory = _ => false }));
         Assert.False(Admits(hold, [service, hold], [service]), "it started where nothing reads the free memory");
+    }
+
+    /// <summary>It got a place from the moment it joined, and a run past the starvation bound that could start at once waited behind it.</summary>
+    [Fact]
+    public void ACiHoldThatHasNotStarved_KeepsNoPlaceForAStartItCannotMakeYet()
+    {
+        var service = Service("service00001", 4);
+        var young = CiHold("cihold000001", 5, 1);
+        Assert.False(Admission.StartReachable(young, Roomy, [service], null));
+        Assert.True(Admission.StartReachable(CiHold("cihold000002", 5, 10), Roomy, [service], null));
+        var starving = Rec("starving0001", 5, 10, wall: 300);
+        Assert.True(Admits(starving, [service, young, starving], [service], Roomy));
+    }
+
+    /// <summary>What memory the machine keeps for draining waiters is asked with this (MachineGate.KeptFrom), and a run's own word is not enough there.</summary>
+    [Fact]
+    public void ARunThatOnlyNamesItsOuterRun_IsNotAwaitedByIt()
+    {
+        var outer = Rec("outer0000001", 1, 10, admitted: true);
+        var nested = Rec("nested000001", 1, 1);
+        nested.OuterId = outer.Id;
+        Assert.False(Admission.AwaitedByAdmittedWork(nested, [outer, nested]));
+        nested.WithinRun = outer.Id;
+        Assert.True(Admission.AwaitedByAdmittedWork(nested, [outer, nested]));
     }
 
     [Fact]

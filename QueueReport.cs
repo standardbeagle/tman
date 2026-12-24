@@ -277,7 +277,7 @@ public static class QueueReport
                     w.WriteBoolean("reserve", r.Reserve);
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
-                    // the time in line from which no later run passes it by ending first; null until it holds later runs back
+                    // the time in line from which a later run that passes it by ending first is recorded; null until it drains the queue
                     if (r.CutoffSeconds is { } cutoff) w.WriteNumber("cutoffSeconds", cutoff); else w.WriteNull("cutoffSeconds");
                     JsonReport.WaitingForOutside(w, r);
                     // since when the room the machine really has would have started it (Measured), and how long that is

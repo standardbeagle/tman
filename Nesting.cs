@@ -366,9 +366,17 @@ internal static class Nesting
     }
 
     /// <summary><see cref="ProvenOuter(string?, IReadOnlyCollection{RunRecord})"/> for a process that says it is a run's work; null for any other.</summary>
-    internal static string? ProvenOuter() =>
-        Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is { Length: > 0 }
-            ? ProvenOuter(ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), OwnCgroup()), Store.LoadLive()) : null;
+    internal static string? ProvenOuter()
+    {
+        if (Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not { Length: > 0 }) return null;
+        try { return ProvenOuter(ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), OwnCgroup()), Store.LoadLive()); }
+        catch (Exception e)
+        {
+            // only a record of what a start-now would delay reads it (scheduling.md §3, S6): no proof, and the run starts all the same
+            Measured.Fault("proven-outer", e, DateTime.UtcNow);
+            return null;
+        }
+    }
 
     /// <summary>The cgroup of a systemd user manager, <c>user@&lt;uid&gt;.service</c>, where every scope it starts lives below.</summary>
     static bool IsUserManager(string segment) =>

@@ -517,9 +517,14 @@ public static class Arbiter
             return free.Closed is null && (c.OnPeer || c.MemMb <= free.FreeMemMb);
         }
         effective = effective with { HoldsInFreeMemory = HoldsInFreeMemory };
-        // the waiters that hold later runs back get their cutoff before any later run is judged against it
-        var reserving = Admission.ReservationHolder(queueName, unheld, now)?.Id;
-        changed.UnionWith(Admission.StampCutoffs(line.Where(w => w.Arbitrated), reserving, admitted, outside, effective, now));
+        // the waiters that drain the queue get their cutoff before any later run is judged against it. Recorded only (scheduling.md §17.1), so a
+        // fault here costs the record and never the pass
+        try
+        {
+            var reserving = Admission.ReservationHolder(queueName, unheld, now)?.Id;
+            changed.UnionWith(Admission.StampCutoffs(line.Where(w => w.Arbitrated), reserving, admitted, outside, effective, now));
+        }
+        catch (Exception e) { Measured.Fault("cutoffs", e, now); }
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in line)
@@ -601,14 +606,19 @@ public static class Arbiter
                 {
                     forced = true;
                     // S6, recorded only: until the window can prove that the user asked (O4) nothing is refused, so his own click never is
-                    if (Admission.DelayedByStartNow(w, all, admitted, outside, effective, now, starts) is { } delay)
-                        Measured.Log("start-now-would-refuse", w, measuredMode, r0, now, l =>
-                        {
-                            (l["by"], l["delays"], l["delaysName"]) = (w.StartNowBy, delay.Waiter.Id, delay.Waiter.Name);
-                            l["delaysWaitedSeconds"] = Math.Round((now - delay.Waiter.QueuedUtc!.Value).TotalSeconds, 1);
-                            l["startsInSeconds"] = Math.Round((delay.StartUtc - now).TotalSeconds, 1);
-                            l["wouldStartInSeconds"] = delay.WouldStartUtc is { } late ? Math.Round((late - now).TotalSeconds, 1) : null;
-                        });
+                    // A waiter its class holds could not start now anyway, so it is not asked for
+                    try
+                    {
+                        if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is { } delay)
+                            Measured.Log("start-now-would-refuse", w, measuredMode, r0, now, l =>
+                            {
+                                (l["by"], l["delays"], l["delaysName"]) = (w.StartNowBy, delay.Waiter.Id, delay.Waiter.Name);
+                                l["delaysWaitedSeconds"] = Math.Round((now - delay.Waiter.QueuedUtc!.Value).TotalSeconds, 1);
+                                l["startsInSeconds"] = Math.Round((delay.StartUtc - now).TotalSeconds, 1);
+                                l["wouldStartInSeconds"] = delay.WouldStartUtc is { } late ? Math.Round((late - now).TotalSeconds, 1) : null;
+                            });
+                    }
+                    catch (Exception e) { Measured.Fault("start-now-limit", e, now); }
                     if (!ReferenceEquals(r0, room)) r0.Take(real);
                     Measured.Log("start-now", w, measuredMode, r0, now, l =>
                     {

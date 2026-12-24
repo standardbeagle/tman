@@ -317,7 +317,7 @@ Every policy below applies one of these.
   and not of work already running) drains like a finite run (its end is its job's p90). Other holds drain for later holds only: their
   owner's work may be queued behind them. Work an admitted run is itself waiting for (`WithinRun` or `OuterId` names a run that is admitted
   here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8).
-- **S2. A backfill cutoff per drainer.** (Recorded only: every drainer is stamped, and nothing is held back by it, §17.1.) When a waiter that drains is the next to be drained for, tman stamps on its record its
+- **S2. A backfill cutoff per drainer.** (Recorded only: the next drainer is stamped, and nothing is held back by it, §17.1.) When a waiter that drains is the next to be drained for, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
   (they are on the record). A move re-stamps them on the new machine, since a projection made on one
@@ -426,7 +426,7 @@ Every policy below applies one of these.
   | promised | starts by its moment | its moment + grace | a miss (§15) |
   | exclusive | ≤ `S0` + the admitted runs' remaining p90 | starts once no finite run is admitted, or past `S0` beside unfinished finite runs too (checked: `Admits` exclusive branch), never beside another exclusive run or ahead of an earlier reservation holder | 2 × `S0` + the longest admitted p90 |
   | hold (not CI) | as finite | as finite, but drains nothing | as small |
-  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it, and is refused where it would delay a protected waiter (S6) | the reason, shown at once |
+  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it, and where it would delay a protected waiter that is recorded (S6) | the reason, shown at once |
 
   **The closure property for a finite drainer.** Let `T_pre` be the latest actual end of the finite
   runs admitted before the drainer's cutoff `C` (every run admitted before `C`, whether it was ahead of
@@ -502,7 +502,7 @@ Every policy below applies one of these.
   more than the machine. Under these, every finite waiter is eventually admitted or cancelled by its
   owner. Several starving waiters are admitted one pass at a time, in commitment order. Removing the
   cutoff must break `no-pass-after-cutoff` (safety), which is the protection-removed check.
-- `INV-S6 start-now-delays-nobody-protected`: no run started by a `start-now` without the window's token gives a protected waiter a later
+- `INV-S6 start-now-delays-nobody-protected` (recorded only until the machine has the window's key): no run started by a `start-now` without the window's token gives a protected waiter a later
   projected start, except as an earlier commitment or as an admitted run's own work by tman's record; and none is refused when it would not.
 - **Day-long holds are outside the bounded-wait claims.** Agent holds and container holds legitimately
   last for days. They are not waiters the bounds speak of, and the bounds do not assume they end. Their
@@ -1417,7 +1417,7 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | `--also-queue` slots | yes | broken: all or none in one record write | — | deadlock-free (README) |
 | Nested runs | no own booking | broken: a nested run books nothing; it runs on its parent's booking (`NestedAsk`) | — | deadlock-free, except the next row |
 | Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
-| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: the owner's finite runs pass it (a CI job's hold, which drains for runs, still lets by work linked to an admitted run), and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
+| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: the owner's finite runs pass it (a CI job's hold, where it drains for runs, still lets by work linked to an admitted run), and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
 | A class member's own work (§6.1) | the class's ceiling | **present**: a member hold books, its job's run (inheriting its labels) or a nested run waits in a class it fills | broken: the class neither holds nor charges work an admitted run books (`RunClass.BookedBy`), nor a run of need 0. The starvation rule does NOT break it, unlike the row above: the class judges before `Admits`, and nothing passes a ceiling | live (`class-ceiling-children.kdl`, as deadlock freedom); work the hold's labels do not name (a run that drops them) still waits on its hold's room |
 | A later hold kept behind a waiter (backfill, draining, a starving or exclusive run; 0.28.3) | yes | none added: the waiting run holds nothing | broken where it could close: a hold an admitted run's work took keeps no place, and a waiter nothing can start keeps none (below) | deadlock-free, under the `TMAN_RUN_ID` assumption below |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
@@ -1434,7 +1434,7 @@ histories say `H` would still run when `W` could start:
   past the budget, or comes while they are past it, or takes a slot `W` needs. Within the budget `H`
   does not move `W`'s start, so it keeps no place (§3).
 - `W` is any other waiter: a plain one, a reservation's holder, or a hold. A waiting hold drains (from
-  `B`) for later holds; a CI job's hold drains for finite runs as well, except work an admitted run waits for (S1). Any other hold is
+  `B`) for later holds; a CI job's hold drains for finite runs as well where that limit acts (recorded only, §17.1), except work an admitted run waits for (S1). Any other hold is
   passed by finite runs, since its admitted peers' owners may queue theirs behind it.
 
 Two exclusions hold in every case. **(a)** `W`'s start must be reachable: something the projections
@@ -1473,7 +1473,7 @@ in a CI job queued as a later hold), and a first version of this rule (#117 as r
 keeps such an `H` in line leaves a world with no step (a deadlock in `check`); each version reviewed
 fails it (`starving-beside-holds-unprotected.sh`).
 
-The same argument covers a finite run `R` kept behind a draining CI hold `W` (§3 S1): what `W` waits for waits on `R` only if its
+The same argument covers, where that limit acts (recorded only, §17.1), a finite run `R` kept behind a draining CI hold `W` (§3 S1): what `W` waits for waits on `R` only if its
 work started `R`, and then `R` carries that work's id (`WithinRun`, or `OuterId` for a run tman found nested) and passes. Model:
 `ci-hold-drains.kdl`; without that exception the walk ends in a deadlock.
 
@@ -1486,7 +1486,7 @@ work started `R`, and then `R` carries that work's id (`WithinRun`, or `OuterId`
    machine holds the machine while it waits. The lease model covers the lease alone.
 4. The hold-then-work wait (row 5) is live but slow. The work waits up to 5 min behind its own
    booking unless the labels match (§5 I1 removes it).
-5. *Unlinked work behind a CI hold.* A finite run an admitted job waits for, started with `TMAN_RUN_ID` removed, now waits behind a draining CI
+5. *Unlinked work behind a CI hold.* A finite run an admitted job waits for, started with `TMAN_RUN_ID` removed, would wait behind a draining CI
    hold unless it ends first or fits beside. The wait ends with the hold's own no-room limit (45 min in the fleet's hook) or the job's time limit.
 6. *The `TMAN_RUN_ID` assumption.* Work a waiter waits for, which takes a hold here with
    `TMAN_RUN_ID` removed, can still close a cycle: fleet-run takes its holds that way on purpose (a
@@ -2298,7 +2298,7 @@ both limits are settings.
   as an ordinary one; and the declaring project still pays the fair-share penalty (F2).
 - **PM6. The bypasses, in order of precedence:** a hold of running work is always admitted (the load is
   already there); the user's `start-now` is honoured; a light run passes only if its p90 (≤ 30 s) ends
-  before every moment. An agent's `start-now` that would delay a promised run is refused (S6), so none crosses a promise. Any bypass that does cross one
+  before every moment. An agent's `start-now` that would delay a promised run is refused where the machine has the window's key (S6), so there none crosses a promise. Any bypass that does cross one
   is recorded as the cause when the promise is missed.
 - **PM7. A missed promise** is a promised run that has not started by `By + grace` (grace = 2 min, one
   pass interval and a little more):

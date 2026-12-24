@@ -908,10 +908,10 @@ public static class Admission
         // reservation lapses at 30 min and backfill-until is 15, a big run that asked for priority ended below a plain waiter.
         // A hold past backfill-until drains for later HOLDS, which pass it by ending first or fitting beside, as any drainer is
         // passed: finite runs its admitted peers' owners queue behind it must still pass it, or a hold waiting on those peers would wait
-        // on itself (design §8). A CI job's drains for later runs too (DrainsForRuns), but for work an admitted run waits for, by the same
+        // on itself (design §8). Where the drain limit holds (DrainsForRuns; recorded only by default) a CI job's drains for later runs too, but for work an admitted run waits for, by the same
         // argument. Until 0.28.3 a hold drained nothing, and later holds passed it whenever nothing could say they would not end first:
         // beagle-ab 2026-12-21, a 4-core CI hold waited 45 minutes and was given back unadmitted
-        var ownWork = AwaitedByAdmittedWork(candidate, all);
+        var ownWork = AwaitedByAdmittedWork(candidate, all) || StartedWithin(candidate.OuterId, all);
         bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && (!o.Hold || candidate.Hold || DrainsForRuns(o) && !ownWork));
         if (exclusive)
         {
@@ -986,7 +986,7 @@ public static class Admission
                         PassNote? note = null;
                         foreach (var d in drainers)
                         {
-                            // from its cutoff on only a run that fits beside it passes, whatever its history says (S2)
+                            // where the cutoff holds (recorded only by default), from it on only a run that fits beside it passes, whatever its history says (S2)
                             var inTime = ownWork || EndsByTheCutoff(candidate, d, now);
                             var endsFirst = inTime && BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
                             if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return RefusedFor(d);
@@ -1164,8 +1164,9 @@ public static class Admission
         var need = CostOf(w);
         if (w.Hold)
         {
-            // the rule that starts a CI job's hold beside what never ends (S3b) starts it whatever the outside load, as it does a run
-            if (admitted.Count > 0 && JobHoldStartsBeside(w, admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).ToList(), queue)) return true;
+            // the rule that starts a CI job's hold beside what never ends (S3b) starts it whatever the outside load, as it does a run. Not before the
+            // hold starves: it would keep a starving run waiting that can start now, for a hold that cannot
+            if (admitted.Count > 0 && Starving(w) && JobHoldStartsBeside(w, admitted.Where(r => !EndsFor(w, r, Clock.UtcNow)).ToList(), queue)) return true;
             if (outside is not { } o) return Fits(need, stays, queue);
             // as Admits judges it with nothing admitted: the starvation rule with the peer idle, else FitsBesideOutside
             if (stays.Count == 0) return queue.PeerBusy ? FitsBesideOutside(need, o, queue) : SlotsFit(need, 0, queue) && MemFitsBesideStaying(need, Booked.Of([]), queue);
@@ -1272,11 +1273,12 @@ public static class Admission
         hold.Hold && AwaitedByAdmittedWork(hold, all);
 
     /// <summary>
-    /// The same for a run that ends as well: the step of a slots-only hold, which keeps its slots until the step has run, and a run tman found
-    /// started by an admitted one that books on its own (<see cref="RunRecord.OuterId"/>).
+    /// The same for a run that ends as well: the step of a slots-only hold, which keeps its slots until the step has run.
     /// </summary>
-    internal static bool AwaitedByAdmittedWork(RunRecord run, IEnumerable<RunRecord> all) =>
-        (run.WithinRun ?? run.OuterId) is { Length: > 0 } id
+    internal static bool AwaitedByAdmittedWork(RunRecord run, IEnumerable<RunRecord> all) => StartedWithin(run.WithinRun, all);
+
+    static bool StartedWithin(string? outer, IEnumerable<RunRecord> all) =>
+        outer is { Length: > 0 } id
         && (id.StartsWith(PeerRunPrefix, StringComparison.Ordinal)
             || all.Any(r => r.Id == id && !r.IsFinished && (r.AdmittedUtc is not null || r.State == RunState.Running)));
 
@@ -1311,7 +1313,7 @@ public static class Admission
     internal static bool LapsedReserver(RunRecord run, DateTime now) =>
         run.Reserve && run.ReservedUtc is { } at && now - at >= MaxReservationWait;
 
-    /// <summary>How long after the start first projected for a drainer later runs may still pass it by ending first (`slip-budget`).</summary>
+    /// <summary>How long after the start first projected for a drainer later runs that pass it by ending first are recorded as over its cutoff (`slip-budget`).</summary>
     internal static readonly TimeSpan DefaultSlipBudget = TimeSpan.FromMinutes(5);
 
     /// <summary>`slip-budget "off"`: no drainer has a cutoff.</summary>
@@ -1382,8 +1384,8 @@ public static class Admission
     /// <summary>
     /// Sets <paramref name="drainer"/>'s cutoff (<see cref="RunRecord.CutoffSeconds"/>) when it holds the queue back, has none yet and has a projected
     /// start; true when it did. Each pass by a run that ends first is judged by the drainer's start as projected then, and every overrun
-    /// moves that start, so one such pass after another could go on without end. The cutoff does not move: from then on a later run
-    /// passes only by fitting beside it. The start is the one the passes keep: at the fewest cores it may start at
+    /// moves that start, so one such pass after another could go on without end. The cutoff does not move: where it holds
+    /// (<see cref="PassLimits.Cutoff"/>; recorded only by default), a later run passes from then on only by fitting beside it. The start is the one the passes keep: at the fewest cores it may start at
     /// (<see cref="AtFewestCores"/>). A move to another machine is a new record there, and is stamped by its own projection.
     /// Models: tests/Statewalk/models/pass-cutoff.kdl.
     /// </summary>

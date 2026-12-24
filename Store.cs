@@ -508,7 +508,7 @@ public sealed class RunRecord
     public DateTime? ReservedUtc { get; set; }
 
     /// <summary>
-    /// The time in line (<see cref="Admission.InLine"/>, seconds) from which no later run passes this waiter by ending first: its time in line
+    /// The time in line (<see cref="Admission.InLine"/>, seconds) from which a later run that passes this waiter by ending first is recorded as over its cutoff: its time in line
     /// when it began to hold later runs back, plus the time to the start then projected for it, plus the slip budget. Set once by the
     /// pass (<see cref="Admission.StampCutoff"/>) and never moved; null while it has no projected start.
     /// </summary>

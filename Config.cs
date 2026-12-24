@@ -686,7 +686,7 @@ public static class Config
     /// <param name="Pressure">Nothing new starts while the machine is struggling (<see cref="Watcher"/>).</param>
     /// <param name="Floor">Nor while its memory in use, a minute from now, would not fit.</param>
     /// <param name="BackfillUntil">How long a waiting run that does not fit is passed by later runs that do.</param>
-    /// <param name="SlipBudget">How long after the start first projected for a waiter past backfill-until later runs may still pass it by ending first.</param>
+    /// <param name="SlipBudget">How long after the start first projected for a waiter past backfill-until later runs that pass it by ending first are recorded as over its cutoff.</param>
     /// <param name="Measured">Waiters judged by the room the machine really has, not by what is booked (<see cref="Tman.Measured"/>).</param>
     /// <param name="MeasuredMargin">`measured-margin 0.1`: the share of the budget measured admission keeps free beyond the prediction.</param>
     /// <param name="SizesKinds">`sizes-kinds "test" "build"`: the `kind` labels `sizes "on"` books the size for; every other run
@@ -808,8 +808,8 @@ public static class Config
             {
                 switches = switches with
                 {
-                    SlipBudget = value == "off" ? Admission.NoCutoff : Caps.ParseDuration(value) is { } t && t > TimeSpan.Zero ? t
-                        : throw new FormatException($"{where}: bad slip-budget \"{value}\": expected a duration above 0 such as 5m, or off"),
+                    SlipBudget = value == "off" ? Admission.NoCutoff : Caps.ParseDuration(value) is { } t && t > TimeSpan.Zero && t <= TimeSpan.FromDays(1) ? t
+                        : throw new FormatException($"{where}: bad slip-budget \"{value}\": expected a duration above 0 and up to a day such as 5m, or off"),
                 };
                 continue;
             }

@@ -599,7 +599,10 @@ public class HoldUsageTests : IDisposable
         var eta = Admission.StartEta(Admission.CostOf(head), [.. admitted], null, TwoCores, DateTime.UtcNow, out var on, out var fits, waiter: head);
         Assert.InRange(eta!.Value, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(3));
         Assert.Equal(["running"], on.Select(r => r.Id));
-        Assert.True(fits);                                                 // the starvation rule starts it then, past the cores (S3)
+        Assert.False(fits);                                                // the starvation rule starts it then, past the cores
+        _ = Admission.Under(Admission.PassLimits.Cutoff, () =>
+            Admission.StartEta(Admission.CostOf(head), [.. admitted], null, TwoCores, DateTime.UtcNow, out _, out fits, waiter: head));
+        Assert.True(fits);                                                 // and the cutoff's projection (S3) says so
         Assert.True(Starts(head, [server, admitted[1]]));                  // and it does
     }
 
