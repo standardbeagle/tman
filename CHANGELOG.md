@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
+  can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
 - **A quiet moment no longer counts as free cores.** Measured admission started a run past the booked cores on what was free that second, between two busy
   phases of the runs already there, and the machine was overloaded a minute later. Such a start now has to fit what the busiest moment of the last 75
   seconds left, nothing starts past the core limit while the pressure gate says slowed, and a run waiting over 5 minutes beside holds goes
