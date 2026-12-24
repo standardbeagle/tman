@@ -245,7 +245,7 @@ public class HoldStarvationBoundTests : IDisposable
         var run = Record("build0000001", 8, 8192, hold: false, TimeSpan.FromMinutes(20));
         var later = Record("laterhold001", 7.5, 1024, hold: true, TimeSpan.Zero);
         List<RunRecord> all = [container, run, later];
-        bool Room(Admission.AdmissionCost c) => c.Cores <= 7.5;
+        bool Room(Admission.AdmissionCost c, bool past) => c.Cores <= 7.5;
         Assert.True(Admission.Admits(run, Eight, Cost(run), false, all, [container], outside), "the starvation rule starts it past the outside load");
         var busy = Eight with { PeerBusy = true };
         Assert.False(Admission.Admits(run, busy, Cost(run), false, all, [container], outside, Room));

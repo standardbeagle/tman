@@ -45,7 +45,10 @@ public sealed class LightLaneTests : IDisposable
         };
     }
 
-    void Calm(bool memory = false) => PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Memory = memory });
+    void Calm(bool memory = false) => PressureState.Write(new PressureState
+    {
+        AtUtc = DateTime.UtcNow, Memory = memory, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 0), new(DateTime.UtcNow, 0)],
+    });
 
     void Full()
     {

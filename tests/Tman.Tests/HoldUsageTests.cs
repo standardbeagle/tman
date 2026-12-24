@@ -556,7 +556,7 @@ public class HoldUsageTests : IDisposable
     static readonly NamedQueue TwoCores = new("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024);
 
     static bool Starts(RunRecord w, RunRecord[] admitted, RunRecord[]? line = null, bool measured = false, NamedQueue? queue = null) =>
-        Admission.Admits(w, queue ?? TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? _ => true : null);
+        Admission.Admits(w, queue ?? TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? (_, _) => true : null);
 
     /// <summary>A hold or a service is charged the idle server's booking, so neither can start while it lasts: the line does not wait for them.</summary>
     [Fact]
@@ -641,7 +641,7 @@ public class HoldUsageTests : IDisposable
         var later = Waits("later", 1, 0.5, 512, r => r.Prediction = new() { WallSeconds = 60, MedianWallSeconds = 60 });
         Assert.True(Starts(later, admitted, [head], queue: one));
         // the measured room is closed to it as long
-        var room = new Measured.Room { FreeCores = 2, FreeMemMb = 100 };
+        var room = new Measured.Room { FreeCores = 2, LastingCores = 2, FreeMemMb = 100 };
         server.CurrentMemMb = 2000;
         Assert.True(Measured.StartEta(room, head, null, admitted, one, DateTime.UtcNow) > DateTime.UtcNow.AddHours(1));
         Assert.True(Measured.ExpectedStart(room, head, [head], admitted, one, DateTime.UtcNow) > DateTime.UtcNow.AddHours(1));
@@ -654,7 +654,7 @@ public class HoldUsageTests : IDisposable
         var server = IdleServer();
         server.CurrentMemMb = 2000;                                        // what it would give back lets the head in
         var now = DateTime.UtcNow;
-        var room = new Measured.Room { FreeCores = 2, FreeMemMb = 100 };
+        var room = new Measured.Room { FreeCores = 2, LastingCores = 2, FreeMemMb = 100 };
         RunRecord[] admitted = [server, Agents(1.15)];
         var head = Waits("head", 10);
         Assert.Null(Measured.StartEta(room, head, null, admitted, TwoCores, now));

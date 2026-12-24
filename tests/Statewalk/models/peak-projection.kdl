@@ -1,0 +1,117 @@
+// How long a peak counts when the head's start is projected (docs/design/scheduling.md §7 A9 and §6, INV-S2, INV-A9). The head has waited past
+// backfill-until and needs cores a suite has booked and does not always use; it starts once they were quiet for 75 s, or when the suite
+// ends. A pass projects that start, and lets a later run past if the run moves it nowhere, or ends first.
+//
+// While the suite computes, the head starts when it ends, and a run beside it moves nothing. In a quiet moment it starts within 75 s. Taken from
+// the remembered peak for good, that moment looked like the first case, and a run without an end was let onto the very cores.
+//
+// A pass is two steps, the projection and what it decides, and the machine does not change between them. A run that ends first is let past by
+// the bookings and may still be there when the head could start: a stated limit, bounded by that run's end (A9).
+//
+// peak-projection-unprotected.sh takes the protection out; the variant must fail. check and TLC only: the CLI cannot make a machine busy or
+// move its clock (RecentPeakTests.APeak_DoesNotLetALaterRunDelayTheHead).
+model "tman-peak-projection"
+fixture "none"
+
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Suite" {
+    state "Busy" initial=#true observe="an admitted run that uses the cores it booked"
+    state "Quiet" observe="between two phases: its cores are free, and were busy within the last 75 s"
+    state "Lasting" observe="its cores were free for the whole of the last 75 s"
+    state "Ended" terminal=#true
+    instance "suite"
+    action "phaseEnds" environment=#true {
+        requires "projected is Nothing"
+        move from="Busy" to="Quiet"
+        roles "work"
+    }
+    action "quietLasts" environment=#true {
+        requires "projected is Nothing"
+        move from="Quiet" to="Lasting"
+        roles "work"
+    }
+    action "nextPhase" environment=#true {
+        requires "projected is Nothing"
+        move from="Quiet" to="Busy"
+        move from="Lasting" to="Busy"
+        roles "work"
+    }
+    action "suiteEnds" environment=#true {
+        requires "projected is Nothing"
+        move from="Busy" to="Ended"
+        move from="Quiet" to="Ended"
+        move from="Lasting" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Projected" {
+    state "Nothing" initial=#true terminal=#true observe="no pass is under way"
+    state "Soon" observe="this pass projects the head to start within 75 s"
+    state "AtTheEnd" observe="this pass projects it to start when the suite ends"
+    instance "projected"
+    action "projectsSoon" {
+        requires "suite is Quiet and head is Waits and later is Waits"
+        move from="Nothing" to="Soon"
+        roles "pass"
+    }
+    action "projectsTheEnd" {
+        requires "suite is Busy and head is Waits and later is Waits" // not in a quiet moment
+        move from="Nothing" to="AtTheEnd"
+        roles "pass"
+    }
+    action "passEnds" {
+        move from="Soon" to="Nothing"
+        move from="AtTheEnd" to="Nothing"
+        roles "pass"
+    }
+}
+
+machine "Later" {
+    state "Waits" initial=#true terminal=#true observe="behind the head; it fits the bookings, on cores the head needs"
+    state "LetInBusy" terminal=#true observe="no end in sight, let in while the suite computed"
+    state "LetInQuiet" terminal=#true observe="no end in sight, let in in a quiet moment"
+    state "Short" observe="let in because it ends before the head's start by the bookings"
+    state "ShortEnded" terminal=#true
+    instance "later"
+    action "passesWhileBusy" {
+        requires "projected is AtTheEnd and suite is Busy"
+        move from="Waits" to="LetInBusy"
+        roles "pass"
+    }
+    action "passesWhileQuiet" {
+        requires "projected is AtTheEnd and suite is Quiet"
+        move from="Waits" to="LetInQuiet"
+        roles "pass"
+    }
+    action "passesEndingFirst" {
+        requires "projected in (Soon, AtTheEnd)"
+        move from="Waits" to="Short"
+        roles "pass"
+    }
+    action "shortEnds" environment=#true {
+        requires "projected is Nothing"
+        move from="Short" to="ShortEnded"
+        roles "work"
+    }
+}
+
+machine "Head" {
+    state "Waits" initial=#true observe="first in line, past backfill-until"
+    state "Runs" terminal=#true
+    instance "head"
+    action "startsOnCoresThatLasted" {
+        requires "suite is Lasting and later in (Waits, ShortEnded)"
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+    action "startsAfterTheSuite" {
+        requires "suite is Ended and projected is Nothing"
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+}
+
+invariant "no-run-let-in-on-a-quiet-moment-holds-the-head" "not (suite is Lasting and head is Waits and later is LetInQuiet)"

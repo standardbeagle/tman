@@ -7,9 +7,9 @@ namespace Tman.Replay;
 /// tman-replay moment &lt;store-copy&gt; --from T --to T [--queue default]: one machine's queue from the state it was in at a recorded moment.
 /// Runs admitted before then keep their admission and end when they ended; the waiters stay in line with their recorded places; later
 /// arrivals join when they joined. The real rules (Admission.Admits and CoreCapped, by the bookings and by the measured room) then decide who
-/// starts, without and with the rule that a passer also leaves a waiter's start at its fewest cores (<see cref="Admission.AtFewestCores"/>). The measured room is the recorded sample nearest in time, corrected by what
-/// the runs admitted in the replay need against what the runs really admitted then needed; while the samples say it was closed only holds of
-/// work already running start. Printed beside the record: who starts when. The first check is that the rule of the day reproduces the record.
+/// starts, without and with what a start past the booked cores has to fit (A9: the busiest of the last 75 seconds, at most a quarter past for a starving run). The measured room is the recorded sample nearest in time, corrected by what
+/// the runs admitted in the replay need against what the runs really admitted then needed; while the samples say it was closed nothing starts
+/// by it, and with --gate-holds (a machine whose pressure gate is enforced) nothing but holds of work already running starts at all. Printed beside the record: who starts when. The first check is that the rule of the day reproduces the record.
 /// The baseline lines say how far the unchanged rules, replayed, are from what happened: a difference between two rules smaller than that is no
 /// difference. Taken from each moment's sample: the core budget, the room, the user's reserve, "closed". Held as recorded: the memory budget, holds of
 /// running work, a run's length, when a run was cancelled or moved away. Not modelled: the rules of the version that ran then, the room between two
@@ -25,7 +25,7 @@ static class Moment
         string? Opt(string n) => Array.IndexOf(args, n) is >= 0 and var i && i + 1 < args.Length ? args[i + 1] : null;
         if (args.Length == 0 || Opt("--from") is not { } f || Opt("--to") is not { } t)
         {
-            Console.Error.WriteLine("usage: tman-replay moment <store-copy> --from <utc> --to <utc> [--queue default] [--head-start 10m] [--trace]");
+            Console.Error.WriteLine("usage: tman-replay moment <store-copy> --from <utc> --to <utc> [--queue default] [--head-start 10m] [--no-cap] [--gate-holds] [--bookings-only] [--trace]");
             return 2;
         }
         DateTime Utc(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -42,7 +42,8 @@ static class Moment
                 if (e.GetProperty("event").GetString() != "sample" || e.GetProperty("queue").GetString() != queueName) continue;
                 samples.Add(new(Utc(e.GetProperty("at").GetString()!), e.GetProperty("freeCores").GetDouble(), e.GetProperty("freeMemMb").GetInt64(),
                     e.TryGetProperty("closed", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null,
-                    e.TryGetProperty("budgetCores", out var b) && b.ValueKind == JsonValueKind.Number ? b.GetDouble() : null));
+                    e.TryGetProperty("budgetCores", out var b) && b.ValueKind == JsonValueKind.Number ? b.GetDouble() : null,
+                    e.TryGetProperty("busyCores", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() : null));
             }
             catch (Exception x) when (x is JsonException or KeyNotFoundException or InvalidOperationException) { }
         }
@@ -62,7 +63,7 @@ static class Moment
         using var priority = Admission.UsePassPriority(new QueuePriority("ci", TimeSpan.FromMinutes(Opt("--head-start") is { } h ? double.Parse(h.TrimEnd('m'), CultureInfo.InvariantCulture) : 10)));
         // who was at some moment the first waiter past backfill-until, under either rule
         var heads = new HashSet<string>();
-        var play = new MomentPlay(queue, recorded, ended, samples, from, to) { Trace = args.Contains("--trace") };
+        var play = new MomentPlay(queue, recorded, ended, samples, from, to) { Trace = args.Contains("--trace"), CapsCpu = !args.Contains("--no-cap"), GateHolds = args.Contains("--gate-holds") };
         var before = play.Starts(rule: false, Records(), heads);
         var after = play.Starts(rule: true, Records(), heads);
         string At(DateTime? d) => d is { } x ? x < from ? "before" : x.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "-";
@@ -85,8 +86,11 @@ static class Moment
                 + $"; started only under the old {c.OnlyOld}, only under the new {c.OnlyNew}, under neither {c.Neither}, their waits together {c.OthersMinutes:+0.0;-0.0;0.0} min");
         }
         Console.WriteLine($"longest wait: old rule {waits.Longest(before):0.0} min, new rule {waits.Longest(after):0.0} min");
+        Dictionary<string, DateTime>? booked = null;
+        play.BookingsOnly = args.Contains("--bookings-only");
+        if (play.BookingsOnly) booked = play.Starts(rule: true, Records(), []);
         var record = waits.Recorded();
-        Console.WriteLine($"minutes waited in the window, all waiters: recorded {waits.Total(record):0}, old rule {waits.Total(before):0}, new rule {waits.Total(after):0}");
+        Console.WriteLine($"minutes waited in the window, all waiters: recorded {waits.Total(record):0}, old rule {waits.Total(before):0}, new rule {waits.Total(after):0}" + (booked is null ? "" : $", new rule by the bookings alone {waits.Total(booked):0}, longest {waits.Longest(booked):0.0}"));
         // how well the play of the unchanged rule gives what really happened: a difference between two rules smaller than this says nothing
         foreach (var (who, first) in new[] { ("all runs", false), ("first waiters", true) })
         {

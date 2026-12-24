@@ -9,15 +9,25 @@ namespace Tman.Replay;
 sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> recorded, IReadOnlyDictionary<string, DateTime> ended,
     IReadOnlyList<MomentPlay.Sample> samples, DateTime from, DateTime to)
 {
-    public sealed record Sample(DateTime At, double FreeCores, long FreeMemMb, string? Closed, double? BudgetCores);
+    public sealed record Sample(DateTime At, double FreeCores, long FreeMemMb, string? Closed, double? BudgetCores, double? BusyCores = null);
 
     public bool Trace { get; init; }
 
+    /// <summary>Whether a run may start on fewer cores than it asked for, as the machine was set.</summary>
+    public bool CapsCpu { get; init; }
+
+    /// <summary>Whether the pressure gate held starts on that machine. Where it only records, a run the bookings allow, or a starving one, started all the same.</summary>
+    public bool GateHolds { get; init; }
+
+    /// <summary>Starts by the bookings alone, as a machine with measured admission on <c>observe</c> makes them.</summary>
+    public bool BookingsOnly { get; set; }
+
+    /// <param name="rule">With what docs/design/scheduling.md A9 asks of a start that takes the booked cores past the limit; false: the rules before it.</param>
     /// <summary>When each run of <c>live</c> (fresh copies of the records) starts. Into <c>heads</c> go the runs that were at some moment the first waiter
     /// past backfill-until: those whose start the passing rules must keep.</summary>
     public Dictionary<string, DateTime> Starts(bool rule, List<RunRecord> live, HashSet<string> heads)
     {
-        var queue = last with { CapsCpu = rule };
+        var queue = last with { CapsCpu = CapsCpu };
         var admittedAt = new Dictionary<string, DateTime>();
         var ends = new Dictionary<string, DateTime>();
         foreach (var r in live)
@@ -32,6 +42,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
         var source = Clock.Source;
         var now = from;
         Clock.Source = () => now;
+        Admission.LimitsStarvation = rule;
         try
         {
             for (; now < to; now += TimeSpan.FromSeconds(5))
@@ -44,7 +55,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 var admitted = here.Where(r => r.AdmittedUtc is not null).ToList();
                 var sample = samples.MinBy(s => Math.Abs((s.At - now).Ticks))!;
                 // a machine shared with its other side has another budget from one moment to the next; the memory budget is not in the samples
-                queue = queue with { Cores = sample.BudgetCores ?? last.Cores };
+                queue = queue with { Cores = sample.BudgetCores ?? last.Cores, Slowed = sample.Closed is not null };
                 var (cores, mem) = (sample.FreeCores, sample.FreeMemMb);
                 foreach (var r in recorded.Values.Where(r => r.AdmittedUtc <= sample.At && ended[r.Id] > sample.At))
                 {
@@ -58,19 +69,22 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 }
                 if (Trace && now.Second < 5)
                     Console.WriteLine($"  {(rule ? "new" : "old")} {now:HH:mm:ss} booked {admitted.Sum(r => r.AdmittedCores ?? 0):0.#}/{admitted.Sum(r => r.AdmittedMemMb ?? 0)} by {admitted.Count}, sample {sample.At:HH:mm:ss} {sample.FreeCores:0.#}/{sample.FreeMemMb}, free here {cores:0.#}/{mem}; really {string.Join(' ', recorded.Values.Where(r => r.AdmittedUtc <= now && ended[r.Id] > now && !admitted.Any(a => a.Id == r.Id)).Select(r => r.Id[..8]))} | here {string.Join(' ', admitted.Where(a => !(recorded[a.Id].AdmittedUtc <= now && ended[a.Id] > now)).Select(r => r.Id[..8]))}");
-                var room = new Measured.Room { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = cores, FreeMemMb = mem, Closed = sample.Closed };
+                var room = new Measured.Room { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = cores, FreeMemMb = mem, Closed = BookingsOnly ? "observe" : sample.Closed };
+                // the minute samples stand in for the watcher's readings of the last 75 seconds
+                var lately = samples.Where(s => s.At <= sample.At && s.At > sample.At - PressureState.Recent).Max(s => s.BusyCores);
+                room.LastingCores = rule ? cores - Math.Max(0, (lately ?? 0) - (sample.BusyCores ?? 0)) : cores;
                 var line = here.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
                 if (line.FirstOrDefault(w => Admission.PastBackfill(w, queue, now)) is { } head) heads.Add(head.Id);
                 foreach (var w in line)
                 {
-                    if (room.Closed is not null && !w.HeldRunning) continue;
+                    if (GateHolds && sample.Closed is not null && !w.HeldRunning) continue;
                     var cost = Admission.CostOf(w);
                     var real = Measured.CandidateCost(w, cost);
                     DateTime? StartOf(RunRecord head, RunRecord? beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
                     if (!Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, measuredStart: StartOf)
-                        && !Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, c => room.Fits(c == cost ? real : c), StartOf))
+                        && !Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, (c, past) => room.Fits(c == cost ? real : c, past), StartOf))
                     {
-                        if (Admission.CoreCapped(w, queue, cost, here, admitted, null, room.FreeCores, (cand, c) => room.Fits(Measured.CandidateCost(cand, c)), StartOf) is not { } cap) continue;
+                        if (BookingsOnly || Admission.CoreCapped(w, queue, cost, here, admitted, null, room.LastingCores, (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past), StartOf) is not { } cap) continue;
                         (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cost.Cores);
                         real = Measured.CandidateCost(cap.Candidate, cap.Cost);
                     }
@@ -84,7 +98,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 }
             }
         }
-        finally { Clock.Source = source; }
+        finally { (Clock.Source, Admission.LimitsStarvation) = (source, true); }
         return admittedAt;
 
         void Start(RunRecord r, DateTime at)
