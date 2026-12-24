@@ -65,23 +65,11 @@ machine "Other" {
 machine "Hold" {
     state "Starving" initial=#true terminal=#true observe="past the starvation bound; it waits on for memory"
     state "Started"
-    state "StartedPastTheBookings" terminal=#true observe="witness: admitted though the bookings leave it no room"
-    state "StartedOnAGuess" terminal=#true observe="witness: admitted though no reading shows its memory free"
     state "Done" terminal=#true
     instance "hold"
     action "starts" {
-        requires "memory is Free and not (other is Larger) and not (run is Running)"
+        requires "memory is Free and not (other is Larger) and not (run is Running)" // protects: within the bookings, into free memory
         move from="Starving" to="Started"
-        roles "pass"
-    }
-    action "startsPastTheBookings" {
-        requires "memory is Free and other is Larger and not (other is Larger)" // protects: within the bookings
-        move from="Starving" to="StartedPastTheBookings"
-        roles "pass"
-    }
-    action "startsOnAGuess" {
-        requires "memory is Short and not (memory is Short)" // protects: only into free memory
-        move from="Starving" to="StartedOnAGuess"
         roles "pass"
     }
     action "jobEnds" environment=#true {
@@ -93,7 +81,6 @@ machine "Hold" {
 machine "Run" {
     state "Waits" initial=#true observe="queued after the hold, and past the starvation bound too"
     state "Running"
-    state "TookTheStart" terminal=#true observe="witness: it started while the hold ahead of it could have"
     state "Done" terminal=#true
     instance "run"
     action "startsInTurn" {
@@ -102,13 +89,8 @@ machine "Run" {
         roles "pass"
     }
     action "passesAHoldThatCannotStart" description="with no memory for it the hold keeps no place, or the run would wait for programs that may never end" {
-        requires "not (other is Larger) and hold is Starving and memory is Short"
+        requires "not (other is Larger) and hold is Starving and memory is Short" // protects: the hold keeps its place
         move from="Waits" to="Running"
-        roles "pass"
-    }
-    action "takesTheHoldsStart" {
-        requires "not (other is Larger) and hold is Starving and memory is Free and not (load is There or load is Eased)" // protects: the hold keeps its place
-        move from="Waits" to="TookTheStart"
         roles "pass"
     }
     action "runEnds" environment=#true {
@@ -117,6 +99,6 @@ machine "Run" {
     }
 }
 
-invariant "a-startable-hold-is-not-passed" "not (run is TookTheStart)"
-invariant "holds-stay-within-the-budget" "not (hold is StartedPastTheBookings)"
-invariant "never-on-a-guess-at-the-memory" "not (hold is StartedOnAGuess)"
+invariant "a-startable-hold-is-not-passed" "not (run is Running and hold is Starving and memory is Free)"
+invariant "holds-stay-within-the-budget" "not (hold is Started and other is Larger)"
+invariant "never-on-a-guess-at-the-memory" "not (hold is Started and memory is Short)"

@@ -821,9 +821,11 @@ public static class Admission
         // (see RunRecord.HeldRunning): it takes no place in line and is never refused room, only a
         // slot. Its booking is still charged in full beside everything admitted after it (ChargeOf),
         // and while it holds the queue over budget nothing else is (OverBudget below)
-        t_passWhy = "work already running";
         if (candidate.Hold && candidate.HeldRunning)
+        {
+            t_passWhy = "work already running";
             return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
+        }
         // what the admitted runs book, outside load aside: past the budget only through the lone-run
         // rule, one starvation pass beside undrainable work, or a running hold, and while it is past
         // it no admission adds to it — however long a waiter has waited
@@ -917,6 +919,7 @@ public static class Admission
         bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && (!o.Hold || candidate.Hold || DrainsForRuns(o) && !ownWork));
         if (exclusive)
         {
+            t_passWhy = "an exclusive run, whose turn is once no finite run is admitted";
             // an exclusive run starts once no finite run is admitted, whatever holds and outside
             // load remain, and no finite run starts while it holds the queue. Past the starvation
             // bound it stops waiting for finite runs too: a run admitted as finite may never end
@@ -965,7 +968,9 @@ public static class Admission
                         ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
                         : (!o.Exclusive || Drains(o)) && (Undrainable(o) ? StartReachable(o) || FitsNow(o, CostOf(o)) : MachineReachable(o, queue, admitted) && (o.Exclusive || StayingReachable(o, queue, admitted) || FitsNow(o, CostOf(o)))))
                     .ToList();
-                t_passWhy = "the runs before it cannot start as things stand, so none of them keeps a place";
+                t_passWhy = EarlierWaiters(candidate, all).Any(o => o.Exclusive || candidate.Hold && StartsBesideHolds(o))
+                    ? "it delays none of the runs before it"
+                    : "the runs before it cannot start as things stand, so none of them keeps a place";
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
                 // keeps no place ahead of one
                 if (exclusiveHeld) earlier = earlier.Where(o => o.Hold).ToList();

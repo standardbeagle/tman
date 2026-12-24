@@ -507,7 +507,8 @@ Every policy below applies one of these.
   start is unfinished in a queue, and no such start takes the memory booked past the budget or the memory really free below the reserve.
   While the hold may not start yet and nothing admitted ends, it holds no run back that ends. Models: `starved-ci-hold.kdl`, `ci-hold-place.kdl`.
 - `INV-S3c startable-hold-is-not-passed`: while a CI job's starved hold fits the budget beside the bookings of holds and services and its memory is really
-  free, no later run is started past the budget; and no hold is started past the bookings by S3c. Model: `hold-outside-load.kdl`.
+  free, the starvation rule starts no later run past the budget (a `start-now`, a light run, an admitted run's own work, a busy peer surface and a
+  slowed machine before `backfill-until` are outside it); and no hold is started past the bookings by S3c. Model: `hold-outside-load.kdl`.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single

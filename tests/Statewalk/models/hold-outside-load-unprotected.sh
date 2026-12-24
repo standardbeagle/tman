@@ -25,10 +25,10 @@ open(out, "w").write(s)' "$model" "$old" "$new" "$tmp/$name.kdl" "$drop"
     echo "hold-outside-load-unprotected: $name: failed, but not on $invariant:" >&2; printf '%s\n' "$out" >&2; failed=1
   fi
 }
-# the hold waits for the load, as before: it has no place, and the later run starts beside that same load
-variant waits-for-the-load a-startable-hold-is-not-passed 'and memory is Free and not (load is There or load is Eased)" // protects: the hold keeps its place' 'and memory is Free and load is There"'
+# the load takes the hold's place from it, as before: the later run starts beside that same load
+variant the-load-costs-the-place a-startable-hold-is-not-passed 'hold is Starving and memory is Short" // protects: the hold keeps its place' 'hold is Starving and (memory is Short or load is There)"'
 # past the bookings too, which is how holds piled up to 22 cores on 6
-variant past-the-bookings holds-stay-within-the-budget 'and other is Larger and not (other is Larger)" // protects: within the bookings' 'and other is Larger"'
+variant past-the-bookings holds-stay-within-the-budget 'memory is Free and not (other is Larger) and not (run is Running)" // protects: within the bookings, into free memory' 'memory is Free and not (run is Running)"'
 # without asking what is free
-variant on-a-guess never-on-a-guess-at-the-memory 'memory is Short and not (memory is Short)" // protects: only into free memory' 'memory is Short"'
+variant on-a-guess never-on-a-guess-at-the-memory 'memory is Free and not (other is Larger) and not (run is Running)" // protects: within the bookings, into free memory' 'not (other is Larger) and not (run is Running)"'
 exit $failed

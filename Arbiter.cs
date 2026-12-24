@@ -738,20 +738,9 @@ public static class Arbiter
                             });
                     }
                     catch (Exception e) { Measured.Fault("pass-limits", e, now); }
-                // every start that goes before earlier waiters says before whom and by which rule: read afterwards, it is the only word on why one waited
-                if (!working)
-                    try
-                    {
-                        if (Admission.EarlierWaiters(w, seen).OrderBy(o => Admission.LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).ToList() is { Count: > 0 } passed)
-                            Measured.Log("passed", w, measuredMode, null, now, l =>
-                            {
-                                (l["why"], l["behind"], l["behindName"], l["behindCount"]) = (passWhy, passed[0].Id, passed[0].Name, passed.Count);
-                                (l["behindCores"], l["behindMemMb"]) = (passed[0].AdmittedCores, passed[0].AdmittedMemMb);
-                                l["behindInLineSeconds"] = Math.Round(Admission.InLine(passed[0], now).TotalSeconds, 1);
-                                l["behindNote"] = passed[0].Waiting?.Gate;
-                            });
-                    }
-                    catch (Exception e) { Measured.Fault("passed", e, now); }
+                // every start that goes before earlier waiters says before whom and by which rule: read afterwards, it is the only word on why one
+                // waited. Asked before the admission changes the line, written once it is saved
+                List<RunRecord> passed = working ? [] : [.. Admission.EarlierWaiters(w, seen).OrderBy(o => Admission.LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)];
                 // how late a waiter that drained the queue starts: against the start first projected when a run passed it, and its cutoff
                 if (w.CutoffSeconds is not null || w.ProjectedStartUtc is not null)
                     Measured.Log("drainer-started", w, measuredMode, room, now, l =>
@@ -813,6 +802,19 @@ public static class Arbiter
                 // saved over that end brought a finished run back as admitted, booking a slot for a runner
                 // that had exited until a sweep ended it again, with its kill request gone
                 if (!Store.SaveIfStill(w, StillWaiting)) continue;
+                if (passed.Count > 0)
+                    try
+                    {
+                        Measured.Log("passed", w, measuredMode, null, now, l =>
+                        {
+                            (l["why"], l["behind"], l["behindName"], l["behindCount"]) = (passWhy, passed[0].Id, passed[0].Name, passed.Count);
+                            (l["behindCores"], l["behindMemMb"]) = (passed[0].AdmittedCores, passed[0].AdmittedMemMb);
+                            l["behindInLineSeconds"] = Math.Round(Admission.InLine(passed[0], now).TotalSeconds, 1);
+                            l["behindNote"] = passed[0].Waiting?.Gate;
+                            l["drainer"] = pass?.Drainer;   // the waiter the reason speaks of, where that is not the first
+                        });
+                    }
+                    catch (Exception e) { Measured.Fault("passed", e, now); }
                 if (passedByUser is not null)
                 {
                     passedByUser.PassedByUser = w.Id;
