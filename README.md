@@ -1115,6 +1115,10 @@ kernel's CPU count for its own scope and its own tman's readings both show that 
 booking. Every tman command, waiting run and `tman watch` takes the samples. On Windows and macOS a hold's work that runs outside its owner's process
 tree is not seen, so give such a hold no owner pid.
 
+A hold for a virtual machine, labelled `kind=vm` and `vm=<name>`, is read on Linux from the QEMU process started with that `-name`, not from its owner. Measured
+admission then expects only the memory the machine has not taken yet. While no such process is found, or a first look finds more than one, the hold keeps its whole booking.
+It still needs an owner pid: a hold without one is not read at all.
+
 `activeAt` on each admitted entry of `tman queue --json` is when tman last saw its work do anything, however lately: for a run, output, CPU
 or io past what an idle runtime's timers use, which is what `--stall` judges by; for a hold, the last sample that showed CPU, or the first
 sample. It is null when tman cannot tell: a run whose own tman stopped writing or cannot read its process tree, a hold without a fresh

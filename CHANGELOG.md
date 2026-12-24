@@ -16,6 +16,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
+  machine's memory counted as in use and again as still to come. A hold labelled `kind=vm` and `vm=<name>` is now read from the machine's own process.
 - **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.
 - **A sweep no longer cuts or deletes the log of a run that failed while the sweep was looking at it.** It decided on the files as they were before it had
   the log's lock, so a failure that landed in between was cut to its tail as a pass. It now looks again once it has the lock.

@@ -12,6 +12,7 @@ public class HoldUsageTests : IDisposable
     readonly Func<int, TreeSample?> _prevSampler = HoldUsage.Sampler;
     readonly Func<int, string, double?> _prevScope = HoldUsage.ScopeCpuSeconds;
     readonly Func<bool> _prevLend = HoldUsage.RunsLend;
+    readonly Func<string, int?, int?> _prevVmPid = HoldUsage.VmPid;
     static readonly DateTime T0 = new(2027, 1, 15, 7, 0, 0, DateTimeKind.Utc);
 
     public HoldUsageTests()
@@ -25,6 +26,7 @@ public class HoldUsageTests : IDisposable
         HoldUsage.Sampler = _prevSampler;
         HoldUsage.ScopeCpuSeconds = _prevScope;
         HoldUsage.RunsLend = _prevLend;
+        HoldUsage.VmPid = _prevVmPid;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _home.Dispose();
     }
@@ -840,5 +842,132 @@ public class HoldUsageTests : IDisposable
         HoldUsage.Sampler = _ => Tree(1_000, 1_400);
         HoldUsage.Sample(r, T0.AddMinutes(76));
         Assert.Equal(150, Measured.ToComeMb(r, T0.AddMinutes(76)));
+    }
+
+    static RunRecord VmHold()
+    {
+        var r = Hold("vm1");
+        r.Labels = new SortedDictionary<string, string> { ["kind"] = "vm", ["vm"] = "win-a1" };
+        (r.AdmittedCores, r.AdmittedMemMb) = (4, 6144);
+        return r;
+    }
+
+    /// <summary>What the sweep stored for <paramref name="r"/> after one reading at <paramref name="now"/>, with the machine's process and its use given.</summary>
+    static void VmSample(RunRecord r, DateTime now, int? pid, long jiffies = 0, long mb = 0)
+    {
+        HoldUsage.VmPid = (name, _) => name == "win-a1" ? pid : null;
+        HoldUsage.Sampler = p => p == pid ? Tree(jiffies, mb) : Tree(1_000, 3);   // the owner: a script that waits
+        HoldUsage.Sample(r, now);
+    }
+
+    [Fact]
+    public void AVirtualMachinesMemoryIsReadFromTheMachine_SoOnlyTheRestIsStillToCome()
+    {
+        var r = VmHold();
+        VmSample(r, T0, null);                                                   // still being made, or not to be found
+        Assert.Equal(6144, Measured.ToComeMb(r, T0));
+        VmSample(r, T0.AddMinutes(1), 4242, 5_000, 5_900);
+        Assert.Equal(244, Measured.ToComeMb(r, T0.AddMinutes(1)));               // 5900 of it is in the host's use already
+        Assert.Equal(5_900, HoldUsage.Reported(r).PeakMemMb);
+        Assert.Equal(6144, Measured.ToComeMb(r, T0.AddMinutes(12)));             // no fresh reading: nothing is known
+        VmSample(r, T0.AddMinutes(13), 4242, 5_100, 6_400);                      // QEMU's own memory comes on top of the machine's
+        Assert.Equal(0, Measured.ToComeMb(r, T0.AddMinutes(13)));
+    }
+
+    [Fact]
+    public void AVirtualMachineStartedAgain_StillHasItsMemoryToTake_AndNoCpuOfTheLastOneIsCounted()
+    {
+        var r = VmHold();
+        for (var m = 0; m <= 70; m += 5) VmSample(r, T0.AddMinutes(m), 4242, 50_000, 6_000);
+        Assert.Equal(0, Measured.ToComeMb(r, T0.AddMinutes(70)));                // level for an hour
+        var (cores, cpu) = (r.PeakCores, r.CpuSeconds);
+        VmSample(r, T0.AddMinutes(71), 5151, 900_000, 400);
+        Assert.Equal(5_744, Measured.ToComeMb(r, T0.AddMinutes(71)));
+        Assert.Equal((cores, cpu), (r.PeakCores, r.CpuSeconds));
+    }
+
+    [Fact]
+    public void AHoldAnOlderTmanReadFromItsOwner_IsReadFromTheMachineWithoutAJumpInCpu()
+    {
+        var r = VmHold();
+        (r.UsageJiffies, r.UsageAtUtc, r.UsageBusyUtc, r.UsagePeakUtc, r.PeakMemMb) = (1_000, T0, T0, T0, 3);
+        Assert.Equal(6144, Measured.ToComeMb(r, T0));
+        VmSample(r, T0.AddSeconds(30), 4242, 900_000, 5_000);
+        Assert.Equal(0, r.PeakCores);
+        Assert.Equal(1_144, Measured.ToComeMb(r, T0.AddSeconds(30)));
+    }
+
+    [Fact]
+    public void AWorkingVirtualMachine_KeepsItsCoresThoughItsOwnerOnlyWaits()
+    {
+        var r = VmHold();
+        var j = 0L;
+        for (var m = 0; m <= 180; m += 5) VmSample(r, T0.AddMinutes(m), 4242, j += 30_000, 5_000);
+        Assert.Null(HoldUsage.IdleSince(r, T0.AddMinutes(180)));
+        var lost = VmHold();
+        for (var m = 0; m <= 180; m += 5) VmSample(lost, T0.AddMinutes(m), null);
+        Assert.Null(HoldUsage.IdleSince(lost, T0.AddMinutes(180)));              // never seen is not idle
+    }
+
+    [Fact]
+    public void AVirtualMachineThatIsGone_IsChargedItsWholeBookingAtOnce()
+    {
+        var r = VmHold();
+        for (var m = 0; m <= 70; m += 5) VmSample(r, T0.AddMinutes(m), 4242, 50_000, 6_000);
+        Assert.Equal(0, Measured.ToComeMb(r, T0.AddMinutes(70)));
+        VmSample(r, T0.AddMinutes(71), null);
+        Assert.Equal(6144, Measured.ToComeMb(r, T0.AddMinutes(71)));
+        Assert.Equal(6_000, r.PeakMemMb);                                        // what the hold reports in the end stays
+    }
+
+    [Fact]
+    public void AVirtualMachineStartedAgain_ThatStillGrows_IsNotLevel()
+    {
+        var r = VmHold();
+        VmSample(r, T0, 4242, 50_000, 6_000);
+        // ten seconds apart, a few MB each: no two readings differ by what counts as a rise
+        for (var t = 0; t <= 3 * 360; t++) VmSample(r, T0.AddMinutes(5).AddSeconds(10 * t), 5151, 1_000, 1_000 + 25 * t / 6);
+        Assert.Equal(6144 - 5_500, Measured.ToComeMb(r, T0.AddMinutes(185)));    // under the last one's peak, and rising
+    }
+
+    [Fact]
+    public void AnOlderTmansReadingOfTheOwner_SaysNothingOfTheMachine()
+    {
+        var r = VmHold();
+        (r.PeakMemMb, r.UsageAtUtc, r.UsagePeakUtc, r.UsageBusyUtc) = (3, T0.AddHours(3), T0, T0);
+        Assert.Null(HoldUsage.IdleSince(r, T0.AddHours(3)));
+        Assert.Equal(6144, Measured.ToComeMb(r, T0.AddHours(3)));
+        Assert.Null(HoldUsage.ActiveAt(r, T0.AddHours(3)));            // the owner's work, not the machine's
+        r.UsageVmPid = 4242;
+        Assert.Equal(T0, HoldUsage.ActiveAt(r, T0.AddHours(3)));
+    }
+
+    [Fact]
+    public void ASweepStoresWhatItReadOfAVirtualMachine()
+    {
+        var r = VmHold();
+        r.AdmittedUtc = DateTime.UtcNow.AddMinutes(-20);
+        Store.Save(r);
+        HoldUsage.VmPid = (_, _) => 4242;
+        HoldUsage.Sampler = p => p == 4242 ? Tree(100, 5_000) : Tree(1, 3);
+        HoldUsage.SampleDetached([r]);
+        Assert.Equal(1_144, Measured.ToComeMb(r, DateTime.UtcNow));
+        var side = HoldUsage.ReadSide(r.Id)!;
+        Assert.Equal((4242, 5_000L, 5_000L), (side.UsageVmPid, side.UsageVmMemMb, side.UsageVmLevelMb));
+    }
+
+    [Fact]
+    public void QemusArgumentsNameTheMachine()
+    {
+        string[] Argv(params string[] rest) => ["/opt/qemu-system-x86_64", "-S", .. rest, ""];
+        Assert.True(HoldUsage.RunsVm(Argv("-name", "win-a1"), "win-a1"));
+        Assert.True(HoldUsage.RunsVm(Argv("-name", "guest=win-a1,debug-threads=on"), "win-a1"));
+        Assert.True(HoldUsage.RunsVm(Argv("-name", "win-a1,process=x"), "win-a1"));
+        Assert.False(HoldUsage.RunsVm(Argv("-name", "win-a12"), "win-a1"));
+        Assert.False(HoldUsage.RunsVm(Argv("-drive", "win-a1"), "win-a1"));
+        Assert.False(HoldUsage.RunsVm(Argv("-name"), "win-a1"));
+        Assert.True(HoldUsage.RunsVm(["/usr/bin/kvm", "-name", "win-a1"], "win-a1"));
+        Assert.False(HoldUsage.RunsVm(["/usr/bin/tail", "-name", "win-a1"], "win-a1"));
+        Assert.False(HoldUsage.RunsVm([], "win-a1"));
     }
 }
