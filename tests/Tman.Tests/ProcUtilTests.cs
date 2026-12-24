@@ -90,7 +90,9 @@ public class ProcUtilTests
             Assert.False(ProcUtil.KillTree(p.Id, start, null));
         }
         finally { p.Kill(); p.WaitForExit(10_000); }
-        Assert.Equal(ProcessIdentity.Gone, ProcUtil.Identify(p.Id, DateTime.UtcNow, null));
+        // Windows reports the end a moment before the process table drops the last thread, and until then the pid still counts as alive
+        ProcessIdentity last = default;
+        Assert.True(SpinWait.SpinUntil(() => (last = ProcUtil.Identify(p.Id, DateTime.UtcNow, null)) == ProcessIdentity.Gone, 10_000), $"still {last} 10 s after it ended");
     }
 
     [Fact]
