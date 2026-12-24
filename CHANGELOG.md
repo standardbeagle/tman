@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A sweep no longer cuts or deletes the log of a run that failed while the sweep was looking at it.** It decided on the files as they were before it had
+  the log's lock, so a failure that landed in between was cut to its tail as a pass. It now looks again once it has the lock.
 - **The end of a run's output reaches its log when nothing reads tman's own output.** With tman's output going to a paused pager or a stalled ssh session,
   the last lines a run wrote, usually its failure summary, were missing from the log and the digest, and the message blamed a process holding the
   output. The log is now written first and to the end, and tman says that its output was not being read. The lines tman itself says while a command
