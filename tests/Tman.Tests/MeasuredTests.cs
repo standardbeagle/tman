@@ -359,6 +359,24 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal([2, 4, 6, 8, 10, 12, 14, 16, 18, 20], t);
     }
 
+    /// <summary>Each new bin started from the one before it, so of 4,971 filed curves none ever fell, and nothing past its peak was charged less.</summary>
+    [Fact]
+    public void TheCurve_FallsWithTheNeed_AndBridgesOnlyWhatNobodyRead()
+    {
+        long need = 0;
+        var s = new RunSampler(_ => new RunSampler.Look(need, From: "cgroup"));
+        var r = Admitted("a", 4, 5000, TimeSpan.Zero);
+        for (var t = 0; t < 100; t++)
+        {
+            need = t < 30 ? 4000 : 400;
+            if (t is < 40 or >= 50) s.Tick(r, t);   // ten seconds unread, after the fall
+        }
+        r.WallSeconds = 100;
+        s.Finish(r);
+        Assert.Equal([4000, 4000, 4000, 400, 400, 400, 400, 400, 400, 400], r.MemNeedCurve!);
+        Assert.Equal(4000, r.MemNeedMb);
+    }
+
     [Fact]
     public void TheRestPeak_IsTheP90OfWhatRunsStillNeededFromEachTenth()
     {

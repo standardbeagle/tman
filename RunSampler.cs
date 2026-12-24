@@ -159,9 +159,11 @@ internal sealed class RunSampler
             _binSeconds *= 2;
             bin = (int)(at / _binSeconds);
         }
-        // a bin with no sample (a gap in reading) takes the one before it: memory does not vanish for a tick nobody read
-        while (_bins.Count <= bin) _bins.Add(_bins.Count > 0 ? _bins[^1] : 0);
-        _bins[bin] = Math.Max(_bins[bin], need);
+        // a bin with no sample (a gap in reading) takes the one before it: memory does not vanish for a tick nobody read. The bin of this
+        // sample does not: it started from the one before it too, so no curve ever fell, and a run past its peak was charged it to its end
+        while (_bins.Count < bin) _bins.Add(_bins.Count > 0 ? _bins[^1] : 0);
+        if (_bins.Count == bin) _bins.Add(need);
+        else _bins[bin] = Math.Max(_bins[bin], need);
     }
 
     // the CPU-seconds the tree used in each bin of time; bins merge by adding, as the memory curve's merge by the most
