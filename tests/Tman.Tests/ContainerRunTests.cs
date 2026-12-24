@@ -51,8 +51,7 @@ public class ContainerRunTests : IDisposable
 
     Dictionary<string, string> Env()
     {
-        var script = _docker.WriteFile("docker", FakeDocker.Replace("\r\n", "\n") + "\n");
-        File.SetUnixFileMode(script, File.GetUnixFileMode(script) | UnixFileMode.UserExecute);
+        var script = _docker.WriteScript("docker", FakeDocker + "\n");
         var tman = $"{Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet"} {typeof(Tman.Program).Assembly.Location}";
         return new()
         {
@@ -193,8 +192,7 @@ public class ContainerRunTests : IDisposable
     public async Task ADockerThatHangs_IsGivenUpOn_AndTheRunKeepsItsExit()
     {
         var env = Env();
-        var hang = _docker.WriteFile("hanging-docker", "#!/bin/sh\nexec sleep 60\n");
-        File.SetUnixFileMode(hang, File.GetUnixFileMode(hang) | UnixFileMode.UserExecute);
+        var hang = _docker.WriteScript("hanging-docker", "#!/bin/sh\nexec sleep 60\n");
         env[Containers.EngineEnvVar] = hang;
         var clock = Stopwatch.StartNew();
 

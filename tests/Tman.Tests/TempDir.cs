@@ -1,3 +1,5 @@
+using Xunit;
+
 namespace Tman.Tests;
 
 public sealed class TempDir : IDisposable
@@ -29,6 +31,21 @@ public sealed class TempDir : IDisposable
         var full = System.IO.Path.Combine(Path, relative);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
         File.WriteAllText(full, content);
+        return full;
+    }
+
+    /// <summary>
+    /// A script a test then runs. A child writes the file: were this process to write it, a test
+    /// running beside this one could fork while it is open for writing, and the kernel refuses to run
+    /// a file ("Text file busy") for as long as that fork still holds the handle.
+    /// </summary>
+    public string WriteScript(string relative, string content)
+    {
+        var source = WriteFile(relative + ".source", content.Replace("\r\n", "\n"));
+        var full = System.IO.Path.Combine(Path, relative);
+        using var sh = System.Diagnostics.Process.Start("/bin/sh", ["-c", "cat \"$1\" > \"$2\" && chmod u+x \"$2\" && rm \"$1\"", "sh", source, full]);
+        Assert.True(sh.WaitForExit(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, sh.ExitCode);
         return full;
     }
 

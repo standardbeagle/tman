@@ -98,8 +98,7 @@ public class AliasCwdTests : IDisposable
         // An alias's args are relative to its config, and so is a program written as a path. It was
         // resolved against the caller's directory instead, so `tman tool` from src/deeper looked
         // for src/deeper/tool and exited 127.
-        var script = _repo.WriteFile(program, "#!/bin/sh\npwd -P\n");
-        File.SetUnixFileMode(script, File.GetUnixFileMode(script) | UnixFileMode.UserExecute);
+        var script = _repo.WriteScript(program, "#!/bin/sh\npwd -P\n");
         _repo.WriteFile(Config.FileName, $$"""
             alias "tool" {
                 command "{{program}}"
