@@ -514,7 +514,11 @@ public static class Runner
                             $"tman: pid {record.Pid} is held at its memory.high (reclaim; full pressure {held.FullAvg10:0.#}%): it runs, slowly");
                     record.MemThrottledNow = held.Held;
                 }
-                if (progressed) lastProgress = now;
+                if (progressed)
+                {
+                    lastProgress = now;
+                    record.ActiveUtc = nowUtc;
+                }
 
                 // the sample fails mostly because the child is exiting, so this read must survive that
                 if (!sampleOk)

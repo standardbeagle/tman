@@ -109,6 +109,27 @@ public class HoldUsageTests : IDisposable
     }
 
     [Fact]
+    public void ActiveAt_IsTheLastSampleThatShowedWork_AndNullWhereTmanCannotTell()
+    {
+        var r = Hold();
+        Assert.Null(HoldUsage.ActiveAt(r, T0));                        // never sampled
+        var now = SampleFor(r, 30, m => m < 20 ? 1_000 + m * 6_000 : 121_000);
+        var active = HoldUsage.ActiveAt(r, now);
+        Assert.InRange(active!.Value, T0.AddMinutes(19), T0.AddMinutes(21));
+        Assert.Null(HoldUsage.IdleSince(r, now));                      // nothing is decided by it
+        Assert.Null(HoldUsage.ActiveAt(r, now.AddMinutes(11)));        // no fresh sample
+        r.OwnerPid = null;
+        Assert.Null(HoldUsage.ActiveAt(r, now));
+
+        var run = new RunRecord { Id = "r", Command = "make", Args = [], State = RunState.Running, StartedUtc = T0, HeartbeatUtc = now };
+        Assert.Null(HoldUsage.ActiveAt(run, now));                     // a record from a tman before this
+        run.ActiveUtc = T0.AddMinutes(5);
+        Assert.Equal(T0.AddMinutes(5), HoldUsage.ActiveAt(run, now));
+        run.State = RunState.Exited;
+        Assert.Null(HoldUsage.ActiveAt(run, now));
+    }
+
+    [Fact]
     public void AnIdleHold_IsChargedItsMemoryAndNoCores_AlsoFromItsSideFile()
     {
         HoldUsage.Sampler = _ => Tree(100, 250);
