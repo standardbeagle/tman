@@ -30,4 +30,8 @@ variant release-does-not-look-again a-released-hold-is-over \
   'move from="Admitted" to="Released"' 'move from="Admitted" to="Held"' \
   'effect instance="r1" from="Waiting" to="Done"
         add "pg.booked" "-1"' 'effect instance="r1" from="Waiting" to="Done"'
+# the hold does not look for a stop once it has saved itself detached
+variant stop-is-lost a-stopped-hold-is-over \
+  'effect instance="h1" from="Admitted" to="Stopped"
+        add "pg.booked" "-1"' 'effect instance="h1" from="Admitted" to="Held"'
 exit $failed

@@ -434,7 +434,12 @@ public static partial class Program
             e.Cancel = true;
             interrupt.Cancel();
         };
-        Action onStop = interrupt.Cancel;
+        Action onStop = () =>
+        {
+            // a signal can be handled just as the run ends, on a thread of its own
+            try { interrupt.Cancel(); }
+            catch (ObjectDisposedException) { }
+        };
         Interrupt.Listen(onCancel, onStop);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
@@ -736,8 +741,20 @@ public static partial class Program
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;
 
         using var interrupt = new CancellationTokenSource();
+        // SIGTERM and SIGHUP end the hold as Ctrl+C does, with a record saying so: by their default they ended tman where
+        // it stood, and the booking stayed until some later sweep recorded a lost run
         ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; interrupt.Cancel(); };
-        Interrupt.Listen(onCancel);
+        Action onStop = () =>
+        {
+            // a signal can be handled just as the hold ends, on a thread of its own
+            try { interrupt.Cancel(); }
+            catch (ObjectDisposedException) { }
+#if TMAN_STATEWALK_SEAMS
+            // the stop is known to the hold: the driver lets the hold go on only once it is
+            Seams.Pause("hold.stopped");
+#endif
+        };
+        Interrupt.Listen(onCancel, onStop);
         // an owner that exits while the hold still waits takes the wait with it
         var ownerLeft = false;
         using var watching = CancellationTokenSource.CreateLinkedTokenSource(interrupt.Token);
@@ -823,6 +840,26 @@ public static partial class Program
                 Seams.Pause("hold.detach");
 #endif
                 Store.Save(record);
+                // stopped since it was admitted: whoever stopped it was told no id and will not release it. Looked at after the
+                // save, so a signal that came before it is never missed
+                if (interrupt.IsCancellationRequested)
+                {
+                    var end = Reaper.EndDetachedHold(record.Id, HoldTransfer.LockWait, now =>
+                    {
+                        // handed to another process since (`tman hold transfer`): it is that one's, and stays
+                        if (now.RunnerPid != w.Pid || now.RunnerStartUtc != w.Utc || now.RunnerStartTicks != w.Ticks) return false;
+                        EndAsStopped(now);
+                        return true;
+                    });
+                    if (end is not (Reaper.HoldEnd.Ended or Reaper.HoldEnd.AlreadyEnded))
+                    {
+                        Console.Error.WriteLine($"tman: hold {record.Id} was stopped and still holds {held}: " +
+                            $"{Reaper.NotLookedAt(end) ?? "it was handed to another process"}; `tman release {record.Id}` gives it back");
+                        return Runner.ExitKilled;
+                    }
+                    if (json) Console.WriteLine(JsonReport.Event("ended", Store.Load(record.Id) ?? record, Store.LoadLive(), rev: null));
+                    return Runner.ExitKilled;
+                }
                 Console.Error.WriteLine(
                     $"tman: holding {held} in queue '{join.Queue.Name}' for pid {w.Pid}; `tman release {record.Id}` gives it back");
                 Console.WriteLine(json ? JsonReport.Event("admitted", record, Store.LoadLive(), rev: null) : record.Id);
@@ -843,29 +880,14 @@ public static partial class Program
                     record.ExitCode = 0;
                     break;
                 }
-                if (Store.ReadKillRequest(record.Id) is { } requested)
-                {
-                    if (requested.StartsWith(ReleasedReason, StringComparison.Ordinal))
-                    {
-                        record.State = RunState.Exited;
-                        record.ExitCode = 0;
-                        record.KillReason = requested;
-                        record.Released = true;
-                    }
-                    else record.EndOnKillRequest(requested);
-                    break;
-                }
+                if (EndAsAsked(record)) break;
                 try { await Task.Delay(500, interrupt.Token); }
                 catch (OperationCanceledException) { break; }
                 record.HeartbeatUtc = DateTime.UtcNow;
                 HoldUsage.SampleOwn(record);
                 Store.Save(record);
             }
-            if (interrupt.IsCancellationRequested && record.State == RunState.Running)
-            {
-                record.State = RunState.Killed;
-                record.KillReason = "cancelled";
-            }
+            if (interrupt.IsCancellationRequested && record.State == RunState.Running) EndAsStopped(record);
             record.HeartbeatUtc = DateTime.UtcNow;
             Store.Save(record);
             return record.State == RunState.Exited ? 0 : Runner.ExitCodeFor(record);
@@ -873,7 +895,30 @@ public static partial class Program
         finally
         {
             watching.Cancel();
-            Interrupt.Unlisten(onCancel);
+            Interrupt.Unlisten(onCancel, onStop);
+        }
+
+        // a release or a kill asked for names the end, also where a signal stops the hold before it looked
+        static void EndAsStopped(RunRecord r)
+        {
+            if (EndAsAsked(r)) return;
+            r.State = RunState.Killed;
+            // a run's words for the same stops, which a reader of outcomes knows as the owner's cancel (RunOutcome)
+            r.KillReason = Interrupt.StopWords ?? "interrupted";
+        }
+
+        static bool EndAsAsked(RunRecord r)
+        {
+            if (Store.ReadKillRequest(r.Id) is not { } requested) return false;
+            if (requested.StartsWith(ReleasedReason, StringComparison.Ordinal))
+            {
+                r.State = RunState.Exited;
+                r.ExitCode = 0;
+                r.KillReason = requested;
+                r.Released = true;
+            }
+            else r.EndOnKillRequest(requested);
+            return true;
         }
     }
 

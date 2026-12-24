@@ -226,21 +226,80 @@ public class HoldWaitTests : IDisposable
     public async Task KillingAKeptHold_LetsItEndItself_AndExitAsStoppedByTman()
     {
         using var hold = Start("hold", "--queue", "agents", "--label", "sw=kept");
-        string? id = null;
-        for (var i = 0; i < 300 && id is null; i++)
-        {
-            var list = await Tman("list", "--json", "--label", "sw=kept");
-            id = Parse(list.Out).GetProperty("runs").EnumerateArray()
-                .Where(r => r.GetProperty("state").GetString() == "running").Select(r => r.GetProperty("id").GetString()).FirstOrDefault();
-        }
-        Assert.NotNull(id);
+        var id = await Kept();
 
-        var killed = await Tman("kill", id!);
+        var killed = await Tman("kill", id);
         Assert.True(killed.Exit == 0, killed.Err);
 
         Assert.True(hold.Proc.WaitForExit(30_000));
         Assert.Equal(Runner.ExitStoppedByTman, hold.Proc.ExitCode);
-        Assert.Equal("killed", (await Run(id!)).GetProperty("endReason").GetString());
+        Assert.Equal("killed", (await Run(id)).GetProperty("endReason").GetString());
+    }
+
+    /// <summary>The id of the foreground hold labelled sw=kept, once it holds.</summary>
+    async Task<string> Kept()
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            var list = await Tman("list", "--json", "--label", "sw=kept");
+            var id = Parse(list.Out).GetProperty("runs").EnumerateArray()
+                .Where(r => r.GetProperty("state").GetString() == "running").Select(r => r.GetProperty("id").GetString()).FirstOrDefault();
+            if (id is not null) return id;
+        }
+        throw new TimeoutException("the hold never held");
+    }
+
+    // the kill of a process group: the request is down and the signal arrives before the hold has looked
+    [UnixFact("delivers SIGTERM with `kill` to a kept tman hold")]
+    public async Task AHoldAskedToEnd_ThenSignalled_EndsAsItWasAsked()
+    {
+        using var hold = Start("hold", "--queue", "agents", "--label", "sw=kept");
+        var id = await Kept();
+
+        File.WriteAllText(Path.Combine(_home.Path, "runs", id + ".kill"), Program.ReleasedReason);
+        using (var kill = Process.Start("kill", ["-TERM", hold.Proc.Id.ToString()])!) kill.WaitForExit();
+
+        Assert.True(hold.Proc.WaitForExit(30_000));
+        Assert.Equal(0, hold.Proc.ExitCode);
+        Assert.Equal("released", (await Run(id)).GetProperty("endReason").GetString());
+    }
+
+    // the signal ended tman where it stood; the booking stayed until a sweep, which recorded a lost run
+    [UnixTheory("delivers SIGTERM/SIGHUP with `kill` to a waiting tman hold")]
+    [InlineData("TERM", "terminated")]
+    [InlineData("HUP", "its terminal closed")]
+    public async Task AStopSignalToAWaitingHold_EndsItAsTheOwnersCancel(string signal, string words)
+    {
+        await HoldFor(Owner());                                   // takes the agents queue's one slot
+        using var waiter = Start("hold", "--queue", "agents", "--pid", Owner().Id.ToString(), "--wait", "--json");
+        var id = waiter.Next(e => e.GetProperty("event").GetString() == "waiting", TimeSpan.FromSeconds(30)).GetProperty("id").GetString()!;
+
+        using (var kill = Process.Start("kill", [$"-{signal}", waiter.Proc.Id.ToString()])!) kill.WaitForExit();
+
+        Assert.True(waiter.Proc.WaitForExit(30_000));
+        Assert.Equal(Runner.ExitKilled, waiter.Proc.ExitCode);
+        var run = await Run(id);
+        Assert.Equal("cancelled", run.GetProperty("endReason").GetString());
+        Assert.Equal($"{Admission.CancelledReason}: {words}", run.GetProperty("killReason").GetString());
+    }
+
+    [UnixTheory("delivers SIGTERM/SIGHUP with `kill` to a kept tman hold")]
+    [InlineData("TERM", "terminated")]
+    [InlineData("HUP", "its terminal closed")]
+    [InlineData("INT", "interrupted")]
+    public async Task AStopSignalToAKeptHold_EndsItAsTheOwnersCancel(string signal, string words)
+    {
+        using var hold = Start("hold", "--queue", "agents", "--label", "sw=kept");
+        var id = await Kept();
+
+        using (var kill = Process.Start("kill", [$"-{signal}", hold.Proc.Id.ToString()])!) kill.WaitForExit();
+
+        Assert.True(hold.Proc.WaitForExit(30_000));
+        Assert.Equal(Runner.ExitKilled, hold.Proc.ExitCode);
+        var run = await Run(id);
+        Assert.Equal("killed", run.GetProperty("endReason").GetString());
+        Assert.Equal(words, run.GetProperty("killReason").GetString());
+        Assert.Equal("cancelled", run.GetProperty("outcome").GetString());
     }
 
     [Fact]

@@ -10,6 +10,10 @@
 // The protection (Reaper.EndHold): the release reads what the hold is again until it has ended. One that detached
 // under it is ended as a detached hold, and a hold still live at the end is said to be, never reported released.
 //
+// A stop signal (SIGTERM, a closed terminal) in the same place was as good as lost: whoever stopped the hold never saw
+// its id, and a hold that detached all the same stayed booked. The hold looks for a stop after it has saved itself
+// detached, and ends itself; where a release already waits for it, it ends as released, whichever of the two writes it.
+//
 // Each step is one atomic step of one process. The driver pauses the hold admitted, its detached record not yet saved
 // ("hold.detach", Seams.cs). A release waits as long as the hold is paused.
 model "tman-race-hold-detach"
@@ -28,6 +32,7 @@ machine "Hold" {
     state "Admitted" observe="state queued with admittedAt set: admitted, its own tman still there"
     state "Held" observe="state running, detached"
     state "Released" terminal=#true observe="state exited, endReason released"
+    state "Stopped" terminal=#true observe="state exited, endReason killed, killReason terminated"
     instance "h1" initial="Absent"
 
     action "admit" creates=#true description="tman hold --wait, admitted at once; its tman is about to detach" {
@@ -69,5 +74,28 @@ machine "Release" {
     }
 }
 
+machine "Signal" {
+    state "Absent" unborn=#true observe="nobody has signalled the hold's tman"
+    state "Handled" terminal=#true observe="SIGTERM was sent and the hold's tman has gone on"
+    instance "s1" initial="Absent"
+
+    action "stop" creates=#true description="SIGTERM to the hold's tman, admitted and about to detach" {
+        move from="Absent" to="Handled"
+        roles "caller"
+        requires "h1 is Admitted and r1 is Absent" bound=#true
+        effect instance="h1" from="Admitted" to="Stopped"
+        add "pg.booked" "-1"
+    }
+    action "stopAsked" creates=#true description="the same with a release waiting: the hold ends as the release asked, not as stopped" {
+        move from="Absent" to="Handled"
+        roles "caller"
+        requires "h1 is Admitted and r1 is Waiting" bound=#true
+        effect instance="r1" from="Waiting" to="Done"
+        effect instance="h1" from="Admitted" to="Released"
+        add "pg.booked" "-1"
+    }
+}
+
+invariant "a-stopped-hold-is-over" "not (s1 is Handled and h1 in (Admitted, Held))"
 invariant "a-released-hold-is-over" "not (r1 is Done and h1 in (Admitted, Held))"
 invariant "booked-is-held" "pg.booked == count(Hold, Admitted, Held)"

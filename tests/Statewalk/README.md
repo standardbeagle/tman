@@ -119,6 +119,7 @@ after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 | `run.named` | `Program.GatedRun`, name lock taken, before any record | a named run that holds the name and has no record |
 | `transfer.loaded` | `HoldTransfer.Transfer`, hold read, before its new owner is written | a `tman hold transfer` holding the hold-owner lock |
 | `hold.detach` | `CmdHold` with `--wait`, admitted, before the detached record is saved | a hold with a tman process that no longer looks for a kill request |
+| `hold.stopped` | `CmdHold`, SIGTERM or SIGHUP handled | proof that the hold knows of the stop before it goes on |
 | `hold.end` | `Reaper.EndDetachedHold`, before the lock is taken and the record read again | a `tman release` that found the hold (anything that ends a detached hold passes here) |
 | `arbiter.request` (off) | `Arbiter.Request` | every waiter's own passes, so the driver's pass is the only one (fixture `q-slots-1-driver-passes`) |
 

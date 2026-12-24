@@ -11,6 +11,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A `tman hold` stopped with SIGTERM or by a closed terminal gives its booking back at once (Linux, macOS).** The signal ended tman where it stood, so the
+  booking stayed until a later command's sweep, which recorded a lost run. The hold now ends as it does on Ctrl+C, and its record says `terminated`, `its
+  terminal closed` or `interrupted` (`cancelled while queued: terminated` for one still waiting), which reads as the owner's cancel. A release or kill already
+  asked for still names the end. A `hold --wait` stopped just as it is admitted ends too, instead of detaching and exiting 0.
 - **A hold released or killed while it is being admitted really ends.** A `tman release` or `tman kill` that met a `hold --wait` just as it was admitted
   exited 0 and left the hold booked until its owner exited. Both now look at the hold again until it has ended, and fail if it has not. Model
   `tests/Statewalk/models/race-hold-detach.kdl`.
