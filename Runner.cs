@@ -705,10 +705,7 @@ public static class Runner
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
 #endif
-            Store.Save(record);
-            // after the record is final: the digest reports the outcome, so it cannot be written
-            // until the outcome is decided, and a killed run needs a digest as much as a failed one
-            log?.Complete(record);
+            SaveOutcome(record, log);
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
@@ -731,9 +728,33 @@ public static class Runner
         record.State = RunState.StartFailed;
         record.KillReason = reason;
         log?.Write($"tman: {reason}{Environment.NewLine}");
-        try { Store.Save(record); }
-        finally { log?.Complete(record); }
+        SaveOutcome(record, log);
         return ExitCodeFor(record);
+    }
+
+    /// <summary>
+    /// Puts a decided outcome on disk, and what the log keeps of it: the digest first, then the record. Whoever
+    /// sees the run ended looks for the digest, and none there reads as a pass.
+    /// </summary>
+    static void SaveOutcome(RunRecord record, RunLog? log)
+    {
+        if (log is null) Store.Save(record);
+        else log.Complete(record, () => Store.Save(record));
+    }
+
+    /// <summary>
+    /// A line on stderr that the run does not depend on. Where nobody reads tman's stderr the write waits for good, and the
+    /// run's outcome, and its slot, would wait with it: it is given <see cref="OutputDrainGrace"/>, and the run goes on
+    /// without it, as it does when stderr cannot be written at all.
+    /// </summary>
+    internal static void Say(string line)
+    {
+        var said = Task.Run(() =>
+        {
+            try { Console.Error.WriteLine(line); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException) { }
+        });
+        said.Wait(OutputDrainGrace);
     }
 
     /// <summary>The exit a finished <paramref name="record"/> reports, queued runs that never started included.</summary>

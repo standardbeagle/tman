@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A failed run's digest is there by the time the run reads as failed.** The record said the run had ended before its `.fail.log` was written, so a
+  `tman watch` reader that looked for the digest at once could find none, which reads as a pass. A record that could not be saved left no digest at all.
 - **A command whose tman is killed just as it starts it is ended like any other orphan.** Until the run's record was saved nothing named the command, so it
   ran on where `tman list` and `tman kill` could not see it, its booking given back. The start is now noted beside the record, and the next tman command
   ends what the note names and says so; a queued run's record then reads as an orphan reaped, or as `child exit status unknown` where the command had
