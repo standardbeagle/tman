@@ -367,7 +367,8 @@ sealed partial class TmanDriver : IAsyncDisposable
                 Arm("hold.stopped");
                 var kill = Start("kill", ["-TERM", l.Tman.Id.ToString()], null);
                 _helpers[inst] = kill;
-                if (await HoldAsync("hold.stopped", l.Tman) is { } why) return Reply.Fault($"h1 never answered SIGTERM: {why}");
+                // a hold that SIGTERM ended where it stood is the product's fault, not the driver's: its state is what shows it
+                if (await HoldAsync("hold.stopped", l.Tman) is { } why && !l.Tman.HasExited) return Reply.Fault($"h1 never answered SIGTERM: {why}");
                 Go("hold.detach", l.Tman);
                 try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
                 catch (TimeoutException) { return Reply.Fault($"h1's tman did not exit within {Settle.TotalSeconds}s of SIGTERM"); }
