@@ -730,6 +730,8 @@ static class FleetSim
                 foreach (var j in waiting.Where(j => j.PromisedBy is null && (!j.R.Hold ? now - j.Live!.QueuedUtc!.Value >= s.Backfill : LabelOf(j.R, "kind") == "ci" && now - j.Live!.QueuedUtc!.Value >= s.CiOwed))) (j.PromisedBy, j.Owed) = (now, true);
             var promised = waiting.Where(j => j.PromisedBy is not null && j.On == sides.IndexOf(side)).OrderBy(j => j.PromisedBy).Select(Claim).ToList();
             var standing = promised.Count > 0 ? Standing(side, null) : null;
+            if (s.Big == 0)
+                Admission.StampCutoffs(waiting.Where(j => j.On == sides.IndexOf(side)).Select(j => j.Live!).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal), null, admitted, null, queue, now);
             foreach (var j in waiting.OrderBy(j => Admission.LineTime(j.Live!)).ThenBy(j => j.Live!.Id, StringComparer.Ordinal))
             {
                 var w = j.Live!;
@@ -765,7 +767,7 @@ static class FleetSim
                 else ok = Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts)
                     && (!s.Guard || standing is null || LeavesThePromises(j, promised, standing, Room(side)));
                 if (!ok) { if (guest) live.Remove(w); continue; }
-                if (guest) { sides[j.On].Live.Remove(j); j.On = sides.IndexOf(side); side.Live.Add(j); }
+                if (guest) { sides[j.On].Live.Remove(j); j.On = sides.IndexOf(side); side.Live.Add(j); w.CutoffSeconds = null; }
                 byId[w.Id] = j;
                 (freeCores, freeMem) = (freeCores - real.Cores, freeMem - real.MemMb);
                 w.AdmittedUtc = now; w.State = RunState.Running;

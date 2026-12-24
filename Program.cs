@@ -312,6 +312,7 @@ public static partial class Program
         // the memory scope counts only when this process is in it: the variable alone is a string any caller can set
         var memScope = Nesting.ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), Nesting.OwnCgroup(), out Nesting.ScopeMiss);
         var nesting = Nesting.Decide(parentId, Nesting.LoadLive, memScope, Nesting.LoadPeer);
+        var provenWithin = nesting.Nested ? null : Nesting.ProvenOuter();
         if (Nesting.Note(nesting, parentId) is { } nestNote) Console.Error.WriteLine(nestNote);
         var notNested = Nesting.WhyNotNested(nesting, parentId);
         // the parent joined no queue, and no scope of its holds this run: it stays that run's work (TMAN_RUN_ID), under its own limits
@@ -442,6 +443,8 @@ public static partial class Program
             record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
         // the hold's slots stay taken until this step has run: a waiter that wants them must not keep the step out (MachineGate.KeptFrom)
         if (nesting.Kind is Nesting.Kind.UnderSlotsHold) record.WithinRun = record.OuterId;
+        // read before this run un-named its parent (above): what is live now, not what the environment says
+        record.ProvenWithin = provenWithin;
         record.NotNested = notNested;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // while it waits and while it runs, this process may be the one that watches the machine
@@ -727,6 +730,7 @@ public static partial class Program
             // carry that run): it keeps no place in line, since that run may be what a waiter ahead waits for (Admission.Admits).
             // A hold that should book as its own (fleet-run's) is taken with TMAN_RUN_ID removed
             WithinRun = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is { Length: > 0 } within ? within : null,
+            ProvenWithin = Nesting.ProvenOuter(),
         };
 
         bool OwnerGone() => owner is { } w && ProcUtil.Identify(w.Pid, w.Utc, w.Ticks) != ProcessIdentity.Mine;

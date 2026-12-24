@@ -1,0 +1,80 @@
+// A CI job's hold waits past `backfill-until` for an admitted job to end. Do later runs that end still pass it?
+// Until this rule a waiting hold drained for later HOLDS only: its owner's runs may be queued behind it, and holding those back closes a
+// circle. So finite runs passed CI holds without end, and a merge batch's shard waited out its 45 min (2026-12-23).
+//
+// The rule (docs/design/scheduling.md, S1 and §8): a CI job's hold drains for runs as well, except work an admitted run is itself waiting for
+// (its record names that run). The admitted job ends only once that work has run, so without the exception this walk ends in a deadlock.
+// Not modelled: passes that end first or fit beside (backfill.kdl, pass-cutoff.kdl); `Other` is a run that does neither. Work that carries
+// no link to the job waits like any other, until the hold gives up (§8, Falls short 5).
+model "ci-hold-drains"
+fixture "a-ci-hold-waits-behind-an-admitted-job"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Job" {
+    state "Runs" initial=#true observe="admitted; the hold waits for its room"
+    state "NeedsWork" observe="its step has queued a run, and waits for it"
+    state "Ended" terminal=#true
+    instance "job"
+    action "queuesWork" environment=#true {
+        requires "own is None"
+        move from="Runs" to="NeedsWork"
+        roles "work"
+    }
+    action "ends" environment=#true {
+        requires "own is None or own is Done"
+        move from="Runs" to="Ended"
+        move from="NeedsWork" to="Ended"
+        roles "work"
+    }
+}
+
+machine "OwnWork" {
+    state "None" initial=#true terminal=#true
+    state "Queued" observe="behind the hold, and its record names the job"
+    state "Admitted"
+    state "Done" terminal=#true
+    instance "own"
+    action "joins" environment=#true {
+        requires "job is NeedsWork"
+        move from="None" to="Queued"
+        roles "work"
+    }
+    action "ownPasses" {
+        requires "not (job is Ended)"
+        move from="Queued" to="Admitted"
+        roles "pass"
+    }
+    action "ownDone" environment=#true {
+        move from="Admitted" to="Done"
+        roles "work"
+    }
+}
+
+machine "Hold" {
+    state "Waits" initial=#true observe="a CI job's hold, past backfill-until"
+    state "Started" terminal=#true
+    instance "h"
+    action "holdStarts" {
+        requires "job is Ended and not (o is Admitted)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Other" {
+    state "Behind" initial=#true terminal=#true observe="a later run of nobody admitted; it neither ends first nor fits beside the hold"
+    state "Admitted"
+    instance "o"
+    action "otherStarts" {
+        requires "h is Started"
+        move from="Behind" to="Admitted"
+        roles "pass"
+    }
+    action "otherEnds" environment=#true description="and the next one joins" {
+        move from="Admitted" to="Behind"
+        roles "work"
+    }
+}
+
+invariant "no-later-run-keeps-the-ci-hold-out" "not (h is Waits) or not (o is Admitted)"

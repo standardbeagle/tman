@@ -177,7 +177,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S5, S2a, S3a | INV-S1..S5 | `backfill.kdl` + Cutoff, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S6, S2a, S3a, S3b | INV-S1–S6, S3b | `backfill.kdl`, `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -275,8 +275,10 @@ Every policy below applies one of these.
   hold on this surface already carries its job's prediction from the moment it joins (`History.PredictJob`).
   A first version (reviewed as #115) bounded it from `S0` with ends-first alone and kept the two waits §8
   excludes. Model: `hold-starvation-bound.kdl`.
+- *The limit on passes* (after 0.28.8). S3b acts. S2's cutoff with S3's projection, S1 for a CI job's hold, and S6 are **recorded and hold nobody
+  back**: replayed, the first two made no wait shorter (§17.1, *The cutoff and the drain*). They are what points 1 to 3 below asked for. Models: `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`.
 
-**Falls short.**
+**Falls short.** Points 1 to 3 are why the limits were made. All three still hold while the limits only record.
 1. *No cutoff once a waiter drains.* Each pass is judged on projections, and every error that
    lengthens the drainer's wait goes uncounted: a passer over its p90 (one in ten by definition), an
    admitted run over its median, a hold admitted past, outside load that grows. Passers keep coming,
@@ -289,10 +291,9 @@ Every policy below applies one of these.
    `KeepsTheHeadsStart` then refuses every passer, while the starvation rule would start the head
    beside the hold the moment the finite runs end. The projection does not model the rule. The
    replay notes record this as the priority inversion actually seen (§5).
-3. *A lapsed reservation drains nothing, ever.* `Drains` excludes a lapsed reserver even past
-   `backfill-until` (README Reservations: "waits as a plain waiter that drains nothing — starving or
-   not"). Since `Rl` (30 min) > `B` (15 min), a big run that asked for priority ends up below a plain
-   waiter of the same age.
+3. *A CI job's hold drains nothing for runs.* It drains for later holds only, so finite runs keep passing it for as long as they fit.
+   A merge batch's shard waited out its 45 min that way (2026-12-23). (A lapsed reservation used to drain nothing either; since 0.28 it drains
+   past `backfill-until` as any waiter of its age does.)
 4. *The queue timeout is the only unconditional bound, and it drops the job.* After 8 h a waiter ends
    as `queue-timeout`. The outcome is right (`infra-failed`), but nothing warns before it beyond the
    fleet-wide 15/45 min alerts.
@@ -309,12 +310,14 @@ Every policy below applies one of these.
   `AlsoFreeUtc` for a run also waiting on another queue), less pressure-held time; `LineTime` is used
   only to order. `InLine` never decreases while a run waits, so drain status is already sticky. A move
   re-joins with a new `QueuedUtc`, which N4 fixes.
-- **S1. Every finite waiter, and every CI hold, drains by `B`.** The reservation lapse stops excluding a
+- **S1. Every finite waiter, and every CI hold, drains by `B`.** (For later *runs* a CI hold's drain is recorded only: §17.1.) The reservation lapse stops excluding a
   waiter from draining; since every reserver is past `B` when it lapses, a lapse then ends nothing but
   the label. The lapse's purpose, that a reserver must not idle the machine, is served by S2:
-  fits-beside passes stay open after the cutoff. A CI hold drains like a finite run (its end is its
-  job's p90). Other holds drain nothing: their owner's work may be queued behind them.
-- **S2. A backfill cutoff per drainer.** When a waiter starts to drain, tman stamps on its record its
+  fits-beside passes stay open after the cutoff. A CI job's hold (a hold with a `job` label, not a container's
+  and not of work already running) drains like a finite run (its end is its job's p90). Other holds drain for later holds only: their
+  owner's work may be queued behind them. Work an admitted run is itself waiting for (`WithinRun` or `OuterId` names a run that is admitted
+  here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8).
+- **S2. A backfill cutoff per drainer.** (Recorded only: the next drainer is stamped, and nothing is held back by it, §17.1.) When a waiter that drains is the next to be drained for, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
   (they are on the record). A move re-stamps them on the new machine, since a projection made on one
@@ -332,6 +335,18 @@ Every policy below applies one of these.
   - Bypasses after `C`: a light run is admitted only if it fits beside. The user's `start-now` and a
     hold of running work are admitted regardless; they are the two named exclusions from the bound
     below, and each is recorded on the drainer.
+  - *When the cutoff binds.* `C` is kept as time in line (`CutoffSeconds`: the drainer's `InLine` when it is stamped, plus the time to `P0`,
+    plus the budget), so the pause under the pressure gate needs no second clock. A waiter nothing here could ever let in
+    keeps nobody back, before `C` or after it (`StartReachable`). Work an admitted run waits for is not held by it, as in S1. `P0` counts the starvation start beside holds (S3).
+  - *Who is stamped.* Only the waiter that is next to be drained for. `P0` counts the running work and not the drainers ahead, so stamped
+    behind another drainer `C` is too early by all of that one's own run, and room the waiter cannot use yet stands empty. The drainers ahead
+    are a closed set and each has or gets its own cutoff, so every one's turn comes. One ahead with no `P0`, and a hold that only later holds
+    wait behind, keep nobody's stamp back.
+  - *As built, the line keeps its order.* No waiter is moved by a stamp. A head start is at most 15 min and `B` is never under it in the fleet's
+    config, so whoever joins after a waiter began to drain cannot get ahead of it by a head start: the runs ahead of a drainer are a closed,
+    finite set from max(`B`, head start) on. Only the user's own `prio` can still move a run past a drainer. That is a third
+    deliberate, recorded act beside `start-now` and a hold of running work. The order of commitments below is what a promise needs (§15), and comes with it.
+  - `scheduler { slip-budget "5m" }` sets the budget; `"off"` keeps the per-pass rules alone.
   - **One total order of commitments** (this rule and §15 PM3a are the same rule, written once here).
     A *commitment* is a drainer (from the moment it began draining) or a promise (from the moment it
     was made). All commitments on a queue form one list ordered by commitment time, then run id. The
@@ -359,6 +374,15 @@ Every policy below applies one of these.
   no projected start: reason `hold <id>`; any run that fits now is admitted (the head cannot start before
   the hold shrinks, so nothing is taken from it); the state review raises it after `S0`; and `P0`/`C`
   are stamped when the hold's measured use falls enough for a projection.
+- **S3b. A starved CI hold starts beside what never ends.** A run past `S0` starts beside holds; a hold does so only on an empty queue, because
+  holds let past the budget beside other holds piled up (22 cores booked on 6, 2026-12-12). So a CI job's hold behind containers that
+  take the cores for days waits out its 45 min every time. It is started past the booked **cores** when all of this holds:
+  it is a CI job's hold past `S0`; everything admitted in the queue says of itself that it never ends (a service, or a hold with
+  `kind=container`; not a lease, an agent's hold or another CI job's, and never a guess from age); the peer surface is not busy with work of its
+  own; its slots are free; and it is within the limit on starts past the cores (§7 A9). **Memory is never overbooked:** its booking fits the memory budget beside the
+  bookings, and it fits the memory really free above the reserve in a fresh reading of the machine its job runs on (`on=peer`: the
+  Windows machine's). With no fresh reading, or no room in it, it keeps its place and its note says which. The started hold does end, so the
+  next starved hold no longer finds only never-ending work: one at a time per queue, also when several starve at the same check.
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine
   less the user's reserve and the VM, not what is free now. A run is booked at that most and starts alone once that much is free; a hold, whose figures are what
@@ -402,7 +426,7 @@ Every policy below applies one of these.
   | promised | starts by its moment | its moment + grace | a miss (§15) |
   | exclusive | ≤ `S0` + the admitted runs' remaining p90 | starts once no finite run is admitted, or past `S0` beside unfinished finite runs too (checked: `Admits` exclusive branch), never beside another exclusive run or ahead of an earlier reservation holder | 2 × `S0` + the longest admitted p90 |
   | hold (not CI) | as finite | as finite, but drains nothing | as small |
-  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it | the reason, shown at once |
+  | `start-now` | next pass when the measured room fits | none: it waits for room, never past it, and where it would delay a protected waiter that is recorded (S6) | the reason, shown at once |
 
   **The closure property for a finite drainer.** Let `T_pre` be the latest actual end of the finite
   runs admitted before the drainer's cutoff `C` (every run admitted before `C`, whether it was ahead of
@@ -423,15 +447,47 @@ Every policy below applies one of these.
 - **S5. A queue timeout is reached only through an alarm.** At half the queue timeout, tman marks the
   waiter `overdue` in `tman queue --json`, and fleet-run's state review raises it, naming the reason
   from the wait note (§14).
+- **S6. `start-now` passes the line, not a protected waiter.** The concern: `start-now` was unbounded. Anyone could ask for it, any
+  number of times, and it passed every waiter. On beagle-ab, 2026-12-24, one agent started two of its own runs that way (3 cores after
+  14 min in line, 2.8 cores after 78 s). Both passed a run that had waited 43 min at the first of them and a merge batch's hold.
+  - *Protected* are a waiter of the kind the queue's `priority` names (the CI holds, a merge batch's among them), a waiter past
+    `backfill-until` (a drainer, S1), and a promised run (§15).
+  - A `start-now` is refused while the run would delay a protected waiter: that waiter has a projected start, and it is later with the
+    asked run beside it for ever (the *fits beside* test of S2). The refusal names the waiter, how long it has waited, its projected start
+    and when the asked run is expected to fit; the command exits 5 and leaves the run its place in line.
+  - The user's own request, proven by the window's token (O4), starts it all the same, and is recorded on the waiter it passed. A
+    `--reason` is text: it is recorded and decides nothing, and so is a caller's word that it is the user or the window.
+  - *Record-only until a machine takes the token.* The user's own click must never be refused for want of a token, so the limit and
+    the token are installed together. Where tman has no window key yet, it logs what it would have refused
+    (`start-now-would-refuse`, with the protected waiter and both projected starts) and starts the run as before. Until then it is
+    judged only at the pass that starts the run, since there is nothing to tell the caller.
+  - Never refused: a run that is itself a protected waiter and an earlier commitment than the one it would delay (the one total order
+    of S2: the held-up run itself may be started, but not past an older one); the work of an admitted run, since the
+    protected waiter may be waiting for that very run; and any run while the protected waiter has no projected start (S3), for
+    refusing it would serve nobody.
+  - A hold asked for delays an older plain run only by a slot or by the machine's own memory (§7, A7): the starvation rule (S3) starts
+    that run beside a hold past the queue's budget, so the hold does not make it later. Another CI hold it does delay.
+  - *Whose work a run is* is read from tman's own record, never from the caller: `TMAN_RUN_ID` is a string anyone can set, and today's
+    `WithinRun` is that string. A run counts as the work of admitted run P only when tman finds the asking process, as it joins, in the
+    memory scope P's record made (`Nesting.ProvenScope`) or below a process P's record names by pid and start time. The finding is stored
+    with the run. Without it (another id, a peer's run that cannot be checked here) the run is an ordinary one for S6; it still has its
+    ordinary place in line, so real work that could not be proven is never stuck because of S6.
+  - It is judged under the queue's gate twice, by one function: when it is asked, so that the caller hears it at once, and at the pass
+    that would start the run, since a waiter may join or become protected in between. Refused at the pass, the request is taken off the
+    record with the same reason, and logged (`start-now-refused`).
 
 **Invariants.**
-- `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one.
-- `INV-S2 no-pass-after-cutoff`: at or after a drainer's cutoff `C`, nothing is admitted ahead of it
-  except an earlier commitment, a fits-beside passer, a user `start-now`, or a hold of running work; every run admitted ahead
+- `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one. (For a CI hold and later runs: true of the
+  recorded judgement, not of what starts, while §17.1 stands.)
+- `INV-S2 no-pass-after-cutoff` (true of the recorded judgement, not of what starts, while §17.1 stands): at or after a drainer's cutoff `C`, nothing is admitted ahead of it
+  except a run already ahead of it in line when it began to drain, one the user moved ahead by `prio`, a fits-beside passer, a user `start-now`, work an admitted
+  run waits for, or a hold of running work; every run admitted ahead
   of it before `C` was projected to end by `min(C, projected start)` or to fit beside it.
 - `INV-S3 starving-starts`: a waiter past `S0` with no finite run admitted is admitted at the next
   pass, unless, until `B`, §7 A9 holds it (too far past the cores, or the machine is slowed), or it does not fit the measured room, or a counted slot, an admitted exclusive run, the
   peer surface's work (of what never ends there, only its memory: A7), the user reserve, the guard, a maintenance drain or a promise's moment holds it.
+- `INV-S3b starved-hold-starts-alone`: a CI job's hold started past the booked cores stands beside never-ending work only, at most one such
+  start is unfinished in a queue, and no such start takes the memory booked past the budget or the memory really free below the reserve.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
@@ -446,6 +502,8 @@ Every policy below applies one of these.
   more than the machine. Under these, every finite waiter is eventually admitted or cancelled by its
   owner. Several starving waiters are admitted one pass at a time, in commitment order. Removing the
   cutoff must break `no-pass-after-cutoff` (safety), which is the protection-removed check.
+- `INV-S6 start-now-delays-nobody-protected` (recorded only until the machine has the window's key): no run started by a `start-now` without the window's token gives a protected waiter a later
+  projected start, except as an earlier commitment or as an admitted run's own work by tman's record; and none is refused when it would not.
 - **Day-long holds are outside the bounded-wait claims.** Agent holds and container holds legitimately
   last for days. They are not waiters the bounds speak of, and the bounds do not assume they end. Their
   own rule: such a hold is admitted like any hold, it never queues behind itself (its own work runs on
@@ -455,9 +513,17 @@ Every policy below applies one of these.
   reason and the state review's alarm.
 
 **Verified by.**
-- Model: extend `tests/Statewalk/models/backfill.kdl` with a `Cutoff` machine (Before, After), a
-  passer that overruns its p90, a second drainer, and a lapsed reserver. Invariants
-  `no-pass-after-cutoff` and `drains-by-B`. Add a `head-behind-hold` world for S3 (one admitted finite
+- Model: `tests/Statewalk/models/start-now-limit.kdl` (S6); its variants without the limit, with a reason, a claimed
+  user or a claimed parent run taken at the caller's word, judged only when asked, refusing an admitted run's own work, and refusing where nobody is delayed must each fail. Replay cases, beagle-ab 2026-12-24:
+  `1b587275` (01:40Z) and `68dabffb` (01:44Z), started by `start-now` past `e297c2b1` and the CI hold `86bd45f1`; and for the cutoff
+  (S2) the CI hold `c681bd70` (01:16Z), let past `e297c2b1` 18 min after that one joined.
+- Models: `ci-hold-drains.kdl` (S1 for a CI hold: later runs stop passing it, and the work an admitted job waits for does not; without that
+  exception the walk ends in a deadlock) and `starved-ci-hold.kdl` (S3b: variants that start two at one check, count a lease as
+  never-ending, or do not read the free memory must each fail). Replay: merge batch 86's shards, and what S3b costs ordinary runs.
+- Model: `tests/Statewalk/models/pass-cutoff.kdl` (S2): passers that overrun their p90, before and after the cutoff. Without the cutoff,
+  or with a passer exempt from it, the walk must fail.
+- Model, still to come: extend `tests/Statewalk/models/backfill.kdl` with a second drainer and a lapsed reserver
+  (`drains-by-B`). Add a `head-behind-hold` world for S3 (one admitted finite
   run, one hold, a head that fits the measured room only once the finite run ends) and one where it
   does not fit even then. `every-waiter-starts` under TLC with the fairness assumptions above.
 - Sim: **stream-of-shorts** (100 runs of 3 min, one every 30 s, behind a 10 GB head on a 32-core
@@ -871,8 +937,8 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
 `no-passer-takes-the-heads-earliest-start` for a drainer with two possible starts.
 
 **Verified by.**
-- Model: `backfill.kdl` plus the `Cutoff` machine (§3). Add an overrunning passer: after `C`, an
-  ends-first passer must be refused, and a fits-beside passer still admitted.
+- Model: `pass-cutoff.kdl` (§3), with an overrunning passer: after `C`, an
+  ends-first passer is refused, and a fits-beside passer still admitted.
 - Sim: **stream-of-shorts** (§3); **short-run-pass** (the proposed rule, at N = 3 min, with and
   without the cutoff). Pass if, with the cutoff, the longest big wait stays within 0.28's figures while
   short p90 improves, and the idle-while-waiting core-hours (§12 W2's measure) do not rise more than 10%
@@ -1351,7 +1417,7 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | `--also-queue` slots | yes | broken: all or none in one record write | — | deadlock-free (README) |
 | Nested runs | no own booking | broken: a nested run books nothing; it runs on its parent's booking (`NestedAsk`) | — | deadlock-free, except the next row |
 | Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
-| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: a hold drains nothing for finite runs, so the owner's finite runs pass it, and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
+| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: the owner's finite runs pass it (a CI job's hold, where it drains for runs, still lets by work linked to an admitted run), and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
 | A class member's own work (§6.1) | the class's ceiling | **present**: a member hold books, its job's run (inheriting its labels) or a nested run waits in a class it fills | broken: the class neither holds nor charges work an admitted run books (`RunClass.BookedBy`), nor a run of need 0. The starvation rule does NOT break it, unlike the row above: the class judges before `Admits`, and nothing passes a ceiling | live (`class-ceiling-children.kdl`, as deadlock freedom); work the hold's labels do not name (a run that drops them) still waits on its hold's room |
 | A later hold kept behind a waiter (backfill, draining, a starving or exclusive run; 0.28.3) | yes | none added: the waiting run holds nothing | broken where it could close: a hold an admitted run's work took keeps no place, and a waiter nothing can start keeps none (below) | deadlock-free, under the `TMAN_RUN_ID` assumption below |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
@@ -1368,7 +1434,8 @@ histories say `H` would still run when `W` could start:
   past the budget, or comes while they are past it, or takes a slot `W` needs. Within the budget `H`
   does not move `W`'s start, so it keeps no place (§3).
 - `W` is any other waiter: a plain one, a reservation's holder, or a hold. A waiting hold drains (from
-  `B`) for later holds only; finite runs pass it, since its admitted peers' owners may queue theirs behind it.
+  `B`) for later holds; a CI job's hold drains for finite runs as well where that limit acts (recorded only, §17.1), except work an admitted run waits for (S1). Any other hold is
+  passed by finite runs, since its admitted peers' owners may queue theirs behind it.
 
 Two exclusions hold in every case. **(a)** `W`'s start must be reachable: something the projections
 count on ending must be able to let it start (`StartReachable`: it fits once every projected run has
@@ -1406,6 +1473,10 @@ in a CI job queued as a later hold), and a first version of this rule (#117 as r
 keeps such an `H` in line leaves a world with no step (a deadlock in `check`); each version reviewed
 fails it (`starving-beside-holds-unprotected.sh`).
 
+The same argument covers, where that limit acts (recorded only, §17.1), a finite run `R` kept behind a draining CI hold `W` (§3 S1): what `W` waits for waits on `R` only if its
+work started `R`, and then `R` carries that work's id (`WithinRun`, or `OuterId` for a run tman found nested) and passes. Model:
+`ci-hold-drains.kdl`; without that exception the walk ends in a deadlock.
+
 **Falls short.**
 1. P3 is a memory, not a check. The gridlock happened because a runner script held a booking while
    it waited on a lock. Nothing stops the next script from doing the same.
@@ -1415,14 +1486,16 @@ fails it (`starving-beside-holds-unprotected.sh`).
    machine holds the machine while it waits. The lease model covers the lease alone.
 4. The hold-then-work wait (row 5) is live but slow. The work waits up to 5 min behind its own
    booking unless the labels match (§5 I1 removes it).
-5. *The `TMAN_RUN_ID` assumption.* Work a waiter waits for, which takes a hold here with
+5. *Unlinked work behind a CI hold.* A finite run an admitted job waits for, started with `TMAN_RUN_ID` removed, would wait behind a draining CI
+   hold unless it ends first or fits beside. The wait ends with the hold's own no-room limit (45 min in the fleet's hook) or the job's time limit.
+6. *The `TMAN_RUN_ID` assumption.* Work a waiter waits for, which takes a hold here with
    `TMAN_RUN_ID` removed, can still close a cycle: fleet-run takes its holds that way on purpose (a
    hold is its owner's booking), so a CI job's step whose fleet-run books on the same machine waits on
    a hold that keeps its place behind a waiter waiting for that job. The job's time limit ends it.
    The same holds for any CI integration that books a job's hold but does not hand its id to the job's
    steps as `TMAN_RUN_ID` (the fleet's hooks do, `peer:<id>` on Windows), and a `peer:<id>` is taken at
    its word, since the peer's store is not read.
-6. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
+7. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
    each repeat for ever without a cap.
 
 **Policy.**
@@ -2095,14 +2168,21 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
   - *Not alerts:* bookings over budget, a run over its booking with nobody waiting, a full queue
     with every waiter inside its SLO.
 - **O4. Overrides belong to the user; identity is a trust boundary.** `start-now`, positive `prio` and
-  `--waited-seconds` change the line, so tman needs to know who asked.
+  `--waited-seconds` change the line, so tman needs to know who asked. An agent may ask for its own run's `start-now` within S6; past a
+  protected waiter it is the user's alone.
   - *Mechanism:* tman takes these only as `tman ctl <verb>` over the same ssh connection fleet-run and
-    the daemon already use, with the token on stdin (never on the command line, which `ps` shows). Each caller presents a token tman minted for it (`tman token issue --for window|fleet-run`,
-    stored 0600 in the caller's config): the window's token is held by the BeagleTerm daemon and used
-    only on the user's click; fleet-run's token permits `--waited-seconds` and moves, never positive
-    priority. A plain ssh caller with no token may lower its own run and nothing else. Agents get no `start-now`:
-    the daemon's rule that an agent may start its own run gives way to the user's click.
-  - *Limit, stated:* anyone with the same uid on the runner can read a token file. The threat closed is
+    the daemon already use, with the token on stdin (never on the command line, which `ps` shows). fleet-run presents a token tman minted for it (`tman token issue --for fleet-run`, stored
+    0600 in its config); the window presents one it signs for a single request (next point). fleet-run's token permits `--waited-seconds` and moves, never positive
+    priority. A plain ssh caller with no token may lower its own run and nothing else. An agent's `start-now`
+    needs no token and is bounded by S6; only the window's token starts a run past a protected waiter.
+  - *For the window, a file is not enough.* Agents run under the user's uid on the hub and the runners, so a stored token there proves
+    nothing about the window. The window signs instead: its private key stays on the user's own computer, in the system's credential
+    store, and signs one request on the user's click (verb, run id, machine, a random number, an expiry of a minute). tman holds the
+    public key, checks the signature against the run it would start, and takes each signature once. It arrives on stdin, and neither it
+    nor the key is ever printed, logged or put in a record: those say `by: window` and nothing more. A caller that says `window`, `user`
+    or a user name without a valid signature is an ordinary caller.
+  - *Limits, stated:* a process of the same uid could replace the public key on a runner, or ask the credential store on the user's
+    own computer; and anyone with the same uid on the runner can read fleet-run's token file. The threat closed is
     an agent naming a precedence it was not given through its own tools, not a hostile user.
   - *Until shipped:* tman records `by` (the caller's claim) on both, and the state review logs any
     positive priority not from the window as a finding.
@@ -2113,7 +2193,7 @@ daemon and `bctl fleet top` display them and offer the user's controls. Nothing 
 - `INV-O1 one-reason`: every waiter in `tman queue --json` has exactly one primary reason, and it is
   consistent with the pass (a waiter whose reason is `fits-next-pass` is admitted at the next pass,
   unless a newer event changed the room).
-- `INV-O2 user-overrides`: no `start-now` or positive `prio` takes effect without the window's token.
+- `INV-O2 user-overrides`: no `start-now` past a protected waiter (S6), and no positive `prio`, takes effect without the window's token.
 
 **Verified by.**
 - Model: the admission models observe the reason. statewalk compares it with the oracle (`Arbiter`)
@@ -2218,7 +2298,7 @@ both limits are settings.
   as an ordinary one; and the declaring project still pays the fair-share penalty (F2).
 - **PM6. The bypasses, in order of precedence:** a hold of running work is always admitted (the load is
   already there); the user's `start-now` is honoured; a light run passes only if its p90 (≤ 30 s) ends
-  before every moment. Agents cannot `start-now` at all (O4), so none crosses a promise. Any bypass that does cross one
+  before every moment. An agent's `start-now` that would delay a promised run is refused where the machine has the window's key (S6), so there none crosses a promise. Any bypass that does cross one
   is recorded as the cause when the promise is missed.
 - **PM7. A missed promise** is a promised run that has not started by `By + grace` (grace = 2 min, one
   pass interval and a little more):
@@ -2289,8 +2369,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 
 | # | Gap | Harm | Smallest change | Owner | Quick |
 |---|---|---|---|---|---|
-| 1 | No backfill cutoff: the set of runs that can delay a drainer is never closed | big runs wait 61 to 137 min in replays (longest), unbounded in principle; blocks 0.29 | **Cutoff** (S2): stamp `P0` and `C` when a waiter drains; ends-first passes only before `C` and ending by `C`; fits-beside passes stay. Slip budget from E4 data | tman | |
-| 2 | A head (or a 0.29 promise) unprojectable behind a hold refuses every passer | idle machine while runs wait; with promises, the whole machine | **Project the starvation rule within the measured room** (S3/PM4); withdraw an infeasible promise | tman | |
+| 1 | (Built, record only: §17.1) No backfill cutoff: the set of runs that can delay a drainer is never closed | big runs wait 61 to 137 min in replays (longest), unbounded in principle; blocks 0.29 | **Cutoff** (S2): stamp `P0` and `C` when a waiter drains; ends-first passes only before `C` and ending by `C`; fits-beside passes stay. Slip budget from E4 data | tman | |
+| 2 | (Built, comes with 1) A head (or a 0.29 promise) unprojectable behind a hold refuses every passer | idle machine while runs wait; with promises, the whole machine | **Project the starvation rule within the measured room** (S3/PM4); withdraw an infeasible promise | tman | |
 | 3 | The user's window terminal waits behind the 5 agent slots on main | recorded: a user terminal waited 5 h 23 min | merge `fix/user-spawns-start-at-once` | daemon | yes, in progress |
 | 4 | CI holds re-booked `--running` past the budget after 300 s | uncounted overcommit (22 cores booked on 6); memory risk | remove the re-book; the job waits, then fails `no-room` at its budget (I2a) | fleet-run | yes, in progress |
 | 5 | No memory victim policy | the kernel ends the biggest run, usually the one with the most work done | A3: record mode for two weeks, then enforce on one runner | tman | |
@@ -2349,7 +2429,7 @@ whatever its rank (§17 explains where the order of work departs from the rankin
    injectable clock; a held-out calibration week. Every later step's evidence depends on these.
 2. *Ship 0.28 (PR #76) and PR #77*, with 0.28's own rollback rule (revert the unknown-end commit if CI
    p90 wait rises > 25%).
-3. *The cutoff and S3* (gaps 1, 2), with `slip-budget` from step 1's data, together with E5's young-run
+3. *The cutoff and S3* (gaps 1, 2; the cutoff records only, and acts or is removed on new evidence: §17.1), with `slip-budget` from step 1's data, together with E5's young-run
    charge (gap 21), S2b (gap 23's slot half) and the p90 standing ends. Each is behind its own setting
    (`slip-budget`, `starve-measured`, `young-charge`, `drain-also-queues`, `standing-end "p90"`), and
    turning all five off restores 0.28 exactly.
@@ -2429,6 +2509,38 @@ bookings are not matched well, and the self-wait below is not in the replay. **N
 > If the booking then holds those runs back, it waits on itself: they wait for its room, it waits for them (P3, §8). Today it cannot
 > happen, because a CI hold holds back no ordinary run. Any later version of this rule, or of C, must model
 > the case first: the owner's runs behind the booking, a variant that fails without the protection, and what breaks the cycle.
+
+**The cutoff and the drain (S2, S1 for a CI job's hold).** Built, and **record only: nobody turns either on without new evidence.** Replayed with
+`tman-replay moment --compare` from the records of the three largest runners, 21 to 24 December. Each part was compared with the
+same rules without it. Minutes waited by all runs together, in the windows where the cutoff changed anything:
+
+| Window | Recorded | Without the cutoff | With it (5 min budget) | Longest wait, without → with | Replay's own error per run, median / p90 |
+|---|---|---|---|---|---|
+| 12 cores, 21 Dec 10:00 to 24:00 | 2694 | 2770 | 2861 | 162 → 162 | 1.8 / 17.1 |
+| the same, by bookings alone | 2694 | 6624 | 7081 | 171 → 171 | 8.9 / 54.2 |
+| 12 cores, 22 Dec 15:30 to 04:00 | 2443 | 9980 | 11435 | 213 → 213 | 79.7 / 124.8 |
+| 8 cores, 22 Dec 04:15 to 16:00 | 2150 | 3073 | 3449 | 61 → 61 | 1.9 / 19.6 |
+| 8 cores, 22 Dec 16:00 to 04:00 | 1844 | 5957 | 6855 | 159 → 168 | 21.2 / 59.2 |
+| 8 cores, 23 Dec 04:00 to 19:30, by bookings alone | 290 | 3684 | 3712 | 87 → 87 | 13.6 / 38.5 |
+| 32 cores, 23 Dec 14:00 to 02:40 | 4915 | 4316 | 4625 | 33 → 33 | 0.8 / 10.1 |
+
+- *The cutoff shortens no longest wait, and adds waiting in each of these windows.* The per-pass rules already hold a drainer near its first projected start: without the
+  cutoff the median drainer started between 6.5 min early and on time, 75% within 9 min and 90% within 24. A larger budget only makes the
+  rule do less: at 30 min it changed nothing in most windows and was worse in the rest, at 60 min likewise. The lateness it was meant to end is real but
+  rare (at most 105 min for one run, 9 to 69 in the other windows), and the cutoff did not end it.
+- *The drain gives CI jobs no reliable gain.* Total waiting rose in every window where it changed anything (by 8 to 1374 min). CI holds themselves waited less in one
+  window (1682 → 1568 min) and the same or more in the others. The longest wait was never shorter, and once longer (167 → 213).
+- *S3's projection* comes with the cutoff, which is set from it. Alone it changed one window, for the worse (8953 → 9980), so it is not used otherwise.
+- *S3b acts.* It changed no window and cost ordinary runs nothing; it answers a wait that otherwise lasts until the hold gives up.
+- *The recorded cases.* None of the named late starts (the CI holds of merge batch 86, `c681bd70`, `86bd45f1`; the runs `1b587275`, `68dabffb`, `fa81fa9b`,
+  `7e4128b6`, `6d60128f`, `ea7cc648`) starts earlier with the limits, and two start later (`09c0a717` by 11 min, `61c95742` by 25 s).
+- *Limits.* A replay keeps every run's recorded length, so it shows waiting added and not time saved by a quieter machine. Most differences are smaller than
+  its own error, so it does not prove the rules harmful either. It gives no reason to turn them on.
+
+What is recorded, in `measured.jsonl`: `pass-would-wait` when a run starts that a limit would have held back (`limits`: `cutoff`, `drain`, both, or
+`cutoff+drain` when only the two together would; `behind`: the waiter it would have waited for), and `drainer-started` when such a waiter starts (`lateSeconds` against the
+start first projected for it, `pastCutoffSeconds` against its cutoff). After three ordinary days each part is decided on that data: it acts, or its
+code is removed. There is no alert of its own; one long delay shows in the fleet's waiting-run alert.
 
 **Past a drainer that is itself kept out (issue #127).** A drainer that fits, but is kept out by an earlier waiter, is projected to start
 "now", so no later run can end before it and the line stands still: on the largest runner on 22 Dec, 18:00:25 to 18:06:04 UTC, nothing started
@@ -2591,7 +2703,10 @@ is shown by a witness step that only a rule keeping it waiting enables.
 
 | Model | Repository | New invariants | § |
 |---|---|---|---|
-| `backfill.kdl` + `Cutoff`, overrunning passer, second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `no-pass-after-cutoff`, `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
+| `pass-cutoff.kdl` (new) | tman | `once-clear-the-way-stays-clear` | 3, 6 |
+| `ci-hold-drains.kdl` (new) | tman | `no-later-run-keeps-the-ci-hold-out` | 3, 8 |
+| `starved-ci-hold.kdl` (new) | tman | `one-starved-hold-at-a-time`, `only-beside-what-never-ends`, `never-on-a-guess-at-the-memory` | 3 |
+| `backfill.kdl` + second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
 | `fairness.kdl` (new) | tman | `fair-shift-bounded`, `late-owner-ahead-within-penalty` | 4 |
 | `hold.kdl` + owner starts work | tman | `no-self-wait` | 5, 8 |
 | `admission_lane.kdl` + exclusive with a time limit, capped blocker | tman | `exclusive-bounded`, `blocker-uncapped-first` | 5 |
@@ -2604,6 +2719,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `share-cap.kdl` (new): backpressure | dev-setup | `backpressure-holds-nothing` | 4 |
 | `sizes.kdl` + Censored | tman | `censored-raises` | 13 |
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
+| `start-now-limit.kdl` (new) | tman | `only-the-user-starts-over-a-protected-waiter`, `claimed-work-passes-nobody`, `no-refusal-that-serves-nobody` | 3, 14 |
 | `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
 | `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
 | `peak-projection.kdl` (new) | tman | `no-run-let-in-on-a-quiet-moment-holds-the-head` | 1 |

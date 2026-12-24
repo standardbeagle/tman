@@ -36,6 +36,7 @@ public sealed class RunSummary
     public string? OuterId { get; set; }
     public string? NotNested { get; set; }
     public string? WithinRun { get; set; }
+    public string? ProvenWithin { get; set; }
     public required string Command { get; set; }
     public required string[] Args { get; set; }
     /// <summary>The first 16 hex digits of the SHA-256 of the full, uncut command line.</summary>
@@ -81,6 +82,7 @@ public sealed class RunSummary
     public bool Exclusive { get; set; }
     public bool Reserve { get; set; }
     public DateTime? ReservedUtc { get; set; }
+    public double? CutoffSeconds { get; set; }
     public bool Detached { get; set; }
     public bool Released { get; set; }
     public bool UsageReported { get; set; }
@@ -130,6 +132,7 @@ public sealed class RunSummary
             OuterId = r.OuterId,
             NotNested = r.NotNested,
             WithinRun = r.WithinRun,
+            ProvenWithin = r.ProvenWithin,
             Command = Cut(r.Command),
             // whole args are kept when they are short, so a summary of an ordinary run reads as its record does
             Args = argText.Length <= MaxCommandChars ? r.Args : [Cut(argText)],
@@ -170,6 +173,7 @@ public sealed class RunSummary
             Exclusive = r.Exclusive,
             Reserve = r.Reserve,
             ReservedUtc = r.ReservedUtc,
+            CutoffSeconds = r.CutoffSeconds,
             Detached = r.Detached,
             Released = r.Released,
             UsageReported = r.UsageReported,
@@ -223,6 +227,7 @@ public sealed class RunSummary
         OuterId = OuterId,
         NotNested = NotNested,
         WithinRun = WithinRun,
+        ProvenWithin = ProvenWithin,
         Command = Command,
         Args = Args,
         State = State,
@@ -261,6 +266,7 @@ public sealed class RunSummary
         Exclusive = Exclusive,
         Reserve = Reserve,
         ReservedUtc = ReservedUtc,
+        CutoffSeconds = CutoffSeconds,
         Detached = Detached,
         Released = Released,
         UsageReported = UsageReported,

@@ -1,0 +1,201 @@
+// `tman start-now` starts a waiting run past the line, on the room the machine really has. Whom may it pass?
+// Until this rule: everyone. On beagle-ab, 2026-12-24, an agent started two of its own runs that way (1b587275, 68dabffb: a load test,
+// the second after 78 seconds in line) past a run that had waited 43 minutes and past a merge batch's hold; its --reason said they were
+// its own.
+//
+// The rule (docs/design/scheduling.md, S6). A start-now that would delay a protected waiter is refused, and names it. Protected are a
+// waiter of the queue's `priority` kind (CI holds), one past backfill-until, and a promised run. Only the user, proven by the window's
+// token, starts a run over that; a reason is text and proves nothing. It is judged at the pass that starts the run, under the queue's
+// gate, not only when it is asked for: a protected waiter may join in between.
+//
+// Never refused, for the wait could not end or would serve nobody: the work of an admitted run (the protected waiter may wait for that
+// very run; tman's own record of that run's processes says so, not the id the caller names), a run that is itself an earlier commitment than the protected waiter (the held-up run itself), and any run while the
+// protected waiter has no projected start (what holds it never ends) or starts no later with the run beside it.
+//
+// The admitted run ends once the work it took has run, so refusing that work leaves a world with no step (deadlock). A refusal that
+// serves nobody is shown by a witness step (refusedForNothing).
+// Not modelled: the projection's arithmetic, and which of the three kinds the protected waiter is (the rule treats them alike).
+model "start-now-limit"
+fixture "a-run-waits-behind-an-admitted-one"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Asked" {
+    state "Waits" initial=#true observe="in line; fits the room the machine really has"
+    state "Requested" observe="tman start-now was asked for it"
+    state "Refused" observe="the request is answered with the waiter it would delay; the run keeps its place"
+    state "RefusedForNothing" terminal=#true observe="witness: refused though it would delay nobody"
+    state "Started" observe="admitted, and no delay to a protected waiter"
+    state "StartedOver" observe="admitted, and a protected waiter starts later for it"
+    state "StartedOnAClaim" terminal=#true observe="witness: passed a protected waiter by naming a run it is not the work of"
+    state "Done" terminal=#true
+    instance "w"
+    action "asks" environment=#true {
+        requires "not (who is Unset) and not (kind is Unset) and not (room is Unset) and not (block is Unset) and not (why is Unset)"
+        move from="Waits" to="Requested"
+        roles "work"
+    }
+    action "starts" {
+        requires "not (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))"
+        move from="Requested" to="Started"
+        roles "pass"
+    }
+    action "startsOnAClaim" description="witness: only a rule that takes the caller's word for whose work it is enables this" {
+        requires "not (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork)) and p is Waits and room is ForOne and block is Ends and kind is ClaimsWork"
+        move from="Requested" to="StartedOnAClaim"
+        roles "pass"
+    }
+    action "startsOver" description="past a protected waiter: the user's alone" {
+        requires "(who is User) and (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))"
+        move from="Requested" to="StartedOver"
+        roles "pass"
+    }
+    action "refused" {
+        requires "not (who is User) and (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork))"
+        move from="Requested" to="Refused"
+        roles "pass"
+    }
+    action "refusedForNothing" description="witness: only a rule that refuses too much enables this" {
+        requires "not (who is User) and (p is Waits and room is ForOne and block is Ends and (kind is Plain or kind is ClaimsWork)) and not (p is Waits and room is ForOne and block is Ends)"
+        move from="Requested" to="RefusedForNothing"
+        roles "pass"
+    }
+    action "startsInTurn" description="the refused run, by the line or asked for again" {
+        requires "not (p is Waits and room is ForOne and block is Ends)"
+        move from="Refused" to="Started"
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="Started" to="Done"
+        move from="StartedOver" to="Done"
+        roles "work"
+    }
+}
+
+machine "Who" {
+    state "Unset" initial=#true
+    state "Agent" terminal=#true observe="any caller without the window's token"
+    state "ClaimsUser" terminal=#true observe="a terminal or an agent that says it is the user or the window, without the token"
+    state "User" terminal=#true observe="the user's click, with the window's token"
+    instance "who"
+    action "isAgent" environment=#true {
+        move from="Unset" to="Agent"
+        roles "work"
+    }
+    action "claimsUser" environment=#true {
+        move from="Unset" to="ClaimsUser"
+        roles "work"
+    }
+    action "isUser" environment=#true {
+        move from="Unset" to="User"
+        roles "work"
+    }
+}
+
+machine "Reason" {
+    state "Unset" initial=#true
+    state "None" terminal=#true
+    state "Given" terminal=#true observe="--reason, whatever it says"
+    instance "why"
+    action "noReason" environment=#true {
+        move from="Unset" to="None"
+        roles "work"
+    }
+    action "givesReason" environment=#true {
+        move from="Unset" to="Given"
+        roles "work"
+    }
+}
+
+machine "Kind" {
+    state "Unset" initial=#true
+    state "Plain" terminal=#true observe="any other run, or a later commitment than the protected waiter"
+    state "Work" terminal=#true observe="the admitted run's own work, by tman's record of that run's processes"
+    state "ClaimsWork" terminal=#true observe="names the admitted run (TMAN_RUN_ID) and is not its work"
+    state "Older" terminal=#true observe="itself protected, and an earlier commitment: the held-up run itself"
+    instance "kind"
+    action "isPlain" environment=#true {
+        move from="Unset" to="Plain"
+        roles "work"
+    }
+    action "isWork" environment=#true {
+        move from="Unset" to="Work"
+        roles "work"
+    }
+    action "claimsWork" environment=#true {
+        move from="Unset" to="ClaimsWork"
+        roles "work"
+    }
+    action "isOlder" environment=#true {
+        move from="Unset" to="Older"
+        roles "work"
+    }
+}
+
+machine "Room" {
+    state "Unset" initial=#true
+    state "ForOne" terminal=#true observe="once the admitted run ends, room for the asked run or the protected one"
+    state "ForBoth" terminal=#true observe="room for both"
+    instance "room"
+    action "isForOne" environment=#true {
+        move from="Unset" to="ForOne"
+        roles "work"
+    }
+    action "isForBoth" environment=#true {
+        move from="Unset" to="ForBoth"
+        roles "work"
+    }
+}
+
+machine "Block" {
+    state "Unset" initial=#true
+    state "Ends" terminal=#true observe="the protected waiter waits for the admitted run: it has a projected start"
+    state "NeverEnds" terminal=#true observe="it waits for a service or container hold: no projected start"
+    instance "block"
+    action "isFinite" environment=#true {
+        move from="Unset" to="Ends"
+        roles "work"
+    }
+    action "isEndless" environment=#true {
+        move from="Unset" to="NeverEnds"
+        roles "work"
+    }
+}
+
+machine "Admitted" {
+    state "Runs" initial=#true
+    state "Ended" terminal=#true
+    instance "r"
+    action "admittedEnds" environment=#true description="once the work it took here has run" {
+        requires "not (kind is Work) or w is Done"
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Protected" {
+    state "NotThere" initial=#true observe="not in line yet, or not protected yet"
+    state "Waits" observe="of the priority kind, past backfill-until, or promised"
+    state "Started" terminal=#true
+    state "GivenBack" terminal=#true observe="its queue timeout ended it: nothing could ever start it"
+    instance "p"
+    action "becomesProtected" environment=#true description="at any time, so also between the request and the pass" {
+        move from="NotThere" to="Waits"
+        roles "work"
+    }
+    action "protectedStarts" {
+        requires "r is Ended and block is Ends and (room is ForBoth or not (w is Started or w is StartedOver))"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "protectedGivenBack" environment=#true {
+        requires "block is NeverEnds"
+        move from="Waits" to="GivenBack"
+        roles "work"
+    }
+}
+
+// INV-S6: only the user starts a run over a protected waiter
+invariant "only-the-user-starts-over-a-protected-waiter" "not (w is StartedOver and not (who is User))"
+invariant "no-refusal-that-serves-nobody" "not (w is RefusedForNothing)"
+invariant "claimed-work-passes-nobody" "not (w is StartedOnAClaim)"

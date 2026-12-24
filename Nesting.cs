@@ -344,6 +344,40 @@ internal static class Nesting
         return null;
     }
 
+    /// <summary>
+    /// The run of <paramref name="live"/> this process works for, by what tman recorded and the kernel shows: it is in the memory scope that run
+    /// made (<paramref name="provenScope"/>, from <see cref="ProvenScope(string?, string?)"/>), or below the command that run started or the
+    /// process its hold is held for, each matched by pid and start. Null where neither shows it, whatever <c>TMAN_RUN_ID</c> says. Ancestry is read
+    /// on Linux only, where a process whose parent is gone is handed on, so a reused pid is never taken for a parent.
+    /// </summary>
+    internal static string? ProvenOuter(string? provenScope, IReadOnlyCollection<RunRecord> live)
+    {
+        if (provenScope is not null && live.FirstOrDefault(r => !r.IsFinished && InScopeOf(provenScope, r.Id)) is { } scoped) return scoped.Id;
+        // deep enough for any tree a build makes, and bounded whatever /proc says
+        var pid = ProcUtil.ParentOf(Environment.ProcessId);
+        for (var up = 0; up < 128 && pid is > 1; up++, pid = ProcUtil.ParentOf(pid.Value))
+        {
+            var at = pid.Value;
+            if (live.FirstOrDefault(r => !r.IsFinished
+                    && (r.Pid == at && ProcUtil.Identify(at, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine
+                        || r.Hold && r.OwnerPid == at && ProcUtil.Identify(at, r.OwnerStartUtc, r.OwnerStartTicks) == ProcessIdentity.Mine)) is { } outer) return outer.Id;
+        }
+        return null;
+    }
+
+    /// <summary><see cref="ProvenOuter(string?, IReadOnlyCollection{RunRecord})"/> for a process that says it is a run's work; null for any other.</summary>
+    internal static string? ProvenOuter()
+    {
+        if (Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar) is not { Length: > 0 }) return null;
+        try { return ProvenOuter(ProvenScope(Environment.GetEnvironmentVariable(Confinement.MemScopeEnvVar), OwnCgroup()), Store.LoadLive()); }
+        catch (Exception e)
+        {
+            // only a record of what a start-now would delay reads it (scheduling.md §3, S6): no proof, and the run starts all the same
+            Measured.Fault("proven-outer", e, DateTime.UtcNow);
+            return null;
+        }
+    }
+
     /// <summary>The cgroup of a systemd user manager, <c>user@&lt;uid&gt;.service</c>, where every scope it starts lives below.</summary>
     static bool IsUserManager(string segment) =>
         segment.StartsWith("user@", StringComparison.Ordinal) && segment.EndsWith(".service", StringComparison.Ordinal)

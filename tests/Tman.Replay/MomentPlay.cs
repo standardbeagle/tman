@@ -19,8 +19,18 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
     /// <summary>Whether the pressure gate held starts on that machine. Where it only records, a run the bookings allow, or a starving one, started all the same.</summary>
     public bool GateHolds { get; init; }
 
+    /// <summary>The parts of the limit on passes (docs/design/scheduling.md §3: "passes" S2, "drain" S1, "starve" S3b, "project" S3) the old rule is
+    /// played without. Null: the two plays differ by A9 alone, as before.</summary>
+    public IReadOnlySet<string>? Compare { get; init; }
+
+    /// <summary>What a CI hold for the other surface's machine is taken to find free there, which these samples do not say: room (true) or no reading.</summary>
+    public bool PeerFits { get; init; }
+
     /// <summary>Starts by the bookings alone, as a machine with measured admission on <c>observe</c> makes them.</summary>
     public bool BookingsOnly { get; set; }
+
+    /// <summary>The cutoffs the last play stamped, in seconds in line.</summary>
+    public Dictionary<string, double> Cutoffs { get; private set; } = [];
 
     /// <param name="rule">With what docs/design/scheduling.md A9 asks of a start that takes the booked cores past the limit; false: the rules before it.</param>
     /// <summary>When each run of <c>live</c> (fresh copies of the records) starts. Into <c>heads</c> go the runs that were at some moment the first waiter
@@ -29,6 +39,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
     {
         var queue = last with { CapsCpu = CapsCpu };
         var admittedAt = new Dictionary<string, DateTime>();
+        var cutoffs = Cutoffs = [];
         var ends = new Dictionary<string, DateTime>();
         foreach (var r in live)
         {
@@ -38,11 +49,15 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
             if (r.CappedFromCores is { } asked) (r.AdmittedCores, r.CappedFromCores, r.CappedAtCores) = (asked, null, null);
             if (recorded[r.Id].AdmittedUtc is { } at && at < from) { admittedAt[r.Id] = at; ends[r.Id] = ended[r.Id]; }
             r.AdmittedUtc = null;
+            r.CutoffSeconds = null;
         }
         var source = Clock.Source;
         var now = from;
         Clock.Source = () => now;
-        Admission.LimitsStarvation = rule;
+        Admission.LimitsStarvation = rule || Compare is not null;
+        bool With(string part) => rule || Compare is null || !Compare.Contains(part);
+        (Admission.ActingLimits, Admission.JobHoldsStarve, Admission.ProjectsStarvation) =
+            ((With("passes") ? Admission.PassLimits.Cutoff : 0) | (With("drain") ? Admission.PassLimits.Drain : 0), With("starve"), With("project"));
         try
         {
             for (; now < to; now += TimeSpan.FromSeconds(5))
@@ -71,10 +86,14 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                     Console.WriteLine($"  {(rule ? "new" : "old")} {now:HH:mm:ss} booked {admitted.Sum(r => r.AdmittedCores ?? 0):0.#}/{admitted.Sum(r => r.AdmittedMemMb ?? 0)} by {admitted.Count}, sample {sample.At:HH:mm:ss} {sample.FreeCores:0.#}/{sample.FreeMemMb}, free here {cores:0.#}/{mem}; really {string.Join(' ', recorded.Values.Where(r => r.AdmittedUtc <= now && ended[r.Id] > now && !admitted.Any(a => a.Id == r.Id)).Select(r => r.Id[..8]))} | here {string.Join(' ', admitted.Where(a => !(recorded[a.Id].AdmittedUtc <= now && ended[a.Id] > now)).Select(r => r.Id[..8]))}");
                 var room = new Measured.Room { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = cores, FreeMemMb = mem, Closed = BookingsOnly ? "observe" : sample.Closed };
                 // the minute samples stand in for the watcher's readings of the last 75 seconds
+                // (left out of both plays under --compare: its effect is not that of the parts compared)
                 var lately = samples.Where(s => s.At <= sample.At && s.At > sample.At - PressureState.Recent).Max(s => s.BusyCores);
-                room.LastingCores = rule ? cores - Math.Max(0, (lately ?? 0) - (sample.BusyCores ?? 0)) : cores;
+                room.LastingCores = rule && Compare is null ? cores - Math.Max(0, (lately ?? 0) - (sample.BusyCores ?? 0)) : cores;
                 var line = here.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
                 if (line.FirstOrDefault(w => Admission.PastBackfill(w, queue, now)) is { } head) heads.Add(head.Id);
+                queue = queue with { HoldsInFreeMemory = h => Capacity.RunsOnPeer(h) ? PeerFits : sample.Closed is null && Admission.CostOf(h).MemMb <= room.FreeMemMb };
+                var reserving = Admission.ReservationHolder(queue.Name, here, now)?.Id;
+                foreach (var w in Admission.StampCutoffs(line, reserving, admitted, null, queue, now)) cutoffs[w.Id] = w.CutoffSeconds!.Value;
                 foreach (var w in line)
                 {
                     if (GateHolds && sample.Closed is not null && !w.HeldRunning) continue;
@@ -98,7 +117,11 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 }
             }
         }
-        finally { (Clock.Source, Admission.LimitsStarvation) = (source, true); }
+        finally
+        {
+            (Clock.Source, Admission.LimitsStarvation) = (source, true);
+            (Admission.ActingLimits, Admission.JobHoldsStarve, Admission.ProjectsStarvation) = (Admission.PassLimits.None, true, false);
+        }
         return admittedAt;
 
         void Start(RunRecord r, DateTime at)

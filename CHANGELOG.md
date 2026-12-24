@@ -9,6 +9,16 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **A CI job's hold starts beside work that never ends.** When only services and never-ending holds are left, a starving one starts past the
+  booked cores, one at a time, and never past the memory budget or the memory really free.
+- **tman records when later runs go too long ahead of a waiting one.** The run next to be drained for gets a cutoff, its projected start plus
+  `scheduler { slip-budget "5m" }`. `measured.jsonl` gets `pass-would-wait` when a later run starts that would end after it, or that a waiting CI
+  job's hold would have held back, and `drainer-started` with how late the waiting run starts. Nothing is held back by either.
+- **`start-now` records whom it delays.** `measured.jsonl` gets `start-now-would-refuse` when the run would delay a CI hold, a run past
+  `backfill-until` or the reservation's holder. Nothing is refused yet.
+
 ### Fixed
 
 - **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so

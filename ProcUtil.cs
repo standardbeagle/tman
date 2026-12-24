@@ -282,6 +282,14 @@ public static class ProcUtil
         return StartStamp(self);
     }
 
+    /// <summary>The parent of <paramref name="pid"/>, on Linux; null elsewhere, and for a process that is gone.</summary>
+    internal static int? ParentOf(int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        try { return ReadStat(pid).Ppid; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+
     static ProcStat ReadStat(int pid) =>
         TreeStats.TryParseStat(File.ReadAllText($"/proc/{pid}/stat"), out var stat)
             ? stat

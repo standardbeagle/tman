@@ -481,6 +481,12 @@ public sealed class RunRecord
     public string? WithinRun { get; set; }
 
     /// <summary>
+    /// The live run whose work this is as tman itself found when it joined, not as its environment says (<see cref="Nesting.ProvenOuter"/>).
+    /// Null where nothing shows it. Only the limit on `start-now` asks (<see cref="Admission.DelayedByStartNow"/>).
+    /// </summary>
+    public string? ProvenWithin { get; set; }
+
+    /// <summary>
     /// True when the run was declared a service (`service true`, `--service`): it never ends — a dev
     /// server, a watch — so, like a hold, it is not the queue's to wait for.
     /// </summary>
@@ -500,6 +506,13 @@ public sealed class RunRecord
     /// waiter that drains nothing, so a mis-sized reserver can never hold a machine idle.
     /// </summary>
     public DateTime? ReservedUtc { get; set; }
+
+    /// <summary>
+    /// The time in line (<see cref="Admission.InLine"/>, seconds) from which a later run that passes this waiter by ending first is recorded as over its cutoff: its time in line
+    /// when it began to hold later runs back, plus the time to the start then projected for it, plus the slip budget. Set once by the
+    /// pass (<see cref="Admission.StampCutoff"/>) and never moved; null while it has no projected start.
+    /// </summary>
+    public double? CutoffSeconds { get; set; }
 
     /// <summary>
     /// How long the run waited in its queue before admission, or before its queue-timeout ended it;
