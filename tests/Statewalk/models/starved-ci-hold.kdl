@@ -1,0 +1,107 @@
+// CI jobs' holds wait behind standing containers that book the cores and never end. A run would start there after five minutes; a
+// hold starts past the bookings on an empty queue only, since holds let past the budget beside other holds piled up (22 cores booked on
+// 6, 2026-12-12). So a CI hold behind containers waits out its 45 min, every time.
+//
+// The rule (docs/design/scheduling.md, S3b): it starts past the booked CORES once everything admitted says of itself that it never ends (a
+// service, a container's hold), and its memory fits what a fresh reading shows free above the reserve. A hold started so does end,
+// so the next one finds more than never-ending work and waits for it: one at a time, also when both starve at the same check.
+// Checked: two CI holds, a standing container (always there, so not a machine), and a lease, which ends but nobody knows when. The free
+// memory holds one of them at a time.
+// Not modelled: the peer surface, the slots, and the limit past the cores (idle-takes.kdl, recent-peak.kdl).
+model "starved-ci-hold"
+fixture "two-ci-holds-behind-a-container"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Lease" {
+    state "Held" initial=#true observe="somebody's booking: it ends, and nothing says when"
+    state "Gone" terminal=#true
+    instance "lease"
+    action "released" environment=#true {
+        move from="Held" to="Gone"
+        roles "work"
+    }
+}
+
+machine "Free" {
+    state "Short" initial=#true observe="the memory really free above the reserve does not hold one of them"
+    state "Enough" terminal=#true observe="it holds one"
+    instance "free"
+    action "frees" environment=#true {
+        move from="Short" to="Enough"
+        roles "work"
+    }
+    action "fills" environment=#true description="the user's own programs" {
+        requires "h1 is Waits or h2 is Waits"
+        move from="Enough" to="Short"
+        roles "work"
+    }
+}
+
+machine "Reading" {
+    state "Stale" initial=#true observe="no fresh measurement of the machine the job runs on"
+    state "Fresh" terminal=#true
+    instance "reading"
+    action "measured" environment=#true {
+        move from="Stale" to="Fresh"
+        roles "work"
+    }
+}
+
+machine "Hold1" {
+    state "Waits" initial=#true observe="a CI job's hold in line, not yet starving"
+    state "Starving" observe="past the starvation bound"
+    state "Started" observe="admitted past the booked cores"
+    state "StartedOnAGuess" terminal=#true observe="witness: admitted though no fresh reading showed its memory free"
+    state "Done" terminal=#true
+    instance "h1"
+    action "starves1" environment=#true {
+        move from="Waits" to="Starving"
+        roles "work"
+    }
+    action "starts1" {
+        requires "lease is Gone and not (h2 is Started) and free is Enough and reading is Fresh"
+        move from="Starving" to="Started"
+        roles "pass"
+    }
+    action "startsOnAGuess1" description="witness: only a rule that does not read the memory enables this" {
+        requires "lease is Gone and not (h2 is Started) and free is Enough and reading is Fresh and not (free is Enough and reading is Fresh)"
+        move from="Starving" to="StartedOnAGuess"
+        roles "pass"
+    }
+    action "done1" environment=#true {
+        move from="Started" to="Done"
+        roles "work"
+    }
+}
+
+machine "Hold2" {
+    state "Waits" initial=#true observe="a CI job's hold in line, not yet starving"
+    state "Starving" observe="past the starvation bound"
+    state "Started" observe="admitted past the booked cores"
+    state "StartedOnAGuess" terminal=#true observe="witness: admitted though no fresh reading showed its memory free"
+    state "Done" terminal=#true
+    instance "h2"
+    action "starves2" environment=#true {
+        move from="Waits" to="Starving"
+        roles "work"
+    }
+    action "starts2" {
+        requires "lease is Gone and not (h1 is Started) and free is Enough and reading is Fresh"
+        move from="Starving" to="Started"
+        roles "pass"
+    }
+    action "startsOnAGuess2" description="witness: only a rule that does not read the memory enables this" {
+        requires "lease is Gone and not (h1 is Started) and free is Enough and reading is Fresh and not (free is Enough and reading is Fresh)"
+        move from="Starving" to="StartedOnAGuess"
+        roles "pass"
+    }
+    action "done2" environment=#true {
+        move from="Started" to="Done"
+        roles "work"
+    }
+}
+
+invariant "one-starved-hold-at-a-time" "not (h1 is Started and h2 is Started)"
+invariant "only-beside-what-never-ends" "not (h1 is Started or h2 is Started) or lease is Gone"
+invariant "never-on-a-guess-at-the-memory" "not (h1 is StartedOnAGuess) and not (h2 is StartedOnAGuess)"

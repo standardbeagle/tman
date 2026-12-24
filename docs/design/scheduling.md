@@ -177,7 +177,7 @@ Every policy below applies one of these.
 
 | § | Concern | Policies | Invariants | Model | Sim scenario | Gap |
 |---|---|---|---|---|---|---|
-| 3 | Starvation | S0–S6, S2a, S3a | INV-S1..S6 | `backfill.kdl` + Cutoff, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
+| 3 | Starvation | S0–S6, S2a, S3a, S3b | INV-S1–S6, S3b | `backfill.kdl`, `pass-cutoff.kdl`, `ci-hold-drains.kdl`, `starved-ci-hold.kdl`, `start-now-limit.kdl`, `starving-beside-holds.kdl`, `hold-starvation-bound.kdl` | stream-of-shorts, never-ending-hold | 1, 2, 8 |
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
@@ -289,10 +289,9 @@ Every policy below applies one of these.
    `KeepsTheHeadsStart` then refuses every passer, while the starvation rule would start the head
    beside the hold the moment the finite runs end. The projection does not model the rule. The
    replay notes record this as the priority inversion actually seen (§5).
-3. *A lapsed reservation drains nothing, ever.* `Drains` excludes a lapsed reserver even past
-   `backfill-until` (README Reservations: "waits as a plain waiter that drains nothing — starving or
-   not"). Since `Rl` (30 min) > `B` (15 min), a big run that asked for priority ends up below a plain
-   waiter of the same age.
+3. *A CI job's hold drains nothing for runs.* It drains for later holds only, so finite runs keep passing it for as long as they fit.
+   A merge batch's shard waited out its 45 min that way (2026-12-23). (A lapsed reservation used to drain nothing either; since 0.28 it drains
+   past `backfill-until` as any waiter of its age does.)
 4. *The queue timeout is the only unconditional bound, and it drops the job.* After 8 h a waiter ends
    as `queue-timeout`. The outcome is right (`infra-failed`), but nothing warns before it beyond the
    fleet-wide 15/45 min alerts.
@@ -312,8 +311,10 @@ Every policy below applies one of these.
 - **S1. Every finite waiter, and every CI hold, drains by `B`.** The reservation lapse stops excluding a
   waiter from draining; since every reserver is past `B` when it lapses, a lapse then ends nothing but
   the label. The lapse's purpose, that a reserver must not idle the machine, is served by S2:
-  fits-beside passes stay open after the cutoff. A CI hold drains like a finite run (its end is its
-  job's p90). Other holds drain nothing: their owner's work may be queued behind them.
+  fits-beside passes stay open after the cutoff. A CI job's hold (a hold with a `job` label, not a container's
+  and not of work already running) drains like a finite run (its end is its job's p90). Other holds drain for later holds only: their
+  owner's work may be queued behind them. Work an admitted run is itself waiting for (`WithinRun` or `OuterId` names a run that is admitted
+  here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8).
 - **S2. A backfill cutoff per drainer.** When a waiter starts to drain, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
@@ -332,6 +333,14 @@ Every policy below applies one of these.
   - Bypasses after `C`: a light run is admitted only if it fits beside. The user's `start-now` and a
     hold of running work are admitted regardless; they are the two named exclusions from the bound
     below, and each is recorded on the drainer.
+  - *When the cutoff binds.* `C` is kept as time in line (`CutoffSeconds`: the drainer's `InLine` when it is stamped, plus the time to `P0`,
+    plus the budget), so the pause under the pressure gate needs no second clock. A waiter nothing here could ever let in
+    keeps nobody back, before `C` or after it (`StartReachable`). Work an admitted run waits for is not held by it, as in S1. `P0` counts the starvation start beside holds (S3).
+  - *As built, the line keeps its order.* No waiter is moved by a stamp. A head start is at most 15 min and `B` is never under it in the fleet's
+    config, so whoever joins after a waiter began to drain cannot get ahead of it by a head start: the runs ahead of a drainer are a closed,
+    finite set from max(`B`, head start) on. Only the user's own `prio` can still move a run past a drainer. That is a third
+    deliberate, recorded act beside `start-now` and a hold of running work. The order of commitments below is what a promise needs (§15), and comes with it.
+  - `scheduler { slip-budget "5m" }` sets the budget; `"off"` keeps the per-pass rules alone.
   - **One total order of commitments** (this rule and §15 PM3a are the same rule, written once here).
     A *commitment* is a drainer (from the moment it began draining) or a promise (from the moment it
     was made). All commitments on a queue form one list ordered by commitment time, then run id. The
@@ -359,6 +368,15 @@ Every policy below applies one of these.
   no projected start: reason `hold <id>`; any run that fits now is admitted (the head cannot start before
   the hold shrinks, so nothing is taken from it); the state review raises it after `S0`; and `P0`/`C`
   are stamped when the hold's measured use falls enough for a projection.
+- **S3b. A starved CI hold starts beside what never ends.** A run past `S0` starts beside holds; a hold does so only on an empty queue, because
+  holds let past the budget beside other holds piled up (22 cores booked on 6, 2026-12-12). So a CI job's hold behind containers that
+  take the cores for days waits out its 45 min every time. It is started past the booked **cores** when all of this holds:
+  it is a CI job's hold past `S0`; everything admitted in the queue says of itself that it never ends (a service, or a hold with
+  `kind=container`; not a lease, an agent's hold or another CI job's, and never a guess from age); the peer surface is not busy with work of its
+  own; its slots are free; and it is within the limit on starts past the cores (§7 A9). **Memory is never overbooked:** its booking fits the memory budget beside the
+  bookings, and it fits the memory really free above the reserve in a fresh reading of the machine its job runs on (`on=peer`: the
+  Windows machine's). With no fresh reading, or no room in it, it keeps its place and its note says which. The started hold does end, so the
+  next starved hold no longer finds only never-ending work: one at a time per queue, also when several starve at the same check.
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine
   less the user's reserve and the VM, not what is free now. A run is booked at that most and starts alone once that much is free; a hold, whose figures are what
@@ -452,11 +470,14 @@ Every policy below applies one of these.
 **Invariants.**
 - `INV-S1 drains-by-B`: a finite waiter or CI hold with in-line time ≥ `B` is a drainer, and stays one.
 - `INV-S2 no-pass-after-cutoff`: at or after a drainer's cutoff `C`, nothing is admitted ahead of it
-  except an earlier commitment, a fits-beside passer, a user `start-now`, or a hold of running work; every run admitted ahead
+  except a run already ahead of it in line when it began to drain, one the user moved ahead by `prio`, a fits-beside passer, a user `start-now`, work an admitted
+  run waits for, or a hold of running work; every run admitted ahead
   of it before `C` was projected to end by `min(C, projected start)` or to fit beside it.
 - `INV-S3 starving-starts`: a waiter past `S0` with no finite run admitted is admitted at the next
   pass, unless, until `B`, §7 A9 holds it (too far past the cores, or the machine is slowed), or it does not fit the measured room, or a counted slot, an admitted exclusive run, the
   peer surface's work (of what never ends there, only its memory: A7), the user reserve, the guard, a maintenance drain or a promise's moment holds it.
+- `INV-S3b starved-hold-starts-alone`: a CI job's hold started past the booked cores stands beside never-ending work only, at most one such
+  start is unfinished in a queue, and no such start takes the memory booked past the budget or the memory really free below the reserve.
 - `INV-S4 aging-bounded`: for any two finite waiters a and b, neither a bypass (light lane, user
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
@@ -486,9 +507,13 @@ Every policy below applies one of these.
   user or a claimed parent run taken at the caller's word, judged only when asked, refusing an admitted run's own work, and refusing where nobody is delayed must each fail. Replay cases, beagle-ab 2026-12-24:
   `1b587275` (01:40Z) and `68dabffb` (01:44Z), started by `start-now` past `e297c2b1` and the CI hold `86bd45f1`; and for the cutoff
   (S2) the CI hold `c681bd70` (01:16Z), let past `e297c2b1` 18 min after that one joined.
-- Model: extend `tests/Statewalk/models/backfill.kdl` with a `Cutoff` machine (Before, After), a
-  passer that overruns its p90, a second drainer, and a lapsed reserver. Invariants
-  `no-pass-after-cutoff` and `drains-by-B`. Add a `head-behind-hold` world for S3 (one admitted finite
+- Models: `ci-hold-drains.kdl` (S1 for a CI hold: later runs stop passing it, and the work an admitted job waits for does not; without that
+  exception the walk ends in a deadlock) and `starved-ci-hold.kdl` (S3b: variants that start two at one check, count a lease as
+  never-ending, or do not read the free memory must each fail). Replay: merge batch 86's shards, and what S3b costs ordinary runs.
+- Model: `tests/Statewalk/models/pass-cutoff.kdl` (S2): passers that overrun their p90, before and after the cutoff. Without the cutoff,
+  or with a passer exempt from it, the walk must fail.
+- Model, still to come: extend `tests/Statewalk/models/backfill.kdl` with a second drainer and a lapsed reserver
+  (`drains-by-B`). Add a `head-behind-hold` world for S3 (one admitted finite
   run, one hold, a head that fits the measured room only once the finite run ends) and one where it
   does not fit even then. `every-waiter-starts` under TLC with the fairness assumptions above.
 - Sim: **stream-of-shorts** (100 runs of 3 min, one every 30 s, behind a 10 GB head on a 32-core
@@ -902,8 +927,8 @@ drainers are few (a waiter becomes one only after 15 min) and fits-beside passes
 `no-passer-takes-the-heads-earliest-start` for a drainer with two possible starts.
 
 **Verified by.**
-- Model: `backfill.kdl` plus the `Cutoff` machine (§3). Add an overrunning passer: after `C`, an
-  ends-first passer must be refused, and a fits-beside passer still admitted.
+- Model: `pass-cutoff.kdl` (§3), with an overrunning passer: after `C`, an
+  ends-first passer is refused, and a fits-beside passer still admitted.
 - Sim: **stream-of-shorts** (§3); **short-run-pass** (the proposed rule, at N = 3 min, with and
   without the cutoff). Pass if, with the cutoff, the longest big wait stays within 0.28's figures while
   short p90 improves, and the idle-while-waiting core-hours (§12 W2's measure) do not rise more than 10%
@@ -1382,7 +1407,7 @@ wait. Breaking any one of them prevents deadlock. Where each resource stands:
 | `--also-queue` slots | yes | broken: all or none in one record write | — | deadlock-free (README) |
 | Nested runs | no own booking | broken: a nested run books nothing; it runs on its parent's booking (`NestedAsk`) | — | deadlock-free, except the next row |
 | Nested run needing a slot its parent lacks | yes | **present**: the parent's booking stays while the child waits for the slot | **possible**: two parents holding slots A and B whose children each wait for the other's slot | deadlock possible; today it relies on no slot holder waiting for anything |
-| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: a hold drains nothing for finite runs, so the owner's finite runs pass it, and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
+| A hold whose owner's work queues behind it | yes | **present**: the hold books, its work waits in the same line | broken twice: the owner's finite runs pass it (a CI job's hold, which drains for runs, still lets by work linked to an admitted run), and a hold the owner's work takes keeps no place in line (`WithinRun`) | live, but the work waits up to `S0` behind its own booking |
 | A class member's own work (§6.1) | the class's ceiling | **present**: a member hold books, its job's run (inheriting its labels) or a nested run waits in a class it fills | broken: the class neither holds nor charges work an admitted run books (`RunClass.BookedBy`), nor a run of need 0. The starvation rule does NOT break it, unlike the row above: the class judges before `Admits`, and nothing passes a ceiling | live (`class-ceiling-children.kdl`, as deadlock freedom); work the hold's labels do not name (a run that drops them) still waits on its hold's room |
 | A later hold kept behind a waiter (backfill, draining, a starving or exclusive run; 0.28.3) | yes | none added: the waiting run holds nothing | broken where it could close: a hold an admitted run's work took keeps no place, and a waiter nothing can start keeps none (below) | deadlock-free, under the `TMAN_RUN_ID` assumption below |
 | fleet-run move | — | none: a move is `kill --queued`, then join elsewhere; it moves only on a confirmed cancel (`move.kdl` `moved-only-when-cancelled`) | — | safe |
@@ -1399,7 +1424,8 @@ histories say `H` would still run when `W` could start:
   past the budget, or comes while they are past it, or takes a slot `W` needs. Within the budget `H`
   does not move `W`'s start, so it keeps no place (§3).
 - `W` is any other waiter: a plain one, a reservation's holder, or a hold. A waiting hold drains (from
-  `B`) for later holds only; finite runs pass it, since its admitted peers' owners may queue theirs behind it.
+  `B`) for later holds; a CI job's hold drains for finite runs as well, except work an admitted run waits for (S1). Any other hold is
+  passed by finite runs, since its admitted peers' owners may queue theirs behind it.
 
 Two exclusions hold in every case. **(a)** `W`'s start must be reachable: something the projections
 count on ending must be able to let it start (`StartReachable`: it fits once every projected run has
@@ -1437,6 +1463,10 @@ in a CI job queued as a later hold), and a first version of this rule (#117 as r
 keeps such an `H` in line leaves a world with no step (a deadlock in `check`); each version reviewed
 fails it (`starving-beside-holds-unprotected.sh`).
 
+The same argument covers a finite run `R` kept behind a draining CI hold `W` (§3 S1): what `W` waits for waits on `R` only if its
+work started `R`, and then `R` carries that work's id (`WithinRun`, or `OuterId` for a run tman found nested) and passes. Model:
+`ci-hold-drains.kdl`; without that exception the walk ends in a deadlock.
+
 **Falls short.**
 1. P3 is a memory, not a check. The gridlock happened because a runner script held a booking while
    it waited on a lock. Nothing stops the next script from doing the same.
@@ -1446,14 +1476,16 @@ fails it (`starving-beside-holds-unprotected.sh`).
    machine holds the machine while it waits. The lease model covers the lease alone.
 4. The hold-then-work wait (row 5) is live but slow. The work waits up to 5 min behind its own
    booking unless the labels match (§5 I1 removes it).
-5. *The `TMAN_RUN_ID` assumption.* Work a waiter waits for, which takes a hold here with
+5. *Unlinked work behind a CI hold.* A finite run an admitted job waits for, started with `TMAN_RUN_ID` removed, now waits behind a draining CI
+   hold unless it ends first or fits beside. The wait ends with the hold's own no-room limit (45 min in the fleet's hook) or the job's time limit.
+6. *The `TMAN_RUN_ID` assumption.* Work a waiter waits for, which takes a hold here with
    `TMAN_RUN_ID` removed, can still close a cycle: fleet-run takes its holds that way on purpose (a
    hold is its owner's booking), so a CI job's step whose fleet-run books on the same machine waits on
    a hold that keeps its place behind a waiter waiting for that job. The job's time limit ends it.
    The same holds for any CI integration that books a job's hold but does not hand its id to the job's
    steps as `TMAN_RUN_ID` (the fleet's hooks do, `peer:<id>` on Windows), and a `peer:<id>` is taken at
    its word, since the peer's store is not read.
-6. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
+7. *Livelock is not treated.* A release-and-retry (D2, G3), a move (§11) and a shed-and-retry (§7) can
    each repeat for ever without a cap.
 
 **Policy.**
@@ -2629,7 +2661,10 @@ is shown by a witness step that only a rule keeping it waiting enables.
 
 | Model | Repository | New invariants | § |
 |---|---|---|---|
-| `backfill.kdl` + `Cutoff`, overrunning passer, second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `no-pass-after-cutoff`, `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
+| `pass-cutoff.kdl` (new) | tman | `once-clear-the-way-stays-clear` | 3, 6 |
+| `ci-hold-drains.kdl` (new) | tman | `no-later-run-keeps-the-ci-hold-out` | 3, 8 |
+| `starved-ci-hold.kdl` (new) | tman | `one-starved-hold-at-a-time`, `only-beside-what-never-ends`, `never-on-a-guess-at-the-memory` | 3 |
+| `backfill.kdl` + second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
 | `fairness.kdl` (new) | tman | `fair-shift-bounded`, `late-owner-ahead-within-penalty` | 4 |
 | `hold.kdl` + owner starts work | tman | `no-self-wait` | 5, 8 |
 | `admission_lane.kdl` + exclusive with a time limit, capped blocker | tman | `exclusive-bounded`, `blocker-uncapped-first` | 5 |

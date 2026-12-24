@@ -1,0 +1,110 @@
+// A waiter past `backfill-until` is passed by runs whose history says they END before it could start (backfill.kdl). Each such pass is
+// harmless if the history holds. Histories do not always hold, and the next run is judged against a start that has moved: with one overrun after
+// another the waiter is passed for ever, though every single pass was sound when it was judged.
+//
+// The rule (docs/design/scheduling.md, S2): when a waiter begins to drain, its projected start plus the slip budget is stamped on it as its
+// cutoff, once. Until then a run that ends first may pass; from then on only one that leaves the waiter's room free beside it.
+//
+// Checked with two passers, each followed by the next for ever, and none held to its history: a passer admitted before the cutoff may
+// run on past it. `Way` watches: once the cutoff has passed and nobody stands in the head's way, nobody ever does again.
+// Not modelled: the projection and the slip budget's arithmetic, and the fits-beside rule itself (backfill.kdl, BackfillTests.cs).
+model "pass-cutoff"
+fixture "past-backfill-until"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Cutoff" {
+    state "Before" initial=#true observe="the head's projected start plus the slip budget is still ahead"
+    state "After" terminal=#true observe="it has passed, and the head still waits"
+    instance "c"
+    action "passesBy" environment=#true description="time" {
+        move from="Before" to="After"
+        roles "work"
+    }
+}
+
+machine "Head" {
+    state "Waits" initial=#true observe="past backfill-until, its cutoff stamped"
+    state "Started" terminal=#true
+    instance "h"
+    action "headStarts" {
+        requires "not (p1 is Passed and size1 is InTheWay) and not (p2 is Passed and size2 is InTheWay)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Way" {
+    state "Taken" initial=#true terminal=#true observe="somebody admitted before the cutoff may still stand in the head's way"
+    state "Clear" terminal=#true observe="after the cutoff, a moment came with nobody in it"
+    instance "way"
+    action "clears" environment=#true description="only watches" {
+        requires "h is Waits and c is After and not (p1 is Passed and size1 is InTheWay) and not (p2 is Passed and size2 is InTheWay)"
+        move from="Taken" to="Clear"
+        roles "work"
+    }
+}
+
+machine "Passer1" {
+    state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
+    state "Passed" observe="admitted ahead of the head"
+    instance "p1"
+    action "passes1" {
+        requires "h is Waits and (size1 is Beside or c is Before)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends1" environment=#true description="when it does, not when its history said; and the next one like it, or unlike it, joins the line" {
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Size1" {
+    state "InTheWay" initial=#true terminal=#true observe="takes room the head needs; its history says it ends before the head could start"
+    state "Beside" terminal=#true observe="leaves the head's room free"
+    instance "size1"
+    action "isBeside1" environment=#true {
+        requires "p1 is Behind"
+        move from="InTheWay" to="Beside"
+        roles "work"
+    }
+    action "isInTheWay1" environment=#true {
+        requires "p1 is Behind"
+        move from="Beside" to="InTheWay"
+        roles "work"
+    }
+}
+
+machine "Passer2" {
+    state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
+    state "Passed" observe="admitted ahead of the head"
+    instance "p2"
+    action "passes2" {
+        requires "h is Waits and (size2 is Beside or c is Before)"
+        move from="Behind" to="Passed"
+        roles "pass"
+    }
+    action "ends2" environment=#true description="when it does, not when its history said; and the next one like it, or unlike it, joins the line" {
+        move from="Passed" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Size2" {
+    state "InTheWay" initial=#true terminal=#true observe="takes room the head needs; its history says it ends before the head could start"
+    state "Beside" terminal=#true observe="leaves the head's room free"
+    instance "size2"
+    action "isBeside2" environment=#true {
+        requires "p2 is Behind"
+        move from="InTheWay" to="Beside"
+        roles "work"
+    }
+    action "isInTheWay2" environment=#true {
+        requires "p2 is Behind"
+        move from="Beside" to="InTheWay"
+        roles "work"
+    }
+}
+
+invariant "once-clear-the-way-stays-clear" "not (h is Waits and way is Clear) or (not (p1 is Passed and size1 is InTheWay) and not (p2 is Passed and size2 is InTheWay))"
