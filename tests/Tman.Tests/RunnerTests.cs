@@ -117,6 +117,17 @@ public class RunnerTests : IDisposable
         Assert.Equal(Runner.ExitStalled, exit);
     }
 
+    [UnixFact("sleep is the supervised root; the idle runtime under it is a scripted sampler")]
+    public async Task AnIdleRuntimesBackgroundTicks_DoNotHoldOffTheStall()
+    {
+        // a hung .NET test host: silent, no io, and one jiffy every other second from its timers and GC
+        var tick = 0;
+        var exit = await Runner.RunAsync("sleep", new[] { "10" }, StallOnly(3), null, null, null, default,
+            sampler: _ => new TreeSample(100 + ++tick / 2, 100, 1, 1, "S"));
+
+        Assert.Equal(Runner.ExitStalled, exit);
+    }
+
     [UnixFact("needs a real, idle sleep child as the root of the sampled tree")]
     public async Task MaxCpu_CullsOnTreeCpu_WhenTheRootIsIdle()
     {
