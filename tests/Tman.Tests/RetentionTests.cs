@@ -621,6 +621,29 @@ public class RetentionTests : IDisposable
         Assert.Equal(bytes, File.ReadAllBytes(log));
     }
 
+    /// <summary>The slug is run again, and passes, once the sweep has judged it and before the sweep has its lock.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALogWrittenAgainUnderTheSweep_IsKept(bool overTheCap)
+    {
+        var age = overTheCap ? TimeSpan.FromMinutes(1) : RetentionPolicy.Default.SlugUnusedAfter + TimeSpan.FromDays(1);
+        var log = Slug("back", 5_000, age, failed: false);
+        var policy = overTheCap ? RetentionPolicy.Default with { ProjectLogCapBytes = 1 } : RetentionPolicy.Default;
+        var ran = 0;
+        Retention.JudgedForTest.Value = _ =>
+        {
+            ran++;
+            File.WriteAllText(log, "the later run\n");
+            File.SetLastWriteTimeUtc(log, _now);
+        };
+
+        Retention.SweepProjectLogs(Logs, ownSlug: null, policy, _now);
+
+        Assert.Equal(1, ran);
+        Assert.Equal("the later run\n", File.ReadAllText(log));
+    }
+
     // ── tman storage ─────────────────────────────────────────────────────────────────────────
 
     [Fact]

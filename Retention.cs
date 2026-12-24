@@ -740,7 +740,13 @@ public static class Retention
             using var held = Store.TryClaimLock(LockOf(slug));
             if (held is null) continue;
             // a run has written it since it was put in this order: its place in it was another log's
-            if (File.GetLastWriteTimeUtc(file.FullName) != written || File.Exists(DigestOf(slug)) != failed) continue;
+            if (File.GetLastWriteTimeUtc(file.FullName) != written || File.Exists(DigestOf(slug)) != failed)
+            {
+                total -= file.Length;
+                file.Refresh();
+                if (file.Exists) total += file.Length;
+                continue;
+            }
             if (Remove(file.FullName, PruneReport.RunLogs, report))
             {
                 total -= file.Length;
