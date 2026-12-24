@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Tman;
 using Xunit;
@@ -255,15 +256,31 @@ public class QueueJsonTests : IDisposable
     [UnixFact("runs sleep through the built tman")]
     public async Task AHold_IsReportedWithItsLabels()
     {
-        var hold = TmanProcess.Run(_home.Path, _cwd.Path, null,
-            "hold", "--cores", "2", "--mem", "1g", "--queue", "q", "--label", "task=T7", "--pid", "999999999");
-        // a hold for a pid that is gone ends at once; one for a live pid is what a scheduler books
-        var held = await hold;
-        Assert.True(held.Exit == 0, $"exit {held.Exit}: {held.Err}");
-        var list = await TmanProcess.Run(_home.Path, _cwd.Path, null, "list", "--json", "--all", "--label", "task=T7");
+        // the owner lives until the hold is admitted: tman looks once a second whether it is gone, and a hold still waiting then is cancelled
+        using var owner = Process.Start("sleep", "600");
+        try
+        {
+            var hold = TmanProcess.Run(_home.Path, _cwd.Path, null,
+                "hold", "--cores", "2", "--mem", "1g", "--queue", "q", "--label", "task=T7", "--pid", owner.Id.ToString());
+            var waited = Stopwatch.StartNew();
+            while (!hold.IsCompleted && !await Admitted())
+            {
+                Assert.True(waited.Elapsed < TimeSpan.FromMinutes(2), "the hold was not admitted in 2 minutes");
+                await Task.Delay(100);
+            }
+            owner.Kill();
+            var held = await hold.WaitAsync(TimeSpan.FromMinutes(2));
+            Assert.True(held.Exit == 0, $"exit {held.Exit}: {held.Err}");
+        }
+        finally { if (!owner.HasExited) owner.Kill(); }
+        var list = await Listed();
         var run = Assert.Single(JsonDocument.Parse(list.Out).RootElement.GetProperty("runs").EnumerateArray());
         Assert.True(run.GetProperty("hold").GetBoolean());
         Assert.Equal("q", run.GetProperty("queue").GetString());
+
+        Task<TmanProcess.Result> Listed() => TmanProcess.Run(_home.Path, _cwd.Path, null, "list", "--json", "--all", "--label", "task=T7");
+        async Task<bool> Admitted() => JsonDocument.Parse((await Listed()).Out).RootElement.GetProperty("runs").EnumerateArray()
+            .Any(r => r.GetProperty("admittedAt").ValueKind == JsonValueKind.String);
     }
 
     [UnixFact("runs the built tman beside a seeded exclusive admission")]
