@@ -93,6 +93,8 @@ public static class QueueReport
         var capsCpu = Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On;
         queue = queue with { CapsCpu = capsCpu, Slowed = pressure?.Slowed == true };
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
+        // as a pass judges it: without it a starved CI hold that starts past the cores keeps no place here, where such a hold drains for runs (S1)
+        queue = Arbiter.KnowingFreeMemory(queue, declared, surface, room);
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
         var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);

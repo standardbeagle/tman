@@ -184,8 +184,7 @@ internal static class HoldUsage
         // a runner that stopped writing (stopped, killed, a machine asleep) leaves its last value behind: that is no hung work
         if (!r.Hold) return Fresh(r.HeartbeatUtc, now) ? r.ActiveUtc : null;
         if (SampledPid(r) is null) return null;
-        var u = r.UsageAtUtc is null ? ReadSide(r.Id) : r;
-        return u is { UsageAtUtc: { } at } && Fresh(at, now) ? u.UsageBusyUtc : null;
+        return Reading(r) is { UsageAtUtc: { } at } u && Fresh(at, now) ? u.UsageBusyUtc : null;
     }
 
     /// <summary>
