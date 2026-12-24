@@ -735,6 +735,21 @@ public static class Runner
         else log.Complete(record, () => Store.Save(record));
     }
 
+    /// <summary>
+    /// A line on stderr that the run does not depend on. Where nobody reads tman's stderr the write waits for good, and the
+    /// run's outcome, and its slot, would wait with it: it is given <see cref="OutputDrainGrace"/>, and the run goes on
+    /// without it, as it does when stderr cannot be written at all.
+    /// </summary>
+    internal static void Say(string line)
+    {
+        var said = Task.Run(() =>
+        {
+            try { Console.Error.WriteLine(line); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException) { }
+        });
+        said.Wait(OutputDrainGrace);
+    }
+
     /// <summary>The exit a finished <paramref name="record"/> reports, queued runs that never started included.</summary>
     internal static int ExitCodeFor(RunRecord record) =>
         record.State switch
