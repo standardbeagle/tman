@@ -1414,6 +1414,34 @@ public static class Admission
 
     static bool IsOfKind(RunRecord r, QueuePriority p) => r.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == p.Kind;
 
+    /// <summary>What a `start-now` would delay: the protected waiter, its projected start, and that start with the asked run beside it for ever (null: none).</summary>
+    internal sealed record StartNowDelay(RunRecord Waiter, DateTime StartUtc, DateTime? WouldStartUtc);
+
+    /// <summary>
+    /// The first waiter `start-now` of <paramref name="candidate"/> would delay that it may not (docs/design/scheduling.md §3, S6), or null.
+    /// Protected are a waiter of the kind the machine's `priority` names, one past backfill-until and the reservation's holder, each while it has a
+    /// projected start. A protected waiter asked to start itself passes those that joined after it, and work tman has shown to be an
+    /// admitted run's own (<see cref="RunRecord.ProvenWithin"/>) passes all of them: a protected waiter may be waiting for that run. Who
+    /// asked and what reason they gave are text and do not enter. Model: tests/Statewalk/models/start-now-limit.kdl.
+    /// </summary>
+    internal static StartNowDelay? DelayedByStartNow(RunRecord candidate, IReadOnlyCollection<RunRecord> all, List<RunRecord> admitted,
+        AdmissionCost? outside, NamedQueue queue, DateTime now, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
+    {
+        if (candidate.ProvenWithin is { } outer && all.Any(r => r.Id == outer && !r.IsFinished && (r.AdmittedUtc is not null || r.State == RunState.Running)))
+            return null;
+        var (priority, holder) = (PriorityNow(), ReservationHolder(queue.Name, all, now));
+        bool Protected(RunRecord r) => r.Id == holder?.Id || PastBackfill(r, queue, now) || priority is { } p && IsOfKind(r, p);
+        var commitment = Protected(candidate);
+        foreach (var w in all.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queue.Name && r.Id != candidate.Id)
+                     .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal))
+        {
+            if (!Protected(w) || commitment && candidate.QueuedUtc < w.QueuedUtc) continue;
+            var starts = StartsOf(candidate, w, admitted, outside, queue, now, measuredStart);
+            if (starts.Alone is { } alone && !starts.Kept) return new StartNowDelay(w, alone, starts.Beside);
+        }
+        return null;
+    }
+
     /// <summary>How much head start one step of a run's priority is worth.</summary>
     public static readonly TimeSpan PriorityStep = TimeSpan.FromMinutes(5);
     public const int MaxPriority = 9;

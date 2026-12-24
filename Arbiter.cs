@@ -601,6 +601,15 @@ public static class Arbiter
                     && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective))
                 {
                     forced = true;
+                    // S6, recorded only: until the window can prove that the user asked (O4) nothing is refused, so his own click never is
+                    if (Admission.DelayedByStartNow(w, all, admitted, outside, effective, now, starts) is { } delay)
+                        Measured.Log("start-now-would-refuse", w, measuredMode, r0, now, l =>
+                        {
+                            (l["by"], l["delays"], l["delaysName"]) = (w.StartNowBy, delay.Waiter.Id, delay.Waiter.Name);
+                            l["delaysWaitedSeconds"] = Math.Round((now - delay.Waiter.QueuedUtc!.Value).TotalSeconds, 1);
+                            l["startsInSeconds"] = Math.Round((delay.StartUtc - now).TotalSeconds, 1);
+                            l["wouldStartInSeconds"] = delay.WouldStartUtc is { } late ? Math.Round((late - now).TotalSeconds, 1) : null;
+                        });
                     if (!ReferenceEquals(r0, room)) r0.Take(real);
                     Measured.Log("start-now", w, measuredMode, r0, now, l =>
                     {

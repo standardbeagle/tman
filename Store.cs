@@ -481,6 +481,12 @@ public sealed class RunRecord
     public string? WithinRun { get; set; }
 
     /// <summary>
+    /// The live run whose work this is as tman itself found when it joined, not as its environment says (<see cref="Nesting.ProvenOuter"/>).
+    /// Null where nothing shows it. Only the limit on `start-now` asks (<see cref="Admission.DelayedByStartNow"/>).
+    /// </summary>
+    public string? ProvenWithin { get; set; }
+
+    /// <summary>
     /// True when the run was declared a service (`service true`, `--service`): it never ends — a dev
     /// server, a watch — so, like a hold, it is not the queue's to wait for.
     /// </summary>
