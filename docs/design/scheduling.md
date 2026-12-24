@@ -384,7 +384,8 @@ Every policy below applies one of these.
   Windows machine's). With no fresh reading, or no room in it, it keeps its place and its note says which. The started hold does end, so the
   next starved hold no longer finds only never-ending work: one at a time per queue, also when several starve at the same check.
   **It keeps a place in line only for a start it can make** (INV-D3): with nothing admitted that ends, a hold the limit past the cores still
-  keeps back holds no later run back, except one that never ends (a service would keep it out for good). The head start put a hold of 7 minutes before a run of 16 that could start, and nothing would
+  keeps back holds no later run back, except one that never ends (a service would keep it out for good). A run queued
+  behind a service that waits can still wait until the hold is 15 minutes old. The head start put a hold of 7 minutes before a run of 16 that could start, and nothing would
   have started until the hold was 15 minutes old.
 - **S2a. Edge rules that keep waits finite.** Work whose memory the machine could not give even when idle
   does not wait for that much. The most it could give is known where the machine keeps one memory account (§7 A7): the machine

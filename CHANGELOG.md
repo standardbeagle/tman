@@ -9,6 +9,8 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-24
+
 ### Added
 
 - **A CI job's hold starts beside work that never ends.** When only services and never-ending holds are left, a starving one starts past the
