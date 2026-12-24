@@ -2,7 +2,7 @@
 
 **Runaway tests, meet the reaper.** A single NativeAOT binary that supervises every process it launches — killing runs that have genuinely hung, capping time, memory, and CPU when you ask it to, and automatically reaping the orphans your LLM agents leave behind when they hang, get distracted, or your machine suspends.
 
-[![npm](https://img.shields.io/npm/v/@standardbeagle/tman?color=58d68d&label=npm)](https://www.npmjs.com/package/@standardbeagle/tman)
+[![release](https://img.shields.io/github/v/release/standardbeagle/tman?color=58d68d&label=release)](https://github.com/standardbeagle/tman/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-58d68d)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-dev.standardbeagle.com%2Ftman-58d68d)](https://dev.standardbeagle.com/tman/)
 
@@ -41,14 +41,14 @@ LLM agents start test suites and then hang, get distracted, or survive a machine
 
 ## Install
 
-**npm**
-```sh
-npm install -g @standardbeagle/tman
-```
-
-**shell one-liner**
+**Linux and macOS**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/tman/main/install.sh | sh
+```
+
+**Windows** (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex
 ```
 
 **from source** — requires the [.NET 10 SDK](https://dot.net), and on Linux and macOS a C compiler (`cc`) for the
@@ -1823,11 +1823,11 @@ fine — but it will not be the thing keeping that fleet in order.
 ```sh
 ./test                      # the unit tier: the xUnit suite (tman run --alias test -> testwalk), ~6 min
 ./test --tier models        # the statewalk models: the four models-* tiers (named only; CI runs each as its own job on every PR and push to main)
-./test --tier admission     # what starts past the bookings, on replayed fleet numbers, ~40-50 min (named only; CI runs it too)
+./test --tier admission     # what starts past the bookings, on replayed fleet numbers: the two admission-* tiers, ~50 min (named only; CI runs each as its own job)
 ./test --tier races         # the race models: the three races-* tiers (named only; CI runs each as its own job too)
 ./test --tier tlc           # TLC on each model (named only: it runs in a container, so it needs docker)
 ./test --tier unit,models   # several tiers
-./test all                  # the full suite: every tier
+./test all                  # the full suite: every tier but admission's (./test --tier admission)
 ./test --select <test id>   # the tests whose id contains it, in whichever tier holds them
 tman unit                   # the xUnit suite alone, as plain `dotnet test` (what the ci workflow runs)
 ```

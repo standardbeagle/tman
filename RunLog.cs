@@ -62,6 +62,9 @@ public sealed class RunLog : IDisposable
     /// </summary>
     string? _captureError;
 
+    /// <summary>True while everything written to the log has reached it.</summary>
+    internal bool IsWhole => _captureError is null;
+
     public string LogPath { get; }
     public string DigestPath { get; }
 
@@ -141,6 +144,7 @@ public sealed class RunLog : IDisposable
     /// <summary>Tees one chunk of child output. Called from both pumps, hence the lock.</summary>
     public void Write(ReadOnlySpan<char> chunk)
     {
+        string failed;
         lock (_gate)
         {
             if (_closed || _captureError is not null) return;
@@ -154,17 +158,19 @@ public sealed class RunLog : IDisposable
                     return;
                 }
                 AppendTail(chunk);
+                return;
             }
-            catch (IOException e) { StopCapture(e); }
+            catch (IOException e) { failed = _captureError = e.Message; }
         }
+        SayCaptureStopped(failed);
     }
 
-    /// <summary>Said once, when it happens: the run goes on, but its log is no longer whole.</summary>
-    void StopCapture(IOException e)
-    {
-        _captureError = e.Message;
-        Console.Error.WriteLine($"tman: writing {LogPath} failed: {e.Message}; the rest of this run's output is not captured");
-    }
+    /// <summary>
+    /// Said once, when it happens: the run goes on, but its log is no longer whole. Never under <see cref="_gate"/>:
+    /// a stderr nobody reads would hold up the other pump, and the run's end, with it.
+    /// </summary>
+    void SayCaptureStopped(string error) =>
+        Runner.Say($"tman: writing {LogPath} failed: {error}; the rest of this run's output is not captured");
 
     // Once capped, the most recent output is the part worth keeping: every runner prints its
     // failure summary last, so a log truncated at the head still answers the question.
@@ -189,30 +195,19 @@ public sealed class RunLog : IDisposable
     /// <summary>
     /// Closes the log and, when the run did not pass, writes the digest beside it. Announces the
     /// digest path on stderr: an agent that only reads the tail of a run's console output still
-    /// learns where the detail is.
+    /// learns where the detail is. <paramref name="save"/> puts the outcome on disk, once the digest is there:
+    /// the record saying the run failed is what sends a reader (`tman watch`, a supervisor) to the digest, whose
+    /// absence reads as a pass. Trimming the logs waits until after it, for no reader needs that.
     /// </summary>
-    public void Complete(RunRecord record)
+    public void Complete(RunRecord record, Action? save = null)
     {
-        lock (_gate)
+        bool first;
+        // from here on nothing else writes to the log
+        lock (_gate) (first, _closed) = (!_closed, true);
+        if (!first)
         {
-            if (_closed) return;
-            _closed = true;
-            // the tail goes out a character at a time, and is flushed once below
-            _writer.AutoFlush = false;
-            if (_captureError is null)
-            {
-                try
-                {
-                    if (_capped)
-                    {
-                        _writer.Write($"{Environment.NewLine}── tman: log capped at {MaxBytes / (1024 * 1024)}MB; tail follows ──{Environment.NewLine}");
-                        for (var i = 0; i < _tailLen; i++) _writer.Write(_tail[(_tailStart + i) % TailChars]);
-                    }
-                    _writer.Flush();
-                }
-                catch (IOException e) { StopCapture(e); }
-            }
-            DisposeWriter();
+            save?.Invoke();
+            return;
         }
 
         // the lock outlives the digest write: released first, a run claiming the slug in between
@@ -221,22 +216,62 @@ public sealed class RunLog : IDisposable
         try
         {
             var passed = record.State == RunState.Exited && record.ExitCode == 0;
-            if (!passed)
+            string? failed = null;
+            var written = false;
+            try
             {
-                try
-                {
-                    File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
-                    Console.Error.WriteLine($"tman: failures logged to {DigestPath}");
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                failed = CloseCapture();
+                written = !passed && TryWriteDigest(record);
             }
+            finally
+            {
+                // whatever became of the log and the digest, the outcome is saved
+                save?.Invoke();
+            }
+            // said only now: a stderr nobody reads must not hold the outcome back
+            if (failed is not null) SayCaptureStopped(failed);
+            if (written) Runner.Say($"tman: failures logged to {DigestPath}");
             KeepToPolicy(passed);
         }
         finally
         {
             _hold.Dispose();
         }
+    }
+
+    /// <summary>Puts what is still buffered in the log and closes it; what went wrong when that failed, null otherwise.</summary>
+    string? CloseCapture()
+    {
+        string? failed = null;
+        // the tail goes out a character at a time, and is flushed once below
+        _writer.AutoFlush = false;
+        if (_captureError is null)
+        {
+            try
+            {
+                if (_capped)
+                {
+                    _writer.Write($"{Environment.NewLine}── tman: log capped at {MaxBytes / (1024 * 1024)}MB; tail follows ──{Environment.NewLine}");
+                    for (var i = 0; i < _tailLen; i++) _writer.Write(_tail[(_tailStart + i) % TailChars]);
+                }
+                _writer.Flush();
+            }
+            catch (IOException e) { failed = _captureError = e.Message; }
+        }
+        DisposeWriter();
+        return failed;
+    }
+
+    /// <summary>Writes the digest beside the log; false when it could not be, which fails nothing.</summary>
+    bool TryWriteDigest(RunRecord record)
+    {
+        try
+        {
+            File.WriteAllLines(DigestPath, Header(record).Concat(Failures.Digest(LogPath)));
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>

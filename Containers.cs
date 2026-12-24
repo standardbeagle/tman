@@ -242,7 +242,7 @@ public static class Containers
             if (kept.Count == 0) return;
             if (owed) SayDeferred(own, BackoffEnds(PendingBackoff), kept);
             else if (OutermostLive(own, byId) is { } outer)
-                Console.Error.WriteLine(
+                Runner.Say(
                     $"tman: {Count(kept.Count)} labelled {Label}={own.Id} {(kept.Count == 1 ? "stays" : "stay")} up until outer run {outer.Id} ends: " +
                     string.Join(", ", kept.Select(c => c.Name)));
         }
@@ -257,7 +257,7 @@ public static class Containers
     static void SayDeferred(RunRecord run, DateTime? untilUtc, IReadOnlyList<LabelledContainer> kept)
     {
         var until = untilUtc is { } u ? $"backoff until {Clock(u)}" : "docker failed";
-        Console.Error.WriteLine(kept.Count == 0
+        Runner.Say(kept.Count == 0
             ? $"tman: docker cleanup deferred ({until}); containers labelled {Label}={run.Id} are removed by the first tman command after it"
             : $"tman: docker cleanup deferred ({until}); {Count(kept.Count)} labelled {Label}={run.Id} {(kept.Count == 1 ? "is" : "are")} removed by the first tman command after it: " +
               string.Join(", ", kept.Select(c => c.Name)));
@@ -305,7 +305,7 @@ public static class Containers
             // no docker to ask: nothing can be removed, now or on the next command, so the records
             // stop asking. Should docker appear later, the hourly look still finds their containers
             // by their records.
-            foreach (var r in records.Where(Unswept)) MarkSwept(r, []);
+            MarkSwept(records.Where(Unswept).Select(r => (r, Array.Empty<string>())));
             Touch(CheckedStampPath);
             return new PassResult([], []);
         }
@@ -324,16 +324,13 @@ public static class Containers
         if (removed.Count < doomed.Count) Touch(BackoffStampPath);
         var remaining = found.Where(c => !gone.Contains(c.Id)).ToList();
 
-        foreach (var r in records.Where(Unswept))
-        {
-            if (remaining.Any(c => c.RunId == r.Id)) continue;
-            MarkSwept(r, removed.Where(c => c.RunId == r.Id).Select(c => c.Name));
-        }
+        MarkSwept(records.Where(r => Unswept(r) && !remaining.Any(c => c.RunId == r.Id))
+            .Select(r => (r, removed.Where(c => c.RunId == r.Id).Select(c => c.Name).ToArray())));
         Touch(CheckedStampPath);
 
         if (!quiet)
             foreach (var run in removed.GroupBy(c => c.RunId))
-                Console.Error.WriteLine(
+                Runner.Say(
                     $"tman: removed {Count(run.Count())} labelled {Label}={run.Key}: " +
                     string.Join(", ", run.Select(c => c.Name)));
         return new PassResult(removed, remaining);
@@ -341,12 +338,38 @@ public static class Containers
 
     static string Count(int n) => n == 1 ? "1 container" : $"{n} containers";
 
-    static void MarkSwept(RunRecord r, IEnumerable<string> removed)
+    /// <summary>
+    /// How long a run's end of its containers waits for the record lock when it has names to record: this pass alone knows
+    /// them, and docker no longer does. Then they go in without it, as an end that must land does (<see cref="Arbiter.SaveOwn"/>).
+    /// </summary>
+    internal static TimeSpan NamesWait = Store.SaveBudget;
+
+    /// <summary>
+    /// Marks ended runs swept, each with what was removed for it, on the record as it is now: another pass can have marked
+    /// it, with the names of what it removed, since this one read it, and a save of the copy lost them. With no name to
+    /// record, a lock that stays held leaves the run, and the rest like it, unswept for the next sweep.
+    /// </summary>
+    static void MarkSwept(IEnumerable<(RunRecord Run, string[] Removed)> runs)
     {
-        r.ContainersSwept = true;
-        var names = (r.RemovedContainers ?? []).Concat(removed).Distinct().ToArray();
-        r.RemovedContainers = names.Length == 0 ? null : names;
-        Store.Save(r);
+        var busy = false;
+        foreach (var (r, removed) in runs)
+        {
+            var named = removed.Length > 0;
+            if (busy && !named) continue;
+            using var held = Store.ClaimRecordLock(named ? NamesWait : Store.RecordLockWait);
+            busy |= held is null;
+            if ((held is null && !named) || (Store.Load(r.Id) ?? (named ? r : null)) is not { } now) continue;
+            var before = now.RemovedContainers ?? [];
+            var names = before.Concat(removed).Distinct().ToArray();
+            if (!now.ContainersSwept || names.Length > before.Length)
+            {
+                now.ContainersSwept = true;
+                now.RemovedContainers = names.Length == 0 ? null : names;
+                Store.Save(now);
+            }
+            // the caller goes on with its copy: this sweep's prune asks it
+            (r.ContainersSwept, r.RemovedContainers) = (true, now.RemovedContainers);
+        }
     }
 
     /// <summary>

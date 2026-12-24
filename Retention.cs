@@ -646,6 +646,9 @@ public static class Retention
             : 0;
     }
 
+    /// <summary>Test seam, of the test's own flow only: a slug has been judged and its lock is not yet claimed.</summary>
+    internal static readonly AsyncLocal<Action<string>?> JudgedForTest = new();
+
     /// <summary>
     /// Keeps a project's <c>.tman/</c> run logs to the policy, every slug but <paramref name="ownSlug"/>
     /// (the run calling this holds it): a slug untouched for <see cref="RetentionPolicy.SlugUnusedAfter"/>
@@ -676,21 +679,33 @@ public static class Retention
         string DigestOf(string slug) => Path.Combine(dir, slug + RunLog.DigestSuffix);
         string LockOf(string slug) => Path.Combine(dir, slug + RunLog.LockSuffix);
 
+        // what is to be done with a slug, on its files as they are now. The lock's own time is the caller's: a claim stamps it
+        (bool Unused, bool FailingStale, bool PassingLong) Judge(string slug, DateTime lockTouched)
+        {
+            var log = new FileInfo(LogOf(slug));
+            var digest = new FileInfo(DigestOf(slug));
+            var touched = new[] { log, digest }.Where(f => f.Exists).Select(f => f.LastWriteTimeUtc).Append(lockTouched).Max();
+            var isLong = log.Exists && log.Length > p.LogTailBytes;
+            return (at - touched > p.SlugUnusedAfter,
+                isLong && digest.Exists && at - log.LastWriteTimeUtc > p.FailedLogTailAfter,
+                isLong && !digest.Exists);
+        }
+
         foreach (var slug in slugs)
         {
             var log = new FileInfo(LogOf(slug));
             var digest = new FileInfo(DigestOf(slug));
             var lockFile = new FileInfo(LockOf(slug));
-            var touched = new[] { log, digest, lockFile }.Where(f => f.Exists).Select(f => f.LastWriteTimeUtc)
-                .DefaultIfEmpty(DateTime.MinValue).Max();
-            var unused = at - touched > p.SlugUnusedAfter;
-            var failingStale = digest.Exists && log.Exists && at - log.LastWriteTimeUtc > p.FailedLogTailAfter;
-            var passingLong = !digest.Exists && log.Exists && log.Length > p.LogTailBytes;
-            if (!unused && !(failingStale && log.Length > p.LogTailBytes) && !passingLong) continue;
+            var lockTouched = lockFile.Exists ? lockFile.LastWriteTimeUtc : DateTime.MinValue;
+            if (Judge(slug, lockTouched) == default) continue;
 
+            JudgedForTest.Value?.Invoke(slug);
             using var held = Store.TryClaimLock(lockFile.FullName);
             // a run of this slug is writing it now
             if (held is null) continue;
+            // judged again: a run that was writing it above has ended since, and may have failed, which its log alone did not say
+            var (unused, failingStale, passingLong) = Judge(slug, lockTouched);
+            if (!unused && !failingStale && !passingLong) continue;
             if (unused)
             {
                 Remove(log.FullName, PruneReport.RunLogs, report);
@@ -714,14 +729,24 @@ public static class Retention
             .Where(f => !f.Name.EndsWith(RunLog.DigestSuffix, StringComparison.Ordinal))
             .Select(f => (File: f, Slug: f.Name[..^RunLog.LogSuffix.Length]))
             .Where(c => c.Slug != ownSlug)
-            .OrderBy(c => File.Exists(DigestOf(c.Slug)) ? 1 : 0)
-            .ThenBy(c => c.File.LastWriteTimeUtc)
+            .Select(c => (c.File, c.Slug, Written: c.File.LastWriteTimeUtc, Failed: File.Exists(DigestOf(c.Slug))))
+            .OrderBy(c => c.Failed ? 1 : 0)
+            .ThenBy(c => c.Written)
             .ToList();
-        foreach (var (file, slug) in candidates)
+        foreach (var (file, slug, written, failed) in candidates)
         {
             if (total <= p.ProjectLogCapBytes) break;
+            JudgedForTest.Value?.Invoke(slug);
             using var held = Store.TryClaimLock(LockOf(slug));
             if (held is null) continue;
+            // a run has written it since it was put in this order: its place in it was another log's
+            if (File.GetLastWriteTimeUtc(file.FullName) != written || File.Exists(DigestOf(slug)) != failed)
+            {
+                total -= file.Length;
+                file.Refresh();
+                if (file.Exists) total += file.Length;
+                continue;
+            }
             if (Remove(file.FullName, PruneReport.RunLogs, report))
             {
                 total -= file.Length;
