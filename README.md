@@ -577,6 +577,9 @@ it begins to drain it therefore gets a **cutoff**: its projected start plus `sli
 in seconds in line). The cutoff holds nothing back: `measured.jsonl` gets `pass-would-wait` when a run starts that would end after it, or that
 would have waited if a CI job's hold drained for runs too, and `drainer-started` with how late the waiting run then starts.
 
+Every start that goes before an earlier waiter is recorded as `passed` in `measured.jsonl`, with that waiter (`behind`), how many were passed
+(`behindCount`) and the rule that allowed it (`why`).
+
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
 
 ```

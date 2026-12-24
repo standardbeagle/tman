@@ -9,8 +9,15 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **A start that goes before an earlier waiter is recorded.** `measured.jsonl` gets `passed` with the waiter, how long it has waited and the rule that
+  allowed it.
+
 ### Fixed
 
+- **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,
+  and a run queued later was then started past the budget beside the same load. The hold now starts there, if its memory is really free.
 - **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
   so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
 - **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
