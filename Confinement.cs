@@ -425,7 +425,7 @@ public sealed partial class Confinement : IDisposable
             }
             catch (IOException e)
             {
-                Console.Error.WriteLine($"tman: cannot remove the run's cgroup {leaf}: {e.Message}");
+                Runner.Say($"tman: cannot remove the run's cgroup {leaf}: {e.Message}");
                 return;
             }
         }
@@ -601,7 +601,7 @@ public sealed partial class Confinement : IDisposable
         // unknown leaves the child's own status standing — after an OOM kill that is 137, a failure,
         // so not knowing who killed it can cost the label but never turn into a pass
         if (result is null)
-            Console.Error.WriteLine(
+            Runner.Say(
                 $"tman: cannot tell whether limit-mem ended the run: `systemctl --user show {_scope}` failed");
         return result == "oom-kill" ? OomVerdict() : null;
     }
@@ -622,7 +622,7 @@ public sealed partial class Confinement : IDisposable
         // as with the scope: not knowing leaves the child's own status, a SIGKILL's 137, standing
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"tman: cannot tell whether limit-mem ended the run: {events}: {e.Message}");
+            Runner.Say($"tman: cannot tell whether limit-mem ended the run: {events}: {e.Message}");
         }
         return false;
     }

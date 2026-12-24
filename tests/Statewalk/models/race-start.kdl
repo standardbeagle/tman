@@ -1,0 +1,56 @@
+// A runner killed between its command's start and the save of the record that names the command. A queued run's record says
+// "queued" until then, and an unqueued one has none, so the next sweep ended the run as "runner died while queued", gave its
+// booking back and deleted the starting mark, the last trace: the command ran on, unbooked, and neither `tman list` nor
+// `tman kill` could see it.
+//
+// The protection (Store.MarkStarted): once the command runs, the starting mark names it, pid and start. A sweep that finds the
+// runner gone ends the process the mark names before it ends the run and removes the mark; a sweep while the runner lives
+// leaves the mark. What is left is the moment between the start and the mark's rewrite, which no step here stands for.
+//
+// Each step is one atomic step of one process. The driver holds the runner at the seam "runner.started" (Seams.cs): its
+// command runs, and its record still says queued.
+model "tman-race-start"
+fixture "q-slots-1"
+
+actor "agent" role="caller"
+
+machine "Run" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Starting" observe="state queued, and its command runs: its runner is held before the save"
+    state "Running" terminal=#true observe="state running (run.kdl follows it from here)"
+    state "Orphan" observe-as="Reaped" observe="its runner died before the save; the next sweep (any tman command, the observation's own included) ends its command"
+    state "Reaped" terminal=#true observe="state exited, endReason reaped, and its command is gone"
+    state "Unowned" terminal=#true observe="the run is over and its command runs on"
+    instance "r1" initial="Absent"
+
+    action "startHeld" creates=#true description="tman run --queue q: admitted, the command started and marked, nothing saved" {
+        move from="Absent" to="Starting"
+        roles "caller"
+    }
+    action "recorded" environment=#true description="the runner saves the record that names the command" {
+        move from="Starting" to="Running"
+        roles "caller"
+    }
+    action "runnerKilled" environment=#true description="the runner is SIGKILLed before the save" {
+        move from="Starting" to="Orphan"
+        roles "caller"
+    }
+    action "swept" environment=#true description="any later tman command's sweep ends the command the mark names, then the run" {
+        move from="Orphan" to="Reaped"
+        roles "caller"
+    }
+}
+
+machine "Sweep" {
+    state "Absent" unborn=#true observe="no such sweep has run"
+    state "Done" terminal=#true observe="it ran while r1 was starting"
+    instance "s1" initial="Absent"
+
+    action "sweep" creates=#true description="a tman command's sweep while r1 starts: its runner lives, so its mark stays" {
+        move from="Absent" to="Done"
+        roles "caller"
+        requires "r1 is Starting" bound=#true
+    }
+}
+
+invariant "an-ended-runs-command-is-over" "count(Run, Unowned) == 0"

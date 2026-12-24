@@ -11,6 +11,37 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.
+- **A sweep no longer cuts or deletes the log of a run that failed while the sweep was looking at it.** It decided on the files as they were before it had
+  the log's lock, so a failure that landed in between was cut to its tail as a pass. It now looks again once it has the lock.
+- **The end of a run's output reaches its log when nothing reads tman's own output.** With tman's output going to a paused pager or a stalled ssh session,
+  the last lines a run wrote, usually its failure summary, were missing from the log and the digest, and the message blamed a process holding the
+  output. The log is now written first and to the end, and tman says that its output was not being read. The lines tman itself says while a command
+  runs and as it ends wait two seconds at most, so a stderr nobody reads no longer keeps a finished run off the record and its slot taken.
+- **A failed run's digest is there by the time the run reads as failed.** The record said the run had ended before its `.fail.log` was written, so a
+  `tman watch` reader that looked for the digest at once could find none, which reads as a pass. A record that could not be saved left no digest at all.
+- **A command whose tman is killed just as it starts it is ended like any other orphan.** Until the run's record was saved nothing named the command, so it
+  ran on where `tman list` and `tman kill` could not see it, its booking given back. The start is now noted beside the record, and the next tman command
+  ends what the note names and says so; a queued run's record then reads as an orphan reaped, or as `child exit status unknown` where the command had
+  already exited, no longer as cancelled while queued. A tman killed between the start and the note, or an older tman's sweep, still leaves it.
+- **A sweep that read a run while it was queued ends the command it has started since.** With its tman killed in between, the sweep recorded the run as over
+  and left the command running.
+- **A `tman hold` stopped with SIGTERM or by a closed terminal gives its booking back at once (Linux, macOS).** The signal ended tman where it stood, so the
+  booking stayed until a later command's sweep, which recorded a lost run. The hold now ends as it does on Ctrl+C, and its record says `terminated`, `its
+  terminal closed` or `interrupted` (`cancelled while queued: terminated` for one still waiting), which reads as the owner's cancel. A release or kill already
+  asked for still names the end. A `hold --wait` stopped just as it is admitted ends too, instead of detaching and exiting 0.
+- **A hold released or killed while it is being admitted really ends.** A `tman release` or `tman kill` that met a `hold --wait` just as it was admitted
+  exited 0 and left the hold booked until its owner exited. Both now look at the hold again until it has ended, and fail if it has not. Model
+  `tests/Statewalk/models/race-hold-detach.kdl`.
+- **`tman kill` lets a hold say how it ended.** It killed the hold's own process at once, so `hold --json` never printed its `ended` line and exited as
+  killed by a signal. The hold is now asked first, as `tman release` does, and exits 75; its process is killed only if it has not ended after 5 s, or
+  15 s for one still waiting in line. `tman kill` now returns once the hold has ended rather than at once.
+- **A released hold no longer comes back when it is transferred at the same moment.** `tman release` and `tman kill` ended a `hold --wait` hold from the
+  copy they had read when they looked for it. A `tman hold transfer` under way could then save the hold as live again, and one just completed was undone in
+  the ended record. An end by the sweep and a release could replace each other, with the figures the release reported. All of them now take the
+  hold's lock and read it again first; a release or kill that cannot, for 5 s, says so and exits 1. Model `tests/Statewalk/models/race-hold-end.kdl`.
+- **Two runs of the same work that end together both count towards its next booking.** Each read the history file and replaced it, so the second dropped the
+  first one's measurements; when that was the higher peak, the next run could be booked too small.
 - **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
   so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
 - **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,

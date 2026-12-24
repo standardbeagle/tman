@@ -115,6 +115,8 @@ sealed partial class TmanDriver : IAsyncDisposable
     readonly Dictionary<string, Launched> _launched = new();
     /// <summary>The race models' other processes (a sweep, a pass), by instance: paused at a seam, or done.</summary>
     readonly Dictionary<string, Process> _helpers = new();
+    /// <summary>race-start: the pid of a run's command, which says it itself. tman's record does not, and that it may not is the race.</summary>
+    readonly Dictionary<string, int> _commands = new();
     JsonArray? _listCache;
 
     sealed record Launched(Process Tman, string Fifo, string Log, Process? Owner);
@@ -172,6 +174,10 @@ sealed partial class TmanDriver : IAsyncDisposable
             }
         }
         _launched.Clear();
+        foreach (var pid in _commands.Values.Where(Runs))
+            try { using var left = Process.GetProcessById(pid); left.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException) { }
+        _commands.Clear();
         if (_home.Length > 0)
         {
             var dir = Path.GetDirectoryName(_home)!;
@@ -310,15 +316,142 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await SettleAsync(expect);
                 return Reply.Done();
 
+            // race-start: a run held with its command running and its record not yet saying so
+            case ("Run", "startHeld"):
+            {
+                if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                Arm("runner.started");
+                var l = await StartRunAsync(inst, ["--queue", "q", "--name", inst], script: "echo $$ > \"$0.new\"; mv \"$0.new\" \"$0.pid\"; read x < \"$0\"; exit \"$x\"");
+                if (await HoldAsync("runner.started", l.Tman) is { } why) return Reply.Fault($"{inst} never reached runner.started: {why}");
+                var since = DateTime.UtcNow;
+                while (!File.Exists(l.Fifo + ".pid"))
+                {
+                    if (DateTime.UtcNow - since > Settle) return Reply.Fault($"{inst}'s command has not said its pid after {Settle.TotalSeconds}s");
+                    await Task.Delay(20);
+                }
+                _commands[inst] = int.Parse(await File.ReadAllTextAsync(l.Fifo + ".pid"));
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Run", "recorded") or ("Run", "runnerKilled"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("runner.started", l.Tman)) return Reply.Unsupported($"{inst} is not held at runner.started");
+                if (action == "recorded") Go("runner.started", l.Tman);
+                else
+                {
+                    l.Tman.Kill();   // SIGKILL, tman alone: its command is left running
+                    await l.Tman.WaitForExitAsync();
+                }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Sweep", "sweep"):
+            {
+                if (_helpers.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                var p = Start(_tman, ["list"], null);
+                _helpers[inst] = p;
+                await p.WaitForExitAsync().WaitAsync(Settle);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+
             // a sweep: `tman list`, held just after it read the store
             case ("Sweep", "read"):
                 return await StartHeldAsync(inst, "reap.loaded", ["list", "--all", "--json"], expect);
             // a pass: `tman _arbitrate q`, held with its admission decided and not yet written
             case ("Pass", "read"):
                 return await StartHeldAsync(inst, "arbiter.admit", ["_arbitrate", "q"], expect);
-            case ("Sweep", "resume") or ("Pass", "write") or ("Pass", "writeLeft"):
+            // race-hold-end: a transfer, held with the owner lock taken and the hold read
+            case ("Transfer", "read"):
             {
-                var point = machine == "Sweep" ? "reap.loaded" : "arbiter.admit";
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                var to = Start("/bin/sh", ["-c", "exec sleep 3600"], null);
+                _helpers[inst + "-to"] = to;
+                return await StartHeldAsync(inst, "transfer.loaded", ["hold", "transfer", id, "--to", to.Id.ToString()], expect);
+            }
+            // race-hold-end: a release, held with the hold found and nothing locked
+            case ("Release", "find"):
+            {
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                return await StartHeldAsync(inst, "hold.end", ["release", id], expect);
+            }
+            case ("Release", "waitForTransfer"):
+            {
+                if (!_helpers.TryGetValue(inst, out var h) || !Paused("hold.end", h)) return Reply.Unsupported($"{inst} is not held at hold.end");
+                Go("hold.end", h);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            // race-hold-detach: a `hold --wait`, held admitted with its detached record not yet saved
+            case ("Hold", "admit"):
+            {
+                if (_launched.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                Arm("hold.detach");
+                var owner = Start("/bin/sh", ["-c", "exec sleep 3600"], null);
+                var log = Path.Combine(_work, $"{inst}.log");
+                var tman = Start("/bin/sh", ["-c", "exec \"$@\" </dev/null >\"$SW_LOG\" 2>&1", "sh", _tman,
+                    "hold", "--queue", "pg", "--pid", owner.Id.ToString(), "--label", $"sw={inst}", "--wait"], log);
+                _launched[inst] = new Launched(tman, "", log, owner);
+                if (await HoldAsync("hold.detach", tman) is { } why) return Reply.Fault($"{inst} never reached hold.detach: {why}");
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Hold", "detach") or ("Hold", "detachAsked"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("hold.detach", l.Tman)) return Reply.Unsupported($"{inst} is not held at hold.detach");
+                Go("hold.detach", l.Tman);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            // race-hold-detach: SIGTERM to that hold, which goes on once its handler has run
+            case ("Signal", "stop") or ("Signal", "stopAsked"):
+            {
+                if (!_launched.TryGetValue("h1", out var l) || !Paused("hold.detach", l.Tman)) return Reply.Unsupported("h1 is not held at hold.detach");
+                Arm("hold.stopped");
+                var kill = Start("kill", ["-TERM", l.Tman.Id.ToString()], null);
+                _helpers[inst] = kill;
+                // a hold that SIGTERM ended where it stood is the product's fault, not the driver's: its state is what shows it
+                if (await HoldAsync("hold.stopped", l.Tman) is { } why && !l.Tman.HasExited) return Reply.Fault($"h1 never answered SIGTERM: {why}");
+                Go("hold.detach", l.Tman);
+                try { await l.Tman.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"h1's tman did not exit within {Settle.TotalSeconds}s of SIGTERM"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            // race-hold-detach: a release of a hold that still has its tman; its request is down once this returns
+            case ("Release", "ask"):
+            {
+                if (_helpers.ContainsKey(inst)) return Reply.Unsupported($"{inst} has been started");
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                var p = Start(_tman, ["release", id], null);
+                _helpers[inst] = p;
+                var since = DateTime.UtcNow;
+                while (!File.Exists(Path.Combine(_home, "runs", id + ".kill")))
+                {
+                    if (p.HasExited) return Reply.Fault($"{inst} exited {p.ExitCode} before it asked the hold to end");
+                    if (DateTime.UtcNow - since > HoldBudget) return Reply.Fault($"{inst} has not asked the hold to end after {HoldBudget.TotalSeconds:0}s");
+                    await Task.Delay(20);
+                }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Release", "end") when !_helpers.ContainsKey(inst):
+            {
+                var id = await IdOfAsync("h1");
+                if (id == null) return Reply.Fault("no record carries the label sw=h1");
+                var p = Start(_tman, ["release", id], null);
+                _helpers[inst] = p;
+                try { await p.WaitForExitAsync().WaitAsync(Settle); }
+                catch (TimeoutException) { return Reply.Fault($"{inst} did not exit within {Settle.TotalSeconds}s"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Sweep", "resume") or ("Pass", "write") or ("Pass", "writeLeft") or ("Transfer", _) or ("Release", _):
+            {
+                var point = machine switch { "Sweep" => "reap.loaded", "Pass" => "arbiter.admit", "Transfer" => "transfer.loaded", _ => "hold.end" };
                 if (!_helpers.TryGetValue(inst, out var h) || !Paused(point, h)) return Reply.Unsupported($"{inst} is not held at {point}");
                 Go(point, h);
                 try { await h.WaitForExitAsync().WaitAsync(Settle); }
@@ -363,13 +496,13 @@ sealed partial class TmanDriver : IAsyncDisposable
     }
 
     /// <summary>Starts a run of the FIFO command with the given flags, without waiting for its record.</summary>
-    async Task<Launched> StartRunAsync(string inst, string[] flags, string program = "sh")
+    async Task<Launched> StartRunAsync(string inst, string[] flags, string program = "sh", string script = "read x < \"$0\"; exit \"$x\"")
     {
         var fifo = Path.Combine(_work, $"{inst}.ctl");
         var mk = await RunAsync("mkfifo", [fifo], TimeSpan.FromSeconds(5));
         if (mk.Code != 0) throw new InvalidOperationException($"mkfifo: {mk.Err}");
         var log = Path.Combine(_work, $"{inst}.log");
-        List<string> args = ["run", "--max-parallel", "16", "--label", $"sw={inst}", .. flags, "--", program, "-c", "read x < \"$0\"; exit \"$x\"", fifo];
+        List<string> args = ["run", "--max-parallel", "16", "--label", $"sw={inst}", .. flags, "--", program, "-c", script, fifo];
         var tman = Start("/bin/sh", ["-c", "exec \"$@\" </dev/null >\"$SW_LOG\" 2>&1", "sh", _tman, .. args], log);
         var l = new Launched(tman, fifo, log, null);
         _launched[inst] = l;
@@ -436,13 +569,22 @@ sealed partial class TmanDriver : IAsyncDisposable
         }
     }
 
+    /// <summary>The race models' machines that stand for a tman command other than a run or a hold: no record is theirs.</summary>
+    static bool IsHelper(string machine) => machine is "Sweep" or "Pass" or "Transfer" or "Release" or "Signal";
+
     /// <summary>What the driver knows of a process it holds, for the instances tman has no record of.</summary>
     string? HelperState(string machine, string inst)
     {
-        if (machine is "Sweep" or "Pass")
+        if (machine is "Sweep" or "Pass" or "Transfer")
         {
             if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
             return h.HasExited ? "Done" : "Holding";
+        }
+        if (machine == "Signal") return _helpers.ContainsKey(inst) ? "Handled" : "Absent";
+        if (machine == "Release")
+        {
+            if (!_helpers.TryGetValue(inst, out var h)) return "Absent";
+            return h.HasExited ? "Done" : Paused("hold.end", h) ? "Found" : "Waiting";
         }
         if (machine == "Svc" && _launched.TryGetValue(inst, out var l))
         {
@@ -551,8 +693,8 @@ sealed partial class TmanDriver : IAsyncDisposable
             var all = true;
             foreach (var e in expect)
             {
-                var rec = e.Machine is "Sweep" or "Pass" ? null : await RecordAsync(e.Instance);
-                var seen = rec == null ? HelperState(e.Machine, e.Instance) ?? "Absent" : StateOf(e.Machine, rec);
+                var rec = IsHelper(e.Machine) ? null : await RecordAsync(e.Instance);
+                var seen = rec == null ? HelperState(e.Machine, e.Instance) ?? "Absent" : Seen(e.Machine, e.Instance, rec);
                 if (seen != ObservedAs(e.To)) { all = false; break; }
             }
             if (all) return;
@@ -578,13 +720,32 @@ sealed partial class TmanDriver : IAsyncDisposable
             var booked = q["booked"]![bySlots ? "slots" : "cores"]!.GetValue<double>();
             return Reply.Ok("Declared", new() { ["booked"] = (int)Math.Round(booked) });
         }
-        if (machine is "Sweep" or "Pass") return Reply.Ok(HelperState(machine, inst));
+        if (IsHelper(machine)) return Reply.Ok(HelperState(machine, inst));
         var rec = await RecordAsync(inst, cached: true);
         if (rec == null) return Reply.Ok(HelperState(machine, inst) ?? "Absent");
         var fields = new Dictionary<string, JsonNode?>();
         if (rec["tmanExit"] is { } exit) fields["exit"] = exit.GetValue<int>();
         fields["reported"] = rec["usageReported"]?.GetValue<bool>() == true ? 1 : 0;
-        return Reply.Ok(StateOf(machine, rec), fields);
+        return Reply.Ok(Seen(machine, inst, rec), fields);
+    }
+
+    /// <summary><see cref="StateOf"/>, and for a run whose command the driver knows (race-start), whether that still runs.</summary>
+    string Seen(string machine, string inst, JsonNode rec)
+    {
+        var state = StateOf(machine, rec);
+        if (!_commands.TryGetValue(inst, out var pid) || !Runs(pid)) return state;
+        return state switch { "Queued" => "Starting", "Running" => state, _ => "Unowned" };
+    }
+
+    /// <summary>True while <paramref name="pid"/> runs; one that has ended and waits to be reaped does not.</summary>
+    static bool Runs(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            return stat[stat.LastIndexOf(')') + 2] is not ('Z' or 'X');
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     static string StateOf(string machine, JsonNode rec)
@@ -592,12 +753,19 @@ sealed partial class TmanDriver : IAsyncDisposable
         var state = rec["state"]?.GetValue<string>();
         var end = rec["endReason"]?.GetValue<string>();
         var killReason = rec["killReason"]?.GetValue<string>() ?? "";
+        // race-hold-end: a hold `tman hold transfer` handed on says whom it came from, its ended record too
+        var moved = rec["owner"]?["transferredFrom"] is not null;
         if (machine == "Hold")
             return (state, end) switch
             {
+                ("running", _) when moved => "Moved",
+                (_, "released") when moved => "MovedReleased",
+                // race-hold-detach: admitted, its own tman yet to detach
+                ("queued", _) when rec["admittedAt"] is not null => "Admitted",
                 ("queued", _) => "Waiting",
                 ("running", _) => "Held",
                 (_, "released") => "Released",
+                (_, "killed") when killReason == "terminated" => "Stopped",
                 (_, "killed") => "Killed",
                 (_, "cancelled") => "Cancelled",
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
@@ -617,6 +785,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             (_, "cancelled") => "Cancelled",
             (_, "max-time") => "TimedOut",
             (_, "stall") => "Stalled",
+            (_, "reaped") => "Reaped",
             _ => $"Other({state}/{end}/{killReason})",
         };
     }
