@@ -237,7 +237,7 @@ public sealed class PassLimitTests : IDisposable
         container.Hold = true;
         container.Labels = new() { ["kind"] = "container" };
         return (CiHold("cihold000001", 2.5, 40, memMb: 4864), Rec("later0000001", 6, 13, memMb: 3584),
-            [container, CiHold("otherhold001", 2, 20, admitted: true)], new(2, 1000), Roomy with { Cores = 6.5 });
+            [container, CiHold("otherhold001", 2, 20, admitted: true)], new(2, 1000), Roomy with { Cores = 6.7 });   // the later run ends up within a quarter past the limit
     }
 
     static bool Starts(RunRecord r, List<RunRecord> waiting, List<RunRecord> admitted, Admission.AdmissionCost? outside, NamedQueue q) =>
