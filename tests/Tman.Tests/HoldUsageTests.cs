@@ -12,7 +12,7 @@ public class HoldUsageTests : IDisposable
     readonly Func<int, TreeSample?> _prevSampler = HoldUsage.Sampler;
     readonly Func<int, string, double?> _prevScope = HoldUsage.ScopeCpuSeconds;
     readonly Func<bool> _prevLend = HoldUsage.RunsLend;
-    readonly Func<string, int?> _prevVmPid = HoldUsage.VmPid;
+    readonly Func<string, int?, int?> _prevVmPid = HoldUsage.VmPid;
     static readonly DateTime T0 = new(2027, 1, 15, 7, 0, 0, DateTimeKind.Utc);
 
     public HoldUsageTests()
@@ -831,7 +831,7 @@ public class HoldUsageTests : IDisposable
     /// <summary>What the sweep stored for <paramref name="r"/> after one reading at <paramref name="now"/>, with the machine's process and its use given.</summary>
     static void VmSample(RunRecord r, DateTime now, int? pid, long jiffies = 0, long mb = 0)
     {
-        HoldUsage.VmPid = name => name == "win-a1" ? pid : null;
+        HoldUsage.VmPid = (name, _) => name == "win-a1" ? pid : null;
         HoldUsage.Sampler = p => p == pid ? Tree(jiffies, mb) : Tree(1_000, 3);   // the owner: a script that waits
         HoldUsage.Sample(r, now);
     }
@@ -901,8 +901,9 @@ public class HoldUsageTests : IDisposable
     {
         var r = VmHold();
         VmSample(r, T0, 4242, 50_000, 6_000);
-        for (var m = 0; m <= 90; m += 5) VmSample(r, T0.AddMinutes(5 + m), 5151, 1_000, 1_000 + 25 * m);
-        Assert.Equal(6144 - 3_250, Measured.ToComeMb(r, T0.AddMinutes(95)));     // far under the last one's peak, and rising
+        // ten seconds apart, a few MB each: no two readings differ by what counts as a rise
+        for (var t = 0; t <= 3 * 360; t++) VmSample(r, T0.AddMinutes(5).AddSeconds(10 * t), 5151, 1_000, 1_000 + 25 * t / 6);
+        Assert.Equal(6144 - 5_500, Measured.ToComeMb(r, T0.AddMinutes(185)));    // under the last one's peak, and rising
     }
 
     [Fact]
@@ -920,12 +921,12 @@ public class HoldUsageTests : IDisposable
         var r = VmHold();
         r.AdmittedUtc = DateTime.UtcNow.AddMinutes(-20);
         Store.Save(r);
-        HoldUsage.VmPid = _ => 4242;
+        HoldUsage.VmPid = (_, _) => 4242;
         HoldUsage.Sampler = p => p == 4242 ? Tree(100, 5_000) : Tree(1, 3);
         HoldUsage.SampleDetached([r]);
         Assert.Equal(1_144, Measured.ToComeMb(r, DateTime.UtcNow));
         var side = HoldUsage.ReadSide(r.Id)!;
-        Assert.Equal((4242, 5_000L, 5_000L), (side.UsageVmPid, side.UsageVmMemMb, side.UsageVmPeakMb));
+        Assert.Equal((4242, 5_000L, 5_000L), (side.UsageVmPid, side.UsageVmMemMb, side.UsageVmLevelMb));
     }
 
     [Fact]

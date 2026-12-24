@@ -1116,7 +1116,7 @@ booking. Every tman command, waiting run and `tman watch` takes the samples. On 
 tree is not seen, so give such a hold no owner pid.
 
 A hold for a virtual machine, labelled `kind=vm` and `vm=<name>`, is read on Linux from the QEMU process started with that `-name`, not from its owner. Measured
-admission then expects only the memory the machine has not taken yet. While no such process is found, or more than one, the hold keeps its whole booking.
+admission then expects only the memory the machine has not taken yet. While no such process is found, or a first look finds more than one, the hold keeps its whole booking.
 It still needs an owner pid: a hold without one is not read at all.
 
 A CI job's hold (labels `kind=ci` and `agent=ci:<runner>:<repo>:<workflow>/<job>`) is taken by measured admission at what that job's

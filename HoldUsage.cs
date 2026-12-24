@@ -43,26 +43,29 @@ internal static class HoldUsage
     /// <summary>Replaced by a test: what the kernel counted in a run's own scope.</summary>
     internal static Func<int, string, double?> ScopeCpuSeconds = Confinement.ScopeCpuSeconds;
 
-    /// <summary>Replaced by a test: the process that runs the virtual machine of this name, null when none or more than one does.</summary>
-    internal static Func<string, int?> VmPid = FindVm;
+    /// <summary>Replaced by a test: the process that runs the virtual machine of this name, the last known one first; null when none or more than one does.</summary>
+    internal static Func<string, int?, int?> VmPid = FindVm;
 
-    static int? FindVm(string name)
+    static int? FindVm(string name, int? last)
     {
         if (!OperatingSystem.IsLinux()) return null;
+        // the last one by itself: a listing of /proc can miss a live process, and one miss would throw its reading away
+        if (last is { } known && Runs(known)) return known;
         int? found = null;
         foreach (var dir in Directory.EnumerateDirectories("/proc"))
         {
             if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
-            try
-            {
-                if (!RunsVm(File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0'), name)) continue;
-            }
-            // gone since the listing, or not ours to read
-            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { continue; }
+            if (!Runs(pid)) continue;
             if (found is not null) return null;
             found = pid;
         }
         return found;
+
+        bool Runs(int pid)
+        {
+            try { return RunsVm(File.ReadAllText($"/proc/{pid}/cmdline").Split('\0'), name); }
+            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { return false; }   // gone since the listing, or not ours to read
+        }
     }
 
     /// <summary>Whether it is QEMU, by the program's file and not the process's name, which its <c>process=</c> option sets, and its arguments name the machine: <c>-name x</c>, <c>-name x,debug-threads=on</c> or <c>-name guest=x,…</c>.</summary>
@@ -111,7 +114,7 @@ internal static class HoldUsage
                 UsageBusyUtc = d.TryGetProperty("busyAt", out var b) && b.ValueKind == System.Text.Json.JsonValueKind.String && b.TryGetDateTime(out var bt) ? bt : null,
                 UsageVmPid = d.TryGetProperty("vmPid", out var vp) && vp.ValueKind == System.Text.Json.JsonValueKind.Number ? vp.GetInt32() : null,
                 UsageVmMemMb = d.TryGetProperty("vmMemMb", out var vm) && vm.ValueKind == System.Text.Json.JsonValueKind.Number ? vm.GetInt64() : null,
-                UsageVmPeakMb = d.TryGetProperty("vmPeakMb", out var vk) && vk.ValueKind == System.Text.Json.JsonValueKind.Number ? vk.GetInt64() : null,
+                UsageVmLevelMb = d.TryGetProperty("vmLevelMb", out var vk) && vk.ValueKind == System.Text.Json.JsonValueKind.Number ? vk.GetInt64() : null,
                 UsagePeakUtc = d.TryGetProperty("peakAt", out var pk) && pk.ValueKind == System.Text.Json.JsonValueKind.String && pk.TryGetDateTime(out var pt) ? pt : null,
             };
         }
@@ -126,7 +129,7 @@ internal static class HoldUsage
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         string Time(DateTime? t) => t is { } x ? $"\"{x.ToString("o", inv)}\"" : "null";
         File.WriteAllText(tmp, string.Create(inv,
-            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)},\"vmPid\":{(u.UsageVmPid is { } vp ? vp.ToString(inv) : "null")},\"vmMemMb\":{(u.UsageVmMemMb is { } vm ? vm.ToString(inv) : "null")},\"vmPeakMb\":{(u.UsageVmPeakMb is { } vk ? vk.ToString(inv) : "null")}}}"));
+            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)},\"vmPid\":{(u.UsageVmPid is { } vp ? vp.ToString(inv) : "null")},\"vmMemMb\":{(u.UsageVmMemMb is { } vm ? vm.ToString(inv) : "null")},\"vmLevelMb\":{(u.UsageVmLevelMb is { } vk ? vk.ToString(inv) : "null")}}}"));
         StoreRename.Replace(tmp, path);
     }
 
@@ -340,27 +343,31 @@ internal static class HoldUsage
         if (r.OwnerPid is not { } pid) return false;
         if (Admission.VmOf(r) is { } vm)
         {
-            if (VmPid(vm) is not { } runs)
+            if (VmPid(vm, r.UsageVmPid) is not { } runs)
             {
                 // its memory is free again and still to be taken: the last reading says neither
                 (r.UsageAtUtc, r.UsageJiffies, r.UsagePeakUtc, r.UsageBusyUtc) = (null, null, null, null);
-                (r.UsageVmPid, r.UsageVmMemMb, r.UsageVmPeakMb) = (null, null, null);
+                (r.UsageVmPid, r.UsageVmMemMb, r.UsageVmLevelMb) = (null, null, null);
                 return false;
             }
             pid = runs;
         }
         if (Sampler(pid) is not { } s) return false;
-        var peak = r.PeakMemMb;
+        var level = r.PeakMemMb;
         if (Admission.VmOf(r) is not null)
         {
             // another process than the last reading's: the machine was started again, or an older tman read the owner. Its CPU is not the last
             // one's gone on, and it has its memory still to take
-            if (r.UsageVmPid != pid) (r.UsageJiffies, r.UsagePeakUtc, r.UsageBusyUtc, r.UsageVmPeakMb) = (null, null, now, 0);
-            peak = r.UsageVmPeakMb ?? 0;
-            (r.UsageVmPid, r.UsageVmMemMb, r.UsageVmPeakMb) = (pid, s.RssMb, Math.Max(peak, s.RssMb));
+            if (r.UsageVmPid != pid) (r.UsageJiffies, r.UsagePeakUtc, r.UsageBusyUtc, r.UsageVmLevelMb) = (null, null, now, 0);
+            level = r.UsageVmLevelMb ?? 0;
+            (r.UsageVmPid, r.UsageVmMemMb) = (pid, s.RssMb);
         }
         // a rise of a few MB is a level hold still: only one past LevelWithin starts the clock again
-        if (r.UsagePeakUtc is null || s.RssMb > peak * (1 + LevelWithin) + LevelSlackMb) r.UsagePeakUtc = now;
+        if (r.UsagePeakUtc is null || s.RssMb > level * (1 + LevelWithin) + LevelSlackMb)
+        {
+            r.UsagePeakUtc = now;
+            if (Admission.VmOf(r) is not null) r.UsageVmLevelMb = s.RssMb;
+        }
         if (s.RssMb > r.PeakMemMb) r.PeakMemMb = s.RssMb;
         r.UsageBusyUtc ??= now;
         if (r.UsageJiffies is { } before && r.UsageAtUtc is { } at)
