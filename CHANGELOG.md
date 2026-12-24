@@ -11,7 +11,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
-- **An answer from Docker is no longer lost on a busy machine.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
+- **A busy thread pool no longer costs tman Docker's answer.** tman read Docker's output on the shared thread pool and waited two seconds for it, so
   with every pool thread taken it could report nothing although Docker had answered. The output now has threads of its own.
 - **`--stall` no longer counts a check in which a process ended as silence.** The CPU and io totals of a run
   can fall when one of its processes ends, and only a rise was read as activity. With a `--stall` of about a second, a run could be killed at that moment.
