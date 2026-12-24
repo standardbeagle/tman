@@ -168,7 +168,7 @@ public static class Runner
     /// utime+stime in USER_HZ, fixed at 100 on every supported arch; the macOS and Windows samplers
     /// convert into the same unit, so one constant serves all three.
     /// </summary>
-    const double JiffiesPerSecond = 100;
+    internal const double JiffiesPerSecond = 100;
 
     public static Task<int> RunAsync(
         string command,
@@ -410,6 +410,7 @@ public static class Runner
 
         var lastOutput = record.LastOutputUtc;
         var lastProgress = startedAt;
+        var activity = new TreeActivity(caps.Stall);
         var lastGrantLook = DateTime.MinValue;
         var prevOutputBytes = 0L;
         var haveSample = TrySample(sampler, record.Pid, out var prevSample);
@@ -452,10 +453,10 @@ public static class Runner
                     memMb = sample.RssMb;
                     if (haveSample)
                     {
-                        if (TreeStats.ShowsProgress(prevSample, sample)) progressed = true;
                         // cpu of the whole tree, over the interval the two samples actually span —
                         // a missed tick in between is spread over its true elapsed, not the last tick
                         var sinceSample = clock.GetElapsedTime(prevSampleTick, now).TotalSeconds;
+                        if (activity.Observe(prevSample, sample, sinceSample)) progressed = true;
                         // a tree's jiffies are the sum over the processes alive at the sample: when one ends between two samples its CPU leaves
                         // the sum, and the difference is negative (a finished record said CurrentCores -209.3, and bookings learn from it).
                         // That is no reading of the interval, not a reading of nothing: the last one stands.
