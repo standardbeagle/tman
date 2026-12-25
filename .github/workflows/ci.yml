@@ -23,16 +23,21 @@ on:
       - ".github/actions/**"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      mac_only: # mac.yml: the macOS part alone, for a pull request that carries the label `mac`
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.mac_only && '-mac' || '' }}
   cancel-in-progress: true
 
 jobs:
   # A pull request's CHANGELOG lines go under [Unreleased]. A rebase onto a release commit can carry an entry into the
   # section just released without a conflict; this catches it (.github/scripts/changelog-unreleased.sh).
   changelog:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !inputs.mac_only
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -59,10 +64,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A pull request runs on all five. The push to main that merges it leaves out macOS: hosted macOS machines are
-        # scarce, and that repeat kept the release of the same commit waiting 16 minutes for one (v0.18.4).
+        # Hosted macOS machines are few and shared by all our repositories: main runs on all five, a pull request leaves
+        # out macOS unless it carries the label `mac` (mac.yml). A release tests macOS itself (build.yml).
         include: >-
-          ${{ fromJSON(github.event_name == 'push'
+          ${{ fromJSON(inputs.mac_only
+          && '[{"rid":"osx-arm64","os":"macos-15"},{"rid":"osx-x64","os":"macos-15-intel"}]'
+          || github.event_name == 'pull_request'
           && '[{"rid":"linux-x64","os":"ubuntu-latest"},{"rid":"linux-arm64","os":"ubuntu-24.04-arm"},{"rid":"win-x64","os":"windows-latest"}]'
           || '[{"rid":"linux-x64","os":"ubuntu-latest"},{"rid":"linux-arm64","os":"ubuntu-24.04-arm"},{"rid":"win-x64","os":"windows-latest"},{"rid":"osx-arm64","os":"macos-15"},{"rid":"osx-x64","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
