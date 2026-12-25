@@ -84,10 +84,18 @@ internal static class WaitReason
                 return $"short of cores: needs {cost.Cores:0.#}, {Free(free)}, and none may start past the booked cores now: {not}";
             free = cost.Cores > free ? Math.Min(room.FreeCores, room.LastingCores ?? room.FreeCores) : room.FreeCores;
         }
-        return cost.Cores > free + 1e-9 ? $"short of cores: needs {cost.Cores:0.#}, {Free(free)}" : null;
+        return cost.Cores > free + 1e-9 ? $"short of cores: needs {cost.Cores:0.#}, {Free(free)}{(MoreThanThereAre(cost, q.Queue) is { } more ? $"; {more}" : "")}" : null;
 
         string Free(double cores) => $"{Math.Max(0, cores):0.#} of {q.Queue.Cores:0.#} free";
     }
+
+    /// <summary>
+    /// What a booking above all the cores <paramref name="queue"/> may give out now is told; null for any other. That budget follows what the other
+    /// side of the machine uses and comes back, so the booking is not refused, but until then no run's end alone makes room for it.
+    /// </summary>
+    internal static string? MoreThanThereAre(Admission.AdmissionCost cost, NamedQueue queue) => queue.Cores > 0 && cost.Cores > queue.Cores + 1e-9
+        ? $"that is more than the {queue.Cores:0.#} cores there are here now, so it waits for the budget to grow or for the other work to end"
+        : null;
 
     static string? Memory(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room)
     {

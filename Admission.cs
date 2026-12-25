@@ -687,6 +687,9 @@ public static class Admission
                     $"budget {DescribeBudget(queue)}, queue-timeout {Canon.Duration(queue.Timeout)})");
                 if (record.Prediction is { } p)
                     Console.Error.WriteLine($"tman: predicted from history: {p.Why}");
+                // said at once, not after WaitReason.SaidAfter: whoever booked it can book less or go elsewhere
+                if (WaitReason.MoreThanThereAre(cost, judged) is { } more)
+                    Console.Error.WriteLine($"tman: needs {cost.Cores:0.#} cores; {more}");
                 said = true;
                 lastReport = Stopwatch.GetTimestamp();
             }
