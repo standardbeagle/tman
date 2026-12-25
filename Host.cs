@@ -149,6 +149,8 @@ public static class Host
         catch (IOException) { } catch (UnauthorizedAccessException) { }
         // ProcessorCount is what this process's affinity (a limit-cpus job's) leaves it
         if (OperatingSystem.IsWindows() && GetActiveProcessorCount(AllProcessorGroups) is > 0 and var active) return active;
+        // macOS has no affinity, but DOTNET_PROCESSOR_COUNT narrows ProcessorCount there too
+        if (OperatingSystem.IsMacOS() && MacCpus() is { } mac) return mac;
         return Environment.ProcessorCount;
     });
 
@@ -156,6 +158,15 @@ public static class Host
 
     [DllImport("kernel32.dll")]
     static extern int GetActiveProcessorCount(ushort groupNumber);
+
+    static int? MacCpus()
+    {
+        nuint size = sizeof(int);
+        return sysctlbyname("hw.logicalcpu", out var cpus, ref size, IntPtr.Zero, 0) == 0 && size == sizeof(int) && cpus > 0 ? cpus : null;
+    }
+
+    [DllImport("/usr/lib/libSystem.dylib")]
+    static extern int sysctlbyname([MarshalAs(UnmanagedType.LPUTF8Str)] string name, out int value, ref nuint size, IntPtr newValue, nuint newSize);
 
     /// <summary>The per-CPU lines (<c>cpu0</c>, <c>cpu1</c>, …) of /proc/stat: one per online CPU.</summary>
     internal static int? CountProcStatCpus(string procStat)
