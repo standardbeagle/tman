@@ -1826,6 +1826,21 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   tman sets the new join time to its own `now − S`. S is capped by the ledger's first-submit age, and
   tman accepts the flag only with fleet-run's token (§14 O4), so the two ship together. `keep_place` is
   retired. A drainer's `P0` and cutoff are re-stamped on the new machine (§3 S2).
+  Until tman has the flag, `keep_place` stands in for it with a limit: the kept age travels as `prio`, at most as many
+  steps as leave the run behind every waiter on the new machine whose room is kept (a reservation's holder, or a waiter
+  past `backfill-until`), and a machine whose probe does not list its waiters gets no kept age. Without the limit a run that
+  arrived with `prio` 9 was admitted into the room of a reservation, whose holder then waited for it to end (measured on 0.28.8).
+- **N4b. A line on a machine that is switching away empties itself.** Some runners serve only in one of their host's modes, and
+  the switch to the other waits until nothing waits or runs there. The marker that says so stops new placements, but
+  what is already in line would go on starting there for hours. So a run that reads the marker leaves the line, by these rules:
+  - Target first: it leaves only when another awake runner is known that can hold it, one that admits it, else the line
+    where tman expects it to start first. The marker is read again right before the cancel. With no target it stays.
+  - One at a time: a run's probe counts those that joined a line just before it, so a full line of runs spreads out.
+  - It does not count as one of the run's moves, once per writing of the marker. A second one on the same writing does.
+  - The move itself is N3's and N4's: never started twice, its age kept, INV-S2 unchanged on the new machine.
+  - A marker that cannot be read is no reason to leave; a run pinned to the machine stays.
+  - Limit: a CI hold, or a run given to tman directly, has no client that could move it. It stays in line, and the switch
+    waits for it.
 - **N5. Relative times on the wire.** `tman queue --json` adds `now` (the runner's clock) beside every
   absolute time, plus `expectedStartInSeconds`. Placers compare seconds, never two clocks. A reading
   whose `now` differs from the placer's clock by more than 2 min is still placed on its seconds, and
