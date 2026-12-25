@@ -96,17 +96,26 @@ public static class Host
     /// nobody (2026-12-25). Whoever wants a smaller budget declares it: a queue's <c>cores</c>, or <c>user-reserve</c>.
     /// </summary>
     public static double Cores => cores.Value;
-    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, CpusetCpus() ?? MachineCpus));
+    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, InitCpus() ?? MachineCpus));
 
     /// <summary>
-    /// The CPUs the cgroup v2 root gives this system: in a container its cpuset, elsewhere every online CPU. Read at the root and not at this
-    /// process's own cgroup, whose cpuset (a service's AllowedCPUs) is the caller's alone. Null where there is no such file.
+    /// The CPUs PID 1 may use: in a container its cpuset (cgroup v1 or v2), on a machine every online CPU ordinary work may use. PID 1 is
+    /// the same process for every tman beside it, and no run's <c>limit-cpus</c> reaches it. Null where it cannot be read.
     /// </summary>
-    static int? CpusetCpus()
+    static int? InitCpus()
     {
         if (!OperatingSystem.IsLinux()) return null;
-        try { return CountCpuList(File.ReadAllText("/sys/fs/cgroup/cpuset.cpus.effective")); }
+        try { return CountAllowedCpus(File.ReadAllText("/proc/1/status")); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>The CPUs <c>Cpus_allowed_list</c> names in a /proc status file.</summary>
+    internal static int? CountAllowedCpus(string status)
+    {
+        const string key = "Cpus_allowed_list:";
+        foreach (var line in status.Split('\n'))
+            if (line.StartsWith(key, StringComparison.Ordinal)) return CountCpuList(line[key.Length..]);
+        return null;
     }
 
     /// <summary>The CPUs a kernel list such as <c>0-3,8</c> names; null when it names none or cannot be read.</summary>

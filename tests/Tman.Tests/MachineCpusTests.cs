@@ -30,6 +30,12 @@ public class MachineCpusTests
     [InlineData("x", null)]
     public void A_cpu_list_is_counted(string list, int? cpus) => Assert.Equal(cpus, Host.CountCpuList(list));
 
+    [Theory]
+    [InlineData("Name:\tsystemd\nCpus_allowed:\tff\nCpus_allowed_list:\t0-7\nMems_allowed_list:\t0\n", 8)]
+    [InlineData("Name:\tsh\nCpus_allowed_list:\t2-3,6\n", 3)]
+    [InlineData("Name:\tsh\n", null)]
+    public void The_allowed_cpus_are_read_from_a_status_file(string status, int? cpus) => Assert.Equal(cpus, Host.CountAllowedCpus(status));
+
     [Fact]
     public async Task A_tman_launched_with_DOTNET_PROCESSOR_COUNT_budgets_the_machine_not_the_variable()
     {
