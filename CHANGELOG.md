@@ -32,6 +32,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A tman started inside a run under `limit-cpus` no longer takes the machine for as small as that run.** It read its queue's budget from the CPUs it was
+  itself held to, so on a machine with a `user-reserve` the budget could be 0 cores: a `tman hold --wait` or `tman run` there waited, and started nobody
+  else either, until a tman outside such a run looked at the queue. The budget is now the machine's online CPUs, or what a cgroup v2 cpuset (a container)
+  gives. An affinity mask set by hand (`taskset`, `start /affinity`) no longer narrows it.
 - **A waiter ahead of a reservation is no longer said to be behind it.** The waiting line and `reservation` in `--json` named the holder to every waiter,
   also to one that had joined before it and that it does not hold back.
 - **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,
