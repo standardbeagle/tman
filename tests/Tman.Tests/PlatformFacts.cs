@@ -47,6 +47,15 @@ public sealed class LinuxFactAttribute : FactAttribute
     }
 }
 
+/// <summary>The theory form of <see cref="LinuxFactAttribute"/>, skipped elsewhere for the same reason.</summary>
+public sealed class LinuxTheoryAttribute : TheoryAttribute
+{
+    public LinuxTheoryAttribute(string because)
+    {
+        if (!OperatingSystem.IsLinux()) Skip = because;
+    }
+}
+
 /// <summary>
 /// A fact whose subject only exists on macOS; skipped elsewhere carrying <paramref name="because"/>,
 /// for the same reason as <see cref="UnixFactAttribute"/>.

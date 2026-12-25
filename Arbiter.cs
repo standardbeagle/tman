@@ -687,9 +687,9 @@ public static class Arbiter
             double? cappedFrom = null;
             if (!admit && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && capping != Config.Switch.Off
                 && Admission.CoreCapped(w, beyond, cost, seen, admitted, outside,
-                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.LastingCores - keptCores : null,
-                    measuredMode == Config.Switch.On && room is not null
-                        ? (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c) : null,
+                    measuredMode == Config.Switch.On && room is not null ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores - keptCores : null,
+                        (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c),
+                        startOnTheMachine) : null,
                     starts) is { } cap && LeavesKeptRoom(cap.Cost))
             {
                 if (capping == Config.Switch.On)

@@ -1716,6 +1716,15 @@ public static class Admission
     /// The candidate returned is a copy of <paramref name="w"/> as it would be admitted; nothing is written.
     /// </summary>
     internal static (RunRecord Candidate, AdmissionCost Cost)? CoreCapped(RunRecord w, NamedQueue queue, AdmissionCost cost,
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, MeasuredRoom? room, Func<RunRecord, RunRecord?, DateTime?>? bookedStart) =>
+        (room is { } r ? CoreCapped(w, queue, cost, all, admitted, outside, r.FreeCores, r.Fits, r.Start) : null)
+        ?? CoreCapped(w, queue, cost, all, admitted, outside, measuredStart: bookedStart);
+
+    /// <summary>The measured room as a capped start is judged by it: its lasting cores (null: closed), what fits it, and when a waiter ahead would start in it (A10).</summary>
+    internal readonly record struct MeasuredRoom(double? FreeCores, Func<RunRecord, AdmissionCost, bool, bool> Fits, Func<RunRecord, RunRecord?, DateTime?>? Start);
+
+    /// <summary>The same by one of the two alone.</summary>
+    internal static (RunRecord Candidate, AdmissionCost Cost)? CoreCapped(RunRecord w, NamedQueue queue, AdmissionCost cost,
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, double? roomFreeCores = null,
         Func<RunRecord, AdmissionCost, bool, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {

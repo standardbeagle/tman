@@ -101,8 +101,10 @@ public static class QueueReport
         var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);
         // a start by the room also fits the machine itself (A10), asked as the pass asks it
         bool FreeOnTheMachine(Admission.AdmissionCost c, Admission.AdmissionCost? beside = null) => MachineMemory.HoldsUnbooked(c, account, known: true, 0, beside);
+        Func<RunRecord, RunRecord?, DateTime?> startOnTheMachine = (head, beside) =>
+            FreeOnTheMachine(Admission.CostOf(head), beside is null ? null : Admission.CostOf(beside)) ? startOf(head, beside) : null;
         var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, (c, past) => room.Fits(c, past) && FreeOnTheMachine(c),
-            (head, beside) => FreeOnTheMachine(Admission.CostOf(head), beside is null ? null : Admission.CostOf(beside)) ? startOf(head, beside) : null);
+            startOnTheMachine);
         // either door lets it in, as in the pass
         var admits = booked0 || mode == Config.Switch.On && byRoom;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
@@ -114,8 +116,8 @@ public static class QueueReport
         double? capped = null;
         if (!admits && !refused && capsCpu
             && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
-                mode == Config.Switch.On && room.Closed is null ? room.LastingCores : null,
-                mode == Config.Switch.On ? (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) && FreeOnTheMachine(c) : null,
+                mode == Config.Switch.On ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores : null,
+                    (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) && FreeOnTheMachine(c), startOnTheMachine) : null,
                 mode == Config.Switch.On ? startOf : null) is { } cap)
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,

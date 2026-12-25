@@ -486,7 +486,7 @@ public sealed class MachineMemoryTests : IDisposable
     {
         var next = ARoomWithoutBookings();
         WindowsSays(freeMb: 20 * Gb);
-        var job = Run("a002", 2500, onPeer: false, ago: TimeSpan.FromMinutes(2));
+        var job = Run("a002", 2900, onPeer: false, ago: TimeSpan.FromMinutes(2));
         (job.Labels!["kind"], job.Labels["job"]) = ("ci", "test-build");
         Store.Save(job);
         Assert.True(Probe(200, but: next).AdmitsProbe);
@@ -495,6 +495,39 @@ public sealed class MachineMemoryTests : IDisposable
         Store.Save(next);
         Pass();
         Assert.True(Started(next));
+    }
+
+    /// <summary>
+    /// A start held to the cores that are free takes the whole of its memory, so it leaves a waiting CI job its start as any other does. The job waits
+    /// for cores; when the first run ends there is room for both, and Windows' memory holds one of the two or both.
+    /// </summary>
+    [LinuxTheory("nothing is admitted capped on macOS, and the pass identifies runners through /proc")]
+    [InlineData(900, false)]
+    [InlineData(4000, true)]
+    public void AStartHeldToFewerCores_LeavesAWaitingJobItsPlaceInWindowsMemory(long machineFreeMb, bool starts)
+    {
+        var next = ARoomWithoutBookings();
+        Admission.MeasureHost = () => new Host.Usage(5.5, 500);
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 5.5), new(DateTime.UtcNow, 5.5)] });
+        var first = Store.Load("a001")!;
+        (first.AdmittedCores, first.CurrentCores) = (5.5, 5.5);
+        first.Prediction = new() { Key = "k", Source = "key", Runs = 9, MemMb = 500, RestPeakMb = [500], Cores = 5.5, MedianWallSeconds = 1200, WallSeconds = 1200 };
+        Store.Save(first);
+        var job = Run("a002", 600, onPeer: false, ago: TimeSpan.FromMinutes(2));
+        (job.Labels!["kind"], job.Labels["job"], job.AdmittedCores) = ("ci", "test-build", 4);
+        Store.Save(job);
+        (next.AdmittedCores, next.AdmittedMemMb) = (4, 600);
+        Store.Save(next);
+        QueueReport.Snapshot Asked() => QueueReport.Take(Config.Queue("default"), [.. Store.LoadLive().Where(r => r.Id != next.Id)], 4, 600, DateTime.UtcNow, surface: Capacity.Current());
+        WindowsSays(freeMb: 20 * Gb);
+        WindowsSays(freeMb: 20 * Gb - Asked().Machine!.FreeMb + machineFreeMb);
+        Assert.Equal(machineFreeMb, Asked().Machine!.FreeMb);
+
+        Assert.Equal(starts ? (double?)2.5 : null, Asked().CappedProbeCores);
+        Pass();
+        Assert.False(Started(job));
+        Assert.Equal(starts, Started(next));
+        if (starts) Assert.Equal(2.5, Store.Load(next.Id)!.CappedAtCores!.Value, 2);
     }
 
     [Theory]
