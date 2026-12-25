@@ -42,7 +42,13 @@ sealed class TreeMemory(Func<int, long, TreeMemory.Held?>? read = null)
     public long? Above(int root, long sumMb, long limitMb, bool wholeTree = true)
     {
         Spared = null;
-        if (sumMb <= limitMb) { if (wholeTree) (_over, _wait) = (false, 0); return null; }
+        if (sumMb <= limitMb)
+        {
+            // the pause runs on: a sum that hovers around the limit is not a reason to read the shares each time it is over
+            if (_wait > 0) _wait--;
+            if (wholeTree) _over = false;
+            return null;
+        }
         if (_wait > 0 && sumMb < _sumThen * Grown) { _wait--; return null; }
         var held = _read(root, limitMb) ?? new Held(sumMb, false);
         // the share and the sum are read at different moments; the run is judged on the lower
@@ -53,11 +59,12 @@ sealed class TreeMemory(Func<int, long, TreeMemory.Held?>? read = null)
             Spared = mb;
             return null;
         }
-        if (!held.Settles && !_over) { _over = true; return null; }
+        // the next look is the next sample's: a pause left from a look that spared the run would put it off
+        if (!held.Settles && !_over) { (_over, _wait) = (true, 0); return null; }
         return mb;
     }
 
-    static Held? Read(int root, long limitMb)
+    internal static Held? Read(int root, long limitMb)
     {
         if (!OperatingSystem.IsLinux()) return null;
         try
@@ -111,10 +118,13 @@ sealed class TreeMemory(Func<int, long, TreeMemory.Held?>? read = null)
         long kb = 0;
         foreach (var pid in tree)
         {
-            kb += PssKb($"/proc/{pid}/smaps_rollup") ?? RssKb(pid);
+            kb += ShareKb(pid, $"/proc/{pid}/smaps_rollup");
         }
         return kb / 1024;
     }
+
+    /// <summary>What <paramref name="pid"/> counts for: its share, or all it maps where the file does not give one.</summary>
+    internal static long ShareKb(int pid, string rollup) => PssKb(rollup) ?? RssKb(pid);
 
     /// <summary>The share the file gives; null where it cannot be read (another user's process, a kernel without the file) or has none: such a
     /// process counts in full, and one that ended holds nothing either way.</summary>

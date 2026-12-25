@@ -129,8 +129,9 @@ config share one parser, so each accepts exactly what the other does.
 
 `max-mem` (and `max-cpu` with `max-cpu-action kill`) are samples: tman reads the tree once a second and culls it when a sample
 is over. A sum over `max-mem` is checked before anything is killed, since it holds memory two processes share twice, and a process
-just forked shares all of its parent's: on Linux against the kernel's figure for the run's cgroup or else each process's
-proportional share, elsewhere by a second sample a second later. So a run that is over at every other sample only is not culled there. A runner that allocates 30 GB between two samples has already pushed the machine into
+just forked shares all of its parent's: on Linux against the kernel's figure for the run's own cgroup, which settles it at once, or else each process's
+proportional share, elsewhere by the sum again. Shares and sum must be over at two samples in a row, so a run without a cgroup of
+its own that is over at every other sample only is not culled. A runner that allocates 30 GB between two samples has already pushed the machine into
 swap by the time tman looks. `limit-cpus` and `limit-mem` are held by the kernel instead, so there
 is nothing to outrun.
 

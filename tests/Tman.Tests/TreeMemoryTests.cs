@@ -68,6 +68,33 @@ public class TreeMemoryTests
     }
 
     [Fact]
+    public void OnceOver_TheNextSampleIsLookedAt_WhateverPauseWasLeft()
+    {
+        var m = Reads(new(5000, false), new(8900, false), new(9000, false));
+        Assert.Null(m.Above(1, 8300, 8192));     // spared: a pause begins
+        Assert.Null(m.Above(1, 9200, 8192));     // grown by a tenth: looked at within the pause, over once
+        Assert.Equal(9000, m.Above(1, 9100, 8192));
+    }
+
+    [Fact]
+    public void ASumThatHoversAroundTheLimit_IsNotLookedAtEachTimeItIsOver()
+    {
+        var looks = 0;
+        var m = new TreeMemory((_, _) => { looks++; return new(5000, false); });
+        for (var i = 0; i < 5; i++) Assert.Null(m.Above(1, i % 2 == 0 ? 8300 : 8100, 8192));
+        Assert.Equal(1, looks);
+        Assert.Null(m.Above(1, 8300, 8192));
+        Assert.Equal(2, looks);
+    }
+
+    [LinuxFact("what a process maps is read from /proc")]
+    public void AProcessWhoseShareCannotBeRead_CountsInFull()
+    {
+        using var dir = new TempDir();
+        Assert.InRange(TreeMemory.ShareKb(Environment.ProcessId, Path.Combine(dir.Path, "absent")), 1024, long.MaxValue);
+    }
+
+    [Fact]
     public void AShareThatCannotBeRead_IsNoShare_NotNothing()
     {
         using var dir = new TempDir();
@@ -142,6 +169,30 @@ public class TreeMemoryRunTests : IDisposable
         Assert.True(r.PeakMemMb > 300, $"the sum never went over the limit ({r.PeakMemMb}MB): nothing was tested");
         Assert.Null(r.CulledBy);
         Assert.Equal(0, exit);
+    }
+
+    [MemScopeFact]
+    public async Task ARunInACgroupOfItsOwn_IsSettledByTheKernelsFigure()
+    {
+        var run = Runner.RunAsync("python3", ["-I", "-c", Forks], new Caps { LimitMemMb = 2048 }, null, null);
+        TreeMemory.Held? settled = null;
+        while (!run.IsCompleted && settled is null)
+        {
+            // a limit of 1 MB: a wider cgroup's figure would be over it and settle nothing
+            if (Store.LoadAll() is [{ Pid: > 0 } r] && TreeMemory.Read(r.Pid, 1) is { Settles: true, Mb: > 100 } read) settled = read;
+            await Task.Delay(50);
+        }
+        await run;
+        Assert.True(settled is not null, "the kernel's figure for the run's own cgroup was never used");
+        Assert.InRange(settled.Value.Mb, 100, 300);
+    }
+
+    [MemScopeFact]
+    public async Task AHeapReallyOverTheLimit_InACgroupOfItsOwn_IsStillCulled()
+    {
+        var exit = await Runner.RunAsync("python3", ["-I", "-c", Holds], new Caps { MaxMemMb = 300, LimitMemMb = 2048 }, null, null);
+        Assert.Equal(126, exit);
+        Assert.Equal("max-mem", Assert.Single(Store.LoadAll()).CulledBy);
     }
 
     [LinuxFact("the sum over forked processes is checked against /proc and the cgroup")]
