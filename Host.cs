@@ -88,34 +88,25 @@ public static class Host
             : null;
 
     /// <summary>
-    /// CPUs the host offers every tman on it: the online CPUs, or fewer where a cpuset cgroup (a container) gives it fewer. A queue
+    /// CPUs the host offers every tman on it: the online CPUs, or fewer where a container's cpuset gives fewer. A queue
     /// is one for the whole machine, and any waiter's pass admits for all of them, so every tman must read the same number here. Never what
     /// the caller alone is held to: not <see cref="Environment.ProcessorCount"/>, which a cgroup CPU quota and <c>DOTNET_PROCESSOR_COUNT</c>
     /// narrow (build queues of 31 cores read as 4, 2026-12-05), and not its affinity mask, which a run under <c>limit-cpus</c> hands down
     /// to every tman started in it: held to 2 CPUs of 8 with 6 reserved for the user, such a tman read a budget of 0 cores and started
-    /// nobody (2026-12-25).
+    /// nobody (2026-12-25). Whoever wants a smaller budget declares it: a queue's <c>cores</c>, or <c>user-reserve</c>.
     /// </summary>
     public static double Cores => cores.Value;
-    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, CpusetCpus(Nesting.OwnCgroup(), ReadCpuset) ?? MachineCpus));
-
-    static string? ReadCpuset(string file)
-    {
-        try { return File.ReadAllText(file); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
-    }
+    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, CpusetCpus() ?? MachineCpus));
 
     /// <summary>
-    /// How many CPUs the cpuset of the process whose <c>/proc/self/cgroup</c> is <paramref name="ownCgroup"/> allows: the nearest cgroup
-    /// upwards that has the controller says so. Null where none does (not Linux, cgroup v1, a line tman cannot read).
+    /// The CPUs the cgroup v2 root gives this system: in a container its cpuset, elsewhere every online CPU. Read at the root and not at this
+    /// process's own cgroup, whose cpuset (a service's AllowedCPUs) is the caller's alone. Null where there is no such file.
     /// </summary>
-    internal static int? CpusetCpus(string? ownCgroup, Func<string, string?> read)
+    static int? CpusetCpus()
     {
-        if (ownCgroup?.Split('\n').FirstOrDefault(l => l.StartsWith("0::/", StringComparison.Ordinal)) is not { } line) return null;
-        for (var dir = line[3..].TrimEnd('/'); ; dir = dir[..dir.LastIndexOf('/')])
-        {
-            if (read($"/sys/fs/cgroup{dir}/cpuset.cpus.effective") is { } list) return CountCpuList(list);
-            if (dir.Length == 0) return null;
-        }
+        if (!OperatingSystem.IsLinux()) return null;
+        try { return CountCpuList(File.ReadAllText("/sys/fs/cgroup/cpuset.cpus.effective")); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>The CPUs a kernel list such as <c>0-3,8</c> names; null when it names none or cannot be read.</summary>
@@ -202,7 +193,7 @@ public static class Host
     {
         if (!GetSystemTimes(out var idle, out var kernel, out var user)) return null;
         var total = kernel + user;
-        return new CpuJiffies(total - idle, total, Environment.ProcessorCount);
+        return new CpuJiffies(total - idle, total, MachineCpus);   // the times are the whole machine's, so its CPUs too
     }
 
     [StructLayout(LayoutKind.Sequential)]

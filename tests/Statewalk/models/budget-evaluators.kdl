@@ -1,0 +1,87 @@
+// Two tmans judge one queue at the same moment: one free to use every CPU, one inside a run that limit-cpus holds to a few of them
+// (Host.Cores, Capacity.Compute). Any waiter's pass admits for the whole queue, so both must read the same budget. The budget came from
+// the CPUs the asking tman was held to: on 8 CPUs with 6 reserved for the user, one held to 2 read 0 cores and started nobody (2026-12-25).
+//
+// The room is the declared budget (the queue's cores, less user-reserve) of the whole machine less the bookings; it does not move while one
+// of them has judged, so two verdicts that stand together are about the same bookings.
+//
+// budget-evaluators-unprotected.sh takes the protection out of either verdict; every variant must fail. Its texts are the lines marked
+// "protects:". Not modelled: how many cores (MachineCpusTests has the figures), and a container beside its host on one store.
+model "tman-budget-evaluators"
+fixture "none"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Mask" {
+    state "Whole" initial=#true terminal=#true observe="the second tman may use every CPU"
+    state "Narrow" terminal=#true observe="it runs inside a run held to fewer CPUs than the user's reserve"
+    instance "mask"
+    action "narrows" environment=#true {
+        requires "free is Unasked and held is Unasked"
+        move from="Whole" to="Narrow"
+        roles "work"
+    }
+}
+
+machine "Room" {
+    state "Fits" initial=#true terminal=#true observe="the waiter fits the machine's budget beside the bookings"
+    state "Full" terminal=#true
+    instance "room"
+    action "fills" environment=#true {
+        requires "free is Unasked and held is Unasked"
+        move from="Fits" to="Full"
+        roles "work"
+    }
+    action "empties" environment=#true {
+        requires "free is Unasked and held is Unasked"
+        move from="Full" to="Fits"
+        roles "work"
+    }
+}
+
+machine "Free" {
+    state "Unasked" initial=#true terminal=#true
+    state "Starts" terminal=#true observe="the free tman's pass starts the waiter"
+    state "Waits" terminal=#true observe="its pass leaves the waiter in line"
+    instance "free"
+    action "freeStarts" {
+        requires "room is Fits"
+        move from="Unasked" to="Starts"
+        roles "pass"
+    }
+    action "freeWaits" {
+        requires "room is Full"
+        move from="Unasked" to="Waits"
+        roles "pass"
+    }
+    action "freeLooksAgain" {
+        move from="Starts" to="Unasked"
+        move from="Waits" to="Unasked"
+        roles "pass"
+    }
+}
+
+machine "Held" {
+    state "Unasked" initial=#true terminal=#true
+    state "Starts" terminal=#true observe="the held tman's pass starts the waiter"
+    state "Waits" terminal=#true observe="its pass leaves the waiter in line"
+    instance "held"
+    action "heldStarts" {
+        requires "room is Fits" // protects: a start is judged on the machine's budget
+        move from="Unasked" to="Starts"
+        roles "pass"
+    }
+    action "heldWaits" {
+        requires "room is Full" // protects: a wait is judged on the machine's budget
+        move from="Unasked" to="Waits"
+        roles "pass"
+    }
+    action "heldLooksAgain" {
+        move from="Starts" to="Unasked"
+        move from="Waits" to="Unasked"
+        roles "pass"
+    }
+}
+
+invariant "nobody-is-left-waiting-by-who-asks" "not (free is Starts and held is Waits)"
+invariant "nobody-is-started-by-who-asks" "not (free is Waits and held is Starts)"

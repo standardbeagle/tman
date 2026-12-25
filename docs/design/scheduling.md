@@ -2812,6 +2812,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `pass-cutoff.kdl` (new) | tman | `once-clear-the-way-stays-clear` | 3, 6 |
 | `ci-hold-drains.kdl` (new) | tman | `no-later-run-keeps-the-ci-hold-out` | 3, 8 |
 | `hold-outside-load.kdl` (new) | tman | `a-startable-hold-is-not-passed`, `holds-stay-within-the-budget`, `never-on-a-guess-at-the-memory` | 3 |
+| `budget-evaluators.kdl` (new) | tman | `nobody-is-left-waiting-by-who-asks`, `nobody-is-started-by-who-asks` | 1 |
 | `starved-ci-hold.kdl` (new) | tman | `one-starved-hold-at-a-time`, `only-beside-what-never-ends`, `never-on-a-guess-at-the-memory` | 3 |
 | `ci-hold-place.kdl` (new) | tman | `no-place-for-a-start-it-cannot-make`, `a-hold-that-can-start-goes-first`, `one-start-past-the-cores` | 3 |
 | `backfill.kdl` + second drainer, lapsed reserver, head behind hold (fits / does not fit) | tman | `drains-by-B`, `head-behind-hold-projectable`, `every-waiter-starts` (TLC) | 3, 6 |
