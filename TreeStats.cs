@@ -46,53 +46,24 @@ public static partial class TreeStats
     static bool TrySampleLinux(int rootPid, out TreeSample sample)
     {
         sample = default;
-        var procs = new Dictionary<int, ProcStat>();
-        foreach (var dir in Directory.EnumerateDirectories("/proc"))
-        {
-            if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
-            string? text;
-            try { text = File.ReadAllText(Path.Combine(dir, "stat")); }
-            // gone since the listing, or not ours to read: either way not part of this tree's sample
-            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { continue; }
-            if (!TryParseStat(text, out var st)) continue;
-            procs[pid] = st;
-        }
-        if (!procs.ContainsKey(rootPid))
-        {
-            // /proc scans can transiently miss a live pid under fork churn; retry directly
-            try
-            {
-                var text = File.ReadAllText($"/proc/{rootPid}/stat");
-                if (!TryParseStat(text, out var st)) return false;
-                procs[rootPid] = st;
-            }
-            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { return false; }
-        }
-
-        var byPpid = new Dictionary<int, List<int>>();
-        foreach (var (pid, st) in procs)
-        {
-            if (!byPpid.TryGetValue(st.Ppid, out var list)) byPpid[st.Ppid] = list = new List<int>();
-            list.Add(pid);
-        }
-
+        var sawRoot = false;
         long cpu = 0, io = 0, rssPages = 0;
         var count = 0;
         var states = new List<char>();
-        var stack = new Stack<int>();
-        stack.Push(rootPid);
-        while (stack.Count > 0)
+        foreach (var pid in LinuxTreePids(rootPid))
         {
-            var pid = stack.Pop();
-            if (!procs.TryGetValue(pid, out var st)) continue;
+            ProcStat st;
+            try { if (!TryParseStat(File.ReadAllText($"/proc/{pid}/stat"), out st)) continue; }
+            // gone since the walk, or not ours to read
+            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { continue; }
             count++;
             cpu += st.CpuJiffies;
             rssPages += st.RssPages;
             if (!states.Contains(st.State)) states.Add(st.State);
             io += ReadIoBytes(pid);
-            if (byPpid.TryGetValue(pid, out var children))
-                foreach (var c in children) stack.Push(c);
+            sawRoot |= pid == rootPid;
         }
+        if (!sawRoot) return false;
 
         states.Sort();
         var rssMb = rssPages * Environment.SystemPageSize / (1024 * 1024);
@@ -100,8 +71,44 @@ public static partial class TreeStats
         return true;
     }
 
-    /// <summary>The root and every live descendant of it, from one pass over /proc.</summary>
-    internal static List<int> LinuxTreePids(int root)
+    /// <summary>Whether this kernel lists a thread's children (<c>CONFIG_PROC_CHILDREN</c>). A process's main thread has its pid.</summary>
+    static readonly bool s_listsChildren = File.Exists($"/proc/{Environment.ProcessId}/task/{Environment.ProcessId}/children");
+
+    /// <summary>
+    /// The root and every live descendant of it. Every <c>tman run</c> asks once a second, so it reads the run's own processes
+    /// and not the whole machine's, where the kernel lists children.
+    /// </summary>
+    internal static List<int> LinuxTreePids(int root) => s_listsChildren ? LinuxTreeByChildren(root) : LinuxTreeByScan(root);
+
+    /// <summary>
+    /// The tree walked down from the root. A child is listed under the thread that started it, so every thread is asked. Like a
+    /// scan, a walk can miss a process that is started or changes parent under it; the next sample has it.
+    /// </summary>
+    internal static List<int> LinuxTreeByChildren(int root)
+    {
+        var tree = new List<int> { root };
+        var seen = new HashSet<int> { root };
+        for (var i = 0; i < tree.Count; i++)
+        {
+            try
+            {
+                foreach (var thread in Directory.EnumerateDirectories($"/proc/{tree[i]}/task"))
+                {
+                    string listed;
+                    try { listed = File.ReadAllText(Path.Combine(thread, "children")); }
+                    // the thread ended; its process may go on
+                    catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { continue; }
+                    foreach (var child in listed.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        if (int.TryParse(child, out var pid) && seen.Add(pid)) tree.Add(pid);
+                }
+            }
+            catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { }
+        }
+        return tree;
+    }
+
+    /// <summary>The same tree from one pass over all of /proc, for a kernel that does not list children.</summary>
+    internal static List<int> LinuxTreeByScan(int root)
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var dir in Directory.EnumerateDirectories("/proc"))

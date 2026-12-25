@@ -200,4 +200,53 @@ public class TreeStatsTests
             }
         }
     }
+
+    /// <summary>A shell that prints the pids <paramref name="script"/> echoes, one a line, and then waits.</summary>
+    static (System.Diagnostics.Process Shell, int[] Pids) ShellAnnouncing(string script, int pids)
+    {
+        var shell = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh")
+        {
+            ArgumentList = { "-c", script }, WorkingDirectory = StableCwd, RedirectStandardOutput = true, RedirectStandardInput = true,
+        })!;
+        return (shell, Enumerable.Range(0, pids).Select(_ => int.Parse(shell.StandardOutput.ReadLine()!)).ToArray());
+    }
+
+    [LinuxFact("both walks read /proc")]
+    public void TheWalkDown_FindsTheTreeTheScanFinds()
+    {
+        // a child, a grandchild, and the shell itself, which a thread of this process other than its first has usually started
+        var (shell, pids) = ShellAnnouncing("sleep 60 & echo $!; sh -c 'sleep 60 & echo $!; wait' & wait", 2);
+        using (shell)
+        {
+            try
+            {
+                var walked = TreeStats.LinuxTreeByChildren(shell.Id);
+                Assert.Equal(TreeStats.LinuxTreeByScan(shell.Id).Order(), walked.Order());
+                Assert.Equal(4, walked.Count);
+                Assert.All(pids, pid => Assert.Contains(pid, walked));
+                Assert.Contains(shell.Id, TreeStats.LinuxTreeByChildren(Environment.ProcessId));
+            }
+            finally { shell.Kill(entireProcessTree: true); }
+        }
+    }
+
+    [LinuxFact("both walks read /proc")]
+    public void AChildWhoseParentEnded_HasLeftTheTree_ForBothWalks()
+    {
+        var (shell, pids) = ShellAnnouncing("sh -c 'sleep 60 >/dev/null & echo $!'; echo $$; read x", 2);
+        using (shell)
+        {
+            try
+            {
+                Assert.True(File.Exists($"/proc/{pids[0]}/stat"), "the orphan ended early");
+                Assert.Equal([shell.Id], TreeStats.LinuxTreeByChildren(shell.Id));
+                Assert.Equal([shell.Id], TreeStats.LinuxTreeByScan(shell.Id));
+            }
+            finally
+            {
+                using (var orphan = System.Diagnostics.Process.GetProcessById(pids[0])) orphan.Kill();
+                shell.Kill(entireProcessTree: true);
+            }
+        }
+    }
 }

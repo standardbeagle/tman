@@ -34,6 +34,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Changed
 
+- **A run no longer reads every process of the machine once a second (Linux).** Each `tman run` found its own processes by going through all of `/proc`, so
+  a machine with many runs spent part of a core on it all the time, also with idle runs. It now walks down from the run's own process, where the kernel
+  lists children; elsewhere it reads as before. What counts as part of a run is unchanged.
 - **Measured admission also looks at the memory of the machine both surfaces share.** The room it measures inside WSL says nothing of Windows' memory. A
   start past the bookings now also has to fit what is free on the machine beyond the user's reserve, also where `machine-memory` only observes, and not
   known is not free. Starts the bookings allow are unchanged. `tman queue` asks the same, and now says yes to a run the bookings let in where only the
