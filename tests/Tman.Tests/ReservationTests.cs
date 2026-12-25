@@ -298,12 +298,12 @@ public class ReservationTests : IDisposable
     {
         Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
         var big = Small("suite");
-        big.Prediction = Needs(6, 6000);
-        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(6, 6000), false, null, null, default));
+        big.Prediction = Needs(8, 8000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(8, 8000), false, null, null, default));
         Assert.True(big is { Reserve: true, ReservedBySize: true, ReservedUtc: not null });
 
-        // the same run, waiting still
-        Wait("large0000001", cores: 6, memMb: 6000, joinedAgo: TimeSpan.FromSeconds(1), reserve: big.Reserve);
+        // the same run, waiting still; it leaves no room for another beside it
+        Wait("large0000001", cores: 8, memMb: 8000, joinedAgo: TimeSpan.FromSeconds(1), reserve: big.Reserve);
         Assert.False(await Claim(Small("later")), "a run of no history passed a large run a second in line");
         Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
     }
@@ -313,18 +313,18 @@ public class ReservationTests : IDisposable
     [UnixFact("writes records this process's runner owns")]
     public void LargeRunsInARow_HoldASmallOneOnlyWhileOneThatJoinedBeforeItIsYoung()
     {
-        // no history: nothing says when it ends, so nothing passes a drainer
         Occupy("admitted0001", cores: 2, memMb: 5000);
-        bool SmallStarts(int firstAgo, int secondAgo, bool reserve)
+        bool SmallStarts(int firstAgo, int secondAgo, bool reserve, long largeMb = 8000)
         {
             foreach (var (id, ago) in new[] { ("large0000001", firstAgo), ("large0000002", secondAgo) })
-                Wait(id, cores: 2, memMb: 6000, joinedAgo: TimeSpan.FromMinutes(ago), reserve: reserve);
+                Wait(id, cores: 2, memMb: largeMb, joinedAgo: TimeSpan.FromMinutes(ago), reserve: reserve);
             Wait("small0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
             return AdmitsNow("small0000001");
         }
         Assert.True(SmallStarts(2, 1, reserve: true), "held by reservations of runs that joined after it");
         Assert.False(SmallStarts(5, 4, reserve: true));
         Assert.True(SmallStarts(5, 4, reserve: false));
+        Assert.True(SmallStarts(5, 4, reserve: true, largeMb: 6000), "it fits beside the reserver, which starts no later for it");
         // the first is past backfill-until: the reservations no longer make a difference
         Assert.False(SmallStarts(16, 4, reserve: true));
         Assert.False(SmallStarts(16, 4, reserve: false));
