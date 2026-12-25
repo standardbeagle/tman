@@ -145,6 +145,9 @@ public class WaitReasonTests
         var slot = Waiter("slot", 1, 1024);
         slot.AdmittedSlots = 1;
         Assert.Equal("short of slots: needs 1, 0 of 4 free", Why(Snap(9, 9000, [], slot) with { Queue = Queue with { Slots = 4 } }, slot));
+        slot.Exclusive = true;
+        Assert.Equal("short of slots: needs 1, 0 of 4 free", Why(Snap(0, 0, [hold], slot) with { Queue = Queue with { Slots = 4 } }, slot));
+        slot.Exclusive = false;
         slot.Waiting = new() { AlsoQueue = "agents" };
         Assert.Equal("waits for a slot in 'agents'", Why(Snap(9, 9000, [], slot), slot));
         slot.Waiting = new() { Gate = "class 'ci' is at its memory ceiling" };

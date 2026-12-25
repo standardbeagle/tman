@@ -27,8 +27,8 @@ internal static class WaitReason
 
         var cost = here ? Admission.CostOf(r) : new Admission.AdmissionCost(0, 0, r.AlsoQueues?.FirstOrDefault(a => a.Name == q.Queue.Name)?.Slots ?? 0);
         // a pass starts what the bookings allow or, where measured admission decides, what the measured room does: it is short only if it fits neither
-        var reasons = alongside ? [] : Short(q, cost, null, surface, now);
-        if (reasons.Count > 0 && q.MeasuredMode == Config.Switch.On && q.Room is { } room)
+        List<string> reasons = !alongside ? Short(q, cost, null, surface, now) : Slots(q, cost) is { } few ? [few] : [];   // room is nothing to it, slots are
+        if (reasons.Count > 0 && !alongside && q.MeasuredMode == Config.Switch.On && q.Room is { } room)
         {
             if (room.Closed is { } closed) reasons.Add($"and nothing starts past the bookings now: {closed}");
             else reasons = Short(q, Measured.CandidateCost(r, cost), room, surface, now);
@@ -67,9 +67,12 @@ internal static class WaitReason
         var reasons = new List<string>();
         if (Cores(q, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeOf(a).Cores, c => $"{c:0.#} cores"));
         if (Memory(q, cost, room) is { } memory) reasons.Add(memory + OtherSide(surface, memory: true) + MostHeld(q, now, a => Admission.ChargeOf(a).MemMb, m => Canon.Mem((long)m)));
-        if (q.Queue.Slots is { } slots && cost.Slots > q.Free.Slots) reasons.Add($"short of slots: needs {cost.Slots}, {Math.Max(0, q.Free.Slots)} of {slots} free");
+        if (Slots(q, cost) is { } few) reasons.Add(few);
         return reasons;
     }
+
+    static string? Slots(QueueReport.Snapshot q, Admission.AdmissionCost cost) =>
+        q.Queue.Slots is { } slots && cost.Slots > q.Free.Slots ? $"short of slots: needs {cost.Slots}, {Math.Max(0, q.Free.Slots)} of {slots} free" : null;
 
     static string? Cores(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room)
     {
