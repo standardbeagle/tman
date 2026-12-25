@@ -2752,6 +2752,28 @@ counts both as staying and as ending. Differences to today's rule, mean of six s
   holds had a raised priority then.
 - *Look at it again* only if a recorded line shows room empty for this reason for hours, not minutes.
 
+**Short runs from other machines past a kept room** (25 December). A machine that keeps room for a large run lets a waiter of its own line pass if it ends before the
+large run's projected start. A run that waits elsewhere gets no such chance: fleet-run's question "would you take this run now?" does not carry the run's length, so the
+answer is "full". Considered: send the predicted length with the question. The admission rule itself would stay as it is. *Not built.*
+
+Measured over 24.5 h, 24 to 25 December, with a look every 2 min at the lines of the runners: 728 looks, in 708 of which the largest runner was keeping room. 630 runs
+waited on the other machines, 1,265 h in all. The gain counts the runs fleet-run may move that would have fitted there and ended before the large run's projected start.
+Room is given out once, and the hours are what these runs went on waiting after that moment:
+
+| A run counts as ending in time if this ends before the large run's start | Runs | Hours | Share of all waiting |
+|---|---|---|---|
+| its usual (median) length | 30 | 25.3 | 2.0 % |
+| twice that | 16 | 12.4 | 1.0 % |
+| three times that | 9 | 9.3 | 0.7 % |
+
+- *The gain is about 1 %.* The median alone is no safe limit, so the first row can't be had. These hours are an upper bound too: the effect of the moved runs on the largest
+  runner's own line was not replayed.
+- *A promised start could slip.* In the history of four machines (3,856 finished runs) one run in ten took more than 1.2 to 1.75 times its cautious prediction, which already is
+  the 90th percentile of earlier runs. On the largest runner it was 1.3 times, and 1.85 times for runs predicted at 1 to 5 min. The large run then waits until such a run ends. A
+  margin makes that rarer and can't rule it out; the cutoff that keeps such delays from adding up (§3, S2) only records.
+- *Limits.* One day, and not an ordinary one. Eight runs on one machine make up 18.6 of the 25.3 h.
+- *Look at it again* only when a running job can be paused (§20, §21.5) and that is in use: a run that takes too long could then give the room back, and the large run would start on time.
+
 ## 18. Verification plan
 
 ### 18.1 What each tool can prove
