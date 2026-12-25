@@ -1,5 +1,5 @@
 // Taking work back when memory runs short, and giving it back its place (docs/design/scheduling.md §20, T2 and T3, and §21.4).
-// A proposal: no tman does this yet. The model is here first, so the code has something to be held against.
+// The whole of it is a proposal: tman has the first step only, asking, and it is off (take-back-ask.kdl). Freezing and stopping are not built.
 //
 // One run r that keeps its results (testwalk, with --resume), another run o, and the machine they share. When memory is short r is asked
 // for its room (the room file, §21). It ends the pieces it is in and goes on with no process at all ("Small"), and gets room again later.
@@ -13,6 +13,8 @@
 //   of two runs that would go on from the same notes one does, also when the lost machine comes back             (INV-T5)
 //   a run that holds a counted slot (a database) is stopped, never frozen or left waiting: it would keep it from others
 //   a stopped run is booked larger, and one that was stopped twice is not chosen again: it would never end
+//   a run that got its room by a promise for its size is asked only when no other can give way, once at most, and keeps the promise:
+//   it is the one that waited longest, and having just started it would lose the least, so it would be chosen first every time
 // Not modelled: whom of several to choose, how much is short, the 5 minutes themselves (only that they may pass), a tman that dies while
 // a run is frozen (the kernel keeps it frozen, and the next tman reads that), and copying the notes to the other machine.
 model "take-back"
@@ -29,6 +31,10 @@ machine "Memory" {
         move from="Enough" to="Short"
         roles "work"
     }
+    action "eases" environment=#true description="something ended by itself" {
+        move from="Short" to="Enough"
+        roles "work"
+    }
 }
 
 machine "Run" {
@@ -43,6 +49,8 @@ machine "Run" {
     state "Done" terminal=#true observe="came to its end"
     state "KeepsASlot" terminal=#true observe="witness: frozen or left waiting with a counted slot"
     state "StoppedAThirdTime" terminal=#true observe="witness"
+    state "AskedBeforeAnother" terminal=#true observe="witness: promised for its size, and asked though another could give way"
+    state "AskedAgain" terminal=#true observe="witness: promised for its size, and asked a second time"
     instance "r"
     action "starts" {
         requires "mem is Enough and host is Up"
@@ -51,8 +59,10 @@ machine "Run" {
         roles "pass"
     }
     action "asked" {
-        requires "mem is Short and not (book is RaisedTwice)"
-        move from="Runs" to="Asked"
+        requires "mem is Short and not (book is RaisedTwice) and not (size is Promised and o is Runs) and not (size is PromisedAndAsked)"
+        move from="Runs" to="Asked" {
+            effect machine="Size" from="Promised" to="PromisedAndAsked"
+        }
         roles "pass"
     }
     action "answers" description="its pieces are at their end" {
@@ -65,6 +75,7 @@ machine "Run" {
     action "givenRoom" {
         requires "mem is Enough"
         move from="Small" to="Runs"
+        move from="Asked" to="Runs"
         roles "pass"
     }
     action "frozen" description="no answer in time, or memory runs out faster" {
@@ -111,6 +122,16 @@ machine "Run" {
         move from="Runs" to="StoppedAThirdTime"
         roles "pass"
     }
+    action "askedBeforeAnother" description="witness: only a rule that does not look at the promise enables this" {
+        requires "mem is Short and not (size is Promised and o is Runs) and size is Promised and o is Runs"
+        move from="Runs" to="AskedBeforeAnother"
+        roles "pass"
+    }
+    action "askedAgain" description="witness: only a rule that forgets it was asked enables this" {
+        requires "mem is Short and not (size is PromisedAndAsked) and size is PromisedAndAsked"
+        move from="Runs" to="AskedAgain"
+        roles "pass"
+    }
     action "ends" environment=#true {
         move from="Runs" to="Done" {
             effect machine="Notes" from="Some" to="None"
@@ -142,6 +163,26 @@ machine "Booking" {
     state "Raised" terminal=#true observe="1.25 times what it had reached"
     state "RaisedTwice" terminal=#true observe="stopped twice; no more"
     instance "book"
+}
+
+machine "Size" {
+    state "Ordinary" initial=#true terminal=#true
+    state "Promised" terminal=#true observe="over the share of the machine at which a run is promised room (§15, PM1)"
+    state "PromisedAndAsked" terminal=#true observe="it gave way once; no more"
+    instance "size"
+    action "isLarge" environment=#true {
+        requires "r is Waits and book is Predicted"
+        move from="Ordinary" to="Promised" {
+            effect machine="Promise" from="None" to="Given"
+        }
+        roles "work"
+    }
+}
+
+machine "Promise" {
+    state "None" initial=#true terminal=#true
+    state "Given" terminal=#true observe="its start is promised, also when it goes back in line"
+    instance "promise"
 }
 
 machine "Frost" {
@@ -268,4 +309,7 @@ invariant "one-has-the-run" "not ((q is GoesOn or q is RunsAll) and not (r is Mo
 invariant "no-slot-is-kept-by-a-run-that-does-nothing" "not (r is KeepsASlot) and not ((r is Frozen or r is Small or r is Back) and slot is Held)"
 invariant "booked-larger-after-a-stop" "r is Back => not (book is Predicted)"
 invariant "not-stopped-for-ever" "not (r is StoppedAThirdTime)"
+invariant "promised-is-asked-last" "not (r is AskedBeforeAnother)"
+invariant "promised-is-asked-once" "not (r is AskedAgain)"
+invariant "promise-stays" "not (size is Ordinary) => promise is Given"
 invariant "frost-only-when-frozen" "not (r is Frozen) => frost is None"

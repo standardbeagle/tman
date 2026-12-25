@@ -424,6 +424,25 @@ public class TakeBackTests : IDisposable
         Assert.Equal(2000, Measured.ToComeMb(r, T0.AddMinutes(4)));
     }
 
+    [Theory]
+    [InlineData(null, 0)]   // no history: its age again
+    [InlineData(600, 900)]  // before its median
+    [InlineData(200, 900)]  // past its median, before its p90
+    [InlineData(200, 250)]  // past its p90
+    public void ARunThatWaitedWithoutRoom_IsExpectedToEndAsMuchLater(int? median, int wall)
+    {
+        // asked for its room at minute 4 of its life, for 4 minutes: it ends when a run that started 4 minutes later does
+        RunRecord Admitted(int minutesAgo) => Run("r", 4000, but: x => (x.AdmittedUtc, x.Prediction) =
+            (T0.AddMinutes(-minutesAgo), median is { } m ? new History.Prediction { MemMb = 4000, MedianWallSeconds = m, WallSeconds = wall } : null));
+        var (waited, later) = (Admitted(9), Admitted(5));
+        waited.RoomWaitedSeconds = 240;
+
+        Assert.NotNull(Admission.PredictedEnd(waited, T0));
+        Assert.Equal(Admission.PredictedEnd(later, T0), Admission.PredictedEnd(waited, T0));
+        Assert.Equal(Measured.EndOf(later, T0), Measured.EndOf(waited, T0));
+        Assert.NotEqual(Admission.PredictedEnd(Admitted(9), T0), Admission.PredictedEnd(waited, T0));
+    }
+
     [Fact]
     public async Task SilenceBeforeAndAfterTheAsking_IsAStallWhenItIsTooLongTogether()
     {

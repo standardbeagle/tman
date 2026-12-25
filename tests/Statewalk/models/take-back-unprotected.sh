@@ -58,4 +58,19 @@ variant always-the-same not-stopped-for-ever \
 variant same-booking booked-larger-after-a-stop \
   'effect machine="Booking" from="Predicted" to="Raised"' \
   'effect machine="Booking" from="Raised" to="Raised"'
+# promised for its size, and asked before a run that could give way too
+variant promised-first promised-is-asked-last \
+  'mem is Short and not (size is Promised and o is Runs) and size is Promised and o is Runs' \
+  'mem is Short and size is Promised and o is Runs'
+# promised for its size, and asked every time
+variant promised-every-time promised-is-asked-once \
+  'mem is Short and not (size is PromisedAndAsked) and size is PromisedAndAsked' \
+  'mem is Short and size is PromisedAndAsked'
+# the stop takes the promise away: it waits like a run that never had one
+variant stop-breaks-the-promise promise-stays \
+  'effect machine="Slot" from="Held" to="Free"
+            effect machine="Booking" from="Raised" to="RaisedTwice"' \
+  'effect machine="Slot" from="Held" to="Free"
+            effect machine="Promise" from="Given" to="None"
+            effect machine="Booking" from="Raised" to="RaisedTwice"'
 exit $failed
