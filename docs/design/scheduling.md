@@ -2352,6 +2352,12 @@ both limits are settings.
     promised +7.7 ± 2.8, others +50.4 ± 24.3. With the growth rule as built (overlap 0.5, apart, keep whole) 0.33 shows nothing (+0.8 ± 5.1,
     others -1.2 ± 19.1), and at 0.5 the promised runs gain nothing (-1.5 ± 4.5) while the others wait less (-31.3 ± 4.2). That last figure is one of many
     comparisons and 0.33 does not show it, so nothing is built on it. The 32-core machine had only 7 such runs: this says little about it.
+  - *Nor does it make up for the limit on `start-now` (S6).* Simulated, 24 to 25 December on four machines, every tenth job asked for with
+    `start-now` (about 118 runs); hours waited in all against neither rule, ± the standard error over eight shaken works. The promise alone (0.33):
+    asked-for runs +0.6 ± 0.7, others -2.0 ± 7.2. The limit alone: asked-for runs +21.7 ± 1.6 (26.6 to 48.2 h, median 7 to 24 min), others
+    -12.8 ± 9.8. Both: asked-for runs +23.3 ± 0.9, others -2.8 ± 6.8. So the limit costs the asked-for runs what it is meant to cost them, and what
+    it gives the others is hardly more than the error. One stretch of days, with batches and holidays, and the simulator does not match the
+    recorded waits of most groups of runs: read the differences, not the hours.
   - *Several in turn* (`reservers-in-turn.kdl`). A reservation changes what a later run may do only while its holder is younger than `B`:
     from `B` on it drains anyway. A run waits only behind reservers that joined before it, and their clocks run side by side, so however many there
     are, their reservations add at most `B` to its wait (and the head start of a higher priority). An exclusive run was the exception: it
