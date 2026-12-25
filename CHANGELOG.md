@@ -11,15 +11,26 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **The memory of a job's containers can be reported for its hold.** They are not in the process tree a hold is measured by, so all of its booking stayed
+  "still to come". Whoever booked it may write what they hold now to `~/.tman/hold-use/<hold id>.json`; a report older than two minutes is left out, and what
+  the containers gave back counts as still to come again.
 - **A waiting run says why it does not start.** `tman queue`, `waitReason` in its `--json`, and the `still queued` line after five minutes: what it is short
   of and how much is free, what the other side of the machine uses outside bookings, which run holds the most and when that should end, or which run the
   queue is kept free for. Before, only a wait for the machine's state or a ceiling had a reason, and a plain lack of room said nothing.
+- **A booking above the cores there are right now is told so at once.** The budget follows what the other side of the machine uses, so it can fall below a
+  booking, also while it waits. The run is not refused, since the budget comes back, but its first line and its reason say it, so its owner can book less.
 - **A start that goes before an earlier waiter is recorded.** `measured.jsonl` gets `passed` with the waiter, how long it has waited and the rule that
   allowed it.
 - **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
   decided by it.
 - **`tman queue` names the run its line drains for, and why.** `drainingFor` in `--json` gives its id, name, reason and time in line. `draining` is now
   true only while such a run really holds later ones back; it also counted runs that nothing on the machine could start.
+- **A large run can reserve its queue without asking.** `scheduler { promise-share "0.33" }`: a run whose own history needs more than that share of the
+  queue's memory or cores holds the reservation from the moment it joins, as `--reserve` gives it. Off by default.
+- **When memory is short, `pressure.jsonl` says whose room would be taken back.** A `take-back` line names an agent's test run, what it holds and the CPU time
+  it has used. Nothing is asked, paused or stopped. `scheduler { take-back "off" }` ends it.
+- **When memory is short, a test run can be asked for its room and gets it back.** `scheduler { take-back "ask"; take-back-repos "mine" }`: an agent's test run
+  whose runner follows the file in `TMAN_ROOM_FILE` ends the tests it is in and waits, 10 minutes at most. Nothing is paused or ended. Off by default.
 
 ### Changed
 
@@ -35,6 +46,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A shared lock this user may not write is not taken for a busy one.** Where the wait for it ended between two readings of the clock, the pass gave up as if
+  the other side held the lock, named no reason and tried again later. The clock is read once a round now.
+- **A run keeps the note of whom it passed.** The first save by the run itself took off its record which draining waiter it had started before, by which
+  rule, and when that waiter was projected to start, so `tman predict --errors --projection` had nothing to report. No rule changes.
 - **A tman started inside a run under `limit-cpus` no longer takes the machine for as small as that run.** It read its queue's budget from the CPUs it was
   itself held to, so on a machine with a `user-reserve` the budget could be 0 cores: a `tman hold --wait` or `tman run` there waited, and started nobody
   else either, until a tman outside such a run looked at the queue. The budget is now the machine's online CPUs, or what a container's

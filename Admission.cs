@@ -581,7 +581,8 @@ public static class Admission
         record.Arbitrated = true;
         record.Waiting = null;
 
-        record.Reserve = reserve;
+        record.ReservedBySize = !reserve && alsoQueues is not { Count: > 0 } && ReservesBySize(record, cost, queue);
+        record.Reserve = reserve || record.ReservedBySize;
         // Waiting in more than one queue: the other queues are saved with the record, which is saved as a newer schema until it is
         // admitted in all of them, so an older tman never admits it on this queue alone (RunRecord.JointWaitingSchema).
         var also = alsoQueues is { Count: > 0 } ? alsoQueues.Select(a => a.Name).ToList() : null;
@@ -687,6 +688,9 @@ public static class Admission
                     $"budget {DescribeBudget(queue)}, queue-timeout {Canon.Duration(queue.Timeout)})");
                 if (record.Prediction is { } p)
                     Console.Error.WriteLine($"tman: predicted from history: {p.Why}");
+                // said at once, not after WaitReason.SaidAfter: whoever booked it can book less or go elsewhere
+                if (WaitReason.MoreThanThereAre(cost, judged) is { } more)
+                    Console.Error.WriteLine($"tman: needs {cost.Cores:0.#} cores; {more}");
                 said = true;
                 lastReport = Stopwatch.GetTimestamp();
             }
@@ -930,7 +934,10 @@ public static class Admission
             if (ExclusiveHeld(queue.Name, all)) return false;
             // nor ahead of an earlier run that holds the queue's reservation: it would hold the queue
             // the reservation drains, and the reserver would wait for it on top of everything else
-            if (holder is not null && holder.Id != candidate.Id && candidate.QueuedUtc is not null && JoinedBefore(holder, candidate))
+            // A reservation nobody asked for keeps it only up to the starvation bound: each of several large runs would hold it for its
+            // own 30 minutes, one after the other (tests/Statewalk/models/reservers-in-turn.kdl)
+            if (holder is not null && holder.Id != candidate.Id && candidate.QueuedUtc is not null && JoinedBefore(holder, candidate)
+                && !(holder.ReservedBySize && InLine(candidate, now) >= StarvationBound))
                 return false;
             if (!onlyUndrainable && !starving) return false;
         }
@@ -1393,6 +1400,25 @@ public static class Admission
                         && o.Queue == queue && !LapsedReserver(o, at) && Reaper.RunnerAlive(o))
             .OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)
             .FirstOrDefault();
+    }
+
+    /// <summary>The least `promise-share`: below it most runs would reserve, and the line would start in arrival order with room left empty.</summary>
+    internal const double MinPromiseShare = 0.2;
+
+    /// <summary>
+    /// Whether <paramref name="run"/>, joining at <paramref name="cost"/>, reserves its queue without asking (docs/design/scheduling.md §15, PM1): its
+    /// own history says it needs more than <see cref="NamedQueue.PromiseShare"/> of the queue's memory or cores. Smaller runs that fit would
+    /// else pass it until backfill-until, and a `start-now` as long as the machine's room lasts. The history has to be of this work ("key") or
+    /// this command ("shape"; "work" where the run carries no labels), never a pool's or two runs' ("pooled", "stem", "few", "job"), and what
+    /// is booked has to be that large as well: a large first ask earns nothing, nor does a history the booking was cut below. Never a hold, a service (neither has an end), an exclusive run (it drains the queue by its own rule), or a run
+    /// that waits for a slot or another queue, for which this queue would stand empty. Decided once, when it joins: an edit of the share changes
+    /// nobody's place in line. From then on it is a reservation as any other: one holder at a time, and it lapses.
+    /// </summary>
+    internal static bool ReservesBySize(RunRecord run, AdmissionCost cost, NamedQueue queue)
+    {
+        if (queue.PromiseShare is not { } share || run.Hold || run.Service || cost.Slots > 0 || run.Exclusive) return false;
+        if (run.Prediction is not { Source: "key" or "shape" or "work", WallOnly: false } own) return false;
+        return Math.Min(own.MemMb, cost.MemMb) > share * queue.MemMb || Math.Min(own.Cores, cost.Cores) > share * queue.Cores + 1e-9;
     }
 
     /// <summary>True when <paramref name="run"/> held a reservation for <see cref="MaxReservationWait"/>.</summary>

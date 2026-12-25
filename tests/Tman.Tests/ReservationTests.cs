@@ -261,6 +261,118 @@ public class ReservationTests : IDisposable
         Assert.Contains("reservation in 'q' lapsed after", said);
     }
 
+    // ---- a large run reserves without asking (`promise-share`, scheduling.md §15) ----
+
+    static History.Prediction Needs(double cores, long memMb, string source = "key") =>
+        new() { Key = "k", Source = source, Runs = 5, Cores = cores, MemMb = memMb, MedianWallSeconds = 300, WallSeconds = 450 };
+
+    [Theory]
+    [InlineData("key", 1, 3000, 1, 3000, true)]         // a third of 8g is 2703 MB
+    [InlineData("shape", 3, 500, 3, 500, true)]         // by cores alone
+    [InlineData("key", 1, 2700, 1, 2700, false)]
+    [InlineData("work", 1, 3000, 1, 3000, true)]        // the same command in its repository, no labels
+    [InlineData("pooled", 6, 6000, 6, 6000, false)]     // other work's history
+    [InlineData("few", 6, 6000, 6, 6000, false)]
+    [InlineData("key", 1, 1000, 6, 6000, false)]        // a large ask over a small history
+    [InlineData("key", 6, 6000, 1, 1000, false)]        // booked smaller than its history
+    public void ARun_ReservesForItsSize_ByItsOwnHistoryAndWhatItBooks(string source, double needCores, long needMb, double cores, long memMb, bool reserves)
+    {
+        var q = _q with { PromiseShare = 0.33 };
+        var run = Small("suite");
+        run.Prediction = Needs(needCores, needMb, source);
+        var cost = new Admission.AdmissionCost(cores, memMb);
+        Assert.Equal(reserves, Admission.ReservesBySize(run, cost, q));
+        Assert.False(Admission.ReservesBySize(run, cost, _q), "without the setting nothing reserves by itself");
+        Assert.False(Admission.ReservesBySize(run, cost with { Slots = 1 }, q));
+        foreach (var set in new Action<RunRecord>[] { r => r.Hold = true, r => r.Service = true, r => r.Exclusive = true, r => r.Prediction = null })
+        {
+            var other = Small("other");
+            other.Prediction = Needs(needCores, needMb, source);
+            set(other);
+            Assert.False(Admission.ReservesBySize(other, cost, q));
+        }
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ALargeRun_ThatDidNotAsk_DrainsItsQueueFromTheMomentItJoins()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        var big = Small("suite");
+        big.Prediction = Needs(8, 8000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(8, 8000), false, null, null, default));
+        Assert.True(big is { Reserve: true, ReservedBySize: true, ReservedUtc: not null });
+
+        // the same run, waiting still; it leaves no room for another beside it
+        Wait("large0000001", cores: 8, memMb: 8000, joinedAgo: TimeSpan.FromSeconds(1), reserve: big.Reserve);
+        Assert.False(await Claim(Small("later")), "a run of no history passed a large run a second in line");
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
+    }
+
+    /// <summary>A reservation holds only runs that joined after its holder, and only until the holder is past backfill-until, when it drains anyway: large
+    /// runs in a row add at most that to a small run's wait (tests/Statewalk/models/reservers-in-turn.kdl).</summary>
+    [UnixFact("writes records this process's runner owns")]
+    public void LargeRunsInARow_HoldASmallOneOnlyWhileOneThatJoinedBeforeItIsYoung()
+    {
+        Occupy("admitted0001", cores: 2, memMb: 5000);
+        bool SmallStarts(int firstAgo, int secondAgo, bool reserve, long largeMb = 8000)
+        {
+            foreach (var (id, ago) in new[] { ("large0000001", firstAgo), ("large0000002", secondAgo) })
+                Wait(id, cores: 2, memMb: largeMb, joinedAgo: TimeSpan.FromMinutes(ago), reserve: reserve);
+            Wait("small0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+            return AdmitsNow("small0000001");
+        }
+        Assert.True(SmallStarts(2, 1, reserve: true), "held by reservations of runs that joined after it");
+        Assert.False(SmallStarts(5, 4, reserve: true));
+        Assert.True(SmallStarts(5, 4, reserve: false));
+        Assert.True(SmallStarts(5, 4, reserve: true, largeMb: 6000), "it fits beside the reserver, which starts no later for it");
+        // the first is past backfill-until: the reservations no longer make a difference
+        Assert.False(SmallStarts(16, 4, reserve: true));
+        Assert.False(SmallStarts(16, 4, reserve: false));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void AnExclusiveRun_WaitsForAReservationMadeForSize_UpToTheStarvationBound()
+    {
+        Occupy("agenthold001", cores: 1, memMb: 512, hold: true);
+        bool ExclusiveStarts(int minutes, bool bySize)
+        {
+            var big = Wait("large0000001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(minutes + 1), reserve: true);
+            big.ReservedBySize = bySize;
+            Store.Save(big);
+            Wait("audit0000001", cores: 1, memMb: 512, joinedAgo: TimeSpan.FromMinutes(minutes), exclusive: true);
+            var all = Store.LoadLive();
+            return Admission.Admits(all.Single(r => r.Id == "audit0000001"), _q, CostOf("audit0000001"), true, all, Admission.AdmittedRuns("q", all), null);
+        }
+        Assert.False(ExclusiveStarts(4, bySize: true));
+        Assert.True(ExclusiveStarts(6, bySize: true));
+        Assert.False(ExclusiveStarts(6, bySize: false), "a reservation somebody asked for holds it to its end");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatAsked_IsNotMarkedAsReservedForItsSize()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        var big = Small("suite");
+        big.Prediction = Needs(6, 6000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(6, 6000), false, null, null, default, reserve: true));
+        Assert.True(big is { Reserve: true, ReservedBySize: false });
+    }
+
+    [Theory]
+    [InlineData("0.33", 0.33)]
+    [InlineData("0.2", 0.2)]
+    [InlineData("off", null)]
+    [InlineData("0.1", -1.0)]
+    [InlineData("1", -1.0)]
+    [InlineData("NaN", -1.0)]
+    [InlineData("33%", -1.0)]
+    public void APromiseShare_IsAShareOfTheBudget_OrOff(string value, double? share)
+    {
+        _home.WriteFile("tman.kdl", $"queue \"q\" {{ cores 8; mem \"8g\" }}\nscheduler {{ promise-share \"{value}\" }}\n");
+        if (share < 0) Assert.Contains("promise-share", Assert.Throws<FormatException>(() => Config.MachineQueues()).Message);
+        else Assert.Equal(share, Config.Queue("q").PromiseShare);
+    }
+
     // ---- one reservation per queue ----
 
     [UnixFact("writes records this process's runner owns")]
@@ -401,6 +513,27 @@ public class ReservationTests : IDisposable
         Assert.Equal(passed.DrainerStartUtc, drainer.ProjectedStartUtc);
         // about ten minutes off, when the admitted run is due to end
         Assert.InRange(drainer.ProjectedStartUtc!.Value, before.AddMinutes(9), DateTime.UtcNow.AddMinutes(11));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task TheNoteOfAPass_IsStillThere_OnceBothRunsHaveSavedTheirOwnRecords()
+    {
+        // each run goes on to save its own copy, which it read before the arbiter wrote the note
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        var drainer = Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        var lint = Small("lint", p90: TimeSpan.FromMinutes(2));
+        Assert.True(await Claim(lint));
+        var projected = Store.Load(drainer.Id)!.ProjectedStartUtc;
+        Assert.NotNull(projected);
+
+        lint.HeartbeatUtc = DateTime.UtcNow;
+        Store.Save(lint);
+        Arbiter.SaveOwn(drainer, own => own.HeartbeatUtc = DateTime.UtcNow, mustLand: true);
+
+        var passed = Store.Load(lint.Id)!.Passed;
+        Assert.Equal("reserver0001", passed?.Drainer);
+        Assert.Equal("ends-first", passed?.Rule);
+        Assert.Equal(projected, Store.Load(drainer.Id)!.ProjectedStartUtc);
     }
 
     [Fact]

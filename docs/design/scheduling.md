@@ -2334,13 +2334,22 @@ both limits are settings.
    more than one at a time.
 
 **Policy.**
-- **PM1. Eligibility.** A run is promised when its *prediction from its own history* (key or shape
-  level, not the submitter's `--cores`/`--mem` ask) books ≥ 35% of the machine's cores or memory, or its
+- **PM1. Eligibility.** A run is promised when its *prediction from its own history* (key, shape
+  or work level, not the submitter's `--cores`/`--mem` ask) books ≥ 35% of the machine's cores or memory, or its
   project declares `promise true`. A cold run, with no history of its own, is not promised, so inflating
   a first ask earns nothing. Runs of 20 to 35% get the front of the line (a 20-min head start, counted in
   INV-S4's spread), on the same history rule. Both thresholds are settings. A CI run can be promised;
   its cohort for reports stays CI (§1.3). Before its moment a promised run waits in line like any other:
   it starts early if it fits, and it drains from `B`.
+  - *First step, built and off* (`promise-share`, `Admission.ReservesBySize`): such a run gets the reservation `--reserve` gives, from the
+    moment it joins. That is a drain and not yet a moment: PM2 to PM8 do not apply, one run per queue has it, it lapses after 30 min, and it is made
+    whether or not a start can be projected. S6 protects its holder. The share is of the queue's budget, the front of the line for 20 to
+    35% is not built, and nothing turns it on before the replay shows what the other runs pay. One share does not fit all machines: over
+    22 to 24 December 0.33 promises 135 of 3,371 runs on the largest, all by memory, and about a third of the runs on the smaller ones, by cores.
+  - *Several in turn* (`reservers-in-turn.kdl`). A reservation changes what a later run may do only while its holder is younger than `B`:
+    from `B` on it drains anyway. A run waits only behind reservers that joined before it, and their clocks run side by side, so however many there
+    are, their reservations add at most `B` to its wait (and the head start of a higher priority). An exclusive run was the exception: it
+    waited for each holder's own 30 min. Behind a reservation made for size it now waits for the starvation bound at most.
 - **PM2. The moment: the next feasible interval, beside every commitment.** Each outstanding promise p
   occupies its booked cores, memory and slots over the interval `[By_p, By_p + p90_p]`; each drainer
   older than the new run occupies its booking from its projected start for its p90. On join, tman finds
@@ -2965,6 +2974,19 @@ needs to keep the growth of 2 min, not the growth of every run's whole life.
 The model is simple: a run keeps its recorded length unless the cores are full, its memory comes in over its first fifth, a part costs 10% more, a move costs nothing,
 and a Windows machine around a WSL one is not in it, so *everywhere* is an upper bound until §7 A7 counts there. A run that was cancelled while it waited is given its predicted size.
 
+**What the room of T1 costs.** A second replay, cut from a slightly later record (3,184 jobs) with each machine's own p99 of growth within 2 min kept free. Its rows compare with each other, not with the table above.
+"Sizes wrong" is with results kept and the booking corrected after a stop, two plays.
+
+| Rule | Waiting, h | p90 wait, min | Arrival to end, mean, min | Stops | Work lost, CPU-h |
+|---|---|---|---|---|---|
+| Real use, no room for growth | 132 | 8 | 8.4 | 3 | 0.1 |
+| Real use, p99 of growth kept free | 230 | 15 | 10.4 | 0 | 0 |
+| *Sizes wrong:* no room for growth | 290 and 368 | 19 and 21 | 13.0 and 16.5 | 150 and 174 | 2.7 and 3.0 |
+| *Sizes wrong:* p99 of growth kept free | 580 and 743 | 37 and 49 | 20.6 and 26.8 | 60 and 79 | 1.3 and 1.5 |
+
+Today's rule had 876 h on nearly the same record (3,582 jobs; real use 132 h, with the p99 225 h). So the p99 is the careful way in, still about a quarter of today's waiting, and it doubles the waiting to halve
+the stops. Once the net has proved itself it should come down, one machine at a time. The replay takes it that a stop always comes in time; whether it does is what the p99 is kept for.
+
 **What follows, in order of value**
 
 - **T1. Keep the growth of the reaction time, not of the whole life** (changes §13 E5's use, not the prediction). Room kept for growth is the smaller of today's sum and the machine's
@@ -2972,7 +2994,7 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
   Three limits: with a run let past a waiting head, every growth counts whole, in both projections of the head's start (INV-S2); runs under 60 s old count whole, outside the p99, since the samples were
   taken while starts were held back by the full sum; only samples with waiters make the p99, and it is never less than the largest single growth.
 - **T2. The net.** When memory is short (§7 A3's trigger), one run gives way: agents' runs before merge batches, and of those the one whose stop loses least. People's work, services, holds
-  and promised runs never. A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
+  and runs whose owner or the user reserved the room never; a run promised only for its size (PM1) comes last, once at most (*Agreed for the steps that act*). A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
   Without that last rule it starts again with the same wrong size and is stopped again.
 - **T3. Every result is kept at once.** testwalk's recorded pieces are the checkpoint that R1 said tests lack. So a test run is first asked to stop at the end of a piece; freezing is the short emergency brake. A runner notes each passed test on disk as it ends. A run cut short is gone on from: same inputs, only passes, one holder at a time, and only a run that did not come to its
   end. A finished run clears its notes, so a suite run twice runs twice. First built in dev-setup's pytest runner; for other suites it belongs in testwalk (`resume`, its `batches.jsonl`), not in tman.
@@ -2989,6 +3011,28 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
   Measured once, 25 December, on the 32-core machine, for a test process of 907 MB: frozen in 4 ms; 4.7 s to push it down to 120 MB of RAM (110 of them the compressed copy of what lay in swap); a run of 700 MB
   went through in that room under a cap of 1.2 GB for both; first sign of life 0.6 s after the thaw; nothing was killed. Its swap was at its cap of 900 MB, so swap, not time, is the limit.
 
+**Agreed for the steps that act** (25 December). Two steps, each its own change, both off by default and only for the repositories the machine's config lists.
+
+*First, ask only.* The run's room file goes to 0, and gets its room back when the shortage ends. Nothing is frozen or stopped, so a run that does not answer costs nothing but the line that says so.
+
+- *Whose runs.* Only a run labelled `by=agent`. fleet-run writes it when it finds an agent's session, or when who started the operation says so. The `agent` label proves nothing, since every run has one: of 45 test runs in line on two machines
+  only 3 named a session. Without the mark a run is the user's. Holds, builds and e2e runs are not asked; when nobody can be, the line gives the memory held per kind, a nested run's once.
+- *Who follows.* The runner writes its pid and that process's start time to `runs/<id>.follows` and deletes it at the end. tman believes it only while that very process lives and belongs to the run; a bare file would outlive its reader,
+  and the second command of a run would seem to follow. Not following is left alone.
+- *Whose owner waits for it* inside another booking (`OuterId`, `ProvenWithin`): left alone, since stopping it fails its owner's step. An `OuterId` on the machine's other side counts as live, for this store cannot see it end.
+- *Promised for its size:* not asked in this step.
+
+*Then, stop.* One that follows but does not answer in time is frozen, or stopped where a freeze is no good (a counted slot, short swap).
+
+- *The run comes back by itself, and tman does it:* the `tman run` that supervises it stays, takes its old place in line with 1.25 times what it had reached, and starts the same command with `TMAN_RESTART` set, which tells the test runner to go on from its notes.
+  tman holds the place, the booking and the promise; fleet-run would join as a new run, and could not do it for one it did not start. fleet-run sees one run that takes longer. It acts only when the machine itself is gone.
+  Only a run that follows its room file comes back like this, for only its command is known to go on where it was.
+- *Its clocks.* `max-time` counts all its starts together, without the waits between them. `queue-timeout` never ends a run that was given back: it would lose its place for having made room.
+- *Promised for its size:* only when no other run may give way, at most once, and it keeps its place and its promise. Having just started it has worked least, so the usual choice would take the one that waited longest, every time.
+- *The record.* Two lines in the stop log with the run's id: one before the stop, one with what came of it (ended, frozen, no answer). After a crash between them the first alone says that a stop was meant.
+
+Before either acts, the numbers of the watching step are looked at.
+
 **Invariants**
 
 - `INV-T1 frozen-first`: while a run is frozen, no other finite run is admitted on that machine by measured room. So nobody starves behind the net, and INV-S1's bound counts a frozen run as in line.
@@ -2996,8 +3040,31 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
 - `INV-T3 proved-stays`: a stopped run's passed tests are not lost, except the one being written.
 - `INV-T4 only-its-own-inputs`: a kept result is used only for the inputs it was made with.
 - `INV-T5 one-holder`: of two runs that would go on from the same notes, one does; the other runs everything.
-- `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 and the promises are untouched: T2 only takes work
+- `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 are untouched, and so are the promises, but for the one stop of a run promised for its size, which keeps its promise: T2 only takes work
   back when memory is short, and T1 changes a figure in the measured room, not the line.
+
+- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
+  (`take-back-unprotected.sh`). It stands before the code: no tman takes work back yet.
+
+**Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
+
+- *The file is the only record of the asking.* Whoever watches gives back what it finds asked, so a watcher that takes over ends what another began.
+- *A wait has an end of its own:* 10 min, kept by the run's own tman, since the next watcher may be an older one that knows nothing of the file. Then the run is not asked again for 10 min.
+- *A run that waits looks stalled.* The time counts neither as a stall nor toward `max-time`. Its history still learns the longer duration; that is a known error, on the side of caution.
+  So is this: a run that gives no answer works on while its `max-time` stands still, up to 10 of every 20 min. The stall clock stands still too, it does not begin again: a hung run is still ended.
+- *What it held stays its own.* The run's record says what it held and how long it was without (`roomHeldMb`, `roomWaitedSeconds`). Measured admission charges it at least that much, and the cores it booked,
+  until it holds as much again, 10 min at most, and leaves the wait out of its age. Without this a run past 1.5 times its median came back to a room that was offered to the line.
+
+The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, four variants that must fail.
+
+**A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
+From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the
+median and 5.5 GB at most (the machine's total once a minute, starts and ends included, so an estimate). By that measure it had room at half of the looks, the first 12 min after it joined. Three rules follow:
+
+- *(a) Large runs are promised without asking.* This is PM1, with its share at a third or 35%, by the run's own history.
+- *(b) `start-now` never delays a promised start; only the user can.* S6 says so and is only recorded where the machine has no window key. It also refuses nothing while the protected waiter has no
+  projected start, and this one had none. A promise has a moment of its own, so (a) closes that gap. It must not be closed by refusing everyone behind a waiter that nothing will ever start (S6, *Never refused*).
+- *(c) Who passed whom is kept.* The note of a pass must still be on the record after the waiter takes its admission over (`Arbiter.Adopt`), or no report can say why a run waited.
 
 **How others do it.** Borg lets a reservation fall towards real use plus a margin after 300 s, runs about a fifth of its work in the room this gives back, and when a machine runs out ends tasks from the lowest priority up
 ([paper](https://research.google.com/pubs/archive/43438.pdf), §5.5, §6.2). Kubernetes ranks by use over request and by priority, and waits before it calls pressure over, against swinging
@@ -3059,7 +3126,8 @@ The model (`service`, `piece`, `connections`) must show: no connection held by a
 
 A run named a file in `TMAN_ROOM_FILE` reads there what it may use now: `{"cores": 4, "memMb": 2048, "now": false}`, replaced whole by rename. testwalk follows it between two pieces, or at once with `now`, down to no piece at all, and up again.
 This is T2's first step for suites whose runner understands it. For them it is better than a freeze: the memory is really given back, no test's own timer runs on, and what had reported stands.
-tman must give room again or stop the run; a run left at nothing is `frozen` in the sense of INV-T1 and INV-T2.
+tman must give room again or stop the run. A run left at nothing holds next to nothing, so it is not `frozen` in the sense of INV-T1: it counts as in line, at the
+age it had, and a later run passes it as it would any waiter of that age (INV-S2). One that holds a counted slot or a service is not left waiting but stopped.
 
 ### 21.5 Swap for frozen runs
 

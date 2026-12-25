@@ -94,6 +94,8 @@ public sealed class PressureState
     /// <summary>What every admission books, beside <see cref="LimitMb"/>. A reading only: bookings above the limit close nothing.</summary>
     public long? BookedMb { get; set; }
     public List<Span> Holds { get; set; } = [];
+    /// <summary>What <see cref="TakeBack"/> has worked out for the shortage of memory going on now; null when there is none.</summary>
+    public Shortage? Shortage { get; set; }
 
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
@@ -238,7 +240,7 @@ internal partial class PressureJson : JsonSerializerContext;
 /// Watches one side of one computer for trouble, so that nothing new is started into it. There is no daemon: every `tman
 /// run`, while it waits and while it runs, and every `tman watch` offers to be the watcher; one holds a lock, and the
 /// kernel hands it on when that one dies. It samples every <see cref="Every"/> and writes <see cref="PressureState"/>, which
-/// each admission pass reads. It ends nothing, pauses nothing, and changes no booking or size.
+/// each admission pass reads. It ends nothing and changes no booking or size; with `take-back "ask"` it asks a run for its room (<see cref="TakeBack"/>).
 /// <para>
 /// WHOSE TROUBLE. Memory is split between Windows and WSL, so a WSL distro short of memory closes only itself. Windows short
 /// of memory closes both sides, because the distro's memory comes out of the same machine. The CPU is shared, so trouble
@@ -325,6 +327,7 @@ public sealed class Watcher : IDisposable
                     }
                     if (held is not null && !Wanted(switches))
                     {
+                        TakeBack.GiveAllBack(Store.LoadLive(), state, "this machine's memory is no longer watched", Clock.UtcNow);
                         PressureState.Write(new PressureState { AtUtc = Clock.UtcNow, Holds = Close(state.Holds, Clock.UtcNow) });
                         Wake();
                         held.Dispose();
@@ -333,8 +336,10 @@ public sealed class Watcher : IDisposable
                     if (held is not null && PressureSource.Take() is { } sample && judge!.Add(sample))
                     {
                         var now = Clock.UtcNow;
-                        var (expected, limit, booked) = MemoryAhead(Store.LoadLive(), now);
+                        var live = Store.LoadLive();
+                        var (expected, limit, booked) = MemoryAhead(live, now);
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
                         HostLoad.PublishPressure(state);
                         if (opened) Wake();
@@ -460,7 +465,8 @@ public sealed class Watcher : IDisposable
     /// One line per change in <c>pressure.jsonl</c>, cut to its newest half past <see cref="LogCapBytes"/>. A pass adds a line
     /// for each run a gate that only observes would have kept waiting (<see cref="Arbiter.Pass"/>).
     /// </summary>
-    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null)
+    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null,
+        Action<JsonObject>? more = null)
     {
         var line = new JsonObject
         {
@@ -468,6 +474,7 @@ public sealed class Watcher : IDisposable
             ["reading"] = s.Reading?.Describe(), ["expectedMb"] = s.ExpectedMb, ["limitMb"] = s.LimitMb, ["bookedMb"] = s.BookedMb,
         };
         if (run is not null) (line["run"], line["name"]) = (run.Id, run.Name);
+        more?.Invoke(line);
         try
         {
             File.AppendAllText(LogPath, line.ToJsonString() + "\n");

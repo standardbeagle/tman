@@ -585,6 +585,14 @@ Every start that goes before an earlier waiter is recorded as `passed` in `measu
 (`behindCount`) and the rule that allowed it (`why`). Not recorded: a hold for work that already runs, a pass in a second queue the run also books,
 and going before a waiter that its class or another queue's slot holds back.
 
+**Large runs without asking.** `scheduler { promise-share "0.33" }` gives a run the reservation as it joins, without `--reserve`, when it
+needs more than that share of its queue's memory or cores: by the history of this work or this command, and by what it books. The share is
+the machine's own to choose: on a queue of 4 cores a run of 2 is already half of it, on one of 32 almost none is large by its cores. A run with
+no such history, a hold, a service, an exclusive run and one that waits for a slot do not get it. It is a reservation as any other (one per queue,
+30 minutes), and `tman queue --json` says `reservedBySize`. Several in a row hold a smaller run back no longer than `backfill-until` in all: it waits
+only behind those that joined before it, and one past `backfill-until` drains the queue without a reservation too. An exclusive run waits
+behind them for 5 minutes at most. Off unless the machine sets it; from 0.2 to under 1.
+
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
 
 ```
@@ -829,6 +837,16 @@ the CPU, one small job (1 core, 1 GB) is tried every 10 minutes. Nothing is paus
 running is always admitted, and the time a line was held does not count toward a waiter's starvation bound. If the
 watching tman dies another takes over, and a judgement older than 30 seconds closes nothing.
 
+While memory is short, `pressure.jsonl` also gets a `take-back` line, `would ask` or `would stop`, naming the agent's test run whose room would be taken
+back, with what it holds and the CPU time that would be at stake; another follows each 30 seconds until those named would cover it. Nothing is asked or stopped: the
+record is there to judge the idea by (docs/design/scheduling.md §20). `take-back "off"` in the same block ends it.
+
+`take-back "ask"` with `take-back-repos "mine"` goes one step further, for test runs labelled `by=agent` and `repo=mine` only. Such a run finds a file named in
+`TMAN_ROOM_FILE`. While memory is short tman writes `{"cores":0,"memMb":0,"now":false}` there; a test runner that follows the file (testwalk does) ends the tests it is in, holds nothing,
+and goes on when the file no longer says so: once the shortage is over, after 10 minutes at the latest, and then not again for 10 minutes. That time counts neither as a stall nor
+toward `max-time`. A runner says that it follows the file in `<id>.follows` beside it (`{"pid":1,"startTicks":2}`); one that does not is never asked. Nothing is paused or ended. The log then has `asked`,
+`no answer` and `room back`.
+
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
 
@@ -866,7 +884,10 @@ two such runs booked 3 GB, used 200 MB and held 5 GB of the room for their whole
 runners' recorded need curves: of the runs still going at 5 minutes, under 1% later needed more than 2.5 times what they had by
 then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it ends (`needAtChargeMb`, `k`, `chargedMb`,
 `finalNeedMb`, `outgrown`), so how often a run outgrows it is measured; `observe` logs those lines and charges the booking. A hold of running work is in use already: after ten minutes it may grow by a
-quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). Work booked here
+quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). A hold is measured by its
+owner's process tree, which does not show a job's containers; whoever booked it can report their memory in `~/.tman/hold-use/<hold id>.json`
+(`{"at": "<time>", "memNowMb": 2100}`, written to another name and renamed into place at least once a minute, removed after the job).
+A report older than two minutes, or of more than the machine has, is left out, and what the containers no longer hold counts as still to come. Work booked here
 that runs on the other surface (`on=peer`) is charged its whole booking: neither side measures it. A waiter is judged at its prediction where it has one, not at a
 flag or floor booked over it.
 

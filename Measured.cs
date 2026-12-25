@@ -19,7 +19,8 @@ namespace Tman;
 /// when there is one, else its whole predicted peak until it has run 1.5 × its median duration. A run with no prediction may still
 /// take its booking until it has run 5 minutes, then 2.5 times the most it has needed so far, if that is less (<see cref="ShownCharge"/>). A hold of running work is in use already; one older than <see cref="HoldSettle"/> may grow by a quarter of what it
 /// booked over what it was measured to use, and one whose memory has been level for <see cref="HoldUsage.LevelAfter"/> by nothing. A CI job's
-/// hold is taken at what that job's past holds used (<see cref="History.PredictJob"/>), not at its booking.
+/// hold is taken at what that job's past holds used (<see cref="History.PredictJob"/>), not at its booking. A run that was asked for
+/// its room (<see cref="TakeBack"/>) may still take all it held then, until it holds it again.
 /// </para>
 /// <para>
 /// IT NEVER OUTRANKS TROUBLE. With no fresh judgement of the machine (<see cref="PressureState"/>), while the machine is struggling for
@@ -49,22 +50,31 @@ public static class Measured
     internal static long ToComeMb(RunRecord r, DateTime now)
     {
         var booked = r.AdmittedMemMb ?? 0;
-        var age = r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero;
+        var age = WorkedFor(r, now);
         if (r.Hold)
         {
             // a virtual machine by what it has now, not by its peak: started again, it takes the same memory a second time
             var seen = Admission.VmOf(r) is null ? HoldUsage.Reported(r).PeakMemMb : HoldUsage.VmMemMb(r, now) ?? 0;
-            if (HoldUsage.Level(r, now)) return 0;
             // a hold of work already running is in use already; a new one may not have started its work yet, and takes what its job has taken before
-            var rest = Math.Max(0, (r.Prediction is { Source: "job", MemMb: > 0 } job ? Math.Min(booked, job.MemMb) : booked) - seen);
-            return Settled(r, age) ? rest / 4 : rest;
+            var claim = r.Prediction is { Source: "job", MemMb: > 0 } job ? Math.Min(booked, job.MemMb) : booked;
+            var rest = HoldUsage.Level(r, now) ? 0 : Math.Max(0, claim - seen);
+            // what its containers gave back since the peak is not in use: all of it may be taken again
+            return Math.Min(claim, (Settled(r, age) ? rest / 4 : rest) + HoldUsage.GoneMb(r));
         }
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
         var growth = n + (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
         var peak = RestPeak(r, age) ?? ShownCharge(r, age, n) ?? booked;
-        return Math.Max(0, Math.Max(growth, peak) - n);
+        return Math.Max(0, Math.Max(Math.Max(growth, peak), KeptMb(r, now)) - n);
     }
+
+    /// <summary>How long an admitted run has run, without the time it was asked to hold nothing (<see cref="RoomFile"/>): it got no further then.</summary>
+    internal static TimeSpan WorkedFor(RunRecord r, DateTime now) =>
+        r.AdmittedUtc is { } at ? now - at - TimeSpan.FromSeconds(r.RoomWaitedSeconds ?? 0) : TimeSpan.Zero;
+
+    /// <summary>What is kept for a run that was asked for its room, MB: all it held then, until it holds that again or <see cref="RoomFile.Rest"/> is over.</summary>
+    static long KeptMb(RunRecord r, DateTime now) =>
+        r.RoomHeldMb is { } held && !(now - r.RoomBackUtc >= RoomFile.Rest) ? held : 0;
 
     /// <summary>
     /// What a run nothing predicts may still reach, once it has run <see cref="YoungChargeSettings.After"/> (scheduling.md §13 E5a):
@@ -170,12 +180,14 @@ public static class Measured
     internal static double ToComeCores(RunRecord r, DateTime now)
     {
         var booked = r.AdmittedCores ?? 0;
-        var age = r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero;
+        var age = WorkedFor(r, now);
         if (r.Hold)
         {
             var rest = Math.Max(0, booked - HoldUsage.Reported(r).PeakCores);
             return HoldUsage.IdleSince(r, now) is not null ? 0 : Settled(r, age) ? rest / 4 : rest;
         }
+        // one that was asked for its room comes back to its cores too
+        if (KeptMb(r, now) > 0) return Math.Max(0, booked - (r.CurrentCores ?? 0));
         return r.CurrentCores is not null && age >= Warmup ? 0 : booked;
     }
 
