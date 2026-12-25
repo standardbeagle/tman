@@ -3005,6 +3005,67 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
 ([article](https://engineering.fb.com/2022/06/20/data-infrastructure/transparent-memory-offloading-more-memory-at-a-fraction-of-the-cost-and-power/)). Bazel keeps results by the hash of an action's inputs
 ([docs](https://bazel.build/remote/caching)).
 
+## 21. What a piece needs, and one pool of machines (proposed 25 December 2026)
+
+Section 20 takes work back. This section says what a piece of work may ask for, and how our machines and GitHub's hosted ones become one pool. The user
+approved the direction on 25 December. Nothing in it is built yet unless it says so.
+
+**Who does what.** testwalk cuts the suite, knows what each piece needs, records its result. tman decides which piece starts when and where, and takes room back.
+There is no second scheduler: a machine's tman is the only one that admits work there.
+
+### 21.1 Needs
+
+| Need | Kind | How it is met |
+|---|---|---|
+| cores, memory, disk | an amount | measured per piece, admitted by real use (T1, T2) |
+| system (Linux, Windows, macOS), toolchain and version, browser, Docker, GPU | a fact about the machine | matched: a machine takes only what it can run |
+| a port | an amount of one | the piece gets a free one; it never names a number |
+| something there is one of | a class with one place (§6.1) | taken with the booking, all or none (§9), never waited for while holding |
+| a service: Postgres, SQL Server, MySQL, Redis, SMTP | an amount of connections | §21.2 |
+
+- `INV-N1 told-at-once`: a need that no machine in the pool can ever meet is an error when the run is submitted, with the need named. It never waits.
+  A need that a known machine meets, but which is off at the moment, waits and says for which machine.
+- `INV-N2 all-or-none`: a piece takes everything it needs in one step or nothing. That is what ended the gridlock of runs that held a booking while they waited for a database (§9, §8).
+
+### 21.2 Services
+
+testwalk already has Postgres and Keycloak this way: one container per host on loopback, a database per run cloned from a template, logins made on the host. That is kept and widened.
+
+- *Life.* Off, starting, healthy, idle, stopping. The first piece that needs it starts it. Nothing is given an address before the health check passes.
+  It stays warm for 10 min after its last piece (a first figure, to be measured), then stops. After a crash the next look finds it by its label and either takes it over or removes it.
+- *Shared, but not mixed.* Each piece gets a database (Redis: a key prefix or a numbered database; SMTP: a mailbox) of its own, cloned from the template its migrations made once.
+- *Connections are an amount.* A server with 100 connections, 10 kept for administration, and pieces that say 8 each, takes 11 pieces. The next one waits like one that lacks memory.
+  A piece's login is limited to the number it said, so one that says too little fails itself and not its neighbours.
+- *Its room counts.* The service books its own measured memory as soon as it starts; a piece that would start it needs that room too.
+- *Whose it is.* Only containers this system made, known by its label. Never a project's own database, another container on the machine, or a client's or production database.
+- *How a piece gets it.* Address and a throwaway login in its environment. The login ends with the piece.
+
+**A stop and a freeze.** A piece with a service is **stopped, not frozen**. Frozen, it would keep its connections, and its open transaction would keep locks and old rows for everybody on that server for as
+long as it lies there (P3). Stopping costs one piece. A piece that goes on, or runs again, gets a **fresh** database: what a stopped one left half written is never read.
+The model (`service`, `piece`, `connections`) must show: no connection held by a stopped piece, no service stopped under a running piece, no database used twice, and the variant that freezes instead must fail.
+
+### 21.3 GitHub's machines as part of the pool
+
+- *Which work.* Public repositories only. Contents are read-only, there are no secrets, and a fork's run gains nothing by it.
+- *How it takes pieces.* A job per lane of pieces, started with the list it is to run. Its results come back as the run's own artifacts, in the same form as ours, with commit and toolchain. A piece whose
+  result does not come back has not run.
+- *Network.* A piece there never reaches into our network: no tunnel, no open port, no login of ours. A database it needs is a service container on that runner. What can only be tested against something of ours stays here.
+- *When.* Work goes there when our own wait is expected to be longer than the hosted start plus the fresh machine's setup. A cap on lanes at once keeps the other repositories' checks moving.
+- *What exists.* BeagleTerm's merge batches are moving there already: Windows gave its verdict in 13 min against a median of 54, and the Linux integration tests took 12 min for the whole job, where the wait on our own machine alone was a
+  median of 9 (one hosted round each). That path stays as it is; the pool adds the other suites and the shared report.
+- *Known traps.* A cache saved on our runners does not unpack there. Tests that depended on the temp folder's length or on the account's shell profile failed there and were fixed.
+
+### 21.4 Going down and up under way
+
+A run named a file in `TMAN_ROOM_FILE` reads there what it may use now: `{"cores": 4, "memMb": 2048, "now": false}`, replaced whole by rename. testwalk follows it between two pieces, or at once with `now`, down to no piece at all, and up again.
+This is T2's first step for suites whose runner understands it. For them it is better than a freeze: the memory is really given back, no test's own timer runs on, and what had reported stands.
+tman must give room again or stop the run; a run left at nothing is `frozen` in the sense of INV-T1 and INV-T2.
+
+### 21.5 Swap for frozen runs
+
+The 32-core machine already compresses what it swaps (zswap with zstd): on 25 December 907 MB of pages lay in 192 MB of RAM. A zram device would compress the same pages a second time, so it is not added.
+What limits a freeze is the 8 GB swap file itself, because every compressed page also needs a place there. If the net shows that it runs full, a second swap file is added and removed at run time. Until then a run that would not fit is stopped, with its results kept.
+
 ---
 
 ## Appendix A. Evidence index
