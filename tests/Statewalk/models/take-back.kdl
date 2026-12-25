@@ -1,0 +1,271 @@
+// Taking work back when memory runs short, and giving it back its place (docs/design/scheduling.md §20, T2 and T3, and §21.4).
+// A proposal: no tman does this yet. The model is here first, so the code has something to be held against.
+//
+// One run r that keeps its results (testwalk, with --resume), another run o, and the machine they share. When memory is short r is asked
+// for its room (the room file, §21). It ends the pieces it is in and goes on with no process at all ("Small"), and gets room again later.
+// A run that does not answer in time is frozen, for 5 minutes at most, or stopped: it is back in line with a larger booking, and what it
+// had proved is on disk. If its machine goes, another machine goes on from there.
+//
+// The rules, each needed (take-back-unprotected.sh takes one away at a time, and the check must then fail):
+//   while a run is frozen, nobody else starts by measured room: the room it left is the room it comes back to   (INV-T1)
+//   a frozen run can always be stopped; it never waits for a thaw that cannot come                                (INV-T2)
+//   a stop leaves the notes alone                                                                                (INV-T3)
+//   of two runs that would go on from the same notes one does, also when the lost machine comes back             (INV-T5)
+//   a run that holds a counted slot (a database) is stopped, never frozen or left waiting: it would keep it from others
+//   a stopped run is booked larger, and one that was stopped twice is not chosen again: it would never end
+// Not modelled: whom of several to choose, how much is short, the 5 minutes themselves (only that they may pass), a tman that dies while
+// a run is frozen (the kernel keeps it frozen, and the next tman reads that), and copying the notes to the other machine.
+model "take-back"
+fixture "a-run-that-keeps-its-results"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Memory" {
+    state "Enough" initial=#true terminal=#true
+    state "Short" terminal=#true observe="§7 A3's trigger"
+    instance "mem"
+    action "runsShort" environment=#true {
+        requires "r is Runs"
+        move from="Enough" to="Short"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="in line; not stopped for memory"
+    state "Runs"
+    state "Asked" observe="its room file says 0; it ends the pieces it is in"
+    state "Small" observe="alive, no piece and no driver process; counts as in line"
+    state "Frozen" observe="cgroup.freeze, its memory pushed to swap"
+    state "Back" observe="stopped; in line again, at its old place"
+    state "Gone" observe="its machine is gone"
+    state "Moved" terminal=#true observe="another machine has it"
+    state "Done" terminal=#true observe="came to its end"
+    state "KeepsASlot" terminal=#true observe="witness: frozen or left waiting with a counted slot"
+    state "StoppedAThirdTime" terminal=#true observe="witness"
+    instance "r"
+    action "starts" {
+        requires "mem is Enough and host is Up"
+        move from="Waits" to="Runs"
+        move from="Back" to="Runs"
+        roles "pass"
+    }
+    action "asked" {
+        requires "mem is Short and not (book is RaisedTwice)"
+        move from="Runs" to="Asked"
+        roles "pass"
+    }
+    action "answers" description="its pieces are at their end" {
+        requires "not (slot is Held)"
+        move from="Asked" to="Small" {
+            effect machine="Memory" from="Short" to="Enough"
+        }
+        roles "work"
+    }
+    action "givenRoom" {
+        requires "mem is Enough"
+        move from="Small" to="Runs"
+        roles "pass"
+    }
+    action "frozen" description="no answer in time, or memory runs out faster" {
+        requires "mem is Short and not (slot is Held)"
+        move from="Asked" to="Frozen" {
+            effect machine="Memory" from="Short" to="Enough"
+            effect machine="Frost" from="None" to="Young"
+        }
+        roles "pass"
+    }
+    action "thawed" {
+        requires "mem is Enough and not (o is Runs) and frost is Young"
+        move from="Frozen" to="Runs" {
+            effect machine="Frost" from="Young" to="None"
+        }
+        roles "pass"
+    }
+    action "stopped" {
+        requires "slot is Held and mem is Short"
+        move from="Asked" to="Back" {
+            effect machine="Memory" from="Short" to="Enough"
+            effect machine="Slot" from="Held" to="Free"
+            effect machine="Booking" from="Raised" to="RaisedTwice"
+            effect machine="Booking" from="Predicted" to="Raised"
+        }
+        roles "pass"
+    }
+    action "stoppedFrozen" description="after 5 minutes at the latest" {
+        move from="Frozen" to="Back" {
+            effect machine="Frost" from="Young" to="None"
+            effect machine="Frost" from="Old" to="None"
+            effect machine="Booking" from="Raised" to="RaisedTwice"
+            effect machine="Booking" from="Predicted" to="Raised"
+        }
+        roles "pass"
+    }
+    action "keepsASlot" description="witness: only a rule that does not look at the slot enables this" {
+        requires "not (slot is Held) and slot is Held"
+        move from="Asked" to="KeepsASlot"
+        roles "pass"
+    }
+    action "stoppedAThirdTime" description="witness: only a rule that chooses the same run for ever enables this" {
+        requires "mem is Short and not (book is RaisedTwice) and book is RaisedTwice"
+        move from="Runs" to="StoppedAThirdTime"
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="Runs" to="Done" {
+            effect machine="Notes" from="Some" to="None"
+            effect machine="Memory" from="Short" to="Enough"
+            effect machine="Slot" from="Held" to="Free"
+        }
+        move from="Asked" to="Done" {
+            effect machine="Notes" from="Some" to="None"
+            effect machine="Memory" from="Short" to="Enough"
+            effect machine="Slot" from="Held" to="Free"
+        }
+        roles "work"
+    }
+}
+
+machine "Slot" {
+    state "Free" initial=#true terminal=#true
+    state "Held" terminal=#true observe="r holds a counted slot: a database of its own"
+    instance "slot"
+    action "takesSlot" environment=#true {
+        requires "r is Runs"
+        move from="Free" to="Held"
+        roles "work"
+    }
+}
+
+machine "Booking" {
+    state "Predicted" initial=#true terminal=#true
+    state "Raised" terminal=#true observe="1.25 times what it had reached"
+    state "RaisedTwice" terminal=#true observe="stopped twice; no more"
+    instance "book"
+}
+
+machine "Frost" {
+    state "None" initial=#true terminal=#true
+    state "Young" terminal=#true
+    state "Old" terminal=#true observe="5 minutes are over"
+    instance "frost"
+    action "ages" environment=#true {
+        requires "r is Frozen"
+        move from="Young" to="Old"
+        roles "work"
+    }
+}
+
+machine "Proof" {
+    state "Nothing" initial=#true terminal=#true
+    state "Proved" terminal=#true observe="a test passed"
+    instance "proof"
+    action "passes" environment=#true {
+        requires "r is Runs or r is Asked"
+        move from="Nothing" to="Proved" {
+            effect machine="Notes" from="None" to="Some"
+        }
+        roles "work"
+    }
+}
+
+machine "Notes" {
+    state "None" initial=#true terminal=#true
+    state "Some" terminal=#true observe="that pass is on disk"
+    instance "notes"
+}
+
+machine "Other" {
+    state "Waits" initial=#true
+    state "Runs"
+    state "Done" terminal=#true
+    state "StartedOverAFrozenRun" terminal=#true observe="witness: it has the room the frozen run must come back to"
+    instance "o"
+    action "otherStarts" {
+        requires "host is Up and mem is Enough and not (r is Frozen)"
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+    action "otherStartsOverAFrozenRun" description="witness: only a rule that forgets the frozen run enables this" {
+        requires "host is Up and mem is Enough and not (r is Frozen) and r is Frozen"
+        move from="Waits" to="StartedOverAFrozenRun"
+        roles "pass"
+    }
+    action "otherEnds" environment=#true {
+        move from="Runs" to="Done"
+        roles "work"
+    }
+}
+
+machine "Host" {
+    state "Up" initial=#true terminal=#true
+    state "Down" terminal=#true
+    instance "host"
+    action "goes" environment=#true {
+        requires "o is Done and not (frost is Old)"
+        move from="Up" to="Down" {
+            effect machine="Run" from="Runs" to="Gone"
+            effect machine="Run" from="Asked" to="Gone"
+            effect machine="Run" from="Small" to="Gone"
+            effect machine="Run" from="Frozen" to="Gone"
+            effect machine="Run" from="Back" to="Gone"
+            effect machine="Run" from="Waits" to="Gone"
+            effect machine="Memory" from="Short" to="Enough"
+            effect machine="Slot" from="Held" to="Free"
+            effect machine="Frost" from="Young" to="None"
+            effect machine="Frost" from="Old" to="None"
+        }
+        roles "work"
+    }
+    action "comesBack" environment=#true {
+        requires "not (r is Gone)"
+        move from="Down" to="Up"
+        roles "work"
+    }
+    action "comesBackToItsRun" environment=#true description="nobody took it: it is in line again" {
+        requires "r is Gone"
+        move from="Down" to="Up" {
+            effect machine="Run" from="Gone" to="Waits"
+        }
+        roles "work"
+    }
+}
+
+machine "Elsewhere" {
+    state "Idle" initial=#true terminal=#true observe="no other machine has the run"
+    state "GoesOn" observe="another machine runs what the notes do not name"
+    state "RunsAll" observe="another machine runs everything: there are no notes"
+    state "Done" terminal=#true
+    instance "q"
+    action "takesTheRest" {
+        requires "notes is Some and (r is Gone or r is Back)"
+        move from="Idle" to="GoesOn" {
+            effect machine="Run" from="Gone" to="Moved"
+            effect machine="Run" from="Back" to="Moved"
+        }
+        roles "pass"
+    }
+    action "takesAll" {
+        requires "notes is None and (r is Gone or r is Back)"
+        move from="Idle" to="RunsAll" {
+            effect machine="Run" from="Gone" to="Moved"
+            effect machine="Run" from="Back" to="Moved"
+        }
+        roles "pass"
+    }
+    action "elsewhereEnds" environment=#true {
+        move from="GoesOn" to="Done" {
+            effect machine="Notes" from="Some" to="None"
+        }
+        move from="RunsAll" to="Done"
+        roles "work"
+    }
+}
+
+invariant "nobody-starts-over-a-frozen-run" "not (o is StartedOverAFrozenRun)"
+invariant "proved-stays" "proof is Proved and not (r is Done or q is Done) => notes is Some"
+invariant "one-has-the-run" "not ((q is GoesOn or q is RunsAll) and not (r is Moved))"
+invariant "no-slot-is-kept-by-a-run-that-does-nothing" "not (r is KeepsASlot) and not ((r is Frozen or r is Small or r is Back) and slot is Held)"
+invariant "booked-larger-after-a-stop" "r is Back => not (book is Predicted)"
+invariant "not-stopped-for-ever" "not (r is StoppedAThirdTime)"
+invariant "frost-only-when-frozen" "not (r is Frozen) => frost is None"

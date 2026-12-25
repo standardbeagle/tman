@@ -3003,6 +3003,18 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
 - `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 and the promises are untouched: T2 only takes work
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
+- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eight variants, each without one rule, must fail
+  (`take-back-unprotected.sh`). It stands before the code: no tman takes work back yet.
+
+**A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
+From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the
+median and 5.5 GB at most (the machine's total once a minute, starts and ends included, so an estimate). By that measure it had room at half of the looks, the first 12 min after it joined. Three rules follow:
+
+- *(a) Large runs are promised without asking.* This is PM1, with its share at a third or 35%, by the run's own history.
+- *(b) `start-now` never delays a promised start; only the user can.* S6 says so and is only recorded where the machine has no window key. It also refuses nothing while the protected waiter has no
+  projected start, and this one had none. A promise has a moment of its own, so (a) closes that gap. It must not be closed by refusing everyone behind a waiter that nothing will ever start (S6, *Never refused*).
+- *(c) Who passed whom is kept.* The note of a pass must still be on the record after the waiter takes its admission over (`Arbiter.Adopt`), or no report can say why a run waited.
+
 **How others do it.** Borg lets a reservation fall towards real use plus a margin after 300 s, runs about a fifth of its work in the room this gives back, and when a machine runs out ends tasks from the lowest priority up
 ([paper](https://research.google.com/pubs/archive/43438.pdf), §5.5, §6.2). Kubernetes ranks by use over request and by priority, and waits before it calls pressure over, against swinging
 ([docs](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/)). Meta pushes memory out in small steps, less as pressure rises
@@ -3063,7 +3075,8 @@ The model (`service`, `piece`, `connections`) must show: no connection held by a
 
 A run named a file in `TMAN_ROOM_FILE` reads there what it may use now: `{"cores": 4, "memMb": 2048, "now": false}`, replaced whole by rename. testwalk follows it between two pieces, or at once with `now`, down to no piece at all, and up again.
 This is T2's first step for suites whose runner understands it. For them it is better than a freeze: the memory is really given back, no test's own timer runs on, and what had reported stands.
-tman must give room again or stop the run; a run left at nothing is `frozen` in the sense of INV-T1 and INV-T2.
+tman must give room again or stop the run. A run left at nothing holds next to nothing, so it is not `frozen` in the sense of INV-T1: it counts as in line, at the
+age it had, and a later run passes it as it would any waiter of that age (INV-S2). One that holds a counted slot or a service is not left waiting but stopped.
 
 ### 21.5 Swap for frozen runs
 
