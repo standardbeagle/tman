@@ -2661,6 +2661,31 @@ the 5 to 11 commands per machine seen on both).
 *Limits of the four-runner figures.* Two days; build4-linux is missing; waits in the shifted plays differ from the recorded ones by machine (the
 calibration fails for CI bookings on every large runner). The four-runner column of the kept-room table above was replayed without moves.
 
+**A drainer that can't start keeps short runs out** (24 December). Considered: let a run that ends in time pass such a drainer. *Not built.*
+
+*The gap is real.* A waiter past `backfill-until` lets nothing pass that would still run at its projected start. For the second drainer in line that
+projection knows nothing of the first one: if it fits the room free now, its start is "now". Nothing ends before now, so every shorter run is kept
+out, while the first drainer keeps the second one out too. The room stays empty until the first one starts. The same happens when the first
+drainer waits for an earlier passer that is taken to stay for ever. A model of each confirmed it. The promise to the first drainer is never at risk.
+
+*Two rules were tried:* **(1)** a drainer the first one keeps out may be passed by a run whose p90 ends by the first one's earliest start; **(2)** an earlier passer
+counts both as staying and as ending. Differences to today's rule, mean of six shifted plays ± standard error, four runners:
+
+| Arrivals | Rules | All runs, waited h | Runs waiting >15 min | CI holds, waited h | Big runs later than projected |
+|---|---|---|---|---|---|
+| 20 to 22 Dec | 2 | +3.9 ± 4.9 | +10.5 ± 11.9 | +4.1 ± 7.8 | −0.7 ± 1.1 |
+| 20 to 22 Dec | 1 and 2 | +6.0 ± 2.3 | +15.7 ± 4.5 | −3.4 ± 2.2 | +1.5 ± 0.8 |
+| 22 to 24 Dec | 2 | +24.2 ± 16.6 | not kept | +8.2 ± 3.4 | +24.8 ± 14.7 |
+| 22 to 24 Dec | 1 and 2 | +29.1 ± 17.7 | +50 ± 40 | +4.7 ± 2.3 | +24.7 ± 12.8 |
+| 24 Dec, a full evening (2 h) | 2 | −1.1 ± 0.6 | −4.5 ± 1.7 | −0.1 ± 0.1 | −2.2 ± 1.2 |
+| 24 Dec, a full evening (2 h) | 1 and 2 | −0.8 ± 0.6 | −2.3 ± 1.8 | −0.4 ± 0.4 | −1.2 ± 1.9 |
+
+- *Closing the gap doesn't shorten the waits.* Over whole days they get longer or stay within the error, and more big runs may start later than projected. The
+  room a passer fills is room the next drainer would have had a little later.
+- *The evening's small gain isn't enough.* It is 1 h of 43, while the replay of that evening is 26 h away from what was recorded (37 against 63 h), and CI
+  holds had a raised priority then.
+- *Look at it again* only if a recorded line shows room empty for this reason for hours, not minutes.
+
 ## 18. Verification plan
 
 ### 18.1 What each tool can prove
