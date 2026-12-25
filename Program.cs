@@ -1220,7 +1220,7 @@ public static partial class Program
             Console.WriteLine($"no queues declared in {Config.MachineConfigPath}");
         }
         else
-            Console.WriteLine(QueueReport.Text(snapshots, args.Filter, now, classes, errors));
+            Console.WriteLine(QueueReport.Text(snapshots, args.Filter, now, classes, errors, surface));
         return 0;
     }
 

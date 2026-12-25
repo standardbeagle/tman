@@ -725,7 +725,8 @@ public static class Admission
                 Console.Error.WriteLine(
                     $"tman: still queued for '{queue.Name}': position {record.Waiting?.Position}, waited {Canon.Duration(elapsed)}" +
                     (record.Waiting?.Reservation is { } r ? $"; {r}" : "") +
-                    (record.WaitingForOutside is { } still ? $"; {DescribeOutside(still)}" : ""));
+                    (record.WaitingForOutside is { } still ? $"; {DescribeOutside(still)}" : "") +
+                    (elapsed >= WaitReason.SaidAfter && WaitReason.Now(record, queue) is { } why ? $"; {why}" : ""));
                 lastReport = Stopwatch.GetTimestamp();
                 // the heartbeat rides the report, and a queued heartbeat is not an admission event,
                 // so it wakes nobody: waiting costs nothing while the line does not move
