@@ -403,6 +403,27 @@ public class ReservationTests : IDisposable
         Assert.InRange(drainer.ProjectedStartUtc!.Value, before.AddMinutes(9), DateTime.UtcNow.AddMinutes(11));
     }
 
+    [UnixFact("writes records this process's runner owns")]
+    public async Task TheNoteOfAPass_IsStillThere_OnceBothRunsHaveSavedTheirOwnRecords()
+    {
+        // each run goes on to save its own copy, which it read before the arbiter wrote the note
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        var drainer = Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        var lint = Small("lint", p90: TimeSpan.FromMinutes(2));
+        Assert.True(await Claim(lint));
+        var projected = Store.Load(drainer.Id)!.ProjectedStartUtc;
+        Assert.NotNull(projected);
+
+        lint.HeartbeatUtc = DateTime.UtcNow;
+        Store.Save(lint);
+        Arbiter.SaveOwn(drainer, own => own.HeartbeatUtc = DateTime.UtcNow, mustLand: true);
+
+        var passed = Store.Load(lint.Id)!.Passed;
+        Assert.Equal("reserver0001", passed?.Drainer);
+        Assert.Equal("ends-first", passed?.Rule);
+        Assert.Equal(projected, Store.Load(drainer.Id)!.ProjectedStartUtc);
+    }
+
     [Fact]
     public void TheProjectionReport_SaysHowLateThePassesEnded_AndTheDrainersStarted()
     {
