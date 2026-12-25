@@ -20,6 +20,8 @@ below 1.0, behavior changes land in minor releases.
   decided by it.
 - **`tman queue` names the run its line drains for, and why.** `drainingFor` in `--json` gives its id, name, reason and time in line. `draining` is now
   true only while such a run really holds later ones back; it also counted runs that nothing on the machine could start.
+- **When memory is short, `pressure.jsonl` says whose room would be taken back.** A `take-back` line names an agent's test run, what it holds and the CPU time
+  it has used. Nothing is asked, paused or stopped. `scheduler { take-back "off" }` ends it.
 
 ### Changed
 
