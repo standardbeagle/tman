@@ -426,6 +426,8 @@ public static class Runner
         DateTime? lastActive = null;
         var treeDiag = "unknown";
         var memPressure = new MemPressure();
+        var treeMemory = new TreeMemory();
+        var saidShared = false;
         var samples = RunSampler.ForRun();
         KnownError? unrecorded = null;
         long? heldSince = null;
@@ -565,8 +567,8 @@ public static class Runner
                 else if (caps.Stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
                          (sampleOk || sampleFailures >= SampleFailLimit))
                 { killReason = $"no output or activity for {st} (tree: {treeDiag})"; killState = RunState.Stalled; }
-                else if (caps.MaxMemMb is { } mm && memMb > mm)
-                { killReason = $"tree memory {memMb}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
+                else if (caps.MaxMemMb is { } mm && treeMemory.Above(record.Pid, memMb, mm, sampleOk) is { } counted)
+                { killReason = $"tree memory {counted}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
                 // max-cpu is a limit the kernel holds, or none where it cannot: only `max-cpu-action kill` culls (CpuHold.Unheld)
                 else if (caps.MaxCpuPct is { } mc && caps.KillsOnCpu() && !confinement.HoldsCpu)
                 {
@@ -576,6 +578,11 @@ public static class Runner
                 }
 
                 if (killReason is not null) break;
+                if (treeMemory.Spared is { } once && !saidShared)
+                {
+                    saidShared = true;
+                    Say($"tman: the processes of this run add up to {memMb}MB, over max-mem {caps.MaxMemMb}MB, but hold {once}MB with shared memory counted once: it goes on");
+                }
                 // a heartbeat another process holds off is a heartbeat late, not a run unrecorded: the
                 // record is on disk from the start save and every earlier tick. The command keeps
                 // running and the next tick saves again; only a record held for HeldRecordGrace in a

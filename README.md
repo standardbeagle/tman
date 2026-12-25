@@ -102,7 +102,7 @@ tman init --shims --gitignore
 | `--replace` | off | with `--name`: kill the existing run, then wait for its runner to release the name (up to `--queue-timeout`); refuses to start if it is still held |
 | `--max-time T` | — | wall-clock limit → kill, exit 124 |
 | `--stall T` | 30m | no output **and** no cpu/io/kernel-io-wait activity for T → kill, exit 125 |
-| `--max-mem M` | — | ceiling on the process tree's RSS (MB or `2g`) → cull, exit 126 |
+| `--max-mem M` | — | ceiling on the process tree's memory, shared pages counted once (MB or `2g`) → cull, exit 126 |
 | `--max-cpu P` | — | hold the process tree to P% of the machine's online CPUs with a kernel quota, so it is throttled and finishes — see [CPU limits](#cpu-limits). Where no quota can be set it says so on stderr and the run goes on without it; it is never culled on a limit |
 | `--max-cpu-action A` | `limit` | `kill`: no quota; process-tree CPU above P% for 3 consecutive 1s ticks → cull, exit 126. A tree held to fewer CPUs (a cgroup quota, `DOTNET_PROCESSOR_COUNT`) is still judged against the machine |
 | `--limit-cpus N` | — | run the whole tree on N CPUs, enforced by the kernel — see [Kernel-enforced limits](#kernel-enforced-limits) |
@@ -128,7 +128,11 @@ config share one parser, so each accepts exactly what the other does.
 ### Kernel-enforced limits
 
 `max-mem` (and `max-cpu` with `max-cpu-action kill`) are samples: tman reads the tree once a second and culls it when a sample
-is over. A runner that allocates 30 GB between two samples has already pushed the machine into
+is over. A sum over `max-mem` is checked before anything is killed, since it holds memory two processes share twice, and a process
+just forked shares all of its parent's: on Linux against the kernel's figure for the run's own cgroup, which settles it at once, or else each process's
+proportional share, elsewhere by the sum again. Shares and sum must be over at two samples in a row, so a run without a cgroup of
+its own that is over at every other sample only is not culled. A run spared by its shares is looked at again after five samples, or
+once its sum has grown by a tenth. A runner that allocates 30 GB between two samples has already pushed the machine into
 swap by the time tman looks. `limit-cpus` and `limit-mem` are held by the kernel instead, so there
 is nothing to outrun.
 
@@ -1168,7 +1172,7 @@ defaults {
     retain-success "1h"   // a passing run's full record; its summary line stays
     retain-summary "7d"   // a finished run's summary line
     // opt-in ceilings — a build is supposed to saturate cores and can want several GB
-    // max-mem 8192      // MB, summed across the process tree
+    // max-mem 8192      // MB the process tree holds, shared pages counted once (Linux)
     // max-cpu 95        // percent of the machine the tree is held to (a kernel quota; throttles)
     // max-cpu-action "kill"  // cull above max-cpu instead of holding the tree to it
 }

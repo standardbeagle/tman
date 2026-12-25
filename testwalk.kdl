@@ -101,7 +101,7 @@ tier "models-hold" {
 // carries. Three tiers (races-replace also runs the race-hold-* models, races-outcome race-start, which are short), run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the twenty-three models that are checked only (measured-start, vm-hold, hold-outside-load, start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold). Their builds are the models tiers', to the same paths.
+// checks the twenty-four models that are checked only (measured-start, vm-hold, hold-outside-load, start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold, max-mem-cull). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -162,6 +162,9 @@ tier "races-outcome" {
   // max-cpu-hold.kdl is check-only, the same way
   statewalk "check" "tests/Statewalk/models/max-cpu-hold.kdl"
   build "sh" "tests/Statewalk/models/max-cpu-hold-unprotected.sh"
+  // max-mem-cull.kdl is check-only, the same way
+  statewalk "check" "tests/Statewalk/models/max-mem-cull.kdl"
+  build "sh" "tests/Statewalk/models/max-mem-cull-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-start.kdl" ".statewalk/features/race-start-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
