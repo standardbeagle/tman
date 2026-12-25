@@ -163,6 +163,8 @@ public static class Host
         get
         {
             if (OperatingSystem.IsLinux() && LinuxMeminfoMb("MemTotal:") is { } linux) return linux;
+            // the runtime's view is a run's own under limit-mem: its job object's limit, not the machine's memory
+            if (OperatingSystem.IsWindows() && WindowsMemory() is { } windows) return windows.TotalMb;
             return Math.Max(1, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024));
         }
     }
