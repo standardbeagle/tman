@@ -25,7 +25,7 @@ below 1.0, behavior changes land in minor releases.
   known is not free. Starts the bookings allow are unchanged. `tman queue` asks the same, and now says yes to a run the bookings let in where only the
   measured room would not.
 - **A start by measured admission leaves a waiting CI job its place from the first minute**, on every machine, with one side or two. It passes the job's hold only
-  when it ends before the job is projected to start, or the job is projected to start no later beside it.
+  when it ends before the job is projected to start, or the job is projected to start no later beside it. A job the bookings can never let in keeps none.
 
 ### Fixed
 
