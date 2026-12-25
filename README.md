@@ -102,7 +102,7 @@ tman init --shims --gitignore
 | `--replace` | off | with `--name`: kill the existing run, then wait for its runner to release the name (up to `--queue-timeout`); refuses to start if it is still held |
 | `--max-time T` | — | wall-clock limit → kill, exit 124 |
 | `--stall T` | 30m | no output **and** no cpu/io/kernel-io-wait activity for T → kill, exit 125 |
-| `--max-mem M` | — | ceiling on the process tree's RSS (MB or `2g`) → cull, exit 126 |
+| `--max-mem M` | — | ceiling on the process tree's memory, shared pages counted once (MB or `2g`) → cull, exit 126 |
 | `--max-cpu P` | — | hold the process tree to P% of the machine's online CPUs with a kernel quota, so it is throttled and finishes — see [CPU limits](#cpu-limits). Where no quota can be set it says so on stderr and the run goes on without it; it is never culled on a limit |
 | `--max-cpu-action A` | `limit` | `kill`: no quota; process-tree CPU above P% for 3 consecutive 1s ticks → cull, exit 126. A tree held to fewer CPUs (a cgroup quota, `DOTNET_PROCESSOR_COUNT`) is still judged against the machine |
 | `--limit-cpus N` | — | run the whole tree on N CPUs, enforced by the kernel — see [Kernel-enforced limits](#kernel-enforced-limits) |
@@ -128,7 +128,9 @@ config share one parser, so each accepts exactly what the other does.
 ### Kernel-enforced limits
 
 `max-mem` (and `max-cpu` with `max-cpu-action kill`) are samples: tman reads the tree once a second and culls it when a sample
-is over. A runner that allocates 30 GB between two samples has already pushed the machine into
+is over. A sum over `max-mem` is checked before anything is killed, since it holds memory two processes share twice, and a process
+just forked shares all of its parent's: on Linux against the kernel's figure for the run's cgroup or else each process's
+proportional share, elsewhere by a second sample a second later. A runner that allocates 30 GB between two samples has already pushed the machine into
 swap by the time tman looks. `limit-cpus` and `limit-mem` are held by the kernel instead, so there
 is nothing to outrun.
 
