@@ -116,6 +116,8 @@ internal static class HoldUsage
                 UsageVmMemMb = d.TryGetProperty("vmMemMb", out var vm) && vm.ValueKind == System.Text.Json.JsonValueKind.Number ? vm.GetInt64() : null,
                 UsageVmLevelMb = d.TryGetProperty("vmLevelMb", out var vk) && vk.ValueKind == System.Text.Json.JsonValueKind.Number ? vk.GetInt64() : null,
                 UsagePeakUtc = d.TryGetProperty("peakAt", out var pk) && pk.ValueKind == System.Text.Json.JsonValueKind.String && pk.TryGetDateTime(out var pt) ? pt : null,
+                ContainersPeakMb = d.TryGetProperty("containersPeakMb", out var cp) && cp.ValueKind == System.Text.Json.JsonValueKind.Number ? cp.GetInt64() : null,
+                ContainersGoneMb = d.TryGetProperty("containersGoneMb", out var cg) && cg.ValueKind == System.Text.Json.JsonValueKind.Number ? cg.GetInt64() : null,
             };
         }
         catch (Exception e) when (e is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return null; }
@@ -129,7 +131,7 @@ internal static class HoldUsage
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         string Time(DateTime? t) => t is { } x ? $"\"{x.ToString("o", inv)}\"" : "null";
         File.WriteAllText(tmp, string.Create(inv,
-            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)},\"vmPid\":{(u.UsageVmPid is { } vp ? vp.ToString(inv) : "null")},\"vmMemMb\":{(u.UsageVmMemMb is { } vm ? vm.ToString(inv) : "null")},\"vmLevelMb\":{(u.UsageVmLevelMb is { } vk ? vk.ToString(inv) : "null")}}}"));
+            $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)},\"vmPid\":{(u.UsageVmPid is { } vp ? vp.ToString(inv) : "null")},\"vmMemMb\":{(u.UsageVmMemMb is { } vm ? vm.ToString(inv) : "null")},\"vmLevelMb\":{(u.UsageVmLevelMb is { } vk ? vk.ToString(inv) : "null")},\"containersPeakMb\":{u.ContainersPeakMb ?? 0},\"containersGoneMb\":{u.ContainersGoneMb ?? 0}}}"));
         StoreRename.Replace(tmp, path);
     }
 
@@ -140,6 +142,13 @@ internal static class HoldUsage
         if (!r.Hold || r.UsageReported || r.PeakMemMb > 0 || r.CpuSeconds > 0 || ReadSide(r.Id) is not { } u) return (r.PeakMemMb, r.PeakCores, r.CpuSeconds);
         return (u.PeakMemMb, u.PeakCores, u.CpuSeconds);
     }
+
+    /// <summary>
+    /// What a hold's containers held at its peak and, by the last sample, no longer do (stopped between two steps, or no fresh report), MB.
+    /// The host has it free again and the job may take it again, so it is still to come.
+    /// </summary>
+    internal static long GoneMb(RunRecord r) =>
+        !r.Hold || r.UsageReported ? 0 : (r.UsageAtUtc is null ? ReadSide(r.Id) : r)?.ContainersGoneMb ?? 0;
 
     /// <summary>Work that used less than this share of a core between two samples did nothing.</summary>
     internal const double IdleCores = 0.02;
@@ -350,6 +359,8 @@ internal static class HoldUsage
     /// <summary>Container memory reported longer ago than this says nothing about now.</summary>
     internal static readonly TimeSpan ContainersFresh = TimeSpan.FromMinutes(2);
 
+    const long MaxContainersFileBytes = 64 * 1024;
+
     /// <summary>Where whoever booked hold <paramref name="id"/> reports what its containers hold.</summary>
     internal static string ContainersFile(string id) => Path.Combine(Store.Root, "hold-use", id + ".json");
 
@@ -363,9 +374,13 @@ internal static class HoldUsage
     {
         try
         {
-            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(ContainersFile(id))).RootElement;
+            var file = new FileInfo(ContainersFile(id));
+            if (!file.Exists || file.Length > MaxContainersFileBytes) return 0;
+            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(file.FullName)).RootElement;
             var at = d.GetProperty("at").GetDateTimeOffset().UtcDateTime;
-            return now - at <= ContainersFresh && at - now <= ClockSlack ? Math.Max(0, d.GetProperty("memNowMb").GetInt64()) : 0;
+            var mb = d.GetProperty("memNowMb").GetInt64();
+            // more than the machine has is another unit or a fault, not a use
+            return now - at <= ContainersFresh && at - now <= ClockSlack && mb > 0 && mb <= Host.MemMb ? mb : 0;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or KeyNotFoundException
                                       or InvalidOperationException or FormatException) { return 0; }
@@ -390,7 +405,9 @@ internal static class HoldUsage
             pid = runs;
         }
         if (Sampler(pid) is not { } s) return false;
-        s = s with { RssMb = s.RssMb + ContainersMb(r.Id, now) };
+        // a virtual machine has its memory in its own process, and none of ours beside it
+        var containers = Admission.VmOf(r) is null ? ContainersMb(r.Id, now) : 0;
+        s = s with { RssMb = s.RssMb + containers };
         var level = r.PeakMemMb;
         if (Admission.VmOf(r) is not null)
         {
@@ -406,7 +423,8 @@ internal static class HoldUsage
             r.UsagePeakUtc = now;
             if (Admission.VmOf(r) is not null) r.UsageVmLevelMb = s.RssMb;
         }
-        if (s.RssMb > r.PeakMemMb) r.PeakMemMb = s.RssMb;
+        if (s.RssMb > r.PeakMemMb) (r.PeakMemMb, r.ContainersPeakMb) = (s.RssMb, containers);
+        r.ContainersGoneMb = Math.Max(0, (r.ContainersPeakMb ?? 0) - containers);
         r.UsageBusyUtc ??= now;
         if (r.UsageJiffies is { } before && r.UsageAtUtc is { } at)
         {

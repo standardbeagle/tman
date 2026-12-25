@@ -869,7 +869,7 @@ then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it
 quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). A hold is measured by its
 owner's process tree, which does not show a job's containers; whoever booked it can report their memory in `~/.tman/hold-use/<hold id>.json`
 (`{"at": "<time>", "memNowMb": 2100}`, written to another name and renamed into place at least once a minute, removed after the job).
-A report older than two minutes is left out. Work booked here
+A report older than two minutes, or of more than the machine has, is left out, and what the containers no longer hold counts as still to come. Work booked here
 that runs on the other surface (`on=peer`) is charged its whole booking: neither side measures it. A waiter is judged at its prediction where it has one, not at a
 flag or floor booked over it.
 

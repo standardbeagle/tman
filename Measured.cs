@@ -54,10 +54,11 @@ public static class Measured
         {
             // a virtual machine by what it has now, not by its peak: started again, it takes the same memory a second time
             var seen = Admission.VmOf(r) is null ? HoldUsage.Reported(r).PeakMemMb : HoldUsage.VmMemMb(r, now) ?? 0;
-            if (HoldUsage.Level(r, now)) return 0;
             // a hold of work already running is in use already; a new one may not have started its work yet, and takes what its job has taken before
-            var rest = Math.Max(0, (r.Prediction is { Source: "job", MemMb: > 0 } job ? Math.Min(booked, job.MemMb) : booked) - seen);
-            return Settled(r, age) ? rest / 4 : rest;
+            var claim = r.Prediction is { Source: "job", MemMb: > 0 } job ? Math.Min(booked, job.MemMb) : booked;
+            var rest = HoldUsage.Level(r, now) ? 0 : Math.Max(0, claim - seen);
+            // what its containers gave back since the peak is not in use: all of it may be taken again
+            return Math.Min(claim, (Settled(r, age) ? rest / 4 : rest) + HoldUsage.GoneMb(r));
         }
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));

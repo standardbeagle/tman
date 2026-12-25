@@ -51,6 +51,42 @@ public sealed class HoldContainersTests : IDisposable
         Report("""{"at":"2027-01-15T07:00:50Z","memNowMb":100}""");
         Assert.True(HoldUsage.Sample(job, T0.AddSeconds(60)));
         Assert.Equal(3300, job.PeakMemMb);                             // a peak stays
+        Assert.Equal(1820 + 2900, Measured.ToComeMb(job, T0.AddSeconds(60)));   // what they gave back may be taken again
+    }
+
+    [Fact]
+    public void AReportThatWentStale_GivesTheBookingBack_AlsoForASettledHold()
+    {
+        var job = Job();
+        Report("""{"at":"2027-01-15T07:00:00Z","memNowMb":4500}""");
+        Assert.True(HoldUsage.Sample(job, T0));
+        Assert.Equal(320, Measured.ToComeMb(job, T0));
+        Assert.True(HoldUsage.Sample(job, T0.AddMinutes(3)));
+        Assert.Equal(4820, Measured.ToComeMb(job, T0.AddMinutes(3)));
+        // level for hours at a peak its containers no longer hold
+        var late = T0.AddHours(3);
+        Assert.True(HoldUsage.Sample(job, late));
+        Assert.True(HoldUsage.Level(job, late));
+        Assert.Equal(4500, Measured.ToComeMb(job, late));
+    }
+
+    [Fact]
+    public void ADetachedHoldsContainers_AreKeptInItsSideFile()
+    {
+        var job = Job();
+        (job.OwnerPid, job.Detached) = (Environment.ProcessId, true);
+        Store.Save(job);
+        var now = DateTime.UtcNow;
+        Report($$"""{"at":"{{now:o}}","memNowMb":3000}""");
+        HoldUsage.SampleDetached([job]);
+        Assert.Equal(1820, Measured.ToComeMb(job, now));
+        Assert.Equal(0, HoldUsage.GoneMb(job));
+        var side = File.ReadAllText(Store.MarkerPath($"hold-usage.{job.Id}.use"));
+        Assert.Contains("\"containersPeakMb\":3000,\"containersGoneMb\":0", side);
+        File.WriteAllText(Store.MarkerPath($"hold-usage.{job.Id}.use"), side.Replace("\"containersGoneMb\":0", "\"containersGoneMb\":2000"));
+        Assert.Equal(3820, Measured.ToComeMb(job, now));
+        File.WriteAllText(Store.MarkerPath($"hold-usage.{job.Id}.use"), side.Replace(",\"containersPeakMb\":3000,\"containersGoneMb\":0", ""));   // a tman's from before
+        Assert.Equal(1820, Measured.ToComeMb(job, now));
     }
 
     [Theory]
@@ -58,6 +94,7 @@ public sealed class HoldContainersTests : IDisposable
     [InlineData("""{"at":"2027-01-15T07:05:00Z","memNowMb":3000}""")]  // from before the clock was set back
     [InlineData("""{"at":"2027-01-15T07:00:00Z","memNowMb":-3000}""")]
     [InlineData("""{"at":"2027-01-15T07:00:00Z","memNowMb":"3000"}""")]
+    [InlineData("""{"at":"2027-01-15T07:00:00Z","memNowMb":3000000000}""")]   // bytes
     [InlineData("""{"at":null,"memNowMb":3000}""")]
     [InlineData("""{"memNowMb":3000}""")]
     [InlineData("""{"at":"2027-01""")]

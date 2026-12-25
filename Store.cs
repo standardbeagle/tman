@@ -441,6 +441,10 @@ public sealed class RunRecord
     public long? UsageVmLevelMb { get; set; }
     /// <summary>When a sample last showed a hold's highest memory rising: what <see cref="HoldUsage.Level"/> reads.</summary>
     public DateTime? UsagePeakUtc { get; set; }
+    /// <summary>How much of <see cref="PeakMemMb"/> was a hold's containers, as reported beside it (<see cref="HoldUsage.ContainersFile"/>).</summary>
+    public long? ContainersPeakMb { get; set; }
+    /// <summary>How much of <see cref="ContainersPeakMb"/> the last sample no longer found: free again, and still to come.</summary>
+    public long? ContainersGoneMb { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
     public DateTime? OwnerStartUtc { get; set; }
     /// <summary>Linux: the owner's start in clock ticks after boot. See <see cref="ChildStartTicks"/>.</summary>
