@@ -563,6 +563,30 @@ public class ReservationTests : IDisposable
         Assert.Contains("tman: queued behind reservation by reserver0001 (reserver0001) (draining, ~10 min)", stderr.ToString());
     }
 
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AWaiterAheadOfTheReservation_IsNotSaidToBeBehindIt()
+    {
+        // a CI hold 37 minutes in line was told it waited for a reservation that had just been made behind it (2026-12-25)
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        // judged by the pass, as every waiter of this tman is; one that is not gets no note
+        void Judged(RunRecord r) { r.Arbitrated = true; Store.Save(r); }
+        Judged(Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true));
+        var older = Small("unknown");
+        older.QueuedUtc = DateTime.UtcNow - TimeSpan.FromMinutes(5);
+        var info = Admission.ReservationOf(_q, Store.LoadLive(), null, null, DateTime.UtcNow)!;
+        Assert.False(Admission.Concerns(info, older));
+        Assert.True(Admission.Concerns(info, info.Holder));
+
+        Judged(Wait("bigolder0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(5)));
+        Assert.False(await Claim(Small("newest")));   // a pass over the whole line writes every waiter's note
+        Assert.Null(Store.Load("bigolder0001")!.Waiting?.Reservation);
+        Assert.NotNull(Store.Load("reserver0001")!.Waiting?.Reservation);
+        using var list = JsonDocument.Parse(JsonReport.Runs(Store.LoadAll(), Store.LoadAll()));
+        JsonElement Of(string id) => list.RootElement.GetProperty("runs").EnumerateArray().Single(r => r.GetProperty("id").GetString() == id).GetProperty("reservation");
+        Assert.Equal(JsonValueKind.Null, Of("bigolder0001").ValueKind);
+        Assert.True(Of("reserver0001").GetProperty("holdsIt").GetBoolean());
+    }
+
     [Fact]
     public async Task ReserveWithNoQueue_IsRefused()
     {

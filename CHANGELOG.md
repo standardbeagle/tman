@@ -32,6 +32,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A waiter ahead of a reservation is no longer said to be behind it.** The waiting line and `reservation` in `--json` named the holder to every waiter,
+  also to one that had joined before it and that it does not hold back.
 - **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,
   and a run queued later was then started past the budget beside the same load. The hold now starts there, if its memory is really free.
 - **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
