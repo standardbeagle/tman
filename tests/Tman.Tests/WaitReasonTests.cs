@@ -75,16 +75,54 @@ public class WaitReasonTests
     {
         var me = Waiter("me", 4, 4096);
         var room = new Measured.Room { FreeCores = 20, LastingCores = 3, FreeMemMb = 2048 };
-        var q = Snap(1, 20000, [], me) with { Room = room, MeasuredMode = Config.Switch.On };
+        // short by the bookings too: what fits those starts whatever the room is (below)
+        var q = Snap(1, 1000, [], me) with { Room = room, MeasuredMode = Config.Switch.On };
         Assert.Equal("short of cores: needs 4, 3 of 10 free; short of memory: needs 4.0GB, 2.0GB free of 24.0GB", Why(q, me));
         (room.LastingCores, room.NotLasting, room.FreeMemMb) = (null, "it was busy a moment ago", 9000);
         Assert.Equal("short of cores: needs 4, 1 of 10 free, and none may start past the booked cores now: it was busy a moment ago", Why(q, me));
         // cores free by the bookings need none that last
         Assert.StartsWith("there is room", Why(q with { Free = new(5, 0) }, me));
         room.Closed = "memory pressure";
-        Assert.Equal("nothing new starts here now: memory pressure", Why(q, me));
+        Assert.Equal("short of cores: needs 4, 1 of 10 free; short of memory: needs 4.0GB, 1000MB free of 24.0GB; and nothing starts past the bookings now: memory pressure", Why(q, me));
         // only watched: the bookings decide
-        Assert.Equal("short of cores: needs 4, 1 of 10 free", Why(q with { MeasuredMode = Config.Switch.Observe }, me));
+        Assert.Equal("short of cores: needs 4, 1 of 10 free; short of memory: needs 4.0GB, 1000MB free of 24.0GB", Why(q with { MeasuredMode = Config.Switch.Observe }, me));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("memory pressure")]
+    public void WhatTheBookingsAllow_IsNotShortOfAnything_WhateverTheMeasuredRoomSays(string? closed)
+    {
+        var (head, me) = (Waiter("head", 9, 1024, 40), Waiter("me", 4, 4096));
+        var q = Snap(5, 20000, [], head, me) with
+        {
+            Room = new() { FreeCores = 1, LastingCores = 1, FreeMemMb = 2048, Closed = closed }, MeasuredMode = Config.Switch.On, DrainingFor = (head, false),
+        };
+        Assert.StartsWith("the queue is kept free for head (head)", Why(q, me));
+        Assert.Equal("there is room for it now, and 1 run ahead of it in line", Why(q with { DrainingFor = null }, me));
+    }
+
+    [Fact]
+    public void TheMeasuredRoom_IsAskedForWhatTheHistorySaysItNeeds_NotForTheBooking()
+    {
+        var me = Waiter("me", 4, 4096);
+        me.Prediction = new() { Key = "k", Source = "key", Runs = 9, MemMb = 1024, Cores = 1, MedianWallSeconds = 60, WallSeconds = 90 };
+        var q = Snap(1, 1000, [], me) with { Room = new() { FreeCores = 2, LastingCores = 2, FreeMemMb = 2048 }, MeasuredMode = Config.Switch.On };
+        Assert.Equal("there is room for it now", Why(q, me));
+    }
+
+    [Fact]
+    public void AStarvingRun_BesideWorkThatNeverEnds_WaitsForTheOtherSideToBeIdle()
+    {
+        var me = Waiter("me", 4, 1024);
+        me.QueuedUtc = DateTime.UtcNow.AddMinutes(-30);
+        var hold = Run("hold", 8, 512);
+        hold.Hold = true;
+        var q = Snap(2, 9000, [hold], me);
+        Assert.EndsWith("once the other side of the machine is idle", Why(q with { Queue = Queue with { PeerBusy = true } }, me));
+        Assert.DoesNotContain("is idle", Why(q, me));
+        // work that ends makes room by ending
+        Assert.DoesNotContain("is idle", Why(q with { Queue = Queue with { PeerBusy = true }, Admitted = [hold, Run("build", 1, 1)] }, me));
     }
 
     [Fact]
@@ -94,8 +132,15 @@ public class WaitReasonTests
         var alone = Run("alone", 1, 512, 22);
         alone.Exclusive = true;
         Assert.Equal("alone (alone) runs alone here (--exclusive), and should end in ~12 min", Why(Snap(9, 9000, [alone], me), me));
+        var waitingHold = Waiter("hold", 1, 1024);
+        waitingHold.Hold = true;
+        Assert.DoesNotContain("--exclusive", Why(Snap(9, 9000, [alone], waitingHold), waitingHold));
         me.Exclusive = true;
-        Assert.Equal("it runs alone (--exclusive), so it waits for the 2 runs admitted here to end", Why(Snap(9, 9000, [Run("a", 1, 1), Run("b", 1, 1)], me), me));
+        me.QueuedUtc = DateTime.UtcNow;
+        var hold = Run("never-ends", 1, 1);
+        hold.Hold = true;
+        Assert.Equal("it runs alone (--exclusive), so it waits for the 2 runs admitted here to end", Why(Snap(9, 9000, [Run("a", 1, 1), Run("b", 1, 1), hold], me), me));
+        Assert.Equal("there is room for it now", Why(Snap(0, 0, [hold], me), me));
 
         var slot = Waiter("slot", 1, 1024);
         slot.AdmittedSlots = 1;

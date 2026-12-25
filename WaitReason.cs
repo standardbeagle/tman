@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace Tman;
 
 /// <summary>
@@ -20,24 +18,30 @@ internal static class WaitReason
         // a run of another queue that also books a slot here waits here for the slot alone
         var here = r.Queue == q.Queue.Name;
         if (here && r.Waiting?.AlsoQueue is { } also) return $"waits for a slot in '{also}'";
-        if (q.Admitted.FirstOrDefault(a => a.Exclusive) is { } alone) return $"{Admission.Who(alone)} runs alone here (--exclusive){EndsIn(alone, now)}";
-        if (here && r.Exclusive && q.Admitted.Count > 0)
-            return $"it runs alone (--exclusive), so it waits for the {Count(q.Admitted.Count, "run")} admitted here to end";
+        // a hold may start beside an exclusive run
+        if (!r.Hold && q.Admitted.FirstOrDefault(a => a.Exclusive) is { } alone) return $"{Admission.Who(alone)} runs alone here (--exclusive){EndsIn(alone, now)}";
+        // an exclusive run waits for the runs that end, and past the starvation bound for none of them; room is nothing to it
+        var alongside = here && r.Exclusive;
+        if (alongside && !Admission.Starving(r) && q.Admitted.Count(a => !Admission.Undrainable(a)) is > 0 and var ending)
+            return $"it runs alone (--exclusive), so it waits for the {Count(ending, "run")} admitted here to end";
 
         var cost = here ? Admission.CostOf(r) : new Admission.AdmissionCost(0, 0, r.AlsoQueues?.FirstOrDefault(a => a.Name == q.Queue.Name)?.Slots ?? 0);
-        // the room a pass judges by: the measured one where that decides, else the bookings
-        var room = q.MeasuredMode == Config.Switch.On ? q.Room : null;
-        if (room?.Closed is { } closed) return $"nothing new starts here now: {closed}";
-        var reasons = new List<string>();
-        if (Cores(q, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeOf(a).Cores, c => $"{c:0.#} cores"));
-        if (Memory(q, cost, room) is { } memory) reasons.Add(memory + OtherSide(surface, memory: true) + MostHeld(q, now, a => Admission.ChargeOf(a).MemMb, m => Canon.Mem((long)m)));
-        if (q.Queue.Slots is { } slots && cost.Slots > q.Free.Slots) reasons.Add($"short of slots: needs {cost.Slots}, {Math.Max(0, q.Free.Slots)} of {slots} free");
+        // a pass starts what the bookings allow or, where measured admission decides, what the measured room does: it is short only if it fits neither
+        var reasons = alongside ? [] : Short(q, cost, null, surface, now);
+        if (reasons.Count > 0 && q.MeasuredMode == Config.Switch.On && q.Room is { } room)
+        {
+            if (room.Closed is { } closed) reasons.Add($"and nothing starts past the bookings now: {closed}");
+            else reasons = Short(q, Measured.CandidateCost(r, cost), room, surface, now);
+        }
+        // past the starvation bound a run starts beside work that never ends whatever that books, but not beside the other side's
+        if (reasons.Count > 0 && here && !r.Hold && q.Queue.PeerBusy && Admission.Starving(r) && q.Admitted.All(Admission.Undrainable))
+            reasons.Add("it has waited long enough to start past the budget, once the other side of the machine is idle");
 
         var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).ToList();
         if (drain && q.DrainingFor is { } head && ahead.Any(o => o.Id == head.Run.Id))
-            reasons.Add($"the queue is kept free for {Admission.Who(head.Run)}, ahead of it in line, so it starts first only if it would end before that run could start");
+            reasons.Add($"the queue is kept free for {Admission.Who(head.Run)}, ahead of it in line, so it starts first only if it ends before that run could start, or does not delay it");
         if (reasons.Count > 0) return string.Join("; ", reasons);
-        return ahead.Count > 0 ? $"there is room for it now, and {Count(ahead.Count, "run")} ahead of it in line" : "there is room for it now: it starts at the next look";
+        return ahead.Count > 0 ? $"there is room for it now, and {Count(ahead.Count, "run")} ahead of it in line" : "there is room for it now";
     }
 
     /// <summary>The reason as a waiter says it itself; null when it cannot be read now, which is no reason to stop waiting.</summary>
@@ -49,7 +53,22 @@ internal static class WaitReason
             var q = QueueReport.Take(queue, all, null, null, now, surface: surface);
             return q.Waiting.FirstOrDefault(w => w.Id == record.Id) is { } self ? Of(q, self, surface, now, drain: self.Waiting?.Reservation is null) : null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException) { return null; }
+        // whatever went wrong, an explanation never ends a wait
+        catch (Exception e)
+        {
+            Measured.Fault("wait-reason", e, Clock.UtcNow);
+            return null;
+        }
+    }
+
+    /// <summary>What a run of this cost is short of: by the measured room where one is given, else by the bookings. Empty where it fits.</summary>
+    static List<string> Short(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room, Capacity.Surface? surface, DateTime now)
+    {
+        var reasons = new List<string>();
+        if (Cores(q, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeOf(a).Cores, c => $"{c:0.#} cores"));
+        if (Memory(q, cost, room) is { } memory) reasons.Add(memory + OtherSide(surface, memory: true) + MostHeld(q, now, a => Admission.ChargeOf(a).MemMb, m => Canon.Mem((long)m)));
+        if (q.Queue.Slots is { } slots && cost.Slots > q.Free.Slots) reasons.Add($"short of slots: needs {cost.Slots}, {Math.Max(0, q.Free.Slots)} of {slots} free");
+        return reasons;
     }
 
     static string? Cores(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room)
