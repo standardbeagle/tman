@@ -1933,6 +1933,10 @@ public static class Admission
         return new ReservationInfo(holder, on, eta);
     }
 
+    /// <summary>Whether <paramref name="info"/>'s reservation concerns <paramref name="self"/>: it holds it, or the holder is ahead of it in line. A holder drains
+    /// for itself against later runs only, so a waiter ahead of it is not behind the reservation, however long the holder keeps it.</summary>
+    internal static bool Concerns(ReservationInfo info, RunRecord self) => info.Holder.Id == self.Id || JoinedBefore(info.Holder, self);
+
     /// <summary>A run as the reservation lines name it: its name (or command) and id, and the agent its labels name.</summary>
     internal static string Who(RunRecord r) =>
         $"{r.Name ?? Path.GetFileName(r.Command)}" +

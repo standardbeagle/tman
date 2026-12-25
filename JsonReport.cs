@@ -224,14 +224,15 @@ public static class JsonReport
     }
 
     /// <summary>
-    /// <c>reservation</c>: for a run waiting in a queue whose reservation a run holds, that reservation —
+    /// <c>reservation</c>: for a run waiting in a queue whose reservation it holds or a run ahead of it does, that reservation —
     /// <c>{holderId, holderName, holdsIt, draining, waitingOn: [ids], eta, etaSeconds}</c> — else null.
     /// The ETA projects the admitted runs' median durations against the queue's declared budget; null
     /// when a run it waits on has no history.
     /// </summary>
     internal static void Reservation(Utf8JsonWriter w, RunRecord r, IReadOnlyCollection<RunRecord> all, NamedQueue? queue = null)
     {
-        if (r is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } name } || ReservationIn(name, all, queue) is not { } info)
+        if (r is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } name } || ReservationIn(name, all, queue) is not { } info
+            || !Admission.Concerns(info, r))
         {
             w.WriteNull("reservation");
             return;

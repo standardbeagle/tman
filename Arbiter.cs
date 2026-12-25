@@ -848,6 +848,7 @@ public static class Arbiter
             // the reservation as the line has it: a waiter its class holds does not hold it (C3), so it is neither named nor waited for
             var reservation = Admission.ReservationOf(effective, classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList(),
                 admitted, outside, now);
+            if (reservation is not null && !Admission.Concerns(reservation, w)) reservation = null;
             var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
                 && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOnTheMachine));
             if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
