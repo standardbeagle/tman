@@ -47,6 +47,18 @@ public class WaitReasonTests
     }
 
     [Fact]
+    public void ABookingAboveTheBudgetOfTheMoment_SaysSo_AndOnlyThen()
+    {
+        var me = Waiter("me", 4.5, 1024);
+        var q = Snap(1.5, 9000, [], me);
+        // the other side of the machine took cores while it waited
+        Assert.Equal("short of cores: needs 4.5, 1.5 of 4.2 free; that is more than the 4.2 cores there are here now, so it waits for the budget to grow or for the other work to end",
+            Why(q with { Queue = Queue with { Cores = 4.2 } }, me));
+        Assert.DoesNotContain("more than", Why(q with { Queue = Queue with { Cores = 4.5 } }, me));
+        Assert.DoesNotContain("more than", Why(q, me));
+    }
+
+    [Fact]
     public void ShortOfMemory_NamesTheRunThatHoldsTheMostOfIt_AndNeverNegativeRoom()
     {
         var me = Waiter("me", 1, 4096);

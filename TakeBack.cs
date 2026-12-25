@@ -6,9 +6,8 @@ public sealed class Shortage
     public DateTime SinceUtc { get; set; }
     /// <summary>When a run was last named, or found missing; the next is named <see cref="TakeBack.AnswerTime"/> later at the earliest.</summary>
     public DateTime? LastUtc { get; set; }
-    /// <summary>The runs named so far, and the memory they held then.</summary>
+    /// <summary>The runs named so far, also those that have ended since.</summary>
     public List<string> Named { get; set; } = [];
-    public long NamedMb { get; set; }
 }
 
 /// <summary>
@@ -43,7 +42,7 @@ static class TakeBack
             return;
         }
         var shortage = s.Shortage ??= new Shortage { SinceUtc = now };
-        var left = ShortMb(s) - shortage.NamedMb;
+        var left = ShortMb(s) - StillHeldMb(all, shortage.Named);
         if (left <= 0 || now - shortage.LastUtc < AnswerTime) return;
         var first = shortage.LastUtc is null;
         shortage.LastUtc = now;
@@ -53,7 +52,6 @@ static class TakeBack
             return;
         }
         shortage.Named.Add(c.Run.Id);
-        shortage.NamedMb += c.HeldMb;
         Watcher.Log("take-back", c.Stop ? "would stop" : "would ask", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute",
             false, s, now, c.Run, l =>
             {
@@ -66,6 +64,10 @@ static class TakeBack
     /// <summary>How much less memory should be in use.</summary>
     internal static long ShortMb(PressureState s) =>
         Math.Max(LeastMb, s is { ExpectedMb: { } expected, LimitMb: { } limit } ? expected - (long)(limit * DownTo) : 0);
+
+    /// <summary>What the named runs could still give. One that has ended gives nothing more: the memory in use has fallen by its share already.</summary>
+    static long StillHeldMb(IEnumerable<RunRecord> all, List<string> named) =>
+        all.Where(r => r.State == RunState.Running && named.Contains(r.Id)).Sum(HeldMb);
 
     /// <summary>
     /// The run to name: an agent's own before one of a merge batch (<c>kind=ci</c>); of those, one that holds <paramref name="shortMb"/>
