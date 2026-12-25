@@ -81,10 +81,9 @@ public class MachineCpusTests
     }
 
     // Under limit-mem the runtime reports the job object's limit as the machine's memory.
-    [Fact]
+    [WindowsFact("Linux reads /proc/meminfo, which no run's limit changes")]
     public async Task A_tman_held_to_less_memory_on_Windows_reads_the_machines()
     {
-        if (!OperatingSystem.IsWindows()) return;   // Linux reads /proc/meminfo, which no run's limit changes
         using var home = new TempDir();
         using var cwd = new TempDir();
         var env = new Dictionary<string, string> { ["TMAN_HOST_LOAD"] = "off" };

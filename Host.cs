@@ -106,9 +106,10 @@ public static class Host
 
     /// <summary>
     /// The CPUs this system may use, the same for every tman beside it: those both PID 1's status and the cgroup root's effective cpuset
-    /// name. Each covers what the other misses. PID 1 has a container's cpuset on cgroup v1 or in the host's cgroup namespace, and leaves
+    /// name. Each covers most of what the other misses. PID 1 has a container's cpuset on cgroup v1 or in the host's cgroup namespace, and leaves
     /// isolated CPUs out; the root has it where PID 1 is the host's, and leaves offline CPUs out. Neither is this process's own, which a
-    /// run's <c>limit-cpus</c> or a service's AllowedCPUs narrows. Null where neither can be read.
+    /// run's <c>limit-cpus</c> or a service's AllowedCPUs narrows. A container that shares both with its host, or its PID namespace on cgroup v1,
+    /// still reads the host's. Null where neither can be read.
     /// </summary>
     internal static int? SystemCpus(string? pid1Status, string? cgroupRoot)
     {
