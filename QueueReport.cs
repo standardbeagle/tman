@@ -300,6 +300,7 @@ public static class QueueReport
                     Kind(w, r);
                     w.WriteBoolean("starving", Admission.InLine(r, now) >= Admission.StarvationBound);
                     w.WriteBoolean("reserve", r.Reserve);
+                    w.WriteBoolean("reservedBySize", r.ReservedBySize);
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
                     // the time in line from which a later run that passes it by ending first is recorded; null until it drains the queue
@@ -395,7 +396,7 @@ public static class QueueReport
                 PredictedLine(sb, r);
                 sb.AppendLine($"  {"",-4}{WaitReason.Of(q, r, surface, now)}");
                 if (q.Reservation?.Holder.Id == r.Id)
-                    sb.AppendLine($"  {"",-4}holds the queue's reservation" +
+                    sb.AppendLine($"  {"",-4}holds the queue's reservation{(r.ReservedBySize ? ", for its size" : "")}" +
                         (r.ReservedUtc is { } at ? $" (lapses in {Canon.Duration(at + Admission.MaxReservationWait - now)})" : ""));
                 else if (Admission.LapsedReserver(r, now))
                     sb.AppendLine($"  {"",-4}its reservation lapsed after {Canon.Duration(Admission.MaxReservationWait)}: it waits in normal order, and drains past backfill-until as any waiter does");

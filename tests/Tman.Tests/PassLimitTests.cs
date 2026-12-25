@@ -406,6 +406,19 @@ public sealed class PassLimitTests : IDisposable
         Assert.Null(Delayed(later, young, admitted));
     }
 
+    /// <summary>A large run reserves as it joins (`promise-share`), so S6 protects it from its first minute and not from backfill-until on.</summary>
+    [Fact]
+    public void StartNow_ThatWouldDelayAYoungRunThatReserves_NamesIt()
+    {
+        var (d, later, all, admitted) = Line(3);
+        Assert.Null(Delayed(later, all, admitted));
+        d.Reserve = d.ReservedBySize = true;
+        Assert.Equal(d.Id, Delayed(later, all, admitted)?.Waiter.Id);
+        // a lapsed one is young again: nothing protects it before backfill-until
+        d.ReservedUtc = DateTime.UtcNow - Admission.MaxReservationWait;
+        Assert.Null(Delayed(later, all, admitted));
+    }
+
     [Fact]
     public void StartNow_OfAHeldUpMergeShard_PassesRuns_ButNeverAnOlderProtectedOne()
     {

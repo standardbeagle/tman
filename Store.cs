@@ -519,6 +519,9 @@ public sealed class RunRecord
     /// </summary>
     public bool Reserve { get; set; }
 
+    /// <summary>True when <see cref="Reserve"/> was not asked for but set for the run's size as it joined (<see cref="Admission.ReservesBySize"/>).</summary>
+    public bool ReservedBySize { get; set; }
+
     /// <summary>
     /// When this run became its queue's reservation holder; null while it has not. The reservation
     /// lapses <see cref="Admission.MaxReservationWait"/> after this, and the run then waits as a plain

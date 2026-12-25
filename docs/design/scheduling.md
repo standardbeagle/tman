@@ -2334,13 +2334,22 @@ both limits are settings.
    more than one at a time.
 
 **Policy.**
-- **PM1. Eligibility.** A run is promised when its *prediction from its own history* (key or shape
-  level, not the submitter's `--cores`/`--mem` ask) books ≥ 35% of the machine's cores or memory, or its
+- **PM1. Eligibility.** A run is promised when its *prediction from its own history* (key, shape
+  or work level, not the submitter's `--cores`/`--mem` ask) books ≥ 35% of the machine's cores or memory, or its
   project declares `promise true`. A cold run, with no history of its own, is not promised, so inflating
   a first ask earns nothing. Runs of 20 to 35% get the front of the line (a 20-min head start, counted in
   INV-S4's spread), on the same history rule. Both thresholds are settings. A CI run can be promised;
   its cohort for reports stays CI (§1.3). Before its moment a promised run waits in line like any other:
   it starts early if it fits, and it drains from `B`.
+  - *First step, built and off* (`promise-share`, `Admission.ReservesBySize`): such a run gets the reservation `--reserve` gives, from the
+    moment it joins. That is a drain and not yet a moment: PM2 to PM8 do not apply, one run per queue has it, it lapses after 30 min, and it is made
+    whether or not a start can be projected. S6 protects its holder. The share is of the queue's budget, the front of the line for 20 to
+    35% is not built, and nothing turns it on before the replay shows what the other runs pay. One share does not fit all machines: over
+    22 to 24 December 0.33 promises 135 of 3,371 runs on the largest, all by memory, and about a third of the runs on the smaller ones, by cores.
+  - *Several in turn* (`reservers-in-turn.kdl`). A reservation changes what a later run may do only while its holder is younger than `B`:
+    from `B` on it drains anyway. A run waits only behind reservers that joined before it, and their clocks run side by side, so however many there
+    are, their reservations add at most `B` to its wait (and the head start of a higher priority). An exclusive run was the exception: it
+    waited for each holder's own 30 min. Behind a reservation made for size it now waits for the starvation bound at most.
 - **PM2. The moment: the next feasible interval, beside every commitment.** Each outstanding promise p
   occupies its booked cores, memory and slots over the interval `[By_p, By_p + p90_p]`; each drainer
   older than the new run occupies its booking from its projected start for its p90. On join, tman finds
@@ -2964,6 +2973,19 @@ needs to keep the growth of 2 min, not the growth of every run's whole life.
 *What it does not show.* Today's rule is replayed 28% below the record, and 41% above it on the day before (268 h against 190), so only effects of a factor of two or more count.
 The model is simple: a run keeps its recorded length unless the cores are full, its memory comes in over its first fifth, a part costs 10% more, a move costs nothing,
 and a Windows machine around a WSL one is not in it, so *everywhere* is an upper bound until §7 A7 counts there. A run that was cancelled while it waited is given its predicted size.
+
+**What the room of T1 costs.** A second replay, cut from a slightly later record (3,184 jobs) with each machine's own p99 of growth within 2 min kept free. Its rows compare with each other, not with the table above.
+"Sizes wrong" is with results kept and the booking corrected after a stop, two plays.
+
+| Rule | Waiting, h | p90 wait, min | Arrival to end, mean, min | Stops | Work lost, CPU-h |
+|---|---|---|---|---|---|
+| Real use, no room for growth | 132 | 8 | 8.4 | 3 | 0.1 |
+| Real use, p99 of growth kept free | 230 | 15 | 10.4 | 0 | 0 |
+| *Sizes wrong:* no room for growth | 290 and 368 | 19 and 21 | 13.0 and 16.5 | 150 and 174 | 2.7 and 3.0 |
+| *Sizes wrong:* p99 of growth kept free | 580 and 743 | 37 and 49 | 20.6 and 26.8 | 60 and 79 | 1.3 and 1.5 |
+
+Today's rule had 876 h on nearly the same record (3,582 jobs; real use 132 h, with the p99 225 h). So the p99 is the careful way in, still about a quarter of today's waiting, and it doubles the waiting to halve
+the stops. Once the net has proved itself it should come down, one machine at a time. The replay takes it that a stop always comes in time; whether it does is what the p99 is kept for.
 
 **What follows, in order of value**
 

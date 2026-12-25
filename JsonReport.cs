@@ -156,6 +156,7 @@ public static class JsonReport
         AlsoQueues(w, r);
         w.WriteBoolean("exclusive", r.Exclusive);
         w.WriteBoolean("reserve", r.Reserve);
+        w.WriteBoolean("reservedBySize", r.ReservedBySize);
         Time(w, "reservedAt", r.ReservedUtc);
         Reservation(w, r, all, budget);
         w.WriteBoolean("hold", r.Hold);
