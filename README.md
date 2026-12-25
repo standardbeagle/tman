@@ -586,9 +586,12 @@ Every start that goes before an earlier waiter is recorded as `passed` in `measu
 and going before a waiter that its class or another queue's slot holds back.
 
 **Large runs without asking.** `scheduler { promise-share "0.33" }` gives a run the reservation as it joins, without `--reserve`, when it
-needs more than that share of its queue's memory or cores: by the history of this work or this command, and by what it books. A run with
+needs more than that share of its queue's memory or cores: by the history of this work or this command, and by what it books. The share is
+the machine's own to choose: on a queue of 4 cores a run of 2 is already half of it, on one of 32 almost none is large by its cores. A run with
 no such history, a hold, a service, an exclusive run and one that waits for a slot do not get it. It is a reservation as any other (one per queue,
-30 minutes), and `tman queue --json` says `reservedBySize`. Off unless the machine sets it; from 0.2 to under 1.
+30 minutes), and `tman queue --json` says `reservedBySize`. Several in a row hold a smaller run back no longer than `backfill-until` in all: it waits
+only behind those that joined before it, and one past `backfill-until` drains the queue without a reservation too. An exclusive run waits
+behind them for 5 minutes at most. Off unless the machine sets it; from 0.2 to under 1.
 
 A blocked waiter says whose reservation it is behind, and the holder says what it waits on:
 

@@ -270,6 +270,7 @@ public class ReservationTests : IDisposable
     [InlineData("key", 1, 3000, 1, 3000, true)]         // a third of 8g is 2703 MB
     [InlineData("shape", 3, 500, 3, 500, true)]         // by cores alone
     [InlineData("key", 1, 2700, 1, 2700, false)]
+    [InlineData("work", 1, 3000, 1, 3000, true)]        // the same command in its repository, no labels
     [InlineData("pooled", 6, 6000, 6, 6000, false)]     // other work's history
     [InlineData("few", 6, 6000, 6, 6000, false)]
     [InlineData("key", 1, 1000, 6, 6000, false)]        // a large ask over a small history
@@ -305,6 +306,46 @@ public class ReservationTests : IDisposable
         Wait("large0000001", cores: 6, memMb: 6000, joinedAgo: TimeSpan.FromSeconds(1), reserve: big.Reserve);
         Assert.False(await Claim(Small("later")), "a run of no history passed a large run a second in line");
         Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
+    }
+
+    /// <summary>A reservation holds only runs that joined after its holder, and only until the holder is past backfill-until, when it drains anyway: large
+    /// runs in a row add at most that to a small run's wait (tests/Statewalk/models/reservers-in-turn.kdl).</summary>
+    [UnixFact("writes records this process's runner owns")]
+    public void LargeRunsInARow_HoldASmallOneOnlyWhileOneThatJoinedBeforeItIsYoung()
+    {
+        // no history: nothing says when it ends, so nothing passes a drainer
+        Occupy("admitted0001", cores: 2, memMb: 5000);
+        bool SmallStarts(int firstAgo, int secondAgo, bool reserve)
+        {
+            foreach (var (id, ago) in new[] { ("large0000001", firstAgo), ("large0000002", secondAgo) })
+                Wait(id, cores: 2, memMb: 6000, joinedAgo: TimeSpan.FromMinutes(ago), reserve: reserve);
+            Wait("small0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+            return AdmitsNow("small0000001");
+        }
+        Assert.True(SmallStarts(2, 1, reserve: true), "held by reservations of runs that joined after it");
+        Assert.False(SmallStarts(5, 4, reserve: true));
+        Assert.True(SmallStarts(5, 4, reserve: false));
+        // the first is past backfill-until: the reservations no longer make a difference
+        Assert.False(SmallStarts(16, 4, reserve: true));
+        Assert.False(SmallStarts(16, 4, reserve: false));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void AnExclusiveRun_WaitsForAReservationMadeForSize_UpToTheStarvationBound()
+    {
+        Occupy("agenthold001", cores: 1, memMb: 512, hold: true);
+        bool ExclusiveStarts(int minutes, bool bySize)
+        {
+            var big = Wait("large0000001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(minutes + 1), reserve: true);
+            big.ReservedBySize = bySize;
+            Store.Save(big);
+            Wait("audit0000001", cores: 1, memMb: 512, joinedAgo: TimeSpan.FromMinutes(minutes), exclusive: true);
+            var all = Store.LoadLive();
+            return Admission.Admits(all.Single(r => r.Id == "audit0000001"), _q, CostOf("audit0000001"), true, all, Admission.AdmittedRuns("q", all), null);
+        }
+        Assert.False(ExclusiveStarts(4, bySize: true));
+        Assert.True(ExclusiveStarts(6, bySize: true));
+        Assert.False(ExclusiveStarts(6, bySize: false), "a reservation somebody asked for holds it to its end");
     }
 
     [UnixFact("writes records this process's runner owns")]

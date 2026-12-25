@@ -2334,8 +2334,8 @@ both limits are settings.
    more than one at a time.
 
 **Policy.**
-- **PM1. Eligibility.** A run is promised when its *prediction from its own history* (key or shape
-  level, not the submitter's `--cores`/`--mem` ask) books ≥ 35% of the machine's cores or memory, or its
+- **PM1. Eligibility.** A run is promised when its *prediction from its own history* (key, shape
+  or work level, not the submitter's `--cores`/`--mem` ask) books ≥ 35% of the machine's cores or memory, or its
   project declares `promise true`. A cold run, with no history of its own, is not promised, so inflating
   a first ask earns nothing. Runs of 20 to 35% get the front of the line (a 20-min head start, counted in
   INV-S4's spread), on the same history rule. Both thresholds are settings. A CI run can be promised;
@@ -2344,7 +2344,12 @@ both limits are settings.
   - *First step, built and off* (`promise-share`, `Admission.ReservesBySize`): such a run gets the reservation `--reserve` gives, from the
     moment it joins. That is a drain and not yet a moment: PM2 to PM8 do not apply, one run per queue has it, it lapses after 30 min, and it is made
     whether or not a start can be projected. S6 protects its holder. The share is of the queue's budget, the front of the line for 20 to
-    35% is not built, and nothing turns it on before the replay shows what the other runs pay.
+    35% is not built, and nothing turns it on before the replay shows what the other runs pay. One share does not fit all machines: over
+    22 to 24 December 0.33 promises 135 of 3,371 runs on the largest, all by memory, and about a third of the runs on the smaller ones, by cores.
+  - *Several in turn* (`reservers-in-turn.kdl`). A reservation changes what a later run may do only while its holder is younger than `B`:
+    from `B` on it drains anyway. A run waits only behind reservers that joined before it, and their clocks run side by side, so however many there
+    are, their reservations add at most `B` to its wait (and the head start of a higher priority). An exclusive run was the exception: it
+    waited for each holder's own 30 min. Behind a reservation made for size it now waits for the starvation bound at most.
 - **PM2. The moment: the next feasible interval, beside every commitment.** Each outstanding promise p
   occupies its booked cores, memory and slots over the interval `[By_p, By_p + p90_p]`; each drainer
   older than the new run occupies its booking from its projected start for its p90. On join, tman finds
