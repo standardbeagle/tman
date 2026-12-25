@@ -1326,13 +1326,17 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
     bookings: 30 starts on build1, 17 on beagle-ab2, 10 on build3 and none on beagle-ab in the recorded days, of which 3, 1, 0 and 0 were measured starts past the core limit, plus 6 and 5 starvation starts on
     build1 and beagle-ab2. The part above refuses those 15 (a starving one until `B`) and leaves the rest alone. Proposal: do not enforce the gate on the runners now; look again once this part has run for a week.
 - **A10. A start by the measured room fits the machine itself, and leaves a waiting CI job its start** (concern: admission / overcommit, line order).
-  Two parts, both for starts the bookings refuse and measured admission would allow. A start the bookings allow is judged as before.
+  Two parts, both for starts the bookings refuse and measured admission would allow. A start the bookings allow is judged as before, and so is `start-now`: what
+  may pass a waiter there still goes by the measured room's own projection. A start held to fewer cores (I5) is judged by the measured room alone where measured admission
+  is on, so it asks for this memory as well. `tman queue` gives the pass's answer.
   - *The machine's own memory.* The measured room is this kernel's. Where the machine has another surface (A7), its memory is not in it: a WSL VM that
     has 5 GB to spare says nothing of Windows, which may have none. So the start also has to fit what A7 calls free now, whether A7's account
-    decides there or only watches (`observe`, the default). No fresh figure is no room. What the pass has started comes off first. Where the
+    decides there or only watches (`observe`, the default). No fresh figure is no room, and nor is an account that could not be reckoned; that is stricter than A7, which lets work
+    in the VM go on by its queue then, because no queue holds this start. What the pass has started comes off first. Where the
     account is `off`, or does not count this work, nothing changes. A waiter ahead that this memory does not hold has no projected start by the measured
-    room, because nothing says when the memory comes back; what may pass it is judged by the bookings alone.
-  - *A waiting CI job.* A plain waiter is passed until `B`. The hold of a CI job (`kind=ci` with a `job`) is not passed by a start of this kind from the first minute, unless the
+    room, because nothing says when the memory comes back; what may pass it is judged by the bookings alone. So a run that fits what is free can take memory a larger waiting
+    job would need once more comes back. Refusing that would stop every such start for as long as a job waits that the machine cannot hold.
+  - *A waiting CI job*, on a machine with one surface too. A plain waiter is passed until `B`. The hold of a CI job (`kind=ci` with a `job`) is not passed by a start of this kind from the first minute, unless the
     newcomer ends before the job's projected start or leaves it no later, as for a waiter that drains. Its job gives up after a limit, and what it would lose is
     lost to a start nobody was promised. Work that the job of an admitted hold waits for is excepted (§8).
   - *The longest wait.* No bound moves. A run refused here is still a waiter of the line, and starts by the bookings, by `S0` and by `B` as it would
@@ -1435,8 +1439,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - `INV-A10 a-virtual-machine-is-charged-once`: with a reading of the machine as it is, its hold's memory in use and still to come add up to its booking (or to
   its use, where that is more); without a reading, all of its booking is still to come. Except that a machine whose
   memory has been level for an hour is expected to take no more, as any hold.
-- `INV-A11 a-measured-start-fits-the-machine`: a start the bookings refuse happens only with a fresh figure of the machine's own memory that holds it beyond the user's reserve,
-  and never makes a waiting CI job start later by any projection there is (`measured-start.kdl`: `no-start-into-the-users-memory`,
+- `INV-A11 a-measured-start-fits-the-machine`: a start by the measured room that the bookings refuse happens, where the machine has an account that counts it, only with a fresh
+  figure of the machine's own memory that holds it beyond the user's reserve, and never makes a waiting CI job start later by any projection there is (`measured-start.kdl`: `no-start-into-the-users-memory`,
   `not-known-is-not-free`, `a-waiting-job-starts-no-later`).
 
 **Verified by.**

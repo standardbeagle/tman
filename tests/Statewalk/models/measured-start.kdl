@@ -8,7 +8,8 @@
 // measured-start-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
 //
 // Not modelled: starts the bookings allow (they are judged as before, so a run is never held for want of a figure alone), the peak of the last
-// 75 s (recent-peak.kdl), a run whose history says it ends before the job could start (backfill.kdl), and growth after a start.
+// 75 s (recent-peak.kdl), a run whose history says it ends before the job could start (backfill.kdl), growth after a start, and a machine whose
+// memory holds the run and not the larger job: nothing says when that job could start by the room, so the bookings alone say whether the run may pass it.
 model "tman-measured-start"
 fixture "none"
 actor "pass" role="pass"

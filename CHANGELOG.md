@@ -22,7 +22,10 @@ below 1.0, behavior changes land in minor releases.
 
 - **Measured admission also looks at the memory of the machine both surfaces share.** The room it measures inside WSL says nothing of Windows' memory. A
   start past the bookings now also has to fit what is free on the machine beyond the user's reserve, also where `machine-memory` only observes, and not
-  known is not free. Such a start no longer makes a waiting CI job start later. Starts the bookings allow are unchanged.
+  known is not free. Starts the bookings allow are unchanged. `tman queue` asks the same, and now says yes to a run the bookings let in where only the
+  measured room would not.
+- **A start by measured admission leaves a waiting CI job its place from the first minute**, on every machine, with one side or two. It passes the job's hold only
+  when it ends before the job is projected to start, or the job is projected to start no later beside it.
 
 ### Fixed
 

@@ -95,11 +95,16 @@ public static class QueueReport
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         // as a pass judges it: without it a starved CI hold that starts past the cores keeps no place here, where such a hold drains for runs (S1)
         queue = Arbiter.KnowingFreeMemory(queue, declared, surface, room);
+        var account = Arbiter.MachineAccount(queue, declared, surface);
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
         var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);
-        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits, startOf);
-        var admits = mode == Config.Switch.On ? byRoom : booked0;
+        // a start by the room also fits the machine itself (A10), asked as the pass asks it
+        bool FreeOnTheMachine(Admission.AdmissionCost c, Admission.AdmissionCost? beside = null) => MachineMemory.HoldsUnbooked(c, account, known: true, 0, beside);
+        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, (c, past) => room.Fits(c, past) && FreeOnTheMachine(c),
+            (head, beside) => FreeOnTheMachine(Admission.CostOf(head), beside is null ? null : Admission.CostOf(beside)) ? startOf(head, beside) : null);
+        // either door lets it in, as in the pass
+        var admits = booked0 || mode == Config.Switch.On && byRoom;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
         var reservation = Admission.ReservationOf(queue, Admission.LineOnly(all), admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
@@ -110,7 +115,7 @@ public static class QueueReport
         if (!admits && !refused && capsCpu
             && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
                 mode == Config.Switch.On && room.Closed is null ? room.LastingCores : null,
-                mode == Config.Switch.On ? (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) : null,
+                mode == Config.Switch.On ? (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) && FreeOnTheMachine(c) : null,
                 mode == Config.Switch.On ? startOf : null) is { } cap)
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,

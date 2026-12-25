@@ -439,16 +439,82 @@ public sealed class MachineMemoryTests : IDisposable
         return next;
     }
 
+    /// <summary>What `tman queue` says of a run that would arrive now, were <paramref name="but"/> not in line.</summary>
+    static QueueReport.Snapshot Probe(long memMb, RunRecord but) =>
+        QueueReport.Take(Config.Queue("default"), [.. Store.LoadLive().Where(r => r.Id != but.Id)], 0.1, memMb, DateTime.UtcNow, surface: Capacity.Current());
+
     [Theory]
-    [InlineData(20, 0, true)]
-    [InlineData(7, 0, false)]                              // 1 GB beyond the user's reserve, and the VM may still grow by more
-    [InlineData(20, 10, false)]                            // no fresh figure: not known is not free
-    public void AStartByMeasuredRoom_AlsoFitsTheMachinesMemory_WhereItsAccountOnlyWatches(int windowsFreeGb, int minutesOld, bool starts)
+    [InlineData("observe", 20, 0, true)]
+    [InlineData("observe", 7, 0, false)]                   // 1 GB beyond the user's reserve, and the VM may still grow by more
+    [InlineData("observe", 20, 10, false)]                 // no fresh figure: not known is not free
+    [InlineData("on", 20, 0, true)]
+    [InlineData("on", 7, 0, false)]
+    [InlineData("on", 20, 10, false)]                      // work in the VM goes on by its queue then, which does not hold this one
+    public void AStartByMeasuredRoom_AlsoFitsTheMachinesMemory_WhetherItsAccountWatchesOrDecides(string mode, int windowsFreeGb, int minutesOld, bool starts)
     {
-        var next = ARoomWithoutBookings();
+        var next = ARoomWithoutBookings(mode);
         WindowsSays(freeMb: windowsFreeGb * Gb, ago: TimeSpan.FromMinutes(minutesOld));
+        // the report says of a run that would arrive now what a pass does with one that waits alone
+        Assert.Equal(starts, Probe(1000, but: next).AdmitsProbe);
         Pass();
         Assert.Equal(starts, Started(next));
+    }
+
+    /// <summary>What may pass a waiter is judged for a start by the bookings as it always was: the machine's memory is asked of starts past them only.</summary>
+    [Fact]
+    public void AStartTheBookingsAllow_PassesAWaiterTheMachineDoesNotHold_AsBefore()
+    {
+        var next = ARoomWithoutBookings();
+        // never projected to end, so only the measured room says when the reserver ahead could start: beside it, the small one costs it nothing
+        var booked = Store.Load("a001")!;
+        booked.Service = true;
+        Store.Save(booked);
+        var ahead = Run("a002", 900, onPeer: false, ago: TimeSpan.FromMinutes(2));
+        (ahead.Hold, ahead.Reserve) = (false, true);
+        Store.Save(ahead);
+        next.AdmittedMemMb = 200;
+        Store.Save(next);
+        WindowsSays(freeMb: 6 * Gb);
+        Pass();
+        Assert.False(Started(ahead));
+        Assert.True(Started(next));
+    }
+
+    /// <summary>The report lets a run in by either door, as a pass does: a young CI job's hold keeps the measured room from it, and not the bookings.</summary>
+    [Fact]
+    public void TheReport_AdmitsWhatTheBookingsAllow_WhereTheMeasuredRoomKeepsAPlace()
+    {
+        var next = ARoomWithoutBookings();
+        WindowsSays(freeMb: 20 * Gb);
+        var job = Run("a002", 2500, onPeer: false, ago: TimeSpan.FromMinutes(2));
+        (job.Labels!["kind"], job.Labels["job"]) = ("ci", "test-build");
+        Store.Save(job);
+        Assert.True(Probe(200, but: next).AdmitsProbe);
+        Assert.False(Probe(1000, but: next).AdmitsProbe);
+        next.AdmittedMemMb = 200;
+        Store.Save(next);
+        Pass();
+        Assert.True(Started(next));
+    }
+
+    [Theory]
+    [InlineData(true, 0, true, true)]
+    [InlineData(true, 1000, true, false)]                  // what starts beside it takes the same memory
+    [InlineData(true, 1000, false, true)]                  // or none of it, where the account does not count work in the VM
+    [InlineData(false, 0, false, true)]                    // nor this work itself
+    public void AStartBesideAnother_CountsOnlyWhatTheAccountCounts(bool onPeer, long besideMb, bool besideOnPeer, bool holds)
+    {
+        var account = new HostAccount(4, 8000, CountsAll: false, FreeMb: 1500);
+        Assert.Equal(holds, MachineMemory.HoldsUnbooked(new(1, 1000, OnPeer: onPeer), account, known: true, 0, new(1, besideMb, OnPeer: besideOnPeer)));
+    }
+
+    [Fact]
+    public void AnAccountThatCouldNotBeRead_LeavesNoRoomForWhatNobodyBooked()
+    {
+        var c = new Admission.AdmissionCost(1, 1000);
+        Assert.True(MachineMemory.HoldsUnbooked(c, null, known: true, 0));                      // no account here at all
+        Assert.False(MachineMemory.HoldsUnbooked(c, null, known: false, 0));                    // there is one, and reading it failed
+        Assert.False(MachineMemory.HoldsUnbooked(c, new HostAccount(4, 0, CountsAll: true, "no reading"), known: true, 0));
     }
 
     [Fact]
