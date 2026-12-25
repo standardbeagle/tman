@@ -36,6 +36,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A shared lock this user may not write is not taken for a busy one.** Where the wait for it ended between two readings of the clock, the pass gave up as if
+  the other side held the lock, named no reason and tried again later. The clock is read once a round now.
 - **A run keeps the note of whom it passed.** The first save by the run itself took off its record which draining waiter it had started before, by which
   rule, and when that waiter was projected to start, so `tman predict --errors --projection` had nothing to report. No rule changes.
 - **A tman started inside a run under `limit-cpus` no longer takes the machine for as small as that run.** It read its queue's budget from the CPUs it was

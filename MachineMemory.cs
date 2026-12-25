@@ -521,15 +521,19 @@ internal sealed class MachineGate : IDisposable
     /// Takes the lock, waiting up to <paramref name="wait"/>. Nothing to take where the machine has one surface or its account does not
     /// decide: a pass that only watches must not be able to delay one.
     /// </summary>
-    internal static MachineGate Claim(PhysicalHost? physical, TimeSpan wait)
+    /// <param name="elapsed">How long the wait has lasted; null reads a clock started here (tests give their own).</param>
+    internal static MachineGate Claim(PhysicalHost? physical, TimeSpan wait, Func<TimeSpan>? elapsed = null)
     {
         if (physical?.Peer is not { } peer || MachineMemory.Settings().Mode != Config.Switch.On) return new(null, null);
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        elapsed ??= () => clock.Elapsed;
         if (Admission.ClaimGate(LocalGate, wait) is not { } local) return new(null, null, busy: true);
         var folder = MachineMemory.OnWindows() ? Store.Root : peer;
         var path = Path.Combine(folder, FileName);
         for (;;)
         {
+            // read once a round: a limit that passed between two readings gave the lock up as busy without asking whether the file's rights refuse it
+            var last = elapsed() >= wait;
             string? failed = null;
             try
             {
@@ -543,10 +547,10 @@ internal sealed class MachineGate : IDisposable
             catch (UnauthorizedAccessException e)
             {
                 // on Windows never the other side: the file's rights refuse this user. From WSL the two look the same
-                if (MachineMemory.OnWindows() || clock.Elapsed >= wait && NotTheOtherSide(path)) failed = e.Message;
+                if (MachineMemory.OnWindows() || last && NotTheOtherSide(path)) failed = e.Message;
             }
             if (failed is not null) return new(local, null, unreachable: $"the lock Windows and WSL share could not be opened ({failed})");
-            if (clock.Elapsed >= wait)
+            if (last)
             {
                 local.Dispose();
                 return new(null, null, busy: true);
