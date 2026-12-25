@@ -32,4 +32,8 @@ variant waiting-is-a-stall not-ended-for-doing-as-asked \
 variant no-rest not-asked-again-at-once \
   'mem is Short and watch is Here and not (rest is Resting) and rest is Resting' \
   'mem is Short and watch is Here and rest is Resting'
+# it is charged what it uses now, which is nothing, and a waiter starts into the room it was just given back
+variant room-not-kept nobody-passes-the-run-that-gave-way \
+  'not (kept is Kept) and kept is Kept' \
+  'kept is Kept'
 exit $failed

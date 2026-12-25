@@ -110,7 +110,8 @@ sealed class RoomWatch(string path, RunRecord? own)
     /// <summary>One look, <paramref name="sinceLast"/> after the one before: true while the run is without room. <paramref name="say"/> gets a line at each change.</summary>
     internal bool See(TimeSpan sinceLast, DateTime now, Action<string> say)
     {
-        var asked = RoomFile.ReadAt(path) is { AskedUtc: not null };
+        var word = RoomFile.ReadAt(path);
+        var asked = word is { AskedUtc: not null };
         if (asked && Asked)
         {
             Waited += sinceLast;
@@ -124,7 +125,26 @@ sealed class RoomWatch(string path, RunRecord? own)
                     : $"tman: the run has its room back after {Canon.Duration(_thisTime)}");
             if (!asked) _thisTime = TimeSpan.Zero;
         }
+        if (own is not null) Note(own, asked, word?.HeldMb ?? 0, now);
         return Asked = asked;
+    }
+
+    /// <summary>
+    /// Puts on the run's record what admission has to know (<see cref="Measured.ToComeMb"/>): what it held stays its own while it waits and
+    /// until it holds that much again, so that nothing starts into the room it is given back. No longer than <see cref="RoomFile.Rest"/>:
+    /// what it has not taken by then it may never take.
+    /// </summary>
+    void Note(RunRecord run, bool asked, long heldMb, DateTime now)
+    {
+        if (Waited > TimeSpan.Zero) run.RoomWaitedSeconds = Math.Round(Waited.TotalSeconds, 1);
+        if (asked)
+        {
+            if (!Asked) (run.RoomHeldMb, run.RoomBackUtc) = (heldMb, null);
+            return;
+        }
+        if (Asked) run.RoomBackUtc = now;
+        if (run.RoomHeldMb is { } held && ((run.MemNeedNowMb ?? run.CurrentMemMb ?? 0) >= held || now - run.RoomBackUtc >= RoomFile.Rest))
+            (run.RoomHeldMb, run.RoomBackUtc) = (null, null);
     }
 
     bool GaveBack(RunRecord run, DateTime now)

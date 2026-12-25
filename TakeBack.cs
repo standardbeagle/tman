@@ -92,8 +92,8 @@ static class TakeBack
         });
 
     /// <summary>
-    /// Asks the next run for its room while those asked would not cover the shortage. One that gave no answer in <see cref="PieceTime"/>
-    /// counts for nothing more: it is left alone, keeps its room file until the shortage ends, and another is asked.
+    /// Asks the next run for its room while those asked would not cover the shortage. What a run still holds after <see cref="PieceTime"/>
+    /// is not coming any more, whether it gave the rest or gave no answer; it keeps its room file until the shortage ends, and another is asked.
     /// </summary>
     static void Ask(PressureState s, IReadOnlyCollection<RunRecord> all, Config.Switches switches, DateTime now)
     {
@@ -102,7 +102,8 @@ static class TakeBack
         foreach (var r in all.Where(r => r.State == RunState.Running && !r.IsNested && !shortage.Silent.Contains(r.Id)))
         {
             if (RoomFile.Read(r.Id) is not { AskedUtc: { } asked } word) continue;
-            if (now - asked < PieceTime || HeldMb(r) <= word.HeldMb / 2) { coming += HeldMb(r); continue; }
+            if (now - asked < PieceTime) { coming += HeldMb(r); continue; }
+            if (HeldMb(r) <= word.HeldMb / 2) continue;
             shortage.Silent.Add(r.Id);
             Watcher.Log("take-back", "no answer", $"still holds most of its room after {Canon.Duration(PieceTime)}", true, s, now, r,
                 l => (l["heldMb"], l["heldThenMb"]) = (HeldMb(r), word.HeldMb));
@@ -116,7 +117,9 @@ static class TakeBack
             if (first) Nobody("no run here may be asked for its room, or none follows its room file", true, s, all, left, now);
             return;
         }
-        RoomFile.Ask(c.Run.Id, c.HeldMb, now);
+        // one that cannot be written now is tried again after AnswerTime: this look's judgement is still to be saved
+        try { RoomFile.Ask(c.Run.Id, c.HeldMb, now); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         shortage.Named.Add(c.Run.Id);
         Watcher.Log("take-back", "asked", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute",
             true, s, now, c.Run, l => Describe(l, c, left, now));

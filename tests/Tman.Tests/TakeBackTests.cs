@@ -259,6 +259,86 @@ public class TakeBackTests : IDisposable
     }
 
     [Fact]
+    public void WhatARunKeepsAfterItsAnswer_IsNotWaitedFor()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        RunRecord a = Follower("a", 4000, cpu: 1), b = Follower("b", 4000, cpu: 2);
+        var s = Short(); // 1,000 MB over what it is to come down to
+        TakeBack.See(s, [a, b], Asking, T0);
+        a.MemNeedNowMb = 1600; // its build servers stay
+        TakeBack.See(s, [a, b], Asking, T0.AddSeconds(115));
+        Assert.Equal(["asked"], Events());
+        TakeBack.See(s, [a, b], Asking, T0 + TakeBack.PieceTime);
+        Assert.Equal(["a", "b"], Lines().Select(l => l.GetProperty("run").GetString()));
+        Assert.Equal(["asked", "asked"], Events());
+    }
+
+    [Fact]
+    public void TheRoomOfARunThatGaveWay_IsNotOfferedToTheLine_WhenItComesBack()
+    {
+        // past 1.5 times its median it is charged only its growth: here nothing
+        var r = Run("r", 4000, but: x => (x.AdmittedUtc, x.AdmittedCores, x.AdmittedMemMb, x.CurrentCores, x.Prediction) =
+            (T0.AddMinutes(-8), 4, 5000, 4, new History.Prediction { MemMb = 5000, MedianWallSeconds = 300, WallSeconds = 400 }));
+        Assert.Equal(0, Measured.ToComeMb(r, T0));
+        var watch = new RoomWatch(RoomFile.PathFor("r"), r);
+        RoomFile.Ask("r", 4000, T0);
+        watch.See(TimeSpan.FromSeconds(1), T0, _ => { });
+        (r.MemNeedNowMb, r.CurrentCores) = (50, 0);
+        watch.See(TimeSpan.FromMinutes(4), T0.AddMinutes(4), _ => { });
+
+        // the look that gives the room back, before the run's own tman has seen it, and after; the floor was never closed
+        var queue = new NamedQueue("q", Cores: 8, MemMb: 10_000, TimeSpan.FromHours(1), 1, 1024);
+        var back = T0.AddMinutes(4);
+        Measured.Room RoomAt(DateTime at) => Measured.RoomOf(queue, [r], new PressureState { AtUtc = at }, new Host.Usage(0, 5000), 0, at);
+        void NotOffered(DateTime at)
+        {
+            Assert.Null(RoomAt(at).Closed);
+            Assert.Equal((3950L, 4.0), (RoomAt(at).ToComeMb, RoomAt(at).ToComeCores));
+            Assert.False(RoomAt(at).Fits(new Admission.AdmissionCost(1, 2000)));
+        }
+        TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [r], Asking, back);
+        NotOffered(back);
+        watch.See(TimeSpan.FromSeconds(1), back.AddSeconds(1), _ => { });
+        NotOffered(back.AddSeconds(1));
+
+        // it is kept until the run has it again, or its rest is over
+        Assert.True(RoomAt(back.AddSeconds(1) + RoomFile.Rest).Fits(new Admission.AdmissionCost(1, 2000)));
+        r.MemNeedNowMb = 4000;
+        watch.See(TimeSpan.FromSeconds(1), back.AddSeconds(30), _ => { });
+        r.MemNeedNowMb = 3000;
+        Assert.Equal(0, Measured.ToComeMb(r, back.AddSeconds(31)));
+    }
+
+    [Fact]
+    public void TheTimeWithoutRoom_IsNoPartOfTheRunsAge()
+    {
+        var r = Run("r", 4000, but: x => (x.AdmittedMemMb, x.Prediction) = (6000, new History.Prediction { MemMb = 6000, MedianWallSeconds = 300, WallSeconds = 400 }));
+        Assert.Equal(2000, Measured.ToComeMb(r, T0));
+        Assert.Equal(0, Measured.ToComeMb(r, T0.AddMinutes(4)));
+        r.RoomWaitedSeconds = 240;
+        Assert.Equal(TimeSpan.FromMinutes(5), Measured.WorkedFor(r, T0.AddMinutes(4)));
+        Assert.Equal(2000, Measured.ToComeMb(r, T0.AddMinutes(4)));
+    }
+
+    [Fact]
+    public async Task SilenceBeforeAndAfterTheAsking_IsAStallWhenItIsTooLongTogether()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"ask\"\n    take-back-repos \"mine\"\n}\n");
+        var labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["by"] = "agent", ["kind"] = "test", ["repo"] = "mine" };
+        var run = Runner.NewRecord("sleep", ["15"], new Caps { Stall = TimeSpan.FromSeconds(6) }, null, null, null, _home.Path, labels);
+        var over = Runner.Supervise(run);
+        // 4 s of silence, 6 s in which it is asked, and 2 s more are a stall of 6; counted anew from the end of the asking it would outlive the sleep
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        RoomFile.Ask(run.Id, 100, DateTime.UtcNow);
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        Assert.False(over.IsCompleted);
+        RoomFile.GiveBack(run.Id, DateTime.UtcNow);
+        await over;
+        Assert.Equal(RunState.Stalled, run.State);
+    }
+
+    [Fact]
     public async Task WhoFollows_IsAProcessOfTheRun_NotOneThatEnded()
     {
         if (!OperatingSystem.IsLinux()) return;

@@ -535,8 +535,8 @@ public static class Runner
                     lastProgress = now;
                     lastActive = nowUtc;
                 }
-                // asked to hold nothing, it does nothing: that is no stall, though no activity either
-                if (room?.See(clock.GetElapsedTime(prevTick, now), nowUtc, Say) == true) lastProgress = now;
+                // asked to hold nothing, it does nothing: the stall clock stands still meanwhile, and what it had counted before stays counted
+                if (room?.See(clock.GetElapsedTime(prevTick, now), nowUtc, Say) == true) lastProgress = Math.Min(now, lastProgress + (now - prevTick));
                 // a tree tman cannot read may be busy: say nothing of it, as --stall does not judge it by its first failed samples.
                 // The next sample is compared with the last one that worked, so what it did meanwhile still counts
                 record.ActiveUtc = sampleFailures < SampleFailLimit ? lastActive : progressed ? nowUtc : null;

@@ -6,6 +6,7 @@
 //   the run's own tman gives the room back after the longest wait, for the watcher may be gone, or an older one that knows nothing of it
 //   the time a run was asked to do nothing is no stall
 //   a run that got its room back is not asked again for a while
+//   what it held is kept for it until it holds that again, or its rest is over
 // The worst case is taken: a watcher that goes is never followed by one that knows the file.
 // Not modelled: whom of several to choose, how much is short, and a run that does not answer (it goes on, so nothing changes for it).
 model "take-back-ask"
@@ -48,6 +49,7 @@ machine "Run" {
             effect machine="Wait" from="Young" to="None"
             effect machine="Wait" from="Late" to="None"
             effect machine="Rest" from="Over" to="Resting"
+            effect machine="Kept" from="None" to="Kept"
         }
         roles "pass"
     }
@@ -56,6 +58,7 @@ machine "Run" {
         move from="Asked" to="Runs" {
             effect machine="Wait" from="Late" to="None"
             effect machine="Rest" from="Over" to="Resting"
+            effect machine="Kept" from="None" to="Kept"
         }
         roles "pass"
     }
@@ -92,8 +95,27 @@ machine "Rest" {
     state "Resting" terminal=#true observe="it got its room back a moment ago"
     instance "rest"
     action "restEnds" environment=#true {
-        move from="Resting" to="Over"
+        move from="Resting" to="Over" {
+            effect machine="Kept" from="Kept" to="None"
+        }
         roles "work"
+    }
+}
+
+machine "Kept" {
+    state "None" initial=#true terminal=#true
+    state "Kept" terminal=#true observe="it has its room back and does not hold it yet: it is charged what it held"
+    state "TakenByTheLine" terminal=#true observe="witness"
+    instance "kept"
+    action "holdsItAgain" environment=#true {
+        requires "r is Runs"
+        move from="Kept" to="None"
+        roles "work"
+    }
+    action "takenByTheLine" description="witness: only a rule that charges it what it uses now enables this" {
+        requires "mem is Enough and r is Runs and not (kept is Kept) and kept is Kept"
+        move from="Kept" to="TakenByTheLine"
+        roles "pass"
     }
 }
 
@@ -109,4 +131,5 @@ machine "Watch" {
 
 invariant "not-ended-for-doing-as-asked" "not (r is EndedAsStalled)"
 invariant "not-asked-again-at-once" "not (r is AskedWithoutRest)"
+invariant "nobody-passes-the-run-that-gave-way" "not (kept is TakenByTheLine)"
 invariant "waits-only-when-asked" "not (r is Asked) => wait is None"

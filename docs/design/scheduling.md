@@ -3029,8 +3029,11 @@ the stops. Once the net has proved itself it should come down, one machine at a 
 - *The file is the only record of the asking.* Whoever watches gives back what it finds asked, so a watcher that takes over ends what another began.
 - *A wait has an end of its own:* 10 min, kept by the run's own tman, since the next watcher may be an older one that knows nothing of the file. Then the run is not asked again for 10 min.
 - *A run that waits looks stalled.* The time counts neither as a stall nor toward `max-time`. Its history still learns the longer duration; that is a known error, on the side of caution.
+  So is this: a run that gives no answer works on while its `max-time` stands still, up to 10 of every 20 min. The stall clock stands still too, it does not begin again: a hung run is still ended.
+- *What it held stays its own.* The run's record says what it held and how long it was without (`roomHeldMb`, `roomWaitedSeconds`). Measured admission charges it at least that much, and the cores it booked,
+  until it holds as much again, 10 min at most, and leaves the wait out of its age. Without this a run past 1.5 times its median came back to a room that was offered to the line.
 
-The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, three variants that must fail.
+The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, four variants that must fail.
 
 **A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
 From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the
