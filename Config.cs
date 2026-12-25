@@ -710,13 +710,14 @@ public static class Config
     /// <param name="MachineVmByUse">`machine-memory-vm "use"`: that account counts the VM at what runs in it, both surfaces' work in one sum;
     /// `"size"` (the default) at its full configured size.</param>
     /// <param name="TakeBack">`take-back "off"`: no longer records whose room would be taken back when memory is short (<see cref="Tman.TakeBack"/>).
-    /// Nothing is taken back yet, so there is no <c>on</c>.</param>
+    /// `take-back "ask"` (<see cref="Switch.On"/>): the run is asked for it, and gets it again (<see cref="RoomFile"/>). There is no <c>on</c>: nothing is stopped.</param>
+    /// <param name="TakeBackRepos">`take-back-repos "mine" "other"`: the `repo` labels whose runs may be asked. Null (no line): none.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
         Switch Measured = Switch.Off, double? MeasuredMargin = null, IReadOnlySet<string>? Light = null, Switch? CpuCapped = null,
         Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null,
         Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false, TimeSpan? SlipBudget = null,
-        double? PromiseShare = null, Switch TakeBack = Switch.Observe);
+        double? PromiseShare = null, Switch TakeBack = Switch.Observe, IReadOnlySet<string>? TakeBackRepos = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -740,8 +741,8 @@ public static class Config
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
             if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "promise-share" or "measured" or "measured-margin" or "light"
-                    or "cpu-capped" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back"))
-            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, light, cpu-capped, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm and take-back"); continue; }
+                    or "cpu-capped" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos"))
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, light, cpu-capped, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back and take-back-repos"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -774,6 +775,22 @@ public static class Config
                 switches = switches with { SizesKinds = kinds };
                 continue;
             }
+            if (child.Name == "take-back-repos")
+            {
+                // one or more repo labels: a typo must fail loudly, never widen who is asked
+                if (child.Children.Count > 0 || child.Args.Count == 0)
+                    throw new FormatException($"{where}: take-back-repos takes one or more repo labels, as in take-back-repos \"mine\" \"other\"");
+                var repos = new HashSet<string>(StringComparer.Ordinal);
+                for (var i = 0; i < child.Args.Count; i++)
+                {
+                    var repo = child.Arg(i);
+                    if (repo is null || !System.Text.RegularExpressions.Regex.IsMatch(repo, "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$"))
+                        throw new FormatException($"{where}: bad take-back-repos \"{repo}\": a repo label as runs carry it, such as \"mine\" or \"owner/mine\"");
+                    repos.Add(repo);
+                }
+                switches = switches with { TakeBackRepos = repos };
+                continue;
+            }
             var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;
             Switch Read() => value switch
             {
@@ -784,7 +801,7 @@ public static class Config
             };
             if (child.Name == "take-back")
             {
-                switches = switches with { TakeBack = value switch { "off" => Switch.Off, "observe" => Switch.Observe, _ => throw new FormatException($"{where}: bad take-back \"{value}\": expected off or observe") } };
+                switches = switches with { TakeBack = value switch { "off" => Switch.Off, "observe" => Switch.Observe, "ask" => Switch.On, _ => throw new FormatException($"{where}: bad take-back \"{value}\": expected off, observe or ask") } };
                 continue;
             }
             if (child.Name == "machine-memory-vm")

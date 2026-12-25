@@ -3024,6 +3024,14 @@ the stops. Once the net has proved itself it should come down, one machine at a 
 - Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eight variants, each without one rule, must fail
   (`take-back-unprotected.sh`). It stands before the code: no tman takes work back yet.
 
+**Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
+
+- *The file is the only record of the asking.* Whoever watches gives back what it finds asked, so a watcher that takes over ends what another began.
+- *A wait has an end of its own:* 10 min, kept by the run's own tman, since the next watcher may be an older one that knows nothing of the file. Then the run is not asked again for 10 min.
+- *A run that waits looks stalled.* The time counts neither as a stall nor toward `max-time`. Its history still learns the longer duration; that is a known error, on the side of caution.
+
+The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, three variants that must fail.
+
 **A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
 From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the
 median and 5.5 GB at most (the machine's total once a minute, starts and ends included, so an estimate). By that measure it had room at half of the looks, the first 12 min after it joined. Three rules follow:

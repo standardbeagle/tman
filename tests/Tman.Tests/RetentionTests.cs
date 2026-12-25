@@ -381,12 +381,18 @@ public class RetentionTests : IDisposable
         File.WriteAllText(Path.Combine(Runs, "live.json"), "{}");
         var fresh = Kill("fresh", TimeSpan.FromMinutes(5));
 
+        // a room file and who followed it go the same way
+        var room = Path.ChangeExtension(gone, RoomFile.Extension);
+        File.Copy(gone, room);
+        File.SetLastWriteTimeUtc(room, File.GetLastWriteTimeUtc(gone));
+
         var report = Sweep();
 
         Assert.False(File.Exists(gone));
+        Assert.False(File.Exists(room));
         Assert.True(File.Exists(live));
         Assert.True(File.Exists(fresh));
-        Assert.Equal(1, report.Freed[PruneReport.KillRequests].Files);
+        Assert.Equal(2, report.Freed[PruneReport.KillRequests].Files);
     }
 
     [Fact]

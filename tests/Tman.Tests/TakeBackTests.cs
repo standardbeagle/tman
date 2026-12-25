@@ -11,16 +11,19 @@ public class TakeBackTests : IDisposable
     static readonly DateTime T0 = new(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
     readonly TempDir _home = new();
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
 
     public TakeBackTests()
     {
         Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, null);
         Store.EnsureDirs();
     }
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
         _home.Dispose();
     }
 
@@ -44,6 +47,8 @@ public class TakeBackTests : IDisposable
         s.Floor.State = Gate.Phase.Closed;
         return s;
     }
+
+    static readonly Config.Switches Observing = new(TakeBack: Config.Switch.Observe), Off = new(TakeBack: Config.Switch.Off);
 
     static string? Chosen(long shortMb, params RunRecord[] runs) => TakeBack.Choose(runs, [], shortMb)?.Run.Id;
 
@@ -91,7 +96,7 @@ public class TakeBackTests : IDisposable
     {
         RunRecord[] runs = [Run("a", 600, cpu: 1), Run("b", 600, cpu: 2), Run("c", 600, cpu: 3)];
         var s = Short(); // 1,000 MB over what it is to come down to
-        for (var t = 0; t <= 120; t += 5) TakeBack.See(s, runs, Config.Switch.Observe, T0.AddSeconds(t));
+        for (var t = 0; t <= 120; t += 5) TakeBack.See(s, runs, Observing, T0.AddSeconds(t));
 
         var lines = Lines();
         Assert.Equal(["a", "b"], lines.Select(l => l.GetProperty("run").GetString()));
@@ -100,10 +105,10 @@ public class TakeBackTests : IDisposable
         Assert.All(lines, l => Assert.Equal(("take-back", "would ask", false), (l.GetProperty("gate").GetString(), l.GetProperty("event").GetString(), l.GetProperty("enforced").GetBoolean())));
 
         s.Floor.State = Gate.Phase.Reopening;
-        TakeBack.See(s, runs, Config.Switch.Observe, T0.AddSeconds(125));
+        TakeBack.See(s, runs, Observing, T0.AddSeconds(125));
         Assert.Null(s.Shortage);
         s.Floor.State = Gate.Phase.Closed;
-        TakeBack.See(s, runs, Config.Switch.Observe, T0.AddSeconds(130));
+        TakeBack.See(s, runs, Observing, T0.AddSeconds(130));
         Assert.Equal("a", Lines()[^1].GetProperty("run").GetString());
         // nothing was done to any of them
         Assert.All(runs, r => Assert.True(r is { State: RunState.Running, KillRequested: false, KillReason: null }));
@@ -114,13 +119,13 @@ public class TakeBackTests : IDisposable
     {
         RunRecord a = Run("a", 1000, cpu: 1), b = Run("b", 600, cpu: 2);
         var s = Short(); // 1,000 MB over what it is to come down to: a covers it alone
-        TakeBack.See(s, [a, b], Config.Switch.Observe, T0);
-        TakeBack.See(s, [a, b], Config.Switch.Observe, T0.AddSeconds(40));
+        TakeBack.See(s, [a, b], Observing, T0);
+        TakeBack.See(s, [a, b], Observing, T0.AddSeconds(40));
         Assert.Equal(["a"], Lines().Select(l => l.GetProperty("run").GetString()));
 
         // a ends and its memory is out of the sum, but others have grown: still 600 MB over
         s.ExpectedMb = 9_600;
-        TakeBack.See(s, [b], Config.Switch.Observe, T0.AddSeconds(80));
+        TakeBack.See(s, [b], Observing, T0.AddSeconds(80));
         Assert.Equal(["a", "b"], Lines().Select(l => l.GetProperty("run").GetString()));
         Assert.Equal(600, Lines()[^1].GetProperty("shortMb").GetInt64());
     }
@@ -128,26 +133,188 @@ public class TakeBackTests : IDisposable
     [Fact]
     public void OneThatKeepsACountedSlotWouldBeStopped_AndNobodyToNameIsSaidOnce()
     {
-        TakeBack.See(Short(), [Run("db", 4000, but: r => r.AdmittedSlots = 1)], Config.Switch.Observe, T0);
+        TakeBack.See(Short(), [Run("db", 4000, but: r => r.AdmittedSlots = 1)], Observing, T0);
         Assert.Equal("would stop", Lines()[^1].GetProperty("event").GetString());
 
         var s = Short();
-        for (var t = 0; t <= 120; t += 5) TakeBack.See(s, [], Config.Switch.Observe, T0.AddSeconds(t));
+        for (var t = 0; t <= 120; t += 5) TakeBack.See(s, [], Observing, T0.AddSeconds(t));
         Assert.Equal(1, Lines().Count(l => l.GetProperty("event").GetString() == "nobody"));
     }
 
     [Fact]
     public void SaysNothing_WhileMemoryIsEnough_OrItIsOff()
     {
-        TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [Run("r", 4000)], Config.Switch.Observe, T0);
-        TakeBack.See(Short(), [Run("r", 4000)], Config.Switch.Off, T0);
+        TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [Run("r", 4000)], Observing, T0);
+        TakeBack.See(Short(), [Run("r", 4000)], Off, T0);
         Assert.Empty(Lines());
 
         _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"off\"\n}\n");
         Assert.Equal(Config.Switch.Off, Config.MachineSwitches().TakeBack);
         _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"on\"\n}\n");
-        Assert.Contains("expected off or observe", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
+        Assert.Contains("expected off, observe or ask", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
         _home.WriteFile("tman.kdl", "");
         Assert.Equal(Config.Switch.Observe, Config.MachineSwitches().TakeBack);
+    }
+
+    // ── take-back "ask" ──────────────────────────────────────────────────────────────────────
+
+    static readonly Config.Switches Asking = new(TakeBack: Config.Switch.On, TakeBackRepos: new HashSet<string> { "mine" });
+
+    /// <summary>A run of an agent, in a listed repository, that this test process stands for and which says it follows its file.</summary>
+    static RunRecord Follower(string id, long held, double cpu = 100, Action<RunRecord>? but = null)
+    {
+        var r = Run(id, held, cpu, but: but);
+        (r.Labels!["by"], r.Labels["repo"], r.Pid) = ("agent", "mine", Environment.ProcessId);
+        SaysItFollows(id, Environment.ProcessId, ProcUtil.OwnStart().Ticks);
+        return r;
+    }
+
+    static void SaysItFollows(string id, int pid, long? ticks) =>
+        File.WriteAllText(Store.MarkerPath(id + RoomFile.FollowsExtension), $"{{\"pid\":{pid},\"startTicks\":{ticks ?? 0}}}");
+
+    string?[] Events() => [.. Lines().Select(l => l.GetProperty("event").GetString())];
+
+    [Fact]
+    public void Asked_ThenItsRoomBackAtTheEndOfTheShortage_WhoeverAskedIt_AndNotAskedAgainAtOnce()
+    {
+        if (!OperatingSystem.IsLinux()) return; // only there does a runner say that it follows
+        var r = Follower("r", 4000);
+        TakeBack.See(Short(), [r], Asking, T0);
+        Assert.Equal((T0, (DateTime?)null, 4000L), (RoomFile.Read("r")!.AskedUtc!.Value, RoomFile.Read("r")!.GivenUtc, RoomFile.Read("r")!.HeldMb));
+        var said = JsonDocument.Parse(File.ReadAllText(RoomFile.PathFor("r"))).RootElement;
+        Assert.Equal((0, 0, false), (said.GetProperty("cores").GetInt32(), said.GetProperty("memMb").GetInt32(), said.GetProperty("now").GetBoolean()));
+
+        // another watcher, which remembers nothing, finds memory enough
+        r.MemNeedNowMb = 50;
+        TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [r], Asking, T0.AddSeconds(60));
+        Assert.Equal((null, T0.AddSeconds(60)), (RoomFile.Read("r")!.AskedUtc, RoomFile.Read("r")!.GivenUtc!.Value));
+        Assert.False(JsonDocument.Parse(File.ReadAllText(RoomFile.PathFor("r"))).RootElement.TryGetProperty("cores", out _));
+        Assert.Equal(["asked", "room back"], Events());
+
+        r.MemNeedNowMb = 4000;
+        TakeBack.See(Short(), [r], Asking, T0.AddSeconds(70));
+        Assert.Null(RoomFile.Read("r")!.AskedUtc);
+        TakeBack.See(Short(), [r], Asking, T0.AddSeconds(60) + RoomFile.Rest);
+        Assert.NotNull(RoomFile.Read("r")!.AskedUtc);
+    }
+
+    [Fact]
+    public void SwitchedOff_ItGivesTheRoomBack()
+    {
+        var r = Run("r", 4000);
+        foreach (var off in new[] { Observing, Off })
+        {
+            RoomFile.Ask("r", 4000, T0);
+            TakeBack.See(Short(), [r], off, T0.AddSeconds(5));
+            Assert.Null(RoomFile.Read("r")!.AskedUtc);
+        }
+    }
+
+    public static TheoryData<string, Action<RunRecord>> NotAskable => new()
+    {
+        { "the user's own", r => r.Labels!.Remove("by") },
+        { "of another repository", r => r.Labels!["repo"] = "other" },
+        { "with a counted slot", r => r.AdmittedSlots = 1 },
+        { "its owner on this side waits for it", r => r.OuterId = "owner" },
+        { "its owner on the other side waits for it", r => r.OuterId = Nesting.PeerPrefix + "x" },
+        { "proven within a live run", r => r.ProvenWithin = "owner" },
+        { "reserved for", r => r.ReservedUtc = T0 },
+        { "a hold", r => r.Hold = true },
+        { "an e2e run", r => r.Labels!["kind"] = "e2e" },
+        { "nobody follows", r => File.Delete(Store.MarkerPath(r.Id + RoomFile.FollowsExtension)) },
+        { "the follower's pid is another process now", r => SaysItFollows(r.Id, Environment.ProcessId, 1) },
+        { "the follower is not of this run", r => r.Pid = int.MaxValue },
+    };
+
+    [Theory]
+    [MemberData(nameof(NotAskable))]
+    public void LeftAlone(string what, Action<RunRecord> but)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var owner = Run("owner", 10, kind: "build");
+        TakeBack.See(Short(), [Follower("ok", 4000), owner], Asking, T0);
+        Assert.NotNull(RoomFile.Read("ok"));
+
+        var r = Follower("r", 4000);
+        but(r);
+        TakeBack.See(Short(), [r, owner], Asking, T0);
+        Assert.True(RoomFile.Read("r") is null, what);
+        var line = Lines()[^1];
+        Assert.Equal("nobody", line.GetProperty("event").GetString());
+        Assert.Equal(10, line.GetProperty("heldByKind").GetProperty("build").GetInt64());
+    }
+
+    [Fact]
+    public void OneThatGivesNoAnswer_IsWaitedForNoMore_AndAnotherIsAsked()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        RunRecord a = Follower("a", 4000, cpu: 1), b = Follower("b", 4000, cpu: 2);
+        var s = Short();
+        TakeBack.See(s, [a, b], Asking, T0);
+        TakeBack.See(s, [a, b], Asking, T0.AddSeconds(115));
+        Assert.Equal(["asked"], Events());
+        TakeBack.See(s, [a, b], Asking, T0 + TakeBack.PieceTime);
+        Assert.Equal(["asked", "no answer", "asked"], Events());
+        Assert.NotNull(RoomFile.Read("b"));
+    }
+
+    [Fact]
+    public async Task WhoFollows_IsAProcessOfTheRun_NotOneThatEnded()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var child = System.Diagnostics.Process.Start("sleep", "30");
+        try
+        {
+            var r = Run("r", 4000, but: x => x.Pid = Environment.ProcessId);
+            SaysItFollows("r", child.Id, ProcUtil.Start(child.Id)!.Value.Ticks);
+            Assert.True(RoomFile.Follows(r));
+        }
+        finally { child.Kill(); }
+        await child.WaitForExitAsync();
+        Assert.False(RoomFile.Follows(Run("r", 4000, but: x => x.Pid = Environment.ProcessId)));
+    }
+
+    [Fact]
+    public void ItsOwnTmanGivesTheRoomBack_WhenNobodyElseDoes()
+    {
+        var own = Run("r", 4000);
+        var said = new List<string>();
+        var watch = new RoomWatch(RoomFile.PathFor("r"), own);
+        Assert.False(watch.See(TimeSpan.FromSeconds(1), T0, said.Add));
+        RoomFile.Ask("r", 4000, T0);
+        Assert.True(watch.See(TimeSpan.FromSeconds(1), T0, said.Add));
+        Assert.True(watch.See(RoomFile.Longest - TimeSpan.FromSeconds(1), T0, said.Add));
+        // a nested run's tman only looks: the room is the outer run's
+        Assert.True(new RoomWatch(RoomFile.PathFor("r"), null).See(TimeSpan.FromHours(1), T0, said.Add));
+        Assert.False(watch.See(TimeSpan.FromSeconds(1), T0, said.Add));
+        Assert.NotNull(RoomFile.Read("r")!.GivenUtc);
+        Assert.Equal(RoomFile.Longest, watch.Waited);
+        Assert.Equal(2, said.Count);
+        Assert.Equal(["room back"], Events());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunThatWasAskedIsNotEndedForDoingNothing(bool asked)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"ask\"\n    take-back-repos \"mine\" \"owner/other\"\n}\n");
+        Assert.Equal(["mine", "owner/other"], Config.MachineSwitches().TakeBackRepos!.Order());
+        var labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["by"] = "agent", ["kind"] = "test", ["repo"] = "mine" };
+        // it is asked from its first moment on, by itself, and does nothing for longer than either limit
+        var ask = asked ? "printf '{\"cores\":0,\"memMb\":0,\"askedAt\":\"2026-12-25T12:00:00Z\"}' > \"$TMAN_ROOM_FILE\"; " : "test -n \"$TMAN_ROOM_FILE\" && ";
+        var run = Runner.NewRecord("sh", ["-c", ask + "exec sleep 7"], new Caps { Stall = TimeSpan.FromSeconds(3), MaxTime = TimeSpan.FromSeconds(5) }, null, null, null, _home.Path, labels);
+        var exit = await Runner.Supervise(run);
+        Assert.Equal(asked ? RunState.Exited : RunState.Stalled, run.State);
+        if (asked) Assert.Equal(0, exit);
+        Assert.False(File.Exists(RoomFile.PathFor(run.Id)));
+    }
+
+    [Fact]
+    public void ARepositoryThatIsNoLabelIsRefused()
+    {
+        _home.WriteFile("tman.kdl", "scheduler {\n    take-back-repos \"not a repo\"\n}\n");
+        Assert.Contains("bad take-back-repos", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
     }
 }

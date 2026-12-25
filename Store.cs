@@ -1061,7 +1061,7 @@ public static class Store
     /// Writes a mark whole or not at all: to a temporary file, then renamed over the mark. A reader never finds it empty or half
     /// written, which a rewrite in place (truncate, then write) showed it between the two, read as a mark naming nothing.
     /// </summary>
-    static void WriteMark(string path, string text)
+    internal static void WriteMark(string path, string text)
     {
         var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         try
@@ -1658,7 +1658,7 @@ public static class Store
     /// a delete that lost a race or was refused must not be counted as one — a housekeeping figure
     /// that reports work it did not do is the one number nobody ever checks.
     /// </summary>
-    static bool Delete(string path)
+    internal static bool Delete(string path)
     {
         try { if (File.Exists(path)) { File.Delete(path); return true; } }
         catch (IOException) { }

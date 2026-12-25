@@ -320,12 +320,13 @@ public static class Retention
 
     /// <summary>
     /// Kill requests (<c>runs/&lt;id&gt;.kill</c>) whose run has no live record: the run ended, and a request
-    /// to kill it is moot. The age guard keeps a request written a moment before its run's record moved.
+    /// to kill it is moot. So is what is left of its room file and of who followed it (<see cref="RoomFile"/>), when its tman was
+    /// killed too. The age guard keeps a request written a moment before its run's record moved.
     /// </summary>
     internal static void ReapKillRequests(RetentionPolicy p, DateTime at, PruneReport report)
     {
         if (!Directory.Exists(RunsDir)) return;
-        foreach (var f in new DirectoryInfo(RunsDir).EnumerateFiles("*.kill").ToList())
+        foreach (var f in new DirectoryInfo(RunsDir).EnumerateFiles().Where(f => f.Extension is ".kill" or RoomFile.Extension or RoomFile.FollowsExtension).ToList())
         {
             if (at - f.LastWriteTimeUtc <= p.TempAge) continue;
             var id = Path.GetFileNameWithoutExtension(f.Name);
