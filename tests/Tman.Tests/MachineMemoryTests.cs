@@ -650,6 +650,23 @@ public sealed class MachineMemoryTests : IDisposable
         finally { File.SetAttributes(LockFile, FileAttributes.Normal); }
     }
 
+    /// <summary>The limit passes while a refused open is being judged: the lock is not given up as busy before the file's rights were looked at.</summary>
+    [Fact]
+    public void ALockThatMayNotBeWritten_IsUnreachable_WhenTheWaitEndsWithinARound()
+    {
+        File.WriteAllText(LockFile, "");
+        File.SetAttributes(LockFile, FileAttributes.ReadOnly);
+        try
+        {
+            if (Environment.IsPrivilegedProcess && !OperatingSystem.IsWindows()) return;     // root writes it all the same
+            var readings = 0;
+            using var gate = MachineGate.Claim(Box(_peer.Path), TimeSpan.FromMilliseconds(50), () => TimeSpan.FromMilliseconds(readings++ == 0 ? 49 : 51));
+            Assert.False(gate.Busy);
+            Assert.Contains("could not be opened", gate.Unreachable);
+        }
+        finally { File.SetAttributes(LockFile, FileAttributes.Normal); }
+    }
+
     [Fact]
     public void AnAdmission_IsInTheReadingTheOtherSideGets_BeforeTheLockIsGivenBack()
     {
