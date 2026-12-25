@@ -2972,7 +2972,7 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
   Three limits: with a run let past a waiting head, every growth counts whole, in both projections of the head's start (INV-S2); runs under 60 s old count whole, outside the p99, since the samples were
   taken while starts were held back by the full sum; only samples with waiters make the p99, and it is never less than the largest single growth.
 - **T2. The net.** When memory is short (§7 A3's trigger), one run gives way: agents' runs before merge batches, and of those the one whose stop loses least. People's work, services, holds
-  and promised runs never. A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
+  and runs whose owner or the user reserved the room never; a run promised only for its size (PM1) comes last, once at most (*Agreed for the steps that act*). A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
   Without that last rule it starts again with the same wrong size and is stopped again.
 - **T3. Every result is kept at once.** testwalk's recorded pieces are the checkpoint that R1 said tests lack. So a test run is first asked to stop at the end of a piece; freezing is the short emergency brake. A runner notes each passed test on disk as it ends. A run cut short is gone on from: same inputs, only passes, one holder at a time, and only a run that did not come to its
   end. A finished run clears its notes, so a suite run twice runs twice. First built in dev-setup's pytest runner; for other suites it belongs in testwalk (`resume`, its `batches.jsonl`), not in tman.
@@ -2989,6 +2989,27 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
   Measured once, 25 December, on the 32-core machine, for a test process of 907 MB: frozen in 4 ms; 4.7 s to push it down to 120 MB of RAM (110 of them the compressed copy of what lay in swap); a run of 700 MB
   went through in that room under a cap of 1.2 GB for both; first sign of life 0.6 s after the thaw; nothing was killed. Its swap was at its cap of 900 MB, so swap, not time, is the limit.
 
+**Agreed for the steps that act** (25 December). Two steps, each its own change, both off by default and only for the repositories the machine's config lists.
+
+*First, ask only.* The run's room file goes to 0, and gets its room back when the shortage ends. Nothing is frozen or stopped, so a run that does not answer costs nothing but the line that says so.
+
+- *Whose runs.* Only a run labelled `by=agent`. fleet-run writes it when it finds an agent's session, or when who started the operation says so. The `agent` label proves nothing, since every run has one: of 45 test runs in line on two machines
+  only 3 named a session. Without the mark a run is the user's. Holds, builds and e2e runs are not asked; when nobody can be, the line gives the memory held per kind, a nested run's once.
+- *Who follows.* The runner writes its pid and that process's start time to `runs/<id>.follows` and deletes it at the end. tman believes it only while that very process lives and belongs to the run; a bare file would outlive its reader,
+  and the second command of a run would seem to follow. Not following is left alone.
+- *Whose owner waits for it* inside another booking (`OuterId`, `ProvenWithin`): left alone, since stopping it fails its owner's step. An `OuterId` on the machine's other side counts as live, for this store cannot see it end.
+- *Promised for its size:* not asked in this step.
+
+*Then, stop.* One that follows but does not answer in time is frozen, or stopped where a freeze is no good (a counted slot, short swap).
+
+- *The run comes back by itself, and tman does it:* the `tman run` that supervises it stays, takes its old place in line with 1.25 times what it had reached, and starts the same command with `TMAN_RESTART` set, which tells the test runner to go on from its notes.
+  tman holds the place, the booking and the promise; fleet-run would join as a new run, and could not do it for one it did not start. fleet-run sees one run that takes longer. It acts only when the machine itself is gone.
+  Only a run that follows its room file comes back like this, for only its command is known to go on where it was.
+- *Promised for its size:* only when no other run may give way, at most once, and it keeps its place and its promise. Having just started it has worked least, so the usual choice would take the one that waited longest, every time.
+- *The record.* Two lines in the stop log with the run's id: one before the stop, one with what came of it (ended, frozen, no answer). After a crash between them the first alone says that a stop was meant.
+
+Before either acts, the numbers of the watching step are looked at.
+
 **Invariants**
 
 - `INV-T1 frozen-first`: while a run is frozen, no other finite run is admitted on that machine by measured room. So nobody starves behind the net, and INV-S1's bound counts a frozen run as in line.
@@ -2996,10 +3017,10 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
 - `INV-T3 proved-stays`: a stopped run's passed tests are not lost, except the one being written.
 - `INV-T4 only-its-own-inputs`: a kept result is used only for the inputs it was made with.
 - `INV-T5 one-holder`: of two runs that would go on from the same notes, one does; the other runs everything.
-- `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 and the promises are untouched: T2 only takes work
+- `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 are untouched, and so are the promises, but for the one stop of a run promised for its size, which keeps its promise: T2 only takes work
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
-- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eight variants, each without one rule, must fail
+- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
   (`take-back-unprotected.sh`). It stands before the code: no tman takes work back yet.
 
 **A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
