@@ -14,6 +14,8 @@ below 1.0, behavior changes land in minor releases.
 - **A waiting run says why it does not start.** `tman queue`, `waitReason` in its `--json`, and the `still queued` line after five minutes: what it is short
   of and how much is free, what the other side of the machine uses outside bookings, which run holds the most and when that should end, or which run the
   queue is kept free for. Before, only a wait for the machine's state or a ceiling had a reason, and a plain lack of room said nothing.
+- **A booking above the cores there are right now is told so at once.** The budget follows what the other side of the machine uses, so it can fall below a
+  booking, also while it waits. The run is not refused, since the budget comes back, but its first line and its reason say it, so its owner can book less.
 - **A start that goes before an earlier waiter is recorded.** `measured.jsonl` gets `passed` with the waiter, how long it has waited and the rule that
   allowed it.
 - **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
