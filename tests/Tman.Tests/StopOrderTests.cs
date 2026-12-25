@@ -145,15 +145,18 @@ public sealed class StopOrderTests : IDisposable
         Assert.False(File.Exists(File_("second")));
     }
 
-    [UnixFact("runs a shell script under the tman apphost")]
-    public async Task ACommandThatEndedByItself_KeepsItsResult()
+    // 137 is also what a killed command leaves: there only the look before the kill tells whose end it was
+    [UnixTheory("runs a shell script under the tman apphost")]
+    [InlineData(3)]
+    [InlineData(137)]
+    public async Task ACommandThatEndedByItself_KeepsItsResult(int code)
     {
         // the order is there before the command ends, and tman sees both at the same look
-        Start("printf x > \"$TMAN_HOME/runs/$TMAN_RUN_ID.stop\"; exit 3");
+        Start($"[ -z \"$TMAN_RESTART\" ] || exit 0; printf x > \"$TMAN_HOME/runs/$TMAN_RUN_ID.stop\"; exit {code}");
 
-        Assert.Equal(3, Exit());
+        Assert.Equal(code, Exit());
         var ended = await Await(r => r.IsFinished);
-        Assert.Equal((RunState.Exited, 3, null), (ended.State, ended.ExitCode, ended.Stops));
+        Assert.Equal((RunState.Exited, code, null), (ended.State, ended.ExitCode, ended.Stops));
         Assert.Null(StopOrder.Read(ended.Id));
         Assert.Contains("ended first", Assert.Single(File.ReadAllLines(Path.Combine(_home.Path, StopOrder.LogName))));
     }
