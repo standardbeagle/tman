@@ -81,6 +81,7 @@ public sealed class RunSummary
     public int? AdmittedSlots { get; set; }
     public bool Exclusive { get; set; }
     public bool Reserve { get; set; }
+    public bool ReservedBySize { get; set; }
     public DateTime? ReservedUtc { get; set; }
     public double? CutoffSeconds { get; set; }
     public bool Detached { get; set; }
@@ -172,6 +173,7 @@ public sealed class RunSummary
             AdmittedSlots = r.AdmittedSlots,
             Exclusive = r.Exclusive,
             Reserve = r.Reserve,
+            ReservedBySize = r.ReservedBySize,
             ReservedUtc = r.ReservedUtc,
             CutoffSeconds = r.CutoffSeconds,
             Detached = r.Detached,
@@ -265,6 +267,7 @@ public sealed class RunSummary
         AdmittedSlots = AdmittedSlots,
         Exclusive = Exclusive,
         Reserve = Reserve,
+        ReservedBySize = ReservedBySize,
         ReservedUtc = ReservedUtc,
         CutoffSeconds = CutoffSeconds,
         Detached = Detached,

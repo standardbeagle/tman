@@ -261,6 +261,77 @@ public class ReservationTests : IDisposable
         Assert.Contains("reservation in 'q' lapsed after", said);
     }
 
+    // ---- a large run reserves without asking (`promise-share`, scheduling.md §15) ----
+
+    static History.Prediction Needs(double cores, long memMb, string source = "key") =>
+        new() { Key = "k", Source = source, Runs = 5, Cores = cores, MemMb = memMb, MedianWallSeconds = 300, WallSeconds = 450 };
+
+    [Theory]
+    [InlineData("key", 1, 3000, 1, 3000, true)]         // a third of 8g is 2703 MB
+    [InlineData("shape", 3, 500, 3, 500, true)]         // by cores alone
+    [InlineData("key", 1, 2700, 1, 2700, false)]
+    [InlineData("pooled", 6, 6000, 6, 6000, false)]     // other work's history
+    [InlineData("few", 6, 6000, 6, 6000, false)]
+    [InlineData("key", 1, 1000, 6, 6000, false)]        // a large ask over a small history
+    [InlineData("key", 6, 6000, 1, 1000, false)]        // booked smaller than its history
+    public void ARun_ReservesForItsSize_ByItsOwnHistoryAndWhatItBooks(string source, double needCores, long needMb, double cores, long memMb, bool reserves)
+    {
+        var q = _q with { PromiseShare = 0.33 };
+        var run = Small("suite");
+        run.Prediction = Needs(needCores, needMb, source);
+        var cost = new Admission.AdmissionCost(cores, memMb);
+        Assert.Equal(reserves, Admission.ReservesBySize(run, cost, q));
+        Assert.False(Admission.ReservesBySize(run, cost, _q), "without the setting nothing reserves by itself");
+        Assert.False(Admission.ReservesBySize(run, cost with { Slots = 1 }, q));
+        foreach (var set in new Action<RunRecord>[] { r => r.Hold = true, r => r.Service = true, r => r.Exclusive = true, r => r.Prediction = null })
+        {
+            var other = Small("other");
+            other.Prediction = Needs(needCores, needMb, source);
+            set(other);
+            Assert.False(Admission.ReservesBySize(other, cost, q));
+        }
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ALargeRun_ThatDidNotAsk_DrainsItsQueueFromTheMomentItJoins()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        var big = Small("suite");
+        big.Prediction = Needs(6, 6000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(6, 6000), false, null, null, default));
+        Assert.True(big is { Reserve: true, ReservedBySize: true, ReservedUtc: not null });
+
+        // the same run, waiting still
+        Wait("large0000001", cores: 6, memMb: 6000, joinedAgo: TimeSpan.FromSeconds(1), reserve: big.Reserve);
+        Assert.False(await Claim(Small("later")), "a run of no history passed a large run a second in line");
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatAsked_IsNotMarkedAsReservedForItsSize()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        var big = Small("suite");
+        big.Prediction = Needs(6, 6000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(6, 6000), false, null, null, default, reserve: true));
+        Assert.True(big is { Reserve: true, ReservedBySize: false });
+    }
+
+    [Theory]
+    [InlineData("0.33", 0.33)]
+    [InlineData("0.2", 0.2)]
+    [InlineData("off", null)]
+    [InlineData("0.1", -1.0)]
+    [InlineData("1", -1.0)]
+    [InlineData("NaN", -1.0)]
+    [InlineData("33%", -1.0)]
+    public void APromiseShare_IsAShareOfTheBudget_OrOff(string value, double? share)
+    {
+        _home.WriteFile("tman.kdl", $"queue \"q\" {{ cores 8; mem \"8g\" }}\nscheduler {{ promise-share \"{value}\" }}\n");
+        if (share < 0) Assert.Contains("promise-share", Assert.Throws<FormatException>(() => Config.MachineQueues()).Message);
+        else Assert.Equal(share, Config.Queue("q").PromiseShare);
+    }
+
     // ---- one reservation per queue ----
 
     [UnixFact("writes records this process's runner owns")]

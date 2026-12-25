@@ -2341,6 +2341,10 @@ both limits are settings.
   INV-S4's spread), on the same history rule. Both thresholds are settings. A CI run can be promised;
   its cohort for reports stays CI (§1.3). Before its moment a promised run waits in line like any other:
   it starts early if it fits, and it drains from `B`.
+  - *First step, built and off* (`promise-share`, `Admission.ReservesBySize`): such a run gets the reservation `--reserve` gives, from the
+    moment it joins. That is a drain and not yet a moment: PM2 to PM8 do not apply, one run per queue has it, it lapses after 30 min, and it is made
+    whether or not a start can be projected. S6 protects its holder. The share is of the queue's budget, the front of the line for 20 to
+    35% is not built, and nothing turns it on before the replay shows what the other runs pay.
 - **PM2. The moment: the next feasible interval, beside every commitment.** Each outstanding promise p
   occupies its booked cores, memory and slots over the interval `[By_p, By_p + p90_p]`; each drainer
   older than the new run occupies its booking from its projected start for its p90. On join, tman finds
