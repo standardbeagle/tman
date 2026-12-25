@@ -2346,6 +2346,12 @@ both limits are settings.
     whether or not a start can be projected. S6 protects its holder. The share is of the queue's budget, the front of the line for 20 to
     35% is not built, and nothing turns it on before the replay shows what the other runs pay. One share does not fit all machines: over
     22 to 24 December 0.33 promises 135 of 3,371 runs on the largest, all by memory, and about a third of the runs on the smaller ones, by cores.
+  - *What the replay says of it: leave it off.* Simulated, the work of 22 to 24 December on four machines, about 296 runs above a third of their
+    home machine; hours waited in all against the same growth rule without the promise, ± the standard error over six shaken works. With
+    today's growth rule the promised runs do not gain and the others wait longer: at 0.33 promised +3.4 ± 1.9, others +22.9 ± 16.1; at 0.5
+    promised +7.7 ± 2.8, others +50.4 ± 24.3. With the growth rule as built (overlap 0.5, apart, keep whole) 0.33 shows nothing (+0.8 ± 5.1,
+    others -1.2 ± 19.1), and at 0.5 the promised runs gain nothing (-1.5 ± 4.5) while the others wait less (-31.3 ± 4.2). That last figure is one of many
+    comparisons and 0.33 does not show it, so nothing is built on it. The 32-core machine had only 7 such runs: this says little about it.
   - *Several in turn* (`reservers-in-turn.kdl`). A reservation changes what a later run may do only while its holder is younger than `B`:
     from `B` on it drains anyway. A run waits only behind reservers that joined before it, and their clocks run side by side, so however many there
     are, their reservations add at most `B` to its wait (and the head start of a higher priority). An exclusive run was the exception: it

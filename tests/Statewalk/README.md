@@ -47,7 +47,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `reservers-in-turn.kdl` | large runs that reserve the queue for their size, one after the other without end: a smaller run waits only behind those that joined before it, and only while one of them is younger than `backfill-until`. check and TLC only: `ReservationTests.cs`. Variants in `reservers-in-turn-unprotected.sh` |
 | `take-back.kdl` | work taken back when memory runs short: asked to go down to nothing, frozen for 5 minutes at most, or stopped with its results kept; its machine gone and back, and another machine going on in its place. The freezing and the other machine are a proposal (scheduling.md §20), so check and TLC only. Variants in `take-back-unprotected.sh` |
 | `take-back-ask.kdl` | the first step of that, built and off: a run asked for its room gets it again, also when nobody who knows of it watches any more; its wait is no stall; it is not asked again at once; its room is not offered to the line before it holds it again. check and TLC only: `TakeBackTests.cs`. Variants in `take-back-ask-unprotected.sh` |
-| `take-back-stop.kdl` | the steps inside one run's tman when it is stopped to give its room back and starts again later: a kill, the command's own end and the end of tman in between. Built and off (scheduling.md §20). check only: `StopOrderTests.cs`. Variants in `take-back-stop-unprotected.sh` |
+| `take-back-stop.kdl` | the steps inside one run's tman when it is stopped to give its room back and starts again later: a kill, the command's own end and the end of tman in between. Built and off (scheduling.md §20). check and TLC only: `StopOrderTests.cs`, and `race-stop-goes-on.kdl` below for what others see. Variants in `take-back-stop-unprotected.sh` |
 | `pass-cutoff.kdl` | a waiter past `backfill-until` is passed by runs that end first only until its cutoff (projected start plus the slip budget); after it, once its way is clear it stays clear, however far earlier passers overran. tman records this rule and does not act on it (scheduling.md §17.1). check and TLC only: `PassLimitTests.cs` |
 | `ci-hold-drains.kdl` | a CI job's hold past `backfill-until` drains for runs too; the work an admitted run waits for still passes, or the walk deadlocks. tman records this rule and does not act on it (scheduling.md §17.1). check and TLC only: `PassLimitTests.cs` |
 | `hold-outside-load.kdl` | a starved CI hold that fits beside the bookings starts beside load nobody booked, and no later run takes that start; never past the bookings, never without memory really free. check and TLC only: `PassLimitTests.cs`. Variants in `hold-outside-load-unprotected.sh` |
@@ -87,7 +87,7 @@ processes racing for the same record or lock: each instance is a process (a runn
 pass, a second `--replace`), each action one atomic step of it, and the invariants the safety properties
 the protection exists for. `check` and TLC explore every interleaving; the driver then forces each generated
 one through real tman processes, by holding them at pause points. They are three tiers of testwalk.kdl
-(`races-outcome`, which runs `race-start` too, `races-admit`, and `races-replace`, which runs `race-hold-end` and `race-hold-detach` too; named only: `./test --tier races` runs all three, and
+(`races-outcome`, which runs `race-start` too, `races-admit`, and `races-replace`, which runs `race-hold-end`, `race-hold-detach` and `race-stop-goes-on` too; named only: `./test --tier races` runs all three, and
 `.github/workflows/models.yml` runs each as its own job beside the models), and their TLC runs in the
 `tlc` tier with the others.
 
@@ -99,6 +99,7 @@ one through real tman processes, by holding them at pause points. They are three
 | `race-replace.kdl` | `--replace` against a holder with the name and no record yet killed nothing, and waited for a name nobody was told to give back | the replace kills whatever live run holds the name as it shows up (`Program.AwaitNameLock`) |
 | `race-hold-end.kdl` | `tman release`, `tman kill` and the sweep each saved the copy of a detached hold they had read: a transfer that had loaded it brought a released hold back, and one that had completed was undone in the ended record | whoever ends a detached hold does it under the hold-owner lock a transfer holds, after reading it again, never once finished (`Reaper.EndDetachedHold`) |
 | `race-hold-detach.kdl` | a `tman release` or `tman kill` that met a `hold --wait` between its admission and its detaching reported success and left it booked | the release reads what the hold is again until it has ended, and ends one that detached under it (`Reaper.EndHold`) |
+| `race-stop-goes-on.kdl` | a run stopped to give its room back, seen from outside: whoever reads the store between the stop and the second start must not find it ended, nor a later run in its place | one save from running to queued, and the old place when it joins the line again (`StopOrder.GoesOnLater`, `Admission.ClaimAdmission`) |
 | `race-lock-claim.kdl` | the lock sweep unlinking a lock between a claim's open and flock: two runs holding one name | claims hold the sweep's guard shared across both steps; the sweep unlinks only under it exclusively. check and TLC only: the window is inside one FileStream constructor |
 
 Each was checked with its protection taken out, and fails where the code failed: `race-outcome` on
@@ -124,7 +125,7 @@ after 40 s (inside statewalk's 60 s request deadline) is reported as stuck.
 | point | where | holds |
 |---|---|---|
 | `reap.loaded` | `Reaper.ReapOrphans`, after the store is read | a sweep with its copy of every record (`tman list` here) |
-| `runner.final` | `Runner.Supervise`, outcome decided, before its save | a runner that has not yet written the outcome |
+| `runner.final` | `Runner.Supervise`, outcome decided, before its save | a runner that has not yet written the outcome; for a run stopped to go on later, one that has saved it as queued and not joined the line again |
 | `runner.started` | `Runner.RunAsync`, the command started and marked | the command runs and its record does not say so |
 | `arbiter.admit` | `Arbiter.PassHeld`, admission decided, before its write | a pass holding the queue's gate (`tman _arbitrate q` here) |
 | `run.named` | `Program.GatedRun`, name lock taken, before any record | a named run that holds the name and has no record |

@@ -311,6 +311,28 @@ sealed partial class TmanDriver : IAsyncDisposable
                 await SettleAsync(expect);
                 return Reply.Done();
             }
+            // race-stop-goes-on: the watcher's order (StopOrder.cs), and the run's tman held once the record says that it goes on later
+            case ("Stopped", "stop") or ("Stopped", "stopHandoff"):
+            {
+                if (!_launched.TryGetValue(inst, out var l)) return Reply.Fault($"{inst} was never started");
+                var id = await IdOfAsync(inst);
+                if (id == null) return Reply.Fault($"no record carries the label sw={inst}");
+                Arm("runner.final");
+                // the whole order in one step, as tman writes it: it is read by its name
+                var order = Path.Combine(_home, "runs", id + ".stop");
+                await File.WriteAllTextAsync(order + ".new", "statewalk: memory is short");
+                File.Move(order + ".new", order);
+                if (await HoldAsync("runner.final", l.Tman) is { } why) { Disarm("runner.final"); return Reply.Fault($"{inst}'s runner never reached runner.final after the order to stop: {why}"); }
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
+            case ("Stopped", "rejoin") or ("Stopped", "rejoinWaiting"):
+            {
+                if (!_launched.TryGetValue(inst, out var l) || !Paused("runner.final", l.Tman)) return Reply.Unsupported($"{inst}'s runner is not held at runner.final");
+                Go("runner.final", l.Tman);
+                await SettleAsync(expect);
+                return Reply.Done();
+            }
             case ("Run", "swept"):
                 await TmanAsync(["list"]);
                 await SettleAsync(expect);
@@ -637,7 +659,7 @@ sealed partial class TmanDriver : IAsyncDisposable
             {
                 ("Run", "startTimed") => ["--no-queue", "--name", inst, "--max-time", "4s"],
                 ("Run", "startQuiet") => ["--no-queue", "--name", inst, "--stall", "4s"],
-                ("Run", _) => ["--queue", "q", "--name", inst],
+                ("Run" or "Stopped" or "Early" or "Later", _) => ["--queue", "q", "--name", inst],
                 ("Joint", _) => ["--queue", "q", "--cores", "1", "--mem", "256m", "--also-queue", "pg", "--name", inst],
                 ("Plain", _) => ["--queue", "q", "--cores", "1", "--mem", "256m", "--name", inst],
                 ("Svc", "replace") => ["--no-queue", "--name", "svc", "--replace"],
@@ -771,6 +793,9 @@ sealed partial class TmanDriver : IAsyncDisposable
                 (_, "exit") when killReason.StartsWith("owner pid") => "OwnerGone",
                 _ => $"Other({state}/{end}/{killReason})",
             };
+        // race-stop-goes-on: a run stopped to give its room back; it is in no queue until it joins one again
+        if (machine == "Stopped" && rec["stops"]?.GetValue<int>() is > 0 && state is ("queued" or "running"))
+            return state == "running" ? "Again" : rec["queue"] is null ? "Aside" : "Back";
         // a run its caller stopped with SIGTERM ends its own record and says so (run.kdl's Stopped); the
         // sweep's "runner died while queued" for a tman that died of the signal is not it
         if (end is "killed" or "cancelled" && killReason is "terminated" or "cancelled while queued: terminated") return "Stopped";
