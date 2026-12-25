@@ -1,5 +1,5 @@
 // Taking work back when memory runs short, and giving it back its place (docs/design/scheduling.md §20, T2 and T3, and §21.4).
-// A proposal: no tman does this yet. The model is here first, so the code has something to be held against.
+// The whole of it is a proposal: tman has the first step only, asking, and it is off (take-back-ask.kdl). Freezing and stopping are not built.
 //
 // One run r that keeps its results (testwalk, with --resume), another run o, and the machine they share. When memory is short r is asked
 // for its room (the room file, §21). It ends the pieces it is in and goes on with no process at all ("Small"), and gets room again later.

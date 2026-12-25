@@ -339,12 +339,12 @@ public static class Measured
         return once;
     }
 
-    static DateTime EndOf(RunRecord r, DateTime now)
+    internal static DateTime EndOf(RunRecord r, DateTime now)
     {
-        var admitted = r.AdmittedUtc ?? now;
+        var age = WorkedFor(r, now);
         // a capped run is slowed by its cap: its p90 stretches as every other projected end does (Admission.Stretch)
-        if (r.Prediction is { WallSeconds: > 0 } p && admitted.AddSeconds(p.WallSeconds * Admission.Stretch(r)) is var end && end > now) return end;
-        return now + TimeSpan.FromMinutes(Math.Max(2, (now - admitted).TotalMinutes));
+        if (r.Prediction is { WallSeconds: > 0 } p && (now - age).AddSeconds(p.WallSeconds * Admission.Stretch(r)) is var end && end > now) return end;
+        return now + TimeSpan.FromMinutes(Math.Max(2, age.TotalMinutes));
     }
 
     /// <summary>The room measured admission judges by in one pass, taken from as the pass admits.</summary>

@@ -3066,7 +3066,7 @@ Before either acts, the numbers of the watching step are looked at.
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
 - Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
-  (`take-back-unprotected.sh`). It stands before the code: no tman takes work back yet.
+  (`take-back-unprotected.sh`). Its first step, asking, is built and off (below, with a model of its own); freezing and stopping are not built.
 
 **Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
 
@@ -3075,7 +3075,7 @@ Before either acts, the numbers of the watching step are looked at.
 - *A run that waits looks stalled.* The time counts neither as a stall nor toward `max-time`. Its history still learns the longer duration; that is a known error, on the side of caution.
   So is this: a run that gives no answer works on while its `max-time` stands still, up to 10 of every 20 min. The stall clock stands still too, it does not begin again: a hung run is still ended.
 - *What it held stays its own.* The run's record says what it held and how long it was without (`roomHeldMb`, `roomWaitedSeconds`). Measured admission charges it at least that much, and the cores it booked,
-  until it holds as much again, 10 min at most, and leaves the wait out of its age. Without this a run past 1.5 times its median came back to a room that was offered to the line.
+  until it holds as much again, 10 min at most, and leaves the wait out of its age. Its projected end moves on by the wait too, for reservations read it. Without this a run past 1.5 times its median came back to a room that was offered to the line.
 
 The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, four variants that must fail.
 

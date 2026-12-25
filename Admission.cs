@@ -1858,14 +1858,17 @@ public static class Admission
     /// p90. A run with no history, or past its p90, is expected to take its age again (<see cref="Again"/>): taken as unknown, it
     /// let nobody pass a waiter behind it, however much was free (build3, 2026-12-20: 20 runs waited behind a 10 GB run, 28 cores
     /// idle, because a 4 GB run of no history stood in its way). A CI job's hold ends as its job has; other holds and services
-    /// never (null).
+    /// never (null). The time it was asked to hold nothing is no part of its age: its end moves on by as much.
     /// </summary>
     internal static DateTime? PredictedEnd(RunRecord r, DateTime now)
     {
         if (!Projected(r)) return null;
-        if (UnknownTakesItsAge && r.AdmittedUtc is { } admitted && (r.Prediction is not { MedianWallSeconds: > 0 } || admitted + TimeSpan.FromSeconds(r.Prediction.WallSeconds) <= now))
-            return now + Again(now - admitted);
-        if (r.AdmittedUtc is not { } at || r.Prediction is not { MedianWallSeconds: > 0 } p) return null;
+        if (r.AdmittedUtc is null) return null;
+        var age = Measured.WorkedFor(r, now);
+        var at = now - age;
+        if (UnknownTakesItsAge && (r.Prediction is not { MedianWallSeconds: > 0 } || at + TimeSpan.FromSeconds(r.Prediction.WallSeconds) <= now))
+            return now + Again(age);
+        if (r.Prediction is not { MedianWallSeconds: > 0 } p) return null;
         // a run held to fewer cores than predicted is predicted to take longer by as much (Stretch)
         var stretch = Stretch(r);
         var median = at + TimeSpan.FromSeconds(p.MedianWallSeconds * stretch);
