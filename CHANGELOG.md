@@ -26,6 +26,8 @@ below 1.0, behavior changes land in minor releases.
   queue's memory or cores holds the reservation from the moment it joins, as `--reserve` gives it. Off by default.
 - **When memory is short, `pressure.jsonl` says whose room would be taken back.** A `take-back` line names an agent's test run, what it holds and the CPU time
   it has used. Nothing is asked, paused or stopped. `scheduler { take-back "off" }` ends it.
+- **When memory is short, a test run can be asked for its room and gets it back.** `scheduler { take-back "ask"; take-back-repos "mine" }`: an agent's test run
+  whose runner follows the file in `TMAN_ROOM_FILE` ends the tests it is in and waits, 10 minutes at most. Nothing is paused or ended. Off by default.
 
 ### Changed
 

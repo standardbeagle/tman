@@ -839,7 +839,13 @@ watching tman dies another takes over, and a judgement older than 30 seconds clo
 
 While memory is short, `pressure.jsonl` also gets a `take-back` line, `would ask` or `would stop`, naming the agent's test run whose room would be taken
 back, with what it holds and the CPU time that would be at stake; another follows each 30 seconds until those named would cover it. Nothing is asked or stopped: the
-record is there to judge the idea by (docs/design/scheduling.md §20). `take-back "off"` in the same block ends it; there is no `on` yet.
+record is there to judge the idea by (docs/design/scheduling.md §20). `take-back "off"` in the same block ends it.
+
+`take-back "ask"` with `take-back-repos "mine"` goes one step further, for test runs labelled `by=agent` and `repo=mine` only. Such a run finds a file named in
+`TMAN_ROOM_FILE`. While memory is short tman writes `{"cores":0,"memMb":0,"now":false}` there; a test runner that follows the file (testwalk does) ends the tests it is in, holds nothing,
+and goes on when the file no longer says so: once the shortage is over, after 10 minutes at the latest, and then not again for 10 minutes. That time counts neither as a stall nor
+toward `max-time`. A runner says that it follows the file in `<id>.follows` beside it (`{"pid":1,"startTicks":2}`); one that does not is never asked. Nothing is paused or ended. The log then has `asked`,
+`no answer` and `room back`.
 
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.

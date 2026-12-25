@@ -159,6 +159,12 @@ public sealed class RunRecord
     /// <summary>The most it had needed by the time it had run <see cref="Measured.YoungChargeSettings.After"/>, MB: what E5a's charge was k times then (<see cref="RunSampler"/>).</summary>
     public long? MemNeedAtChargeMb { get; set; }
     public double? MemGrowthNowMbPerMin { get; set; }
+    /// <summary>What it held when it was asked for its room (<see cref="RoomFile"/>), MB: kept for it until it has that much again, or for <see cref="RoomFile.Rest"/> after <see cref="RoomBackUtc"/>. Null when nothing is kept.</summary>
+    public long? RoomHeldMb { get; set; }
+    /// <summary>When its own tman saw that it has its room back; null while it is without.</summary>
+    public DateTime? RoomBackUtc { get; set; }
+    /// <summary>How long it has been without room, all times together, in seconds: no part of its age (<see cref="Measured.WorkedFor"/>).</summary>
+    public double? RoomWaitedSeconds { get; set; }
     /// <summary>
     /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
@@ -1061,7 +1067,7 @@ public static class Store
     /// Writes a mark whole or not at all: to a temporary file, then renamed over the mark. A reader never finds it empty or half
     /// written, which a rewrite in place (truncate, then write) showed it between the two, read as a mark naming nothing.
     /// </summary>
-    static void WriteMark(string path, string text)
+    internal static void WriteMark(string path, string text)
     {
         var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         try
@@ -1658,7 +1664,7 @@ public static class Store
     /// a delete that lost a race or was refused must not be counted as one — a housekeeping figure
     /// that reports work it did not do is the one number nobody ever checks.
     /// </summary>
-    static bool Delete(string path)
+    internal static bool Delete(string path)
     {
         try { if (File.Exists(path)) { File.Delete(path); return true; } }
         catch (IOException) { }

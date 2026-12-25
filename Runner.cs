@@ -268,6 +268,13 @@ public static class Runner
         psi.Environment[ParentIdEnvVar] = record.Id;
         // this run's own, never an outer run's: a hint is about the exit of the program this run started
         psi.Environment[ExitHintEnvVar] = Store.ExitHintPathFor(record.Id);
+        // likewise its own room file, or none; a nested run keeps the outer run's, whose room it uses
+        var room = RoomWatch.For(record);
+        if (!record.IsNested)
+        {
+            if (room is null) psi.Environment.Remove(RoomFile.Variable);
+            else psi.Environment[RoomFile.Variable] = RoomFile.PathFor(record.Id);
+        }
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
@@ -528,6 +535,8 @@ public static class Runner
                     lastProgress = now;
                     lastActive = nowUtc;
                 }
+                // asked to hold nothing, it does nothing: the stall clock stands still meanwhile, and what it had counted before stays counted
+                if (room?.See(clock.GetElapsedTime(prevTick, now), nowUtc, Say) == true) lastProgress = Math.Min(now, lastProgress + (now - prevTick));
                 // a tree tman cannot read may be busy: say nothing of it, as --stall does not judge it by its first failed samples.
                 // The next sample is compared with the last one that worked, so what it did meanwhile still counts
                 record.ActiveUtc = sampleFailures < SampleFailLimit ? lastActive : progressed ? nowUtc : null;
@@ -562,7 +571,7 @@ public static class Runner
                 { killReason = requested; killState = RunState.Killed; killRequested = true; }
                 else if (confinement.Breach() is { } breach)
                 { killReason = breach; killState = RunState.Culled; culledBy = "limit-mem"; }
-                else if (caps.MaxTime is { } mt && clock.GetElapsedTime(startedAt, now) > mt)
+                else if (caps.MaxTime is { } mt && clock.GetElapsedTime(startedAt, now) - (room?.Waited ?? TimeSpan.Zero) > mt)
                 { killReason = $"exceeded max-time {mt}"; killState = RunState.TimedOut; }
                 else if (caps.Stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
                          (sampleOk || sampleFailures >= SampleFailLimit))
@@ -721,6 +730,8 @@ public static class Runner
             Seams.Pause("runner.final");
 #endif
             SaveOutcome(record, log);
+            // after the outcome: until then the watcher may still ask it
+            if (!record.IsNested) RoomFile.Forget(record.Id);
             if (outPump.SinkStuck || errPump.SinkStuck)
                 Say("tman: whatever reads tman's output stopped reading it, so the end of the run's output was not shown" +
                     (log is { IsWhole: true } && outPump.Read.IsCompleted && errPump.Read.IsCompleted ? $"; {log.LogPath} has it" : ""));

@@ -278,7 +278,7 @@ public static class QueueReport
                     JsonReport.Time(w, "predictedEndAt", Admission.PredictedEnd(r, now), now);
                     w.WriteNumber("toComeMb", Measured.ToComeMb(r, now));
                     if (r.MemNeedCurve is not null || r.Prediction?.RestPeakMb is not null)
-                        JsonReport.Number(w, "restPeakMb", Measured.RestPeak(r, now - (r.AdmittedUtc ?? now)));
+                        JsonReport.Number(w, "restPeakMb", Measured.RestPeak(r, Measured.WorkedFor(r, now)));
                     Kind(w, r);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
