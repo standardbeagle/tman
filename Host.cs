@@ -96,39 +96,42 @@ public static class Host
     /// nobody (2026-12-25). Whoever wants a smaller budget declares it: a queue's <c>cores</c>, or <c>user-reserve</c>.
     /// </summary>
     public static double Cores => cores.Value;
-    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, InitCpus() ?? MachineCpus));
+    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, SystemCpus(ReadOrNull("/proc/1/status"), ReadOrNull("/sys/fs/cgroup/cpuset.cpus.effective")) ?? MachineCpus));
 
-    /// <summary>
-    /// The CPUs PID 1 may use: in a container its cpuset (cgroup v1 or v2), on a machine every online CPU ordinary work may use. PID 1 is
-    /// the same process for every tman beside it, and no run's <c>limit-cpus</c> reaches it. Null where it cannot be read.
-    /// </summary>
-    static int? InitCpus()
+    static string? ReadOrNull(string path)
     {
-        if (!OperatingSystem.IsLinux()) return null;
-        try { return CountAllowedCpus(File.ReadAllText("/proc/1/status")); }
+        try { return OperatingSystem.IsLinux() ? File.ReadAllText(path) : null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>The CPUs <c>Cpus_allowed_list</c> names in a /proc status file.</summary>
-    internal static int? CountAllowedCpus(string status)
+    /// <summary>
+    /// The CPUs this system may use, the same for every tman beside it: those both PID 1's status and the cgroup root's effective cpuset
+    /// name. Each covers what the other misses. PID 1 has a container's cpuset on cgroup v1 or in the host's cgroup namespace, and leaves
+    /// isolated CPUs out; the root has it where PID 1 is the host's, and leaves offline CPUs out. Neither is this process's own, which a
+    /// run's <c>limit-cpus</c> or a service's AllowedCPUs narrows. Null where neither can be read.
+    /// </summary>
+    internal static int? SystemCpus(string? pid1Status, string? cgroupRoot)
     {
         const string key = "Cpus_allowed_list:";
-        foreach (var line in status.Split('\n'))
-            if (line.StartsWith(key, StringComparison.Ordinal)) return CountCpuList(line[key.Length..]);
-        return null;
+        var line = pid1Status?.Split('\n').FirstOrDefault(l => l.StartsWith(key, StringComparison.Ordinal));
+        var allowed = line is null ? null : CpuList(line[key.Length..]);
+        var root = cgroupRoot is null ? null : CpuList(cgroupRoot);
+        if (allowed is null || root is null) return (allowed ?? root)?.Count;
+        allowed.IntersectWith(root);
+        return allowed.Count > 0 ? allowed.Count : null;
     }
 
     /// <summary>The CPUs a kernel list such as <c>0-3,8</c> names; null when it names none or cannot be read.</summary>
-    internal static int? CountCpuList(string list)
+    internal static HashSet<int>? CpuList(string list)
     {
-        var n = 0;
+        var cpus = new HashSet<int>();
         foreach (var part in list.Trim().Split(','))
         {
             var ends = part.Split('-');
             if (ends.Length > 2 || !int.TryParse(ends[0], out var from) || !int.TryParse(ends[^1], out var to) || to < from) return null;
-            n += to - from + 1;
+            for (var cpu = from; cpu <= to; cpu++) cpus.Add(cpu);
         }
-        return n;
+        return cpus;
     }
 
     /// <summary>

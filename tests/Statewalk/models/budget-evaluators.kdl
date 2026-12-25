@@ -2,7 +2,7 @@
 // (Host.Cores, Capacity.Compute). Any waiter's pass admits for the whole queue, so both must read the same budget. The budget came from
 // the CPUs the asking tman was held to: on 8 CPUs with 6 reserved for the user, one held to 2 read 0 cores and started nobody (2026-12-25).
 //
-// The room is the declared budget (the queue's cores, less user-reserve) of the whole machine less the bookings; it does not move while one
+// The room is the declared budget (the queue's cores, at most the whole machine's less user-reserve) less the bookings; it does not move while one
 // of them has judged, so two verdicts that stand together are about the same bookings.
 //
 // budget-evaluators-unprotected.sh takes the protection out of either verdict; every variant must fail. Its texts are the lines marked

@@ -28,13 +28,22 @@ public class MachineCpusTests
     [InlineData("", null)]
     [InlineData("3-1", null)]
     [InlineData("x", null)]
-    public void A_cpu_list_is_counted(string list, int? cpus) => Assert.Equal(cpus, Host.CountCpuList(list));
+    public void A_cpu_list_is_counted(string list, int? cpus) => Assert.Equal(cpus, Host.CpuList(list)?.Count);
 
     [Theory]
-    [InlineData("Name:\tsystemd\nCpus_allowed:\tff\nCpus_allowed_list:\t0-7\nMems_allowed_list:\t0\n", 8)]
-    [InlineData("Name:\tsh\nCpus_allowed_list:\t2-3,6\n", 3)]
-    [InlineData("Name:\tsh\n", null)]
-    public void The_allowed_cpus_are_read_from_a_status_file(string status, int? cpus) => Assert.Equal(cpus, Host.CountAllowedCpus(status));
+    [InlineData("0-7", "0-7\n", 8)]          // an ordinary machine
+    [InlineData("2-3,6", null, 3)]           // a container on cgroup v1
+    [InlineData("0-3", "0-31\n", 4)]         // a container in the host's cgroup namespace
+    [InlineData("0-31", "4-7\n", 4)]         // a container in the host's PID namespace
+    [InlineData("0-1,8-127", "0-7\n", 2)]    // CPUs 2-7 isolated, 8-127 not there
+    [InlineData(null, "0-3\n", 4)]           // /proc/1 hidden
+    [InlineData(null, null, null)]
+    [InlineData("0-1", "2-3\n", null)]
+    public void The_systems_cpus_are_those_pid_1_and_the_cgroup_root_both_name(string? pid1, string? root, int? cpus) =>
+        Assert.Equal(cpus, Host.SystemCpus(pid1 is null ? null : $"Name:\tinit\nCpus_allowed:\tff\nCpus_allowed_list:\t{pid1}\nMems_allowed_list:\t0\n", root));
+
+    [Fact]
+    public void A_status_file_without_the_line_names_no_cpus() => Assert.Null(Host.SystemCpus("Name:\tsh\n", null));
 
     [Fact]
     public async Task A_tman_launched_with_DOTNET_PROCESSOR_COUNT_budgets_the_machine_not_the_variable()
@@ -69,6 +78,30 @@ public class MachineCpusTests
         Assert.Equal(Host.Cores, HostCoresIn(held.Out));
         Assert.Equal(1, BudgetCoresIn(free.Out));
         Assert.Equal(1, BudgetCoresIn(held.Out));
+    }
+
+    // Under limit-mem the runtime reports the job object's limit as the machine's memory.
+    [Fact]
+    public async Task A_tman_held_to_less_memory_on_Windows_reads_the_machines()
+    {
+        if (!OperatingSystem.IsWindows()) return;   // Linux reads /proc/meminfo, which no run's limit changes
+        using var home = new TempDir();
+        using var cwd = new TempDir();
+        var env = new Dictionary<string, string> { ["TMAN_HOST_LOAD"] = "off" };
+        var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        var free = await TmanProcess.Run(home.Path, cwd.Path, env, "queue", "--json");
+        var held = await TmanProcess.Run(home.Path, cwd.Path, env, "run", "--no-queue", "--limit-mem", "1g", "--",
+            dotnet, typeof(Tman.Program).Assembly.Location, "queue", "--json");
+        Assert.True(free.Exit == 0, free.Err);
+        Assert.True(held.Exit == 0, held.Err);
+        Assert.True(HostMemIn(free.Out) > 1024, $"needs more than the limit of 1 GB to tell them apart, has {HostMemIn(free.Out)} MB");
+        Assert.Equal(HostMemIn(free.Out), HostMemIn(held.Out));
+    }
+
+    static long HostMemIn(string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json[json.IndexOf('{')..(json.LastIndexOf('}') + 1)]);
+        return doc.RootElement.GetProperty("host").GetProperty("memMb").GetInt64();
     }
 
     static double BudgetCoresIn(string json)
