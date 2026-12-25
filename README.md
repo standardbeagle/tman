@@ -837,6 +837,10 @@ the CPU, one small job (1 core, 1 GB) is tried every 10 minutes. Nothing is paus
 running is always admitted, and the time a line was held does not count toward a waiter's starvation bound. If the
 watching tman dies another takes over, and a judgement older than 30 seconds closes nothing.
 
+While memory is short, `pressure.jsonl` also gets a `take-back` line, `would ask` or `would stop`, naming the agent's test run whose room would be taken
+back, with what it holds and the CPU time that would be at stake; another follows each 30 seconds until those named would cover it. Nothing is asked or stopped: the
+record is there to judge the idea by (docs/design/scheduling.md §20). `take-back "off"` in the same block ends it; there is no `on` yet.
+
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
 

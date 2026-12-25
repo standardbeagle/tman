@@ -94,6 +94,8 @@ public sealed class PressureState
     /// <summary>What every admission books, beside <see cref="LimitMb"/>. A reading only: bookings above the limit close nothing.</summary>
     public long? BookedMb { get; set; }
     public List<Span> Holds { get; set; } = [];
+    /// <summary>What <see cref="TakeBack"/> has worked out for the shortage of memory going on now; null when there is none.</summary>
+    public Shortage? Shortage { get; set; }
 
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
@@ -333,8 +335,10 @@ public sealed class Watcher : IDisposable
                     if (held is not null && PressureSource.Take() is { } sample && judge!.Add(sample))
                     {
                         var now = Clock.UtcNow;
-                        var (expected, limit, booked) = MemoryAhead(Store.LoadLive(), now);
+                        var live = Store.LoadLive();
+                        var (expected, limit, booked) = MemoryAhead(live, now);
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        TakeBack.See(state, live, switches.TakeBack, now);
                         PressureState.Write(state);
                         HostLoad.PublishPressure(state);
                         if (opened) Wake();
@@ -460,7 +464,8 @@ public sealed class Watcher : IDisposable
     /// One line per change in <c>pressure.jsonl</c>, cut to its newest half past <see cref="LogCapBytes"/>. A pass adds a line
     /// for each run a gate that only observes would have kept waiting (<see cref="Arbiter.Pass"/>).
     /// </summary>
-    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null)
+    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null,
+        Action<JsonObject>? more = null)
     {
         var line = new JsonObject
         {
@@ -468,6 +473,7 @@ public sealed class Watcher : IDisposable
             ["reading"] = s.Reading?.Describe(), ["expectedMb"] = s.ExpectedMb, ["limitMb"] = s.LimitMb, ["bookedMb"] = s.BookedMb,
         };
         if (run is not null) (line["run"], line["name"]) = (run.Id, run.Name);
+        more?.Invoke(line);
         try
         {
             File.AppendAllText(LogPath, line.ToJsonString() + "\n");
