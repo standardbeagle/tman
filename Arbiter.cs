@@ -487,6 +487,7 @@ public static class Arbiter
         }
         // the machine's account where it is only watched (machine-memory "observe"): what it would have said, beside what today's rule does
         var watching = surface.Machine is { Setting.Mode: Config.Switch.Observe };
+        var hasWatched = watching;
         var watched = Watch(() => Capacity.OnTheMachine(effective, queue, surface, surface.Machine!));
         var watchedRoom = Watch(() => watched is null || room is null ? null : Measured.RoomOf(watched, admitted, pressure, host, margin, now, reserveLoad));
         // watching never decides, so a fault in it must not end the pass that does: the rest of the pass goes on without it
@@ -509,6 +510,10 @@ public static class Arbiter
         effective = effective with { HoldsInFreeMemory = HoldsInFreeMemory };
         bool HoldsInFreeMemory(RunRecord hold) => HoldIsFree(hold, effective.Machine ?? watched?.Machine, machineTaken,
             () => room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad));
+        // A start past the bookings takes memory nobody booked, so it must fit what is free on the machine itself, whether the account decides or
+        // only watches (scheduling.md §7, A10): the room measured here is this kernel's, and says nothing of the other surface's memory
+        bool FreeOnTheMachine(Admission.AdmissionCost c, Admission.AdmissionCost? beside = null) =>
+            MachineMemory.HoldsUnbooked(c, effective.Machine ?? watched?.Machine, !hasWatched || watched is not null, machineTaken, beside);
         // the waiters that drain the queue get their cutoff before any later run is judged against it. Recorded only (scheduling.md §17.1), so a
         // fault here costs the record and never the pass
         try
@@ -576,9 +581,13 @@ public static class Arbiter
             }
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
-            Func<Admission.AdmissionCost, bool, bool>? fitsRoom = judged is null ? null : (c, past) => judged.Fits(c == cost ? real : c, past);
+            Func<Admission.AdmissionCost, bool, bool>? fitsRoom = judged is null ? null : (c, past) => judged.Fits(c == cost ? real : c, past) && FreeOnTheMachine(c);
             // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
             Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
+            // the same for a start by that room: when the machine's own memory comes back nothing says, so a head it does not hold now has no start
+            // by the room (null). Only there (A10): a start the bookings allow and start-now go by the projection above, as they always did
+            Func<RunRecord, RunRecord?, DateTime?>? startOnTheMachine = startOf is null ? null : (head, beside) =>
+                FreeOnTheMachine(Admission.CostOf(head), beside is null ? null : Admission.CostOf(beside)) ? startOf(head, beside) : null;
             var starts = measuredMode == Config.Switch.On ? startOf : null;
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
@@ -646,7 +655,7 @@ public static class Arbiter
             var keptCores = kept.Sum(k => k.Cores);
             // in the measured room only the kept cores are taken off here: its memory is the machine's, which Less has reduced
             Func<Admission.AdmissionCost, bool, bool>? fitsBeyond = judged is null || kept.Count == 0 ? fitsRoom
-                : (c, past) => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores }, past);
+                : (c, past) => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores }, past) && FreeOnTheMachine(c);
             // A waiter ahead that only another line's kept room holds would start in every other respect, so judged without that room it would
             // hold everyone behind it, however small. It is left out there; judged with the kept room taken off it has its place as any
             // waiter that does not fit. One that drains the queue keeps its place in both: nothing says when the kept room comes back
@@ -654,8 +663,8 @@ public static class Arbiter
             bool EntersHere(Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
                 Admission.Admits(w, effective, cost, w.Exclusive, ahead, admitted, outside, fits, start);
             bool ByBookings() => EntersHere(start: starts) && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, start: starts));
-            bool ByRoom() => fitsRoom is not null && EntersHere(fitsRoom, startOf)
-                && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, fitsBeyond, startOf));
+            bool ByRoom() => fitsRoom is not null && EntersHere(fitsRoom, startOnTheMachine)
+                && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, fitsBeyond, startOnTheMachine));
             if (!forced && !light && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !ByBookings() && ByRoom())
             {
                 // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
@@ -678,9 +687,9 @@ public static class Arbiter
             double? cappedFrom = null;
             if (!admit && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && capping != Config.Switch.Off
                 && Admission.CoreCapped(w, beyond, cost, seen, admitted, outside,
-                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.LastingCores - keptCores : null,
-                    measuredMode == Config.Switch.On && room is not null
-                        ? (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) : null,
+                    measuredMode == Config.Switch.On && room is not null ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores - keptCores : null,
+                        (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c),
+                        startOnTheMachine) : null,
                     starts) is { } cap && LeavesKeptRoom(cap.Cost))
             {
                 if (capping == Config.Switch.On)
@@ -840,7 +849,7 @@ public static class Arbiter
             var reservation = Admission.ReservationOf(effective, classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList(),
                 admitted, outside, now);
             var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
-                && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOf));
+                && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOnTheMachine));
             if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
             // an exclusive run starts whatever the budget and the other surface book, except past the memory of the machine's one account. The runs
             // here it waits for anyway, so it is judged beside what does not end
@@ -989,9 +998,13 @@ public static class Arbiter
     /// <summary><paramref name="effective"/> as a pass judges it, able to say whether a hold's memory is really free: for what looks at the line outside a pass.</summary>
     internal static NamedQueue KnowingFreeMemory(NamedQueue effective, NamedQueue declared, Capacity.Surface surface, Measured.Room room)
     {
-        var account = effective.Machine ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, declared, surface, m).Machine : null);
+        var account = MachineAccount(effective, declared, surface);
         return effective with { HoldsInFreeMemory = h => HoldIsFree(h, account, 0, () => room) };
     }
+
+    /// <summary>The machine's account a pass asks, where it decides and where it only watches; null where the machine keeps none.</summary>
+    internal static HostAccount? MachineAccount(NamedQueue effective, NamedQueue declared, Capacity.Surface surface) => effective.Machine
+        ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, declared, surface, m).Machine : null);
 
     /// <summary>Whether a hold's memory is really free: on the machine's account where one is read, and here where its work runs here.</summary>
     static bool HoldIsFree(RunRecord hold, HostAccount? account, long machineTaken, Func<Measured.Room> roomNow)

@@ -181,7 +181,7 @@ Every policy below applies one of these.
 | 4 | Fairness | F1–F5 | INV-F1..F3 | `fairness.kdl`, `share-cap.kdl` | one-project-flood, mixed-dimensions | 11, 20 |
 | 5 | Priority inversion | I1–I5, I2a | INV-I1..I4 | `hold.kdl`, `admission_lane.kdl` | never-ending-hold, ci-burst | 2, 4, 12, 16 |
 | 6 | HOL / backfill | H1–H4, C1–C9 | INV-S2, backfill.kdl's three, INV-C1–C4 | `backfill.kdl`, `class-ceiling.kdl`, `class-ceiling-passes.kdl`, `class-ceiling-children.kdl`, `class-ceiling-config.kdl` | short-run-pass, projection-error | 1, 25 |
-| 7 | Admission / overcommit | A1–A7, A9 | INV-A1..A10 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `peer-never-ends.kdl`, `vm-hold.kdl`, `small-vm-reserve.kdl`, `too-large.kdl`, `recent-peak.kdl`, `peak-projection.kdl` | peaks-together, capped-stretch | 5 |
+| 7 | Admission / overcommit | A1–A7, A9, A10 | INV-A1..A11 | `admission.kdl`, `cpu-cap.kdl`, `memory-shed.kdl`, `machine-memory.kdl`, `measured-start.kdl`, `peer-never-ends.kdl`, `vm-hold.kdl`, `small-vm-reserve.kdl`, `too-large.kdl`, `recent-peak.kdl`, `peak-projection.kdl` | peaks-together, capped-stretch | 5 |
 | 8 | Deadlock, livelock, holds | D1–D7 | INV-D1..D4 | `gang.kdl` | joint-runs, stuck-hold | 10, 17 |
 | 9 | Gang jobs | G1–G4 | INV-G1, G2 | `gang.kdl`, testwalk `batches.kdl` | suite-across-machines, worker-lost | — |
 | 10 | Preemption, draining | R1–R4 | INV-R1, R2 | `memory-shed.kdl`, `drain.kdl` | maintenance-drain, guard-oscillation | 14 |
@@ -1325,6 +1325,33 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   - *The gate itself still only records on the runners.* Enforcing it there would hold every start while it is closed, also those within the
     bookings: 30 starts on build1, 17 on beagle-ab2, 10 on build3 and none on beagle-ab in the recorded days, of which 3, 1, 0 and 0 were measured starts past the core limit, plus 6 and 5 starvation starts on
     build1 and beagle-ab2. The part above refuses those 15 (a starving one until `B`) and leaves the rest alone. Proposal: do not enforce the gate on the runners now; look again once this part has run for a week.
+- **A10. A start by the measured room fits the machine itself, and leaves a waiting CI job its start** (concern: admission / overcommit, line order).
+  Two parts, both for starts the bookings refuse and measured admission would allow. A start the bookings allow is judged as before, and so is `start-now`: what
+  may pass a waiter there still goes by the measured room's own projection. A start held to fewer cores (I5) is judged by the same two doors: by the measured room,
+  with both parts of this rule, and otherwise by the bookings, without them. `tman queue` gives the pass's answer, except for its expected start, which does not know this memory.
+  - *The machine's own memory.* The measured room is this kernel's. Where the machine has another surface (A7), its memory is not in it: a WSL VM that
+    has 5 GB to spare says nothing of Windows, which may have none. So the start also has to fit what A7 calls free now, whether A7's account
+    decides there or only watches (`observe`, the default). No fresh figure is no room, and nor is an account that could not be reckoned; that is stricter than A7, which lets work
+    in the VM go on by its queue then, because no queue holds this start. What the pass has started comes off first. Where the
+    account is `off`, or does not count this work, nothing changes. A waiter ahead that this memory does not hold has no projected start by the measured
+    room, because nothing says when the memory comes back; what may pass it is judged by the bookings alone. So a run that fits what is free can take memory a larger waiting
+    job would need once more comes back. Refusing that would stop every such start for as long as a job waits that the machine cannot hold.
+  - *A waiting CI job*, on a machine with one surface too. A plain waiter is passed until `B`. The hold of a CI job (`kind=ci` with a `job`) is not passed by a start of this kind from the first minute, unless the
+    newcomer ends before the job's projected start or leaves it no later, as for a waiter that drains. Its job gives up after a limit, and what it would lose is
+    lost to a start nobody was promised. Work that the job of an admitted hold waits for is excepted (§8). So is a job the bookings can never let in, however much ends (its
+    size and the standing holds are past the queue): it keeps no place, as before this rule.
+  - *The longest wait.* No bound moves. A run refused here is still a waiter of the line, and starts by the bookings, by `S0` and by `B` as it would
+    on a machine without measured admission.
+  - *Evidence.* 24 December, some 14 hours, measured admission only watching, Windows' free memory read every 15 s; what a start would have added is worked out, not
+    measured. An 8-core machine with 32 GB would have started 58 waiters by measured room, and 57 of them would have taken Windows below the user's reserve within
+    the time they gained; the rule keeps at most 3. A 12-core one with 64 GB, earlier that day: 29 starts, none below, all kept.
+  - *What it does not catch.* A second 8-core machine: 83 starts, 14 below; the rule keeps 76 to 81, and 10 to 12 of the 14 are among them. Counted with what the runs used
+    in the end instead of their bookings it is 6 or 7. Not the runs: none used more than it booked. The VM's file cache grew by up to 6.9 GB after the start, which A7's count by use
+    leaves out, and Windows' own programs by up to 2.8 GB. Nothing known at the start tells these from the others. A margin of 1 GB holds back 8 to 12 more
+    and catches 2; one of 2 GB holds back 21 to 25 more, and 5 are left; the lowest reading of the last 30 minutes holds back 35 or 36, and 5 are left; the VM at its full size holds
+    back 41 or more, and 7 or 8 are left. So no margin. The shortfall was 2.5 GB at most, always with more cache than that in the VM: handing it back is the remedy, and until
+    something does, a fall after the start is the pressure gate's.
+  Model `measured-start.kdl`.
 - **A7. One account of a machine's memory and cores for both surfaces** (concern: admission / overcommit). `machine-memory "off|observe|on"`
   in `scheduler`; observe is the default where there is a `physical-host` with a peer, and only records where it would decide otherwise.
   - *Who is judged by it.* Work whose memory is Windows': everything Windows' tman runs, and what WSL books for Windows (`on=peer`). It is
@@ -1413,12 +1440,15 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - `INV-A10 a-virtual-machine-is-charged-once`: with a reading of the machine as it is, its hold's memory in use and still to come add up to its booking (or to
   its use, where that is more); without a reading, all of its booking is still to come. Except that a machine whose
   memory has been level for an hour is expected to take no more, as any hold.
+- `INV-A11 a-measured-start-fits-the-machine`: a start by the measured room that the bookings refuse happens, where the machine has an account that counts it, only with a fresh
+  figure of the machine's own memory that holds it beyond the user's reserve, and never makes a waiting CI job that the bookings can let in start later by any projection there is (`measured-start.kdl`: `no-start-into-the-users-memory`,
+  `not-known-is-not-free`, `a-waiting-job-starts-no-later`).
 
 **Verified by.**
 - Models: `admission.kdl` and `cpu-cap.kdl`, kept; `machine-memory.kdl` (A7), whose variants without the shared account, the lock,
   the written time, real use, the live figure or the kept room each fail; `peer-never-ends.kdl` (INV-A6), whose variants are in
   `peer-never-ends-unprotected.sh`; `small-vm-reserve.kdl` (INV-A7), whose two variants fail;
-  `too-large.kdl` (INV-A8), variants in `too-large-unprotected.sh`. `vm-hold.kdl` (INV-A10), variants in `vm-hold-unprotected.sh`. `recent-peak.kdl` (INV-A9), one failing variant for each part and one
+  `too-large.kdl` (INV-A8), variants in `too-large-unprotected.sh`. `vm-hold.kdl` (INV-A10), variants in `vm-hold-unprotected.sh`. `measured-start.kdl` (INV-A11), variants in `measured-start-unprotected.sh`. `recent-peak.kdl` (INV-A9), one failing variant for each part and one
   without the longest wait. Add `memory-shed.kdl`: Floor (Open, Breached),
   Stall (Low, High), Shed (Idle, Terminating, Reclaiming), three runs with flags (user, promised,
   hold) and one with none. Invariants `only-eligible-shed`, `one-shed-at-a-time`, and
@@ -1826,6 +1856,21 @@ at-most-once admission of an attempt on its machine. The daemon for leases and d
   tman sets the new join time to its own `now − S`. S is capped by the ledger's first-submit age, and
   tman accepts the flag only with fleet-run's token (§14 O4), so the two ship together. `keep_place` is
   retired. A drainer's `P0` and cutoff are re-stamped on the new machine (§3 S2).
+  Until tman has the flag, `keep_place` stands in for it with a limit: the kept age travels as `prio`, at most as many
+  steps as leave the run behind every waiter on the new machine whose room is kept (a reservation's holder, or a waiter
+  past `backfill-until`), and a machine whose probe does not list its waiters gets no kept age. Without the limit a run that
+  arrived with `prio` 9 was admitted into the room of a reservation, whose holder then waited for it to end (measured on 0.28.8).
+- **N4b. A line on a machine that is switching away empties itself.** Some runners serve only in one of their host's modes, and
+  the switch to the other waits until nothing waits or runs there. The marker that says so stops new placements, but
+  what is already in line would go on starting there for hours. So a run that reads the marker leaves the line, by these rules:
+  - Target first: it leaves only when another awake runner is known that can hold it, one that admits it, else the line
+    where tman expects it to start first. The marker is read again right before the cancel. With no target it stays.
+  - One at a time: a run's probe counts those that joined a line just before it, so a full line of runs spreads out.
+  - It does not count as one of the run's moves, once per writing of the marker. A second one on the same writing does.
+  - The move itself is N3's and N4's: never started twice, its age kept, INV-S2 unchanged on the new machine.
+  - A marker that cannot be read is no reason to leave; a run pinned to the machine stays.
+  - Limit: a CI hold, or a run given to tman directly, has no client that could move it. It stays in line, and the switch
+    waits for it.
 - **N5. Relative times on the wire.** `tman queue --json` adds `now` (the runner's clock) beside every
   absolute time, plus `expectedStartInSeconds`. Placers compare seconds, never two clocks. A reading
   whose `now` differs from the placer's clock by more than 2 min is still placed on its seconds, and
@@ -2661,6 +2706,31 @@ the 5 to 11 commands per machine seen on both).
 *Limits of the four-runner figures.* Two days; build4-linux is missing; waits in the shifted plays differ from the recorded ones by machine (the
 calibration fails for CI bookings on every large runner). The four-runner column of the kept-room table above was replayed without moves.
 
+**A drainer that can't start keeps short runs out** (24 December). Considered: let a run that ends in time pass such a drainer. *Not built.*
+
+*The gap is real.* A waiter past `backfill-until` lets nothing pass that would still run at its projected start. For the second drainer in line that
+projection knows nothing of the first one: if it fits the room free now, its start is "now". Nothing ends before now, so every shorter run is kept
+out, while the first drainer keeps the second one out too. The room stays empty until the first one starts. The same happens when the first
+drainer waits for an earlier passer that is taken to stay for ever. A model of each confirmed it. The promise to the first drainer is never at risk.
+
+*Two rules were tried:* **(1)** a drainer the first one keeps out may be passed by a run whose p90 ends by the first one's earliest start; **(2)** an earlier passer
+counts both as staying and as ending. Differences to today's rule, mean of six shifted plays ± standard error, four runners:
+
+| Arrivals | Rules | All runs, waited h | Runs waiting >15 min | CI holds, waited h | Big runs later than projected |
+|---|---|---|---|---|---|
+| 20 to 22 Dec | 2 | +3.9 ± 4.9 | +10.5 ± 11.9 | +4.1 ± 7.8 | −0.7 ± 1.1 |
+| 20 to 22 Dec | 1 and 2 | +6.0 ± 2.3 | +15.7 ± 4.5 | −3.4 ± 2.2 | +1.5 ± 0.8 |
+| 22 to 24 Dec | 2 | +24.2 ± 16.6 | not kept | +8.2 ± 3.4 | +24.8 ± 14.7 |
+| 22 to 24 Dec | 1 and 2 | +29.1 ± 17.7 | +50 ± 40 | +4.7 ± 2.3 | +24.7 ± 12.8 |
+| 24 Dec, a full evening (2 h) | 2 | −1.1 ± 0.6 | −4.5 ± 1.7 | −0.1 ± 0.1 | −2.2 ± 1.2 |
+| 24 Dec, a full evening (2 h) | 1 and 2 | −0.8 ± 0.6 | −2.3 ± 1.8 | −0.4 ± 0.4 | −1.2 ± 1.9 |
+
+- *Closing the gap doesn't shorten the waits.* Over whole days they get longer or stay within the error, and more big runs may start later than projected. The
+  room a passer fills is room the next drainer would have had a little later.
+- *The evening's small gain isn't enough.* It is 1 h of 43, while the replay of that evening is 26 h away from what was recorded (37 against 63 h), and CI
+  holds had a raised priority then.
+- *Look at it again* only if a recorded line shows room empty for this reason for hours, not minutes.
+
 ## 18. Verification plan
 
 ### 18.1 What each tool can prove
@@ -2759,6 +2829,7 @@ is shown by a witness step that only a rule keeping it waiting enables.
 | `peer-never-ends.kdl` (new) | tman | `past-the-cores-only-alone`, `memory-that-stays-held-is-never-passed`, `an-earlier-waiter-keeps-its-room`, `later-work-leaves-the-runs-room` | 7 |
 | `start-now-limit.kdl` (new) | tman | `only-the-user-starts-over-a-protected-waiter`, `claimed-work-passes-nobody`, `no-refusal-that-serves-nobody` | 3, 14 |
 | `too-large.kdl` (new) | tman | `only-what-can-never-fit-is-refused`, `a-running-hold-and-a-run-are-never-refused`, `a-hold-never-starts-past-the-machine` | 7 |
+| `measured-start.kdl` (new) | tman | `no-start-into-the-users-memory`, `not-known-is-not-free`, `a-waiting-job-starts-no-later` | 7 |
 | `recent-peak.kdl` (new) | tman | `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter` | 7 |
 | `peak-projection.kdl` (new) | tman | `no-run-let-in-on-a-quiet-moment-holds-the-head` | 1 |
 | admission models + observed reason | tman | `one-reason`, `idle-has-a-reason` | 12, 14 |
