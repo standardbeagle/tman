@@ -38,6 +38,10 @@ below 1.0, behavior changes land in minor releases.
   cpuset gives, the same for every tman on it. An affinity mask set by hand (`taskset`, `start /affinity`) or a service's `AllowedCPUs` no longer
   narrows it: declare a smaller budget with the queue's `cores` or `user-reserve`. On Windows the machine's load and, under `limit-mem`, its memory
   were read too small there in the same way. A tman of an earlier version, a waiter already running included, keeps the small reading until it ends.
+- **`max-mem` no longer kills a run for memory it does not hold.** The sum over a run's processes counts shared memory once per process, and a process just
+  forked shares all of its parent's: a test run that held 5.3 GB at most was ended at 8 GB. A sum over the limit is now checked against the kernel's figure
+  for the run's cgroup, or each process's proportional share at two samples in a row; on macOS and Windows the sum must be over twice in a row. A run
+  spared this way says so once. No run is ended that was not before.
 - **A waiter ahead of a reservation is no longer said to be behind it.** The waiting line and `reservation` in `--json` named the holder to every waiter,
   also to one that had joined before it and that it does not hold back.
 - **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,
