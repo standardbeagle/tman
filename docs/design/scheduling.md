@@ -2968,10 +2968,12 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
 
 - **T1. Keep the growth of the reaction time, not of the whole life** (changes §13 E5's use, not the prediction). Room kept for growth is the smaller of today's sum and the machine's
   own p99 of growth within 2 min over the last 7 days. It needs T2: without a net, wrong sizes make it worse than today (2,280 h against 1,209).
+  Three limits: with a run let past a waiting head, every growth counts whole, in both projections of the head's start (INV-S2); runs under 60 s old count whole, outside the p99, since the samples were
+  taken while starts were held back by the full sum; only samples with waiters make the p99, and it is never less than the largest single growth.
 - **T2. The net.** When memory is short (§7 A3's trigger), one run gives way: agents' runs before merge batches, and of those the one whose stop loses least. People's work, services, holds
-  and promised runs never. It is frozen first, or stopped if it cannot be; what it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
+  and promised runs never. A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
   Without that last rule it starts again with the same wrong size and is stopped again.
-- **T3. Every result is kept at once.** A runner notes each passed test on disk as it ends. A run cut short is gone on from: same inputs, only passes, one holder at a time, and only a run that did not come to its
+- **T3. Every result is kept at once.** testwalk's recorded pieces are the checkpoint that R1 said tests lack. So a test run is first asked to stop at the end of a piece; freezing is the short emergency brake. A runner notes each passed test on disk as it ends. A run cut short is gone on from: same inputs, only passes, one holder at a time, and only a run that did not come to its
   end. A finished run clears its notes, so a suite run twice runs twice. First built in dev-setup's pytest runner; for other suites it belongs in testwalk (`resume`, its `batches.jsonl`), not in tman.
 - **T4. Whole runs go to any machine with room.** This is N10 and finish-first; §17.1 found no gain in N10 under *bookings*. Under real use the replay finds the largest one, so it is measured again after T1.
 - **T5. Small parts.** They shorten a run (6.1 to 3.5 min) and make a stop nearly free. On one machine they shorten no wait. testwalk's batches are the place for them.
@@ -2983,6 +2985,8 @@ and a Windows machine around a WSL one is not in it, so *everywhere* is an upper
 - *A crash must not thaw it into a shortage.* The freeze is the kernel's (`cgroup.freeze`), so tman's death changes nothing; the next tman reads the state from the cgroup. A frozen process can still be killed.
 - *What it holds.* A run that holds a counted slot, or whose owner waits for it inside another booking, is not frozen but stopped: frozen, it would keep a database from others for as long as it lies there (P3).
 - *Memory.* Freezing frees nothing by itself; `memory.reclaim` on the frozen group pushes it out to swap. Where swap is short the run is stopped.
+  Measured once, 25 December, on the 32-core machine, for a test process of 907 MB: frozen in 4 ms; 4.7 s to push it down to 120 MB of RAM (110 of them the compressed copy of what lay in swap); a run of 700 MB
+  went through in that room under a cap of 1.2 GB for both; first sign of life 0.6 s after the thaw; nothing was killed. Its swap was at its cap of 900 MB, so swap, not time, is the limit.
 
 **Invariants**
 
