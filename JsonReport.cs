@@ -143,6 +143,9 @@ public static class JsonReport
         Time(w, "queuedAt", QueuedAt(r));
         Time(w, "admittedAt", r.AdmittedUtc);
         Time(w, "startedAt", StartedAt(r));
+        // a run stopped to give its room back: how often, and its latest start
+        Number(w, "stops", r.Stops);
+        Time(w, "restartedAt", r.Stops is > 0 && r.State != RunState.Queued && r.Pid != 0 ? r.StartedUtc : null);
         Time(w, "endedAt", r.IsFinished ? r.HeartbeatUtc : null);
         Time(w, "heartbeatAt", r.HeartbeatUtc);
         String(w, "queue", r.Queue);
@@ -366,10 +369,11 @@ public static class JsonReport
 
     /// <summary>
     /// When the child started: null for a run that never had one — still queued, ended while
-    /// queued, or unable to start. A hold starts nothing of its own; it is under way once admitted.
+    /// queued, or unable to start. One stopped to go on later keeps its first start. A hold starts nothing of its own; it is under way once admitted.
     /// </summary>
     internal static DateTime? StartedAt(RunRecord r) =>
-        r.State == RunState.Queued ? null
+        r.FirstStartUtc is { } first ? first
+        : r.State == RunState.Queued ? null
         : r.Hold ? r.AdmittedUtc
         : r.Pid == 0 ? null
         : r.StartedUtc;

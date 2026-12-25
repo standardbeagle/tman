@@ -25,6 +25,8 @@ public static class Runner
     // How long a failed start-stamp read waits to confirm the child really exited. A zombie reaps
     // at once; the bound only matters for a child that is somehow still running, which re-throws.
     const int ExitConfirmMs = 2000;
+    /// <summary>What a command ended by <see cref="ProcUtil.KillTree(Process)"/> exits with: SIGKILL's 128 + 9, and the runtime's -1 on Windows.</summary>
+    static readonly int ExitWhenKilled = OperatingSystem.IsWindows() ? -1 : 137;
 
     /// <summary>Set on supervised children so a nested tman knows which run launched it.</summary>
     public const string ParentIdEnvVar = "TMAN_RUN_ID";
@@ -243,12 +245,17 @@ public static class Runner
 
     /// <summary>Starts <paramref name="record"/>'s command and supervises it to an outcome, which it records.</summary>
     /// <param name="clock">See the RunAsync test seam.</param>
+    /// <param name="mayGoOnLater">
+    /// The caller takes the run back into its line when it was stopped to give its room back (<see cref="StopOrder"/>): the record then says
+    /// <see cref="RunState.Queued"/> when this returns, and the number returned means nothing. Otherwise such an order is not read.
+    /// </param>
     internal static async Task<int> Supervise(
         RunRecord record,
         CancellationToken ct = default,
         Func<int, TreeSample?>? sampler = null,
         RunLog? log = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        bool mayGoOnLater = false)
     {
         // An NTP step, a WSL resync after sleep, or a user setting the date moves the wall clock by
         // any amount in either direction; a deadline measured on it fires early or never.
@@ -275,6 +282,9 @@ public static class Runner
             if (room is null) psi.Environment.Remove(RoomFile.Variable);
             else psi.Environment[RoomFile.Variable] = RoomFile.PathFor(record.Id);
         }
+        // a nested run is part of its outer run's command, and is told what that one was told
+        if (record.Stops is > 0) psi.Environment[StopOrder.RestartVariable] = "1";
+        else if (!record.IsNested) psi.Environment.Remove(StopOrder.RestartVariable);
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
@@ -313,6 +323,8 @@ public static class Runner
             : interrupt.IsCancellationRequested ? Interrupt.StopWords ?? "cancelled"
             : null;
 
+        // an order meant for the start before this one
+        if (mayGoOnLater) StopOrder.Forget(record.Id);
         record.State = RunState.Running;
         record.StartedUtc = record.HeartbeatUtc = record.LastOutputUtc = Utc();
 
@@ -412,6 +424,8 @@ public static class Runner
         var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
 
         string? killReason = null;
+        string? stopReason = null;
+        var ranBefore = TimeSpan.FromSeconds(record.RanBeforeSeconds ?? 0);
         RunState killState = RunState.Killed;
         string? culledBy = null;
         var killRequested = false;
@@ -453,7 +467,7 @@ public static class Runner
                 var now = clock.GetTimestamp();
                 var nowUtc = Utc();
                 record.HeartbeatUtc = nowUtc;
-                record.WallSeconds = clock.GetElapsedTime(startedAt, now).TotalSeconds;
+                record.WallSeconds = (ranBefore + clock.GetElapsedTime(startedAt, now)).TotalSeconds;
 
                 var outNow = Interlocked.Read(ref outputBytes);
                 var progressed = outNow != prevOutputBytes;
@@ -571,7 +585,7 @@ public static class Runner
                 { killReason = requested; killState = RunState.Killed; killRequested = true; }
                 else if (confinement.Breach() is { } breach)
                 { killReason = breach; killState = RunState.Culled; culledBy = "limit-mem"; }
-                else if (caps.MaxTime is { } mt && clock.GetElapsedTime(startedAt, now) - (room?.Waited ?? TimeSpan.Zero) > mt)
+                else if (caps.MaxTime is { } mt && ranBefore + clock.GetElapsedTime(startedAt, now) - (room?.Waited ?? TimeSpan.Zero) > mt)
                 { killReason = $"exceeded max-time {mt}"; killState = RunState.TimedOut; }
                 else if (caps.Stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
                          (sampleOk || sampleFailures >= SampleFailLimit))
@@ -587,6 +601,12 @@ public static class Runner
                 }
 
                 if (killReason is not null) break;
+                // last: whatever ends the run for good goes before it
+                if (mayGoOnLater && StopOrder.Read(record.Id) is { } order)
+                {
+                    stopReason = order;
+                    break;
+                }
                 if (treeMemory.Spared is { } once && !saidShared)
                 {
                     saidShared = true;
@@ -656,6 +676,13 @@ public static class Runner
                 ProcUtil.KillTree(proc);
                 Say($"tman: killing pid {record.Pid}: {killReason}");
             }
+            // a command that came to its own end first has a result, and that result stands
+            else if (stopReason is not null && !proc.HasExited)
+            {
+                ProcUtil.KillTree(proc);
+                Say($"tman: stopping pid {record.Pid} to go on later: {stopReason}");
+            }
+            else stopReason = null;
 
             await proc.WaitForExitAsync();
             await DrainOutput([outPump, errPump], outputPipes);
@@ -692,15 +719,33 @@ public static class Runner
                 culledBy = "limit-mem";
             }
             confinement.Dispose();
+            // it may have ended by itself in the moment before the kill reached it; the exit code tells whose end it was
+            if (stopReason is not null && TryReadExitCode(proc) is { } own && own != ExitWhenKilled) stopReason = null;
+            // a kill can come while the tree ends and its output drains, and it is the end of the run
+            if (stopReason is not null && killReason is null && Store.ReadKillRequest(record.Id) is { } late)
+            {
+                killReason = late;
+                killState = RunState.Killed;
+                killRequested = true;
+            }
+            if (killReason is not null) stopReason = null;
 
             record.HeartbeatUtc = Utc();
-            record.WallSeconds = clock.GetElapsedTime(startedAt).TotalSeconds;
+            var ranThisTime = clock.GetElapsedTime(startedAt);
+            record.WallSeconds = (ranBefore + ranThisTime).TotalSeconds;
             samples?.Finish(record);
             Measured.LogYoungCharge(record, record.HeartbeatUtc);
             BookingLimits.Finish(record);
             record.ThrottledNow = false;
             record.MemThrottledNow = false;
-            if (killReason is not null && killRequested)
+            // the curves are of one start, by tenths of a life this record spreads over several: no shape to learn from
+            if (stopReason is not null || record.Stops is > 0) (record.MemNeedCurve, record.CpuCurve) = (null, null);
+            if (stopReason is not null)
+            {
+                log?.Write($"tman: stopped to give its room back: {stopReason}; it goes on later{Environment.NewLine}");
+                StopOrder.GoesOnLater(record, ranThisTime - (room?.Waited ?? TimeSpan.Zero), record.HeartbeatUtc);
+            }
+            else if (killReason is not null && killRequested)
             {
                 record.EndOnKillRequest(killReason);
             }
@@ -729,15 +774,20 @@ public static class Runner
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
 #endif
-            SaveOutcome(record, log);
-            // after the outcome: until then the watcher may still ask it
-            if (!record.IsNested) RoomFile.Forget(record.Id);
+            if (stopReason is null)
+            {
+                SaveOutcome(record, log);
+                // after the outcome: until then the watcher may still ask it
+                if (!record.IsNested) RoomFile.Forget(record.Id);
+                if (mayGoOnLater) StopOrder.Forget(record.Id);
+            }
             if (outPump.SinkStuck || errPump.SinkStuck)
                 Say("tman: whatever reads tman's output stopped reading it, so the end of the run's output was not shown" +
                     (log is { IsWhole: true } && outPump.Read.IsCompleted && errPump.Read.IsCompleted ? $"; {log.LogPath} has it" : ""));
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
+        if (stopReason is not null) return 0;
         // what the work used, under its key, for the next run's prediction
         History.Record(record);
         // after the outcome is on disk: the run is over in the store before its fixtures are judged

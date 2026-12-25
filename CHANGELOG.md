@@ -11,6 +11,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A run can be stopped to give its room back, and goes on later** (groundwork; nothing in tman orders it yet). Its own tman stops the command, takes the
+  run's old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set. `max-time` counts all
+  its starts together, without the waits; no `queue-timeout` ends it. `list --json` has `stops` and `restartedAt`; `startedAt` stays its first start.
 - **A waiting run says why it does not start.** `tman queue`, `waitReason` in its `--json`, and the `still queued` line after five minutes: what it is short
   of and how much is free, what the other side of the machine uses outside bookings, which run holds the most and when that should end, or which run the
   queue is kept free for. Before, only a wait for the machine's state or a ceiling had a reason, and a plain lack of room said nothing.

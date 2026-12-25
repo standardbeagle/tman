@@ -142,12 +142,15 @@ public static class Admission
                 if (said) return;
                 said = true;
                 Console.Error.WriteLine(
-                    $"tman: all {maxParallel} '{group}' slots busy, waiting (queue-timeout {Canon.Duration(timeout)})...");
+                    $"tman: all {maxParallel} '{group}' slots busy, waiting" + (timeout == NoTimeout ? "..." : $" (queue-timeout {Canon.Duration(timeout)})..."));
             });
         if (slot is not null)
             Console.Error.WriteLine($"tman: slot acquired after {Canon.Duration(Stopwatch.GetElapsedTime(since))}");
         return slot;
     }
+
+    /// <summary>For a run that was stopped to give its room back: it waits for its next start however long that takes.</summary>
+    internal static readonly TimeSpan NoTimeout = TimeSpan.MaxValue;
 
     /// <summary>The cost estimator's key: the run's bucket and what it runs, so like work sizes like.</summary>
     public const int HistoryDepth = 20;
@@ -562,10 +565,14 @@ public static class Admission
     /// Told, after every wake that did not admit the run, where it stands and the budget the last pass
     /// judged by (the queue's, cut to what the surface may book).
     /// </param>
+    /// <param name="again">
+    /// The run was stopped to give its room back (<see cref="StopOrder"/>): it takes its old place in line, and no queue-timeout ends it,
+    /// or it would lose its place for having made room.
+    /// </param>
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
         double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?, NamedQueue>? waiting = null,
-        bool reserve = false, Func<string?>? callerGone = null, IReadOnlyList<AlsoQueue>? alsoQueues = null)
+        bool reserve = false, Func<string?>? callerGone = null, IReadOnlyList<AlsoQueue>? alsoQueues = null, bool again = false)
     {
         // read before the record is saved: a config that changed between the caller's read and here
         // is one the caller judged by, and the follower picks up only what changes after it. The
@@ -573,7 +580,7 @@ public static class Admission
         // arbiter (see Arbiter) judges every pass by the file as it is
         var live = new LiveQueue(queue);
         record.Queue = queue.Name;
-        record.QueuedUtc = Clock.UtcNow;
+        if (!again || record.QueuedUtc is null) record.QueuedUtc = Clock.UtcNow;
         record.AdmittedCores = cost.Cores;
         record.AdmittedMemMb = cost.MemMb;
         record.AdmittedSlots = cost.Slots > 0 ? cost.Slots : null;
@@ -649,7 +656,8 @@ public static class Admission
             }
 
             var elapsed = Stopwatch.GetElapsedTime(since);
-            if (elapsed >= queue.Timeout && joined)
+            var timeout = again ? NoTimeout : queue.Timeout;
+            if (elapsed >= timeout && joined)
             {
                 // a last pass before giving up, whether or not one is owed: what admits a run at the end
                 // of its wait is often time alone (the starvation bound passing), which no event announces
@@ -657,14 +665,14 @@ public static class Admission
                 Arbiter.Adopt(record);
                 if (record.AdmittedUtc is not null) continue;
             }
-            if (elapsed >= queue.Timeout)
+            if (elapsed >= timeout)
             {
                 // a pass may have admitted it as the timeout ran out; LeaveQueue says so rather than
                 // ending a run the queue has just booked
                 if (LeaveQueue(record, $"queue timeout waiting for queue '{queue.Name}'", timedOutAfter: elapsed)) return true;
                 return false;
             }
-            var remaining = queue.Timeout - elapsed;
+            var remaining = timeout - elapsed;
             if (!joined)
             {
                 // the gate stayed held across this run's own first pass. It must retry, paced, rather
@@ -685,7 +693,7 @@ public static class Admission
                 var slotNeed = cost.Slots > 0 ? $", {cost.Slots} slot(s)" : "";
                 Console.Error.WriteLine(
                     $"tman: queued for '{queue.Name}' (needs {cost.Cores:0.#} cores, {Canon.Mem(cost.MemMb)}{slotNeed}; " +
-                    $"budget {DescribeBudget(queue)}, queue-timeout {Canon.Duration(queue.Timeout)})");
+                    $"budget {DescribeBudget(queue)}, {(again ? "in its old place" : $"queue-timeout {Canon.Duration(queue.Timeout)}")})");
                 if (record.Prediction is { } p)
                     Console.Error.WriteLine($"tman: predicted from history: {p.Why}");
                 // said at once, not after WaitReason.SaidAfter: whoever booked it can book less or go elsewhere
