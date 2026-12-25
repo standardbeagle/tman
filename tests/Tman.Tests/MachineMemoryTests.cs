@@ -420,12 +420,12 @@ public sealed class MachineMemoryTests : IDisposable
     /// The account only watches and measured admission is on. A run that books 2.8 GB of the 3 GB queue and has needed 0.5 so far leaves about 1.5 GB
     /// of the VM really free: a second run of 1 GB fits that room, and not the bookings.
     /// </summary>
-    RunRecord ARoomWithoutBookings(string mode = "observe")
+    RunRecord ARoomWithoutBookings(string mode = "observe", int cores = 8)
     {
         _home.WriteFile("tman.kdl", $$"""
-            queue "default" { cores 8; mem "3g" }
+            queue "default" { cores {{cores}}; mem "3g" }
             user-reserve { mem "6g" }
-            physical-host "box" { cores 8; mem "32g"; share "50%"; peer "{{_peer.Path.Replace('\\', '/')}}" }
+            physical-host "box" { cores {{cores}}; mem "32g"; share "50%"; peer "{{_peer.Path.Replace('\\', '/')}}" }
             scheduler { machine-memory "{{mode}}"; machine-memory-vm "use"; measured "on"; young-charge "on"; pressure "observe"; floor "observe" }
             """);
         Admission.MeasureHost = () => new Host.Usage(1, 500);
@@ -506,28 +506,29 @@ public sealed class MachineMemoryTests : IDisposable
     [InlineData(4000, true)]
     public void AStartHeldToFewerCores_LeavesAWaitingJobItsPlaceInWindowsMemory(long machineFreeMb, bool starts)
     {
-        var next = ARoomWithoutBookings();
-        Admission.MeasureHost = () => new Host.Usage(5.5, 500);
-        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 5.5), new(DateTime.UtcNow, 5.5)] });
+        // a machine this test runs on has at least four cores, and the queue is never larger than the machine
+        var next = ARoomWithoutBookings(cores: 4);
+        Admission.MeasureHost = () => new Host.Usage(2.5, 500);
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 2.5), new(DateTime.UtcNow, 2.5)] });
         var first = Store.Load("a001")!;
-        (first.AdmittedCores, first.CurrentCores) = (5.5, 5.5);
-        first.Prediction = new() { Key = "k", Source = "key", Runs = 9, MemMb = 500, RestPeakMb = [500], Cores = 5.5, MedianWallSeconds = 1200, WallSeconds = 1200 };
+        (first.AdmittedCores, first.CurrentCores) = (2.5, 2.5);
+        first.Prediction = new() { Key = "k", Source = "key", Runs = 9, MemMb = 500, RestPeakMb = [500], Cores = 2.5, MedianWallSeconds = 1200, WallSeconds = 1200 };
         Store.Save(first);
         var job = Run("a002", 600, onPeer: false, ago: TimeSpan.FromMinutes(2));
-        (job.Labels!["kind"], job.Labels["job"], job.AdmittedCores) = ("ci", "test-build", 4);
+        (job.Labels!["kind"], job.Labels["job"], job.AdmittedCores) = ("ci", "test-build", 2.5);
         Store.Save(job);
-        (next.AdmittedCores, next.AdmittedMemMb) = (4, 600);
+        (next.AdmittedCores, next.AdmittedMemMb) = (3, 600);
         Store.Save(next);
-        QueueReport.Snapshot Asked() => QueueReport.Take(Config.Queue("default"), [.. Store.LoadLive().Where(r => r.Id != next.Id)], 4, 600, DateTime.UtcNow, surface: Capacity.Current());
+        QueueReport.Snapshot Asked() => QueueReport.Take(Config.Queue("default"), [.. Store.LoadLive().Where(r => r.Id != next.Id)], 3, 600, DateTime.UtcNow, surface: Capacity.Current());
         WindowsSays(freeMb: 20 * Gb);
         WindowsSays(freeMb: 20 * Gb - Asked().Machine!.FreeMb + machineFreeMb);
         Assert.Equal(machineFreeMb, Asked().Machine!.FreeMb);
 
-        Assert.Equal(starts ? (double?)2.5 : null, Asked().CappedProbeCores);
+        Assert.Equal(starts ? (double?)1.5 : null, Asked().CappedProbeCores);
         Pass();
         Assert.False(Started(job));
         Assert.Equal(starts, Started(next));
-        if (starts) Assert.Equal(2.5, Store.Load(next.Id)!.CappedAtCores!.Value, 2);
+        if (starts) Assert.Equal(1.5, Store.Load(next.Id)!.CappedAtCores!.Value, 2);
     }
 
     [Theory]
