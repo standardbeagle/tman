@@ -144,7 +144,8 @@ internal static class HoldUsage
     }
 
     /// <summary>
-    /// What a hold's containers held at its peak and, by the last sample, no longer do (stopped between two steps, or no fresh report), MB.
+    /// What a hold's containers have held and, by the last sample, no longer do (stopped between two steps, or no fresh report), MB, and never
+    /// more than the hold as a whole is below its peak.
     /// The host has it free again and the job may take it again, so it is still to come.
     /// </summary>
     internal static long GoneMb(RunRecord r) =>
@@ -423,8 +424,10 @@ internal static class HoldUsage
             r.UsagePeakUtc = now;
             if (Admission.VmOf(r) is not null) r.UsageVmLevelMb = s.RssMb;
         }
-        if (s.RssMb > r.PeakMemMb) (r.PeakMemMb, r.ContainersPeakMb) = (s.RssMb, containers);
-        r.ContainersGoneMb = Math.Max(0, (r.ContainersPeakMb ?? 0) - containers);
+        if (s.RssMb > r.PeakMemMb) r.PeakMemMb = s.RssMb;
+        // the most the containers held need not be at the hold's own peak, and what they gave back its tree may have taken meanwhile
+        r.ContainersPeakMb = Math.Max(r.ContainersPeakMb ?? 0, containers);
+        r.ContainersGoneMb = Math.Max(0, Math.Min(r.PeakMemMb - s.RssMb, r.ContainersPeakMb.Value - containers));
         r.UsageBusyUtc ??= now;
         if (r.UsageJiffies is { } before && r.UsageAtUtc is { } at)
         {

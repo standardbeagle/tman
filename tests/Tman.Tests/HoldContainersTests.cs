@@ -55,7 +55,7 @@ public sealed class HoldContainersTests : IDisposable
     }
 
     [Fact]
-    public void AReportThatWentStale_GivesTheBookingBack_AlsoForASettledHold()
+    public void AReportThatWentStale_GivesTheBookingBack_AlsoForALevelHold()
     {
         var job = Job();
         Report("""{"at":"2027-01-15T07:00:00Z","memNowMb":4500}""");
@@ -68,6 +68,50 @@ public sealed class HoldContainersTests : IDisposable
         Assert.True(HoldUsage.Sample(job, late));
         Assert.True(HoldUsage.Level(job, late));
         Assert.Equal(4500, Measured.ToComeMb(job, late));
+    }
+
+    static void Tree(long mb) => HoldUsage.Sampler = _ => new TreeSample(1_000, 0, mb, 3, "S");
+
+    [Fact]
+    public void ContainersAfterTheTreesPeak_AreStillToComeOnceTheyStop()
+    {
+        var job = Job();
+        Tree(3000);                                                    // the build, with no container yet
+        Assert.True(HoldUsage.Sample(job, T0));
+        Tree(200);
+        Report("""{"at":"2027-01-15T07:00:30Z","memNowMb":2700}""");   // then the tests, below that peak
+        Assert.True(HoldUsage.Sample(job, T0.AddSeconds(30)));
+        Assert.Equal(2120, Measured.ToComeMb(job, T0.AddSeconds(30)));
+        Report("""{"at":"2027-01-15T07:01:00Z","memNowMb":0}""");
+        Assert.True(HoldUsage.Sample(job, T0.AddSeconds(60)));
+        Assert.Equal(2120 + 2700, Measured.ToComeMb(job, T0.AddSeconds(60)));
+    }
+
+    [Fact]
+    public void WhatTheTreeTookOverFromTheContainers_IsNotStillToCome()
+    {
+        var job = Job();
+        Tree(300);
+        Report("""{"at":"2027-01-15T07:00:00Z","memNowMb":3000}""");
+        Assert.True(HoldUsage.Sample(job, T0));
+        Tree(3000);
+        Report("""{"at":"2027-01-15T07:00:30Z","memNowMb":0}""");
+        Assert.True(HoldUsage.Sample(job, T0.AddSeconds(30)));
+        Assert.Equal(1820 + 300, Measured.ToComeMb(job, T0.AddSeconds(30)));
+    }
+
+    [Fact]
+    public void ASettledHoldsContainers_AreStillToComeInFull()
+    {
+        var job = Job();
+        job.HeldRunning = true;
+        Tree(300);
+        Report("""{"at":"2027-01-15T07:00:00Z","memNowMb":3000}""");
+        Assert.True(HoldUsage.Sample(job, T0));
+        var later = T0.AddMinutes(11);                                 // settled, not yet level
+        Assert.True(HoldUsage.Sample(job, later));
+        Assert.False(HoldUsage.Level(job, later));
+        Assert.Equal(1820 / 4 + 3000, Measured.ToComeMb(job, later));
     }
 
     [Fact]
