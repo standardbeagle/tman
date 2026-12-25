@@ -1,0 +1,118 @@
+// A start past the bookings, on the room the machine really has, where two surfaces share the machine's memory and each measures only its own
+// side (docs/design/scheduling.md §7 A10, INV-A11). The bookings do not hold the run, so two things must: the memory that is free on the
+// machine itself, and the place of a CI job that waits before it in line.
+//
+// "Machine" is what the other surface last said is free beyond the user's reserve, for the run and the waiting job. "Room" is the same for
+// this surface's own cores and memory. Both change only while the run is not running: what the user opens after a start is not that start's doing.
+//
+// measured-start-unprotected.sh takes each protection out; every variant must fail. Its texts are the lines marked "protects:".
+//
+// Not modelled: starts the bookings allow (they are judged as before, so a run is never held for want of a figure alone), the peak of the last
+// 75 s (recent-peak.kdl), a run whose history says it ends before the job could start (backfill.kdl), and growth after a start.
+model "tman-measured-start"
+fixture "none"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Machine" {
+    state "Unread" initial=#true observe="no fresh figure from the other surface"
+    state "Both" observe="its memory holds the run and the waiting job"
+    state "One" observe="its memory holds one of them"
+    state "Short" observe="its memory holds neither"
+    instance "machine"
+    action "saysBoth" environment=#true {
+        requires "not (run is Runs or run is RunsPast)"
+        move from="Unread" to="Both"
+        move from="One" to="Both"
+        move from="Short" to="Both"
+        roles "work"
+    }
+    action "saysOne" environment=#true {
+        requires "not (run is Runs or run is RunsPast)"
+        move from="Unread" to="One"
+        move from="Both" to="One"
+        move from="Short" to="One"
+        roles "work"
+    }
+    action "saysShort" environment=#true {
+        requires "not (run is Runs or run is RunsPast)"
+        move from="Unread" to="Short"
+        move from="Both" to="Short"
+        move from="One" to="Short"
+        roles "work"
+    }
+    action "goesQuiet" environment=#true {
+        requires "not (run is Runs or run is RunsPast)"
+        move from="Both" to="Unread"
+        move from="One" to="Unread"
+        move from="Short" to="Unread"
+        roles "work"
+    }
+}
+
+machine "Room" {
+    state "HoldsOne" initial=#true observe="this side's measured room holds the run or the job"
+    state "HoldsBoth" observe="it holds them side by side"
+    instance "room"
+    action "widens" environment=#true {
+        requires "not (run is Runs or run is RunsPast)"
+        move from="HoldsOne" to="HoldsBoth"
+        roles "work"
+    }
+    action "narrows" environment=#true {
+        requires "not (run is Runs or run is RunsPast)"
+        move from="HoldsBoth" to="HoldsOne"
+        roles "work"
+    }
+}
+
+machine "Job" {
+    state "Absent" initial=#true
+    state "Waits" observe="a CI job's hold, before the run in line"
+    state "Started"
+    state "Done" terminal=#true
+    instance "job"
+    action "joins" environment=#true {
+        move from="Absent" to="Waits"
+        roles "work"
+    }
+    action "jobStarts" {
+        requires "machine in (Both, One) and not (run is Runs) and not (run is RunsPast and (machine is One or room is HoldsOne))"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "jobEnds" environment=#true {
+        move from="Started" to="Done"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="the bookings do not hold it"
+    state "Runs" observe="started by the measured room, with no job waiting before it"
+    state "RunsPast" observe="started by the measured room past a waiting job"
+    state "Done" terminal=#true
+    instance "run"
+    action "startsByRoom" {
+        requires "job in (Absent, Done)"
+        requires "machine in (Both, One)" // protects: free on the machine, and known
+        move from="Waits" to="Runs"
+        roles "pass"
+    }
+    action "startsPastTheJob" {
+        requires "job is Waits"
+        requires "room is HoldsBoth" // protects: this side holds both
+        requires "machine is Both" // protects: the machine holds both
+        move from="Waits" to="RunsPast"
+        roles "pass"
+    }
+    action "runEnds" environment=#true {
+        move from="Runs" to="Done"
+        move from="RunsPast" to="Done"
+        roles "work"
+    }
+}
+
+invariant "no-start-into-the-users-memory" "not (run in (Runs, RunsPast) and machine is Short)"
+invariant "not-known-is-not-free" "not (run in (Runs, RunsPast) and machine is Unread)"
+invariant "a-waiting-job-starts-no-later" "not (run is RunsPast and job is Waits and (room is HoldsOne or machine is One))"

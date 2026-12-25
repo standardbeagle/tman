@@ -18,6 +18,12 @@ below 1.0, behavior changes land in minor releases.
 - **`tman queue` names the run its line drains for, and why.** `drainingFor` in `--json` gives its id, name, reason and time in line. `draining` is now
   true only while such a run really holds later ones back; it also counted runs that nothing on the machine could start.
 
+### Changed
+
+- **Measured admission also looks at the memory of the machine both surfaces share.** The room it measures inside WSL says nothing of Windows' memory. A
+  start past the bookings now also has to fit what is free on the machine beyond the user's reserve, also where `machine-memory` only observes, and not
+  known is not free. Such a start no longer makes a waiting CI job start later. Starts the bookings allow are unchanged.
+
 ### Fixed
 
 - **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,

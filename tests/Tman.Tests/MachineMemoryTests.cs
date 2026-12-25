@@ -23,6 +23,7 @@ public sealed class MachineMemoryTests : IDisposable
     readonly Func<long?> _vmSize = MachineMemory.MeasureVmSizeMb;
     readonly Func<(long, long)?> _windowsMemory = MachineMemory.MeasureWindowsMemory;
     readonly Func<long?> _vmHolds = Capacity.MeasureWslVmMemMb;
+    readonly Func<Host.Usage?> _host = Admission.MeasureHost;
 
     public MachineMemoryTests()
     {
@@ -43,6 +44,7 @@ public sealed class MachineMemoryTests : IDisposable
         (MachineMemory.Settings, MachineMemory.OnWindows, MachineMemory.MeasureVmSizeMb, MachineMemory.MeasureWindowsMemory) =
             (_settings, _onWindows, _vmSize, _windowsMemory);
         Capacity.MeasureWslVmMemMb = _vmHolds;
+        Admission.MeasureHost = _host;
         Capacity.PeerTimeout = _prevPeerTimeout;
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevParent);
@@ -410,6 +412,69 @@ public sealed class MachineMemoryTests : IDisposable
         Pass();
         Assert.True(Started(job));
         Assert.Contains("machine-would-wait", File.ReadAllText(Path.Combine(_home.Path, Measured.LogName)));
+    }
+
+    // ---- a start past the bookings, by the measured room (A10)
+
+    /// <summary>
+    /// The account only watches and measured admission is on. A run that books 2.8 GB of the 3 GB queue and has needed 0.5 so far leaves about 1.5 GB
+    /// of the VM really free: a second run of 1 GB fits that room, and not the bookings.
+    /// </summary>
+    RunRecord ARoomWithoutBookings(string mode = "observe")
+    {
+        _home.WriteFile("tman.kdl", $$"""
+            queue "default" { cores 8; mem "3g" }
+            user-reserve { mem "6g" }
+            physical-host "box" { cores 8; mem "32g"; share "50%"; peer "{{_peer.Path.Replace('\\', '/')}}" }
+            scheduler { machine-memory "{{mode}}"; machine-memory-vm "use"; measured "on"; young-charge "on"; pressure "observe"; floor "observe" }
+            """);
+        Admission.MeasureHost = () => new Host.Usage(1, 500);
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 0), new(DateTime.UtcNow, 0)] });
+        var booked = Run("a001", 2800, onPeer: false, admitted: true, ago: TimeSpan.FromMinutes(10));
+        (booked.Hold, booked.MemNeedMb, booked.MemNeedNowMb, booked.CurrentMemMb) = (false, 500, 500, 500);
+        Store.Save(booked);
+        var next = Run("b001", 1000, onPeer: false, ago: TimeSpan.FromMinutes(1));
+        next.Hold = false;
+        Store.Save(next);
+        return next;
+    }
+
+    [Theory]
+    [InlineData(20, 0, true)]
+    [InlineData(7, 0, false)]                              // 1 GB beyond the user's reserve, and the VM may still grow by more
+    [InlineData(20, 10, false)]                            // no fresh figure: not known is not free
+    public void AStartByMeasuredRoom_AlsoFitsTheMachinesMemory_WhereItsAccountOnlyWatches(int windowsFreeGb, int minutesOld, bool starts)
+    {
+        var next = ARoomWithoutBookings();
+        WindowsSays(freeMb: windowsFreeGb * Gb, ago: TimeSpan.FromMinutes(minutesOld));
+        Pass();
+        Assert.Equal(starts, Started(next));
+    }
+
+    [Fact]
+    public void AStartTheBookingsAllow_IsNotHeldByAnAccountThatOnlyWatches()
+    {
+        var next = ARoomWithoutBookings();
+        next.AdmittedMemMb = 200;
+        Store.Save(next);
+        WindowsSays(freeMb: 5 * Gb);
+        Pass();
+        Assert.True(Started(next));
+    }
+
+    [Theory]
+    [InlineData(true, false)]                              // a CI job that waits before it keeps its start from the first minute
+    [InlineData(false, true)]                              // any other young waiter is passed as before
+    public void AStartByMeasuredRoom_DoesNotDelayAWaitingCiJob(bool ciJob, bool starts)
+    {
+        var next = ARoomWithoutBookings();
+        WindowsSays(freeMb: 20 * Gb);
+        var waiting = Run("a002", 2500, onPeer: false, ago: TimeSpan.FromMinutes(2));
+        if (ciJob) (waiting.Labels!["kind"], waiting.Labels["job"]) = ("ci", "test-build");
+        Store.Save(waiting);
+        Pass();
+        Assert.False(Started(waiting));
+        Assert.Equal(starts, Started(next));
     }
 
     /// <summary>What observe records of one waiter changes nothing for the next: both start, as with the switch off.</summary>

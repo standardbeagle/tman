@@ -990,7 +990,9 @@ public static class Admission
                     // or if that waiter is projected to start no later with the newcomer running for ever beside it
                     // (KeepsTheHeadsStart); with no history to say either, nothing passes it. A plain waiter is passed as before
                     // unless both histories say the newcomer would still be running when it could start
-                    var drainers = earlier.Where(Drains).ToList();
+                    // A start by the measured room takes what nobody booked, so it leaves a waiting CI job its place from the first minute, as
+                    // it would one that drains (§7, A10): the job's hold has a limit after which the job ends without having run
+                    var drainers = earlier.Where(o => Drains(o) || measured is not null && !ownWork && IsJobHold(o)).ToList();
                     if (drainers.Count > 0)
                     {
                         PassNote? note = null;
