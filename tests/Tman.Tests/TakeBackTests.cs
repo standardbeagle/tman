@@ -110,6 +110,22 @@ public class TakeBackTests : IDisposable
     }
 
     [Fact]
+    public void ANamedRunThatEnded_CoversNothingMore()
+    {
+        RunRecord a = Run("a", 1000, cpu: 1), b = Run("b", 600, cpu: 2);
+        var s = Short(); // 1,000 MB over what it is to come down to: a covers it alone
+        TakeBack.See(s, [a, b], Config.Switch.Observe, T0);
+        TakeBack.See(s, [a, b], Config.Switch.Observe, T0.AddSeconds(40));
+        Assert.Equal(["a"], Lines().Select(l => l.GetProperty("run").GetString()));
+
+        // a ends and its memory is out of the sum, but others have grown: still 600 MB over
+        s.ExpectedMb = 9_600;
+        TakeBack.See(s, [b], Config.Switch.Observe, T0.AddSeconds(80));
+        Assert.Equal(["a", "b"], Lines().Select(l => l.GetProperty("run").GetString()));
+        Assert.Equal(600, Lines()[^1].GetProperty("shortMb").GetInt64());
+    }
+
+    [Fact]
     public void OneThatKeepsACountedSlotWouldBeStopped_AndNobodyToNameIsSaidOnce()
     {
         TakeBack.See(Short(), [Run("db", 4000, but: r => r.AdmittedSlots = 1)], Config.Switch.Observe, T0);
