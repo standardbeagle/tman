@@ -315,6 +315,8 @@ public static class QueueReport
                     JsonReport.String(w, "startNowRefused", r.StartNowRefused);
                     JsonReport.String(w, "passedByUser", r.PassedByUser);
                     JsonReport.String(w, "waitingOn", r.Waiting?.Gate);
+                    // the same for every waiter, room or line included, for people to read
+                    w.WriteString("waitReason", WaitReason.Of(q, r, surface, now));
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
                 }
@@ -326,7 +328,7 @@ public static class QueueReport
 
     /// <summary>`tman queue`: one block per queue, the totals line first.</summary>
     public static string Text(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now,
-        IReadOnlyList<RunClass.Snapshot>? classes = null, IReadOnlyList<string>? configErrors = null)
+        IReadOnlyList<RunClass.Snapshot>? classes = null, IReadOnlyList<string>? configErrors = null, Capacity.Surface? surface = null)
     {
         var sb = new StringBuilder();
         foreach (var e in configErrors ?? []) sb.AppendLine($"config error: {e}");
@@ -384,7 +386,7 @@ public static class QueueReport
             {
                 Row(sb, $"#{position}", r, r.QueuedUtc!.Value, now);
                 PredictedLine(sb, r);
-                if (r.Waiting?.Gate is { } why) sb.AppendLine($"  {"",-4}{why}");
+                sb.AppendLine($"  {"",-4}{WaitReason.Of(q, r, surface, now)}");
                 if (q.Reservation?.Holder.Id == r.Id)
                     sb.AppendLine($"  {"",-4}holds the queue's reservation" +
                         (r.ReservedUtc is { } at ? $" (lapses in {Canon.Duration(at + Admission.MaxReservationWait - now)})" : ""));

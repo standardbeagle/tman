@@ -262,6 +262,9 @@ public class QueueJsonTests : IDisposable
         Assert.Equal("waiting00002", waiter.GetProperty("id").GetString());
         // its place is in the whole line, not among the runs the filter kept
         Assert.Equal(2, waiter.GetProperty("position").GetInt32());
+        Assert.StartsWith("short of cores: needs 3, ", waiter.GetProperty("waitReason").GetString());
+        // and as the waiter says it on its "still queued" line
+        Assert.StartsWith("short of cores: needs 3, ", WaitReason.Now(Store.Load("waiting00002")!, Config.Queue("q")));
         Assert.Equal(3, q.GetProperty("booked").GetProperty("cores").GetDouble());
         Assert.Equal(2, q.GetProperty("admittedCount").GetInt32());
         Assert.Equal(2, q.GetProperty("waitingCount").GetInt32());

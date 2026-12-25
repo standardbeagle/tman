@@ -894,7 +894,8 @@ stdin, for one run on one machine, once, within a minute and a half (`start-now-
 `host.name` and `host.takesWindowGrants`, and `startNowGranted`, `startNowRefused` and `passedByUser` on each waiter. `tman prio <id|name|--label K=V> <n>` sets a waiting run's
 priority, -9 to 9: each step places it 5 minutes earlier (or later) in line, aging as the `priority` block does, never a lane; a
 run started with the label `prio=N` has that priority until then. `tman queue --json` carries `priority`, `startNowAt`,
-`startNowBy` and `waitingOn` on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
+`startNowBy`, `waitingOn` (null unless the machine's state, a ceiling or a gate keeps it) and `waitReason` (always a sentence, for people: what it is
+short of and who holds the most of it, or which run ahead the queue is kept free for) on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
 on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside every other
 waiter, each run taken to last its p90; null when nothing can be said. Every absolute time in `tman queue --json`
