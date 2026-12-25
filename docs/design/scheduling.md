@@ -3044,7 +3044,7 @@ Before either acts, the numbers of the watching step are looked at.
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
 - Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
-  (`take-back-unprotected.sh`). Its first step, asking, is built and off (below, with a model of its own); freezing and stopping are not built.
+  (`take-back-unprotected.sh`). Asking and stopping are built and off (below, each with a model of its own); freezing is not built.
 
 **Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
 
@@ -3056,6 +3056,20 @@ Before either acts, the numbers of the watching step are looked at.
   until it holds as much again, 10 min at most, and leaves the wait out of its age. Its projected end moves on by the wait too, for reservations read it. Without this a run past 1.5 times its median came back to a room that was offered to the line.
 
 The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, four variants that must fail.
+
+**Built, and off: stop** (`take-back "stop"`; `StopOrder.cs`). It asks as above. A run that still holds most of its room after 2 min is stopped, before another is asked. What the text above did not say:
+
+- *Only where the line stays shut.* `pressure` and `floor` must be `on`: with gates that only observe, the stopped run comes back at once into the same shortage.
+- *Twice at most*, so that a run ends some day. In one that comes back nothing is counted from before: it is asked again before it is stopped again.
+- *Still following.* The tests may be over and the command at its next step. A run in which nothing follows the file any more is not stopped.
+- *It keeps its project's slot* (`max-parallel`) in line, as every run does. Given back and taken again after the room, it could wait for the slot of a run that waits for that room.
+- *What the command left up goes too:* the containers labelled with the run or with one nested in it, before it is back in line, for they hold memory and would meet the next start's own.
+- *Only a run whose tman can take it back.* The record says so (`canGoOnLater`); one supervised by an older tman is only asked.
+- *A run promised for its size is not stopped yet*, nor asked. The rule above for it (last, once) comes when promises by size are on anywhere.
+- *`stops.jsonl`* has the line before the stop. If it cannot be written, nothing is stopped.
+- `queuedSeconds` of a run that was stopped counts from its first joining, so it holds the time of its first start as well.
+
+Model: `take-back-stop.kdl`, seven variants that must fail.
 
 **A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
 From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the
