@@ -110,10 +110,8 @@ public sealed class StopOrderTests : IDisposable
         Assert.Equal((0, null, 1), (waiting.Pid, waiting.AdmittedUtc, waiting.Stops));
         Assert.Equal(first.QueuedUtc, waiting.QueuedUtc);
         Assert.Null(StopOrder.Read(first.Id));
-        // its project's one slot is free meanwhile
-        var slot = Store.TryAcquireSlot(first.Group!, 1);
-        Assert.NotNull(slot);
-        Store.ReleaseLock(slot);
+        // it keeps its project's slot, as every run in line does
+        Assert.Null(Store.TryAcquireSlot(first.Group!, 1));
 
         // past its queue-timeout, which is not for a run that made room
         await Task.Delay(3500);
@@ -128,6 +126,9 @@ public sealed class StopOrderTests : IDisposable
         Assert.Equal(first.StartedUtc, JsonReport.StartedAt(ended));
         Assert.True(ended.StartedUtc > first.StartedUtc);
         Assert.True(ended.WallSeconds >= ended.RanBeforeSeconds);
+        var line = Assert.Single(File.ReadAllLines(Path.Combine(_home.Path, StopOrder.LogName)));
+        Assert.Contains("\"event\":\"back in line\"", line);
+        Assert.Contains(first.Id, line);
     }
 
     [UnixFact("runs a shell script under the tman apphost")]
@@ -154,6 +155,32 @@ public sealed class StopOrderTests : IDisposable
         var ended = await Await(r => r.IsFinished);
         Assert.Equal((RunState.Exited, 3, null), (ended.State, ended.ExitCode, ended.Stops));
         Assert.Null(StopOrder.Read(ended.Id));
+        Assert.Contains("ended first", Assert.Single(File.ReadAllLines(Path.Combine(_home.Path, StopOrder.LogName))));
+    }
+
+    [Fact]
+    public void WhatTheStoppedCommandLeftUp_Goes_AndNothingOfAnotherRun()
+    {
+        RunRecord Saved(string? parent = null, string? outer = null)
+        {
+            var r = Runner.NewRecord("x", [], new Caps(), null, null, "g", _proj.Path);
+            (r.State, r.ParentId, r.OuterId, r.HeartbeatUtc) = (RunState.Running, parent, outer, DateTime.UtcNow);
+            Store.Save(r);
+            return r;
+        }
+        var run = Saved();
+        RunRecord nested = Saved(run.Id), wrapped = Saved(outer: run.Id), other = Saved();
+        var docker = new FakeEngine();
+        foreach (var (id, name) in new[] { (run.Id, "own"), (nested.Id, "nested"), (wrapped.Id, "wrapped"), (other.Id, "other"), ("", "unlabelled") })
+            docker.Present.Add(new LabelledContainer("id-" + name, name, id, DateTime.UtcNow));
+        var before = Containers.FindEngine;
+        try
+        {
+            Containers.FindEngine = () => docker;
+            Containers.AfterStop(run);
+        }
+        finally { Containers.FindEngine = before; }
+        Assert.Equal(["id-nested", "id-own"], docker.RemovedIds.Order());
     }
 
     [UnixFact("runs a shell script under the tman apphost")]

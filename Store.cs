@@ -167,6 +167,8 @@ public sealed class RunRecord
     public double? RoomWaitedSeconds { get; set; }
     /// <summary>How often it was stopped to give its room back and go on later (<see cref="StopOrder"/>). Null for never.</summary>
     public int? Stops { get; set; }
+    /// <summary>Its tman takes it back into its line when it is stopped (<see cref="StopOrder"/>). Null for one that cannot, as every run of an older tman.</summary>
+    public bool? CanGoOnLater { get; set; }
     /// <summary>How long its earlier starts ran, in seconds, without the waits: <c>max-time</c> counts all starts together. Null when it was never stopped.</summary>
     public double? RanBeforeSeconds { get; set; }
     /// <summary>When its command first started; <see cref="StartedUtc"/> is the latest start. Null when it was never stopped.</summary>

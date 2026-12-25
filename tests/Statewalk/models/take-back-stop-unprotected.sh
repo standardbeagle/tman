@@ -30,17 +30,17 @@ variant tree-not-waited-for in-line-with-no-process \
   'order is Given and not (cmd is EndedItself) and not (kill is Asked)'
 # the kill came while the command was being stopped, and nobody looks for it
 variant kill-not-looked-for a-kill-is-the-end \
-  'bucket is Free and not (kill is Asked) and kill is Asked' \
-  'bucket is Free and kill is Asked'
+  'sup is Up and not (kill is Asked) and kill is Asked' \
+  'sup is Up and kill is Asked'
 # the command had passed or failed by itself just before
 variant end-not-looked-at a-result-stands \
   'order is Given and cmd is Stopped and cmd is EndedItself' \
   'order is Given and cmd is EndedItself'
-# max-parallel is counted until the supervisor ends
-variant slot-kept keeps-no-slot-in-line \
+# the project's slot is given back while it waits, and another run takes it
+variant slot-given-back never-without-its-slot \
+  'effect machine="Order" from="Given" to="Used"' \
   'effect machine="Order" from="Given" to="Used"
-            effect machine="Bucket" from="Held" to="Free"' \
-  'effect machine="Order" from="Given" to="Used"'
+            effect machine="Bucket" from="Held" to="Free"'
 # queued as if it had just come
 variant new-place keeps-its-place \
   'effect machine="Order" from="Given" to="Used"' \
@@ -48,7 +48,8 @@ variant new-place keeps-its-place \
             effect machine="Place" from="Old" to="New"'
 # the order's file stays
 variant order-stays an-order-stops-once \
-  'effect machine="Order" from="Given" to="Used"
-            effect' \
-  'effect'
+  ' {
+            effect machine="Order" from="Given" to="Used"
+        }' \
+  ''
 exit $failed

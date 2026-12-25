@@ -847,6 +847,11 @@ and goes on when the file no longer says so: once the shortage is over, after 10
 toward `max-time`. A runner says that it follows the file in `<id>.follows` beside it (`{"pid":1,"startTicks":2}`); one that does not is never asked. Nothing is paused or ended. The log then has `asked`,
 `no answer` and `room back`.
 
+`take-back "stop"` asks in the same way, and a run that still holds most of its room after 2 minutes is stopped, if `pressure` and `floor` are `on`. The run does not end: its tman removes the containers
+labelled with it, takes its old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set, so that a runner that kept its results goes on from
+them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it. A run is stopped twice at most, and never while nothing in it follows the file.
+`~/.tman/stops.jsonl` has a line before each stop (`stopping`) and one with what came of it (`back in line`, `ended first`, `not stopped`).
+
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
 

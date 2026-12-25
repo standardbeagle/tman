@@ -142,7 +142,7 @@ public static class Admission
                 if (said) return;
                 said = true;
                 Console.Error.WriteLine(
-                    $"tman: all {maxParallel} '{group}' slots busy, waiting" + (timeout == NoTimeout ? "..." : $" (queue-timeout {Canon.Duration(timeout)})..."));
+                    $"tman: all {maxParallel} '{group}' slots busy, waiting (queue-timeout {Canon.Duration(timeout)})...");
             });
         if (slot is not null)
             Console.Error.WriteLine($"tman: slot acquired after {Canon.Duration(Stopwatch.GetElapsedTime(since))}");

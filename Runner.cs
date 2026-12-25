@@ -325,6 +325,7 @@ public static class Runner
 
         // an order meant for the start before this one
         if (mayGoOnLater) StopOrder.Forget(record.Id);
+        record.CanGoOnLater = mayGoOnLater ? true : null;
         record.State = RunState.Running;
         record.StartedUtc = record.HeartbeatUtc = record.LastOutputUtc = Utc();
 
@@ -744,6 +745,7 @@ public static class Runner
             {
                 log?.Write($"tman: stopped to give its room back: {stopReason}; it goes on later{Environment.NewLine}");
                 StopOrder.GoesOnLater(record, ranThisTime - (room?.Waited ?? TimeSpan.Zero), record.HeartbeatUtc);
+                StopOrder.Note(record, "back in line", stopReason, record.HeartbeatUtc);
             }
             else if (killReason is not null && killRequested)
             {
@@ -779,7 +781,7 @@ public static class Runner
                 SaveOutcome(record, log);
                 // after the outcome: until then the watcher may still ask it
                 if (!record.IsNested) RoomFile.Forget(record.Id);
-                if (mayGoOnLater) StopOrder.Forget(record.Id);
+                if (mayGoOnLater) StopOrder.EndedFirst(record, Utc());
             }
             if (outPump.SinkStuck || errPump.SinkStuck)
                 Say("tman: whatever reads tman's output stopped reading it, so the end of the run's output was not shown" +

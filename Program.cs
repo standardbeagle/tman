@@ -528,13 +528,9 @@ public static partial class Program
                     return Runner.ExitCodeFor(record);
                 backInLine = async () =>
                 {
-                    // the project's slot is free while the run waits, or it would keep its own project out; taken again before the queue, as at first
-                    if (slotFile is not null)
-                    {
-                        Store.ReleaseLock(slotFile);
-                        slotFile = await Admission.ClaimBucketSlot(record, caps.MaxParallel!.Value, Admission.NoTimeout, interrupt.Token, () => Caller.Gone());
-                        if (slotFile is null) return false;
-                    }
+                    // in no queue yet, so the next start cannot meet them
+                    Containers.AfterStop(record);
+                    // it keeps its project's slot in line, as at first: taken after the room, it could wait for the slot of one that waits for that room
                     var again = Admission.WithinBudget(cost with { Cores = record.AdmittedCores ?? cost.Cores, MemMb = record.AdmittedMemMb ?? cost.MemMb }, queue.Queue);
                     return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also), again: true);

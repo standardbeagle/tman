@@ -1,7 +1,7 @@
 // What a run's own tman does when the run is stopped to take its room back and is to go on later (docs/design/scheduling.md §20,
 // the second step). take-back.kdl has whom to stop and what the stop keeps; this has the order of the steps inside one supervisor,
 // and what may come between them: a kill, the command's own end, the end of tman itself.
-// A proposal: no tman does this yet. The model is here first, so the code has something to be held against.
+// Built and off: StopOrder.cs, Runner.Supervise, `take-back "stop"`; driven against the real tman by StopOrderTests.cs.
 //
 // The rules, each needed (take-back-stop-unprotected.sh takes one away at a time, and the check must then fail):
 //   the record goes from running to queued in one save; it never says "ended" in between, or who waits for the run (fleet-run)
@@ -9,7 +9,8 @@
 //   the run is back in line only when its command's processes are gone: else it holds room while it waits, and runs twice later
 //   a kill wins over the stop, whenever it comes: a run somebody ended does not start again
 //   a command that came to its own end before the stop reached it has a result, and that result stands
-//   its project's slot (max-parallel) is free while it waits, or it keeps its own project out
+//   it keeps its project's slot (max-parallel) from its first start to its end: given back, it would run without one, or wait for it
+//   while it holds the room that the slot's new owner waits for
 //   it keeps its old place in line
 //   the order to stop is used up by the stop, or the next start is stopped at once
 // Not modelled: the choice of the run, the larger booking and the limit of two stops (take-back.kdl), the clocks, and the files a
@@ -29,19 +30,17 @@ machine "Record" {
     state "StartedAfterAKill" terminal=#true observe="witness"
     state "ResultThrownAway" terminal=#true observe="witness: the command had ended by itself, and is run again"
     instance "r"
-    action "backInLine" description="one save: queued, the old place, no pid; then the project's slot is given back" {
+    action "backInLine" description="one save: queued, the old place, no pid" {
         requires "sup is Up and order is Given and cmd is Stopped and not (kill is Asked)"
         move from="Running" to="Queued" {
             effect machine="Order" from="Given" to="Used"
-            effect machine="Bucket" from="Held" to="Free"
         }
         roles "tman"
     }
     action "startsAgain" {
-        requires "sup is Up and bucket is Free and not (kill is Asked)"
+        requires "sup is Up and not (kill is Asked)"
         move from="Queued" to="Running" {
             effect machine="Command" from="Stopped" to="Runs"
-            effect machine="Bucket" from="Free" to="Held"
         }
         roles "tman"
     }
@@ -58,7 +57,9 @@ machine "Record" {
             effect machine="Command" from="Runs" to="Stopped"
             effect machine="Bucket" from="Held" to="Free"
         }
-        move from="Queued" to="Killed"
+        move from="Queued" to="Killed" {
+            effect machine="Bucket" from="Held" to="Free"
+        }
         roles "tman"
     }
     action "swept" description="another tman finds the owner gone: what is left of the command is reaped, the record ended" {
@@ -67,11 +68,13 @@ machine "Record" {
             effect machine="Command" from="Runs" to="Stopped"
             effect machine="Bucket" from="Held" to="Free"
         }
-        move from="Queued" to="Lost"
+        move from="Queued" to="Lost" {
+            effect machine="Bucket" from="Held" to="Free"
+        }
         roles "tman"
     }
     action "startsAfterAKill" description="witness: only a stop that does not look for a kill enables this" {
-        requires "sup is Up and bucket is Free and not (kill is Asked) and kill is Asked"
+        requires "sup is Up and not (kill is Asked) and kill is Asked"
         move from="Queued" to="StartedAfterAKill"
         roles "tman"
     }
@@ -149,6 +152,6 @@ invariant "no-end-before-the-end" "not (r is EndedInBetween)"
 invariant "in-line-with-no-process" "r is Queued => cmd is Stopped"
 invariant "a-kill-is-the-end" "not (r is StartedAfterAKill)"
 invariant "a-result-stands" "not (r is ResultThrownAway)"
-invariant "keeps-no-slot-in-line" "r is Queued => bucket is Free"
+invariant "never-without-its-slot" "r is Running => bucket is Held"
 invariant "keeps-its-place" "place is Old"
 invariant "an-order-stops-once" "r is Queued => order is Used"
