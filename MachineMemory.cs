@@ -284,6 +284,22 @@ public static class MachineMemory
     }
 
     /// <summary>
+    /// Whether a start past the bookings has its memory on the machine itself (scheduling.md §7, A10). Stricter than <see cref="Block"/>: nothing booked
+    /// that memory, so with no fresh figure there is no room, for work in the VM too. True where the machine keeps no account of this work.
+    /// </summary>
+    /// <param name="known">False where the machine has an account and reading it failed: that is no room either.</param>
+    /// <param name="beside">What else is taken to have started since the reading, beside <paramref name="takenMb"/>.</param>
+    internal static bool HoldsUnbooked(Admission.AdmissionCost cost, HostAccount? account, bool known, long takenMb, Admission.AdmissionCost? beside = null)
+    {
+        if (account is not { } a) return known;
+        if (!Counts(cost, a)) return true;
+        return a.Unreadable is null && Block(cost, a, takenMb + (beside is { } b && Counts(b, a) ? b.MemMb : 0)) is null;
+    }
+
+    /// <summary>Whether <paramref name="account"/> counts the memory of this work.</summary>
+    internal static bool Counts(Admission.AdmissionCost cost, HostAccount account) => cost.OnPeer || account.CountsAll;
+
+    /// <summary>
     /// The most this machine could ever give work that runs on Windows, booked on either side; null where bookings are cut to the queue
     /// alone: the account does not decide, the work runs in the VM, or the VM's size is not known.
     /// </summary>
