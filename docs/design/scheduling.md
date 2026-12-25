@@ -2974,6 +2974,19 @@ needs to keep the growth of 2 min, not the growth of every run's whole life.
 The model is simple: a run keeps its recorded length unless the cores are full, its memory comes in over its first fifth, a part costs 10% more, a move costs nothing,
 and a Windows machine around a WSL one is not in it, so *everywhere* is an upper bound until §7 A7 counts there. A run that was cancelled while it waited is given its predicted size.
 
+**What the room of T1 costs.** A second replay, cut from a slightly later record (3,184 jobs) with each machine's own p99 of growth within 2 min kept free. Its rows compare with each other, not with the table above.
+"Sizes wrong" is with results kept and the booking corrected after a stop, two plays.
+
+| Rule | Waiting, h | p90 wait, min | Arrival to end, mean, min | Stops | Work lost, CPU-h |
+|---|---|---|---|---|---|
+| Real use, no room for growth | 132 | 8 | 8.4 | 3 | 0.1 |
+| Real use, p99 of growth kept free | 230 | 15 | 10.4 | 0 | 0 |
+| *Sizes wrong:* no room for growth | 290 and 368 | 19 and 21 | 13.0 and 16.5 | 150 and 174 | 2.7 and 3.0 |
+| *Sizes wrong:* p99 of growth kept free | 580 and 743 | 37 and 49 | 20.6 and 26.8 | 60 and 79 | 1.3 and 1.5 |
+
+Today's rule had 876 h on nearly the same record (3,582 jobs; real use 132 h, with the p99 225 h). So the p99 is the careful way in, still about a quarter of today's waiting, and it doubles the waiting to halve
+the stops. Once the net has proved itself it should come down, one machine at a time. The replay takes it that a stop always comes in time; whether it does is what the p99 is kept for.
+
 **What follows, in order of value**
 
 - **T1. Keep the growth of the reaction time, not of the whole life** (changes §13 E5's use, not the prediction). Room kept for growth is the smaller of today's sum and the machine's
