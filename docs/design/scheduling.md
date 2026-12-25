@@ -1726,7 +1726,7 @@ runner for maintenance. The user, for everything else.
 - **R1. No preemption for scheduling.** Builds and tests have no checkpoints. Ending one to start
   another wastes all the work done, and the waits being fixed are minutes, not hours. Priority,
   promises and draining act only on what starts next.
-- **R2. One exception: memory shedding** (§7 A3). It is decided by tman, ends one eligible run at a
+- **R2. One exception: memory shedding** (§7 A3; §20 T2 proposes freezing before ending, and going on from kept results). It is decided by tman, ends one eligible run at a
   time, and fleet-run retries the run once on another machine. It never ends a user run, a promised
   run, a hold or a service.
 - **R3. CPU pressure: admit less, never kill.** On CPU thrash the guard closes and reopens on its
@@ -2922,6 +2922,87 @@ the data or decision that closes it:
 | #104 | A lane for tiny services with its own seat budget: a service never builds the history the light lane admits by, and would fill its seats for good | §1 (light lane), §3 |
 
 A change that closes one edits the section it names and this table, in the same pull request.
+
+---
+
+## 20. Taking work back (proposed 25 December 2026)
+
+Sections 3 to 15 decide what may start. Nothing in them can take back what has started, so every rule must be careful: a run books its worst
+case for its whole life, and room is kept for growth that mostly does not come. This section adds the missing half. It is a proposal: each step below
+ships alone, with its model, a trial on one machine and a way back.
+
+**What is measured** (four Linux runners, tman's samples of 24 and 25 December, taken while runs wait)
+
+| | 32 cores | 12 cores | 8 cores | 6 cores |
+|---|---|---|---|---|
+| Kept free for growth while runs wait, median / p90, GB | 9.5 / 13.7 | 2.7 / 7.0 | 3.8 / 6.8 | 3.8 / 7.0 |
+| Growth that came within 2 min, new starts included, p90 / p99, GB | 2.6 / 5.4 | 0.6 / 2.2 | 0.8 / 2.3 | 0.7 / 2.1 |
+| Growth within 15 min, p90 / p99, GB | 7.3 / 10.3 | 2.8 / 6.4 | 3.2 / 5.2 | 2.5 / 4.7 |
+| Busy cores while runs wait, mean | 7.7 | 4.6 | 3.0 | 2.3 |
+
+The first two rows are the case for this section: a machine that can take work back within 2 min
+needs to keep the growth of 2 min, not the growth of every run's whole life.
+
+**The replay.** 24 December 12:00 to 25 December 17:30 UTC, 4,189 jobs. "Sizes wrong" makes two runs in five use 1.5 or 2.5 times their recorded peak, unknown to the rule; three plays.
+
+| Rule | Waiting, h | p90 wait, min | Arrival to end, mean, min | Idle cores while runs wait, core-h | Work lost, CPU-h |
+|---|---|---|---|---|---|
+| Recorded | 1,686 | 61 | | | |
+| Today's rule, replayed | 1,209 | 41 | 26.4 | 903 | 0 |
+| Real use on the 32-core machine only | 499 | 16 | 13.5 | 563 | 0 |
+| Real use everywhere | 182 | 8 | 8.3 | 316 | 0 |
+| Real use everywhere, 20% kept free | 271 | 13 | 9.7 | 469 | 0 |
+| Real use, whole runs on any machine | 16 | 0.2 | 6.1 | 102 | 0.2 |
+| Real use, small parts on their own machine | 319 | 13 | 8.5 | 497 | 0 |
+| Real use, small parts on any machine | 43 | 1.7 | 3.5 | 246 | 0 |
+| *Sizes wrong:* real use, a stopped run starts from nothing | 689 to 2,280 | 32 to 39 | 18 to 54 | 646 to 659 | 19 to 97 |
+| *Sizes wrong:* the same, results kept | 504 to 638 | 24 to 29 | 14 to 17 | 584 to 606 | 9 to 32 |
+| *Sizes wrong:* results kept, booking corrected after a stop | 362 to 441 | 16 to 21 | 13 to 15 | 699 to 726 | 3 |
+| *Sizes wrong:* the same, 20% kept free, whole runs on any machine | 28 to 39 | 0.7 to 1.2 | 6.3 to 6.5 | 211 to 250 | 0.8 |
+
+*What it does not show.* Today's rule is replayed 28% below the record, and 41% above it on the day before (268 h against 190), so only effects of a factor of two or more count.
+The model is simple: a run keeps its recorded length unless the cores are full, its memory comes in over its first fifth, a part costs 10% more, a move costs nothing,
+and a Windows machine around a WSL one is not in it, so *everywhere* is an upper bound until §7 A7 counts there. A run that was cancelled while it waited is given its predicted size.
+
+**What follows, in order of value**
+
+- **T1. Keep the growth of the reaction time, not of the whole life** (changes §13 E5's use, not the prediction). Room kept for growth is the smaller of today's sum and the machine's
+  own p99 of growth within 2 min over the last 7 days. It needs T2: without a net, wrong sizes make it worse than today (2,280 h against 1,209).
+  Three limits: with a run let past a waiting head, every growth counts whole, in both projections of the head's start (INV-S2); runs under 60 s old count whole, outside the p99, since the samples were
+  taken while starts were held back by the full sum; only samples with waiters make the p99, and it is never less than the largest single growth.
+- **T2. The net.** When memory is short (§7 A3's trigger), one run gives way: agents' runs before merge batches, and of those the one whose stop loses least. People's work, services, holds
+  and promised runs never. A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
+  Without that last rule it starts again with the same wrong size and is stopped again.
+- **T3. Every result is kept at once.** testwalk's recorded pieces are the checkpoint that R1 said tests lack. So a test run is first asked to stop at the end of a piece; freezing is the short emergency brake. A runner notes each passed test on disk as it ends. A run cut short is gone on from: same inputs, only passes, one holder at a time, and only a run that did not come to its
+  end. A finished run clears its notes, so a suite run twice runs twice. First built in dev-setup's pytest runner; for other suites it belongs in testwalk (`resume`, its `batches.jsonl`), not in tman.
+- **T4. Whole runs go to any machine with room.** This is N10 and finish-first; §17.1 found no gain in N10 under *bookings*. Under real use the replay finds the largest one, so it is measured again after T1.
+- **T5. Small parts.** They shorten a run (6.1 to 3.5 min) and make a stop nearly free. On one machine they shorten no wait. testwalk's batches are the place for them.
+- **Not built: skipping a whole run whose answer is known.** Of 567 finished runs that carried tree and command, none repeated a pair that had passed. Only finer inputs (per project or per test) could pay.
+
+**Freezing, and the two problems §10 left open**
+
+- *A frozen run's own timers go on.* A test that fails or times out in a part that overlapped a freeze is void and runs again; it is never counted as failed. A frozen run is stopped after 5 min.
+- *A crash must not thaw it into a shortage.* The freeze is the kernel's (`cgroup.freeze`), so tman's death changes nothing; the next tman reads the state from the cgroup. A frozen process can still be killed.
+- *What it holds.* A run that holds a counted slot, or whose owner waits for it inside another booking, is not frozen but stopped: frozen, it would keep a database from others for as long as it lies there (P3).
+- *Memory.* Freezing frees nothing by itself; `memory.reclaim` on the frozen group pushes it out to swap. Where swap is short the run is stopped.
+  Measured once, 25 December, on the 32-core machine, for a test process of 907 MB: frozen in 4 ms; 4.7 s to push it down to 120 MB of RAM (110 of them the compressed copy of what lay in swap); a run of 700 MB
+  went through in that room under a cap of 1.2 GB for both; first sign of life 0.6 s after the thaw; nothing was killed. Its swap was at its cap of 900 MB, so swap, not time, is the limit.
+
+**Invariants**
+
+- `INV-T1 frozen-first`: while a run is frozen, no other finite run is admitted on that machine by measured room. So nobody starves behind the net, and INV-S1's bound counts a frozen run as in line.
+- `INV-T2 frozen-ends`: a frozen run is thawed or stopped within 5 min.
+- `INV-T3 proved-stays`: a stopped run's passed tests are not lost, except the one being written.
+- `INV-T4 only-its-own-inputs`: a kept result is used only for the inputs it was made with.
+- `INV-T5 one-holder`: of two runs that would go on from the same notes, one does; the other runs everything.
+- `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 and the promises are untouched: T2 only takes work
+  back when memory is short, and T1 changes a figure in the measured room, not the line.
+
+**How others do it.** Borg lets a reservation fall towards real use plus a margin after 300 s, runs about a fifth of its work in the room this gives back, and when a machine runs out ends tasks from the lowest priority up
+([paper](https://research.google.com/pubs/archive/43438.pdf), §5.5, §6.2). Kubernetes ranks by use over request and by priority, and waits before it calls pressure over, against swinging
+([docs](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/)). Meta pushes memory out in small steps, less as pressure rises
+([article](https://engineering.fb.com/2022/06/20/data-infrastructure/transparent-memory-offloading-more-memory-at-a-fraction-of-the-cost-and-power/)). Bazel keeps results by the hash of an action's inputs
+([docs](https://bazel.build/remote/caching)).
 
 ---
 
