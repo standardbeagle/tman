@@ -3044,7 +3044,7 @@ Before either acts, the numbers of the watching step are looked at.
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
 - Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
-  (`take-back-unprotected.sh`). It stands before the code: no tman takes work back yet.
+  (`take-back-unprotected.sh`). Its first step, asking, is built and off (below, with a model of its own); freezing and stopping are not built.
 
 **Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
 
