@@ -14,40 +14,58 @@ namespace Tman;
 /// parent's address space, and then has the parent's share as well, so this must hold at two looks in a row;</item>
 /// <item>else the sum itself, at two looks in a row. A child that stays forked for longer is counted twice there (macOS).</item>
 /// </list>
-/// Never stricter than the sum: a run whose sum is within the limit is not looked at.
+/// Never stricter than the sum: a run whose sum is within the limit is not looked at. File pages the run maps but another cgroup read
+/// first are charged there and missing from the kernel's figure; the kernel takes them back when it needs the room.
 /// </summary>
-sealed class TreeMemory(Func<int, TreeMemory.Held?>? read = null)
+sealed class TreeMemory(Func<int, long, TreeMemory.Held?>? read = null)
 {
     /// <param name="Mb">what the tree holds with every page counted once, as far as this machine can say</param>
     /// <param name="Settles">a single look is enough: the kernel counted it for this run alone</param>
     internal readonly record struct Held(long Mb, bool Settles);
 
-    readonly Func<int, Held?> _read = read ?? Read;
+    /// <summary>
+    /// The kernel walks every mapped page for a process's share (12-45 ms a GB, 2026-12-25), so a run found within its limit by its
+    /// shares is asked again only after this many samples, or once its sum has grown by <see cref="Grown"/>.
+    /// </summary>
+    const int SamplesBetweenShares = 5;
+    const double Grown = 1.1;
+
+    readonly Func<int, long, Held?> _read = read ?? Read;
     bool _over;
+    int _wait;
+    long _sumThen;
     /// <summary>What the last look that found the run within its limit read, where the sum was over.</summary>
     internal long? Spared { get; private set; }
 
     /// <summary>Called at every sample. The figure the run is culled on, or null while it goes on.</summary>
-    public long? Above(int root, long sumMb, long limitMb)
+    /// <param name="wholeTree">false where the tree could not be sampled and <paramref name="sumMb"/> is the root's alone: within the limit it says nothing</param>
+    public long? Above(int root, long sumMb, long limitMb, bool wholeTree = true)
     {
         Spared = null;
-        if (sumMb <= limitMb) { _over = false; return null; }
-        var held = _read(root) ?? new Held(sumMb, false);
+        if (sumMb <= limitMb) { if (wholeTree) (_over, _wait) = (false, 0); return null; }
+        if (_wait > 0 && sumMb < _sumThen * Grown) { _wait--; return null; }
+        var held = _read(root, limitMb) ?? new Held(sumMb, false);
         // the share and the sum are read at different moments; the run is judged on the lower
         var mb = Math.Min(held.Mb, sumMb);
-        if (mb <= limitMb) { _over = false; Spared = mb; return null; }
+        if (mb <= limitMb)
+        {
+            (_over, _sumThen, _wait) = (false, sumMb, held.Settles ? 0 : SamplesBetweenShares - 1);
+            Spared = mb;
+            return null;
+        }
         if (!held.Settles && !_over) { _over = true; return null; }
         return mb;
     }
 
-    static Held? Read(int root)
+    static Held? Read(int root, long limitMb)
     {
         if (!OperatingSystem.IsLinux()) return null;
         try
         {
             var tree = TreeStats.LinuxTreePids(root);
             var (inCgroup, own) = InCgroup(root, tree);
-            if (inCgroup is { } mb && own) return new Held(mb, true);
+            // at or under the limit there, the run is under it, whoever else is in it: no need of the shares
+            if (inCgroup is { } mb && (own || mb <= limitMb)) return new Held(mb, true);
             var shares = Shares(tree);
             return new Held(Math.Min(shares, inCgroup ?? long.MaxValue), false);
         }
@@ -72,7 +90,7 @@ sealed class TreeMemory(Func<int, TreeMemory.Held?>? read = null)
         return (mb, MemPressure.OwnCgroupOf(root) is not null);
     }
 
-    /// <summary>memory.stat: what the processes of a cgroup map, each page once. Their file pages count as they do in the sum.</summary>
+    /// <summary>memory.stat: what the processes of a cgroup map, each page once: anonymous, and the file and shared pages charged to it.</summary>
     internal static long? ParseMappedMb(IEnumerable<string> lines)
     {
         long bytes = 0;
@@ -93,12 +111,17 @@ sealed class TreeMemory(Func<int, TreeMemory.Held?>? read = null)
         long kb = 0;
         foreach (var pid in tree)
         {
-            // a process that ended meanwhile holds nothing; one tman may not look into (another user's) counts in full
-            try { kb += ParsePssKb(File.ReadLines($"/proc/{pid}/smaps_rollup")) ?? 0; }
-            catch (UnauthorizedAccessException) { kb += RssKb(pid); }
-            catch (Exception e) when (e is IOException || ProcUtil.VerdictFor(e) is not null) { }
+            kb += PssKb($"/proc/{pid}/smaps_rollup") ?? RssKb(pid);
         }
         return kb / 1024;
+    }
+
+    /// <summary>The share the file gives; null where it cannot be read (another user's process, a kernel without the file) or has none: such a
+    /// process counts in full, and one that ended holds nothing either way.</summary>
+    internal static long? PssKb(string file)
+    {
+        try { return ParsePssKb(File.ReadLines(file)); }
+        catch (Exception e) when (e is IOException || ProcUtil.VerdictFor(e) is not null) { return null; }
     }
 
     static long RssKb(int pid)

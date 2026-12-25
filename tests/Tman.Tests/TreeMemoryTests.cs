@@ -8,12 +8,12 @@ public class TreeMemoryTests
     static TreeMemory Reads(params TreeMemory.Held?[] looks)
     {
         var next = 0;
-        return new TreeMemory(_ => looks[next++]);
+        return new TreeMemory((_, _) => looks[next++]);
     }
 
     [Fact]
     public void ASumWithinTheLimit_IsNotLookedAt() =>
-        Assert.Null(new TreeMemory(_ => throw new InvalidOperationException("looked")).Above(1, 8192, 8192));
+        Assert.Null(new TreeMemory((_, _) => throw new InvalidOperationException("looked")).Above(1, 8192, 8192));
 
     [Fact]
     public void ARunWhoseCgroupHoldsLess_GoesOn_HoweverOftenTheSumIsOver()
@@ -29,7 +29,7 @@ public class TreeMemoryTests
     [Fact]
     public void WithoutTheKernelsFigure_TwoLooksInARow_EndIt()
     {
-        var m = Reads(new(9000, false), new(5000, false), new(9000, false), new(9100, false));
+        var m = Reads(new(9000, false), new(5000, true), new(9000, false), new(9100, false));
         Assert.Null(m.Above(1, 9200, 8192));     // over once
         Assert.Null(m.Above(1, 9200, 8192));     // and under again: the count starts over
         Assert.Null(m.Above(1, 9200, 8192));
@@ -43,6 +43,38 @@ public class TreeMemoryTests
         Assert.Null(m.Above(1, 9000, 8192));
         Assert.Null(m.Above(1, 5000, 8192));
         Assert.Null(m.Above(1, 9000, 8192));
+    }
+
+    [Fact]
+    public void ASampleThatFailed_DoesNotStartTheCountOver()
+    {
+        var m = Reads(new(9000, false), new(9000, false));
+        Assert.Null(m.Above(1, 9000, 8192));
+        Assert.Null(m.Above(1, 40, 8192, wholeTree: false));
+        Assert.Equal(9000, m.Above(1, 9000, 8192));
+    }
+
+    [Fact]
+    public void ARunSparedByItsShares_IsAskedAgainAfterFiveSamples_OrOnceItsSumHasGrown()
+    {
+        var looks = 0;
+        var m = new TreeMemory((_, _) => { looks++; return new(5000, false); });
+        for (var i = 0; i < 6; i++) Assert.Null(m.Above(1, 9000, 8192));
+        Assert.Equal(2, looks);
+        Assert.Null(m.Above(1, 9800, 8192));
+        Assert.Equal(2, looks);
+        Assert.Null(m.Above(1, 10000, 8192));
+        Assert.Equal(3, looks);
+    }
+
+    [Fact]
+    public void AShareThatCannotBeRead_IsNoShare_NotNothing()
+    {
+        using var dir = new TempDir();
+        Assert.Null(TreeMemory.PssKb(Path.Combine(dir.Path, "absent")));
+        var file = Path.Combine(dir.Path, "rollup");
+        File.WriteAllText(file, "Rss:   313344 kB\n");
+        Assert.Null(TreeMemory.PssKb(file));
     }
 
     [Fact]
@@ -96,6 +128,16 @@ public class TreeMemoryRunTests : IDisposable
     public async Task ForksOfOneHeap_AreNotCulled_ForMemoryCountedTwice()
     {
         var exit = await Runner.RunAsync("python3", ["-I", "-c", Forks], new Caps { MaxMemMb = 300 }, null, null);
+        var r = Assert.Single(Store.LoadAll());
+        Assert.True(r.PeakMemMb > 300, $"the sum never went over the limit ({r.PeakMemMb}MB): nothing was tested");
+        Assert.Null(r.CulledBy);
+        Assert.Equal(0, exit);
+    }
+
+    [MemScopeFact]
+    public async Task ForksOfOneHeap_InACgroupOfTheirOwn_AreJudgedByTheKernelsFigure()
+    {
+        var exit = await Runner.RunAsync("python3", ["-I", "-c", Forks], new Caps { MaxMemMb = 300, LimitMemMb = 2048 }, null, null);
         var r = Assert.Single(Store.LoadAll());
         Assert.True(r.PeakMemMb > 300, $"the sum never went over the limit ({r.PeakMemMb}MB): nothing was tested");
         Assert.Null(r.CulledBy);

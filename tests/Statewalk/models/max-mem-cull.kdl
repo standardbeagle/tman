@@ -7,13 +7,14 @@
 // - Shares: Linux without that (a nested run in a wider cgroup, whose figure is an upper bound only; no cgroup v2): each process's
 //   proportional share. A forked child's pages are split between the two; a child still in its parent's address space (vfork, posix_spawn)
 //   shows the parent's share again, so it must be over at two looks in a row;
-// - Sum: macOS and Windows have the sum only, and it must be over at two looks in a row.
+// - Sum: macOS, Windows, and a Linux that does not give the shares have the sum only, and it must be over at two looks in a row.
 //
 // Checked: one run "run", what its tree really holds against max-mem "memory", one child "child" that adds its parent's memory to the sum,
 // what can be read "place", and tman's looks "look". The environment moves the memory and the child.
 // Known limit, said in the invariant: where there is only the sum, a child that stays forked over two looks is still counted twice.
-// Not modelled: one start after another caught at both of two looks a second apart; a child is taken to run its program within that
-// second. The arithmetic of the figures is TreeMemoryTests'; limit-mem (the kernel's own limit) is class-ceiling's.
+// Not modelled: one start after another caught at both of two looks a second apart (the model has one child, and "aSecondPasses" takes it
+// to have run its program by then); the longer pause between looks at a run its shares spared; that a run over its limit is ended in the
+// end (an invariant cannot say it: TreeMemoryTests do). The arithmetic of the figures is TreeMemoryTests'; limit-mem (the kernel's own limit) is class-ceiling's.
 // Each protection was checked taken out, and fails (tests/Statewalk/models/max-mem-cull-unprotected.sh).
 model "max-mem-cull"
 fixture "one-run-one-child"
@@ -24,7 +25,7 @@ machine "Place" {
     state "Unknown" initial=#true observe="the run has not started"
     state "Kernel" terminal=#true observe="a cgroup of the run's own counts every page once"
     state "Shares" terminal=#true observe="Linux without one: each process's proportional share"
-    state "Sum" terminal=#true observe="macOS, Windows: what each process maps, added up"
+    state "Sum" terminal=#true observe="macOS, Windows, no shares to read: what each process maps, added up"
     instance "place"
     action "inOwnCgroup" environment=#true {
         move from="Unknown" to="Kernel"
@@ -41,8 +42,9 @@ machine "Place" {
 }
 
 machine "Memory" {
-    state "Below" initial=#true terminal=#true observe="the tree holds less than max-mem, every page counted once"
+    state "Below" initial=#true terminal=#true observe="the tree has never held more than max-mem, every page counted once"
     state "Above" terminal=#true observe="the tree holds more than max-mem"
+    state "Fell" terminal=#true observe="it held more than max-mem, and holds less again"
     instance "memory"
     action "grows" environment=#true {
         requires "run is Running"
@@ -51,7 +53,12 @@ machine "Memory" {
     }
     action "shrinks" environment=#true {
         requires "run is Running"
-        move from="Above" to="Below"
+        move from="Above" to="Fell"
+        roles "work"
+    }
+    action "growsAgain" environment=#true {
+        requires "run is Running"
+        move from="Fell" to="Above"
         roles "work"
     }
 }
@@ -86,16 +93,22 @@ machine "Child" {
 
 machine "Look" {
     state "Clear" initial=#true terminal=#true observe="the last look found the run within max-mem"
-    state "Over" terminal=#true observe="the last look found it over; one more in a row ends it"
+    state "Over" terminal=#true observe="the last look found it over"
+    state "Due" terminal=#true observe="a second later: the next look decides"
     instance "look"
     action "overOnce" description="the first look over, where one does not settle it" {
         requires "run is Running and ((place is Shares and (memory is Above or child is Starting)) or (place is Sum and (memory is Above or child in (Starting, Forked))))"
         move from="Clear" to="Over"
         roles "tman"
     }
+    action "aSecondPasses" environment=#true description="a child that was starting at the first look runs its program by the next" {
+        requires "run is Running and not (child is Starting)"
+        move from="Over" to="Due"
+        roles "work"
+    }
     action "underAgain" description="a look within the limit starts the count over" {
-        requires "run is Running and memory is Below and not (child is Starting) and not (place is Sum and child is Forked)"
-        move from="Over" to="Clear"
+        requires "run is Running and not (memory is Above) and not (child is Starting) and not (place is Sum and child is Forked)"
+        move from="Due" to="Clear"
         roles "tman"
     }
 }
@@ -116,13 +129,13 @@ machine "Run" {
         move from="Running" to="Culled"
         roles "tman"
     }
-    action "cullByShares" description="the shares are over at a second look, a second later: a child that was starting runs its program by then" {
-        requires "place is Shares and look is Over and not (child is Starting) and memory is Above"
+    action "cullByShares" description="the shares are over at the second look" {
+        requires "place is Shares and look is Due and (memory is Above or child is Starting)"
         move from="Running" to="Culled"
         roles "tman"
     }
     action "cullBySum" description="the sum is over at a second look" {
-        requires "place is Sum and look is Over and not (child is Starting) and (memory is Above or child is Forked)"
+        requires "place is Sum and look is Due and (memory is Above or child in (Starting, Forked))"
         move from="Running" to="Culled"
         roles "tman"
     }
@@ -133,4 +146,5 @@ machine "Run" {
 }
 
 invariant "on-linux-only-memory-held-ends-a-run" "not (run is Culled and memory is Below and place in (Kernel, Shares))"
+// a run that never held more than its limit: one that did at the first look, and at the second only by a start, was over it once
 invariant "a-start-never-ends-a-run" "not (run is Culled and memory is Below and not (child is Forked))"

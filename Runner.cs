@@ -567,7 +567,7 @@ public static class Runner
                 else if (caps.Stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
                          (sampleOk || sampleFailures >= SampleFailLimit))
                 { killReason = $"no output or activity for {st} (tree: {treeDiag})"; killState = RunState.Stalled; }
-                else if (caps.MaxMemMb is { } mm && treeMemory.Above(record.Pid, memMb, mm) is { } held)
+                else if (caps.MaxMemMb is { } mm && treeMemory.Above(record.Pid, memMb, mm, sampleOk) is { } held)
                 { killReason = $"tree memory {held}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
                 // max-cpu is a limit the kernel holds, or none where it cannot: only `max-cpu-action kill` culls (CpuHold.Unheld)
                 else if (caps.MaxCpuPct is { } mc && caps.KillsOnCpu() && !confinement.HoldsCpu)

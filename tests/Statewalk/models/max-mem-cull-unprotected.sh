@@ -30,9 +30,9 @@ open(out, "w").write(open(m).read().replace(o, n))' "$model" "$old" "$new" "$tmp
 # 0.29.0: the sum alone ended the run, wherever it was, at the first look
 variant sum-culls on-linux-only-memory-held-ends-a-run 'requires "place is Kernel and memory is Above"' 'requires "place is Kernel and (memory is Above or child in (Starting, Forked))"'
 # one look at the shares: a child still in its parent's address space has the parent's share too
-variant one-look-at-shares on-linux-only-memory-held-ends-a-run 'requires "place is Shares and look is Over and not (child is Starting) and memory is Above"' 'requires "place is Shares and (memory is Above or child is Starting)"'
+variant one-look-at-shares on-linux-only-memory-held-ends-a-run 'requires "place is Shares and look is Due and' 'requires "place is Shares and'
 # the sum taken for the shares: a forked child counts twice for as long as it lives
-variant sum-for-shares on-linux-only-memory-held-ends-a-run 'requires "place is Shares and look is Over and not (child is Starting) and memory is Above"' 'requires "place is Shares and look is Over and not (child is Starting) and (memory is Above or child is Forked)"'
+variant sum-for-shares on-linux-only-memory-held-ends-a-run 'requires "place is Shares and look is Due and (memory is Above or child is Starting)"' 'requires "place is Shares and look is Due and (memory is Above or child in (Starting, Forked))"'
 # one look at the sum, elsewhere: any start of a program can end the run
-variant one-look-at-the-sum a-start-never-ends-a-run 'requires "place is Sum and look is Over and not (child is Starting) and (memory is Above or child is Forked)"' 'requires "place is Sum and (memory is Above or child in (Starting, Forked))"'
+variant one-look-at-the-sum a-start-never-ends-a-run 'requires "place is Sum and look is Due and' 'requires "place is Sum and'
 exit $failed
