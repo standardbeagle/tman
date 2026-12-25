@@ -1039,6 +1039,8 @@ public static class Arbiter
         mine.Priority = disk.Priority;
         (mine.StartNowUtc, mine.StartNowBy, mine.StartNowGranted) = (disk.StartNowUtc, disk.StartNowBy, disk.StartNowGranted);
         (mine.StartNowRefused, mine.PassedByUser) = (disk.StartNowRefused, disk.PassedByUser);
+        // whom it passed and by which rule, and when a passed drainer was first projected to start: without them the run's next save takes them off the record
+        (mine.Passed, mine.ProjectedStartUtc) = (disk.Passed, disk.ProjectedStartUtc);
         // the light lane's booking and mark are the arbiter's: without them the run books what it asked for, and is not counted in its lane
         if (disk.OnLightLane == true)
             (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);

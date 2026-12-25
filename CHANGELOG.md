@@ -32,6 +32,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run keeps the note of whom it passed.** The first save by the run itself took off its record which draining waiter it had started before, by which
+  rule, and when that waiter was projected to start, so `tman predict --errors --projection` had nothing to report. No rule changes.
 - **`max-mem` no longer kills a run for memory it does not hold.** The sum over a run's processes counts shared memory once per process, and a process just
   forked shares all of its parent's: a test run that held 5.3 GB at most was ended at 8 GB. A sum over the limit is now checked against the kernel's figure
   for the run's cgroup, or each process's proportional share at two samples in a row; on macOS and Windows the sum must be over twice in a row. A run
