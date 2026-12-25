@@ -1,0 +1,82 @@
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>A CI job's containers are not in its owner's process tree: their memory is reported beside the hold and joins its sample.</summary>
+[Collection("cwd")]
+public sealed class HoldContainersTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly Func<int, TreeSample?> _prevSampler = HoldUsage.Sampler;
+    static readonly DateTime T0 = new(2027, 1, 15, 7, 0, 0, DateTimeKind.Utc);
+
+    public HoldContainersTests()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        HoldUsage.Sampler = _ => new TreeSample(1_000, 0, 300, 3, "S");
+    }
+
+    public void Dispose()
+    {
+        HoldUsage.Sampler = _prevSampler;
+        Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        _home.Dispose();
+    }
+
+    static RunRecord Job() => new()
+    {
+        Id = "job1", Command = "hold", Args = [], Hold = true, State = RunState.Running, Queue = "q", QueuedUtc = T0, AdmittedUtc = T0,
+        AdmittedCores = 2, AdmittedMemMb = 5120, OwnerPid = 4711,
+    };
+
+    static void Report(string json, string id = "job1")
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(HoldUsage.ContainersFile(id))!);
+        File.WriteAllText(HoldUsage.ContainersFile(id), json);
+    }
+
+    [Fact]
+    public void WhatTheContainersHold_JoinsThePeak_AndIsNoLongerStillToCome()
+    {
+        var job = Job();
+        Assert.True(HoldUsage.Sample(job, T0));
+        Assert.Equal(4820, Measured.ToComeMb(job, T0));                // the tree alone
+        Report("""{"at":"2027-01-15T07:00:20Z","memNowMb":3000,"peakMemMb":9999,"cpuSeconds":40.5}""");
+        Assert.True(HoldUsage.Sample(job, T0.AddSeconds(30)));
+        Assert.Equal(3300, job.PeakMemMb);
+        Assert.Equal(1820, Measured.ToComeMb(job, T0.AddSeconds(30)));
+        Assert.Equal(0, job.PeakCores);                                // their CPU is not read as the tree's
+        Report("""{"at":"2027-01-15T07:00:50Z","memNowMb":100}""");
+        Assert.True(HoldUsage.Sample(job, T0.AddSeconds(60)));
+        Assert.Equal(3300, job.PeakMemMb);                             // a peak stays
+    }
+
+    [Theory]
+    [InlineData("""{"at":"2027-01-15T06:57:59Z","memNowMb":3000}""")]  // its writer is gone
+    [InlineData("""{"at":"2027-01-15T07:05:00Z","memNowMb":3000}""")]  // from before the clock was set back
+    [InlineData("""{"at":"2027-01-15T07:00:00Z","memNowMb":-3000}""")]
+    [InlineData("""{"at":"2027-01-15T07:00:00Z","memNowMb":"3000"}""")]
+    [InlineData("""{"at":null,"memNowMb":3000}""")]
+    [InlineData("""{"memNowMb":3000}""")]
+    [InlineData("""{"at":"2027-01""")]
+    [InlineData("[]")]
+    [InlineData("")]
+    public void AReportThatDoesNotSayWhatIsHeldNow_LeavesTheTreesReading(string json)
+    {
+        var job = Job();
+        Report(json);
+        Assert.True(HoldUsage.Sample(job, T0));
+        Assert.Equal(300, job.PeakMemMb);
+    }
+
+    [Fact]
+    public void AnotherHoldsReport_IsNotThisOnes()
+    {
+        var job = Job();
+        Report("""{"at":"2027-01-15T07:00:00Z","memNowMb":3000}""", "job2");
+        Assert.True(HoldUsage.Sample(job, T0));
+        Assert.Equal(300, job.PeakMemMb);
+    }
+}

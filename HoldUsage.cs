@@ -347,8 +347,32 @@ internal static class HoldUsage
 
     static bool Due(RunRecord r, DateTime now, TimeSpan gap) => r.UsageAtUtc is not { } at || Due(at, now, gap);
 
+    /// <summary>Container memory reported longer ago than this says nothing about now.</summary>
+    internal static readonly TimeSpan ContainersFresh = TimeSpan.FromMinutes(2);
+
+    /// <summary>Where whoever booked hold <paramref name="id"/> reports what its containers hold.</summary>
+    internal static string ContainersFile(string id) => Path.Combine(Store.Root, "hold-use", id + ".json");
+
     /// <summary>
-    /// Folds one reading of the owner's tree, or of the process that runs its virtual machine, into <paramref name="r"/>; false when that is gone
+    /// The memory of a hold's containers, MB, as whoever booked it reports it (<c>{"at": time, "memNowMb": n}</c>, other fields ignored): they are
+    /// dockerd's children, so the owner's tree read next to nothing of such a job and its whole booking stayed "still to come". 0 when there is
+    /// no file, or an old or unreadable one: the hold is then measured by its tree alone, as one without containers. Their CPU is not
+    /// taken: it is renewed more seldom than a hold is read, so half a minute of it would read as ten seconds' burst of cores.
+    /// </summary>
+    static long ContainersMb(string id, DateTime now)
+    {
+        try
+        {
+            var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(ContainersFile(id))).RootElement;
+            var at = d.GetProperty("at").GetDateTimeOffset().UtcDateTime;
+            return now - at <= ContainersFresh && at - now <= ClockSlack ? Math.Max(0, d.GetProperty("memNowMb").GetInt64()) : 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or KeyNotFoundException
+                                      or InvalidOperationException or FormatException) { return 0; }
+    }
+
+    /// <summary>
+    /// Folds one reading of the owner's tree, or of the process that runs its virtual machine, and its containers' memory, into <paramref name="r"/>; false when that is gone
     /// or unreadable.
     /// </summary>
     internal static bool Sample(RunRecord r, DateTime now)
@@ -366,6 +390,7 @@ internal static class HoldUsage
             pid = runs;
         }
         if (Sampler(pid) is not { } s) return false;
+        s = s with { RssMb = s.RssMb + ContainersMb(r.Id, now) };
         var level = r.PeakMemMb;
         if (Admission.VmOf(r) is not null)
         {
