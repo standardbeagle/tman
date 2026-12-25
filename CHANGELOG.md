@@ -11,6 +11,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **The memory of a job's containers can be reported for its hold.** They are not in the process tree a hold is measured by, so all of its booking stayed
+  "still to come". Whoever booked it may write what they hold now to `~/.tman/hold-use/<hold id>.json`; a report older than two minutes is left out, and what
+  the containers gave back counts as still to come again.
 - **A waiting run says why it does not start.** `tman queue`, `waitReason` in its `--json`, and the `still queued` line after five minutes: what it is short
   of and how much is free, what the other side of the machine uses outside bookings, which run holds the most and when that should end, or which run the
   queue is kept free for. Before, only a wait for the machine's state or a ceiling had a reason, and a plain lack of room said nothing.

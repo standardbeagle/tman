@@ -884,7 +884,10 @@ two such runs booked 3 GB, used 200 MB and held 5 GB of the room for their whole
 runners' recorded need curves: of the runs still going at 5 minutes, under 1% later needed more than 2.5 times what they had by
 then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it ends (`needAtChargeMb`, `k`, `chargedMb`,
 `finalNeedMb`, `outgrown`), so how often a run outgrows it is measured; `observe` logs those lines and charges the booking. A hold of running work is in use already: after ten minutes it may grow by a
-quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). Work booked here
+quarter of what it booked over what it was measured to use, memory and cores alike (a new hold, all of it). A hold is measured by its
+owner's process tree, which does not show a job's containers; whoever booked it can report their memory in `~/.tman/hold-use/<hold id>.json`
+(`{"at": "<time>", "memNowMb": 2100}`, written to another name and renamed into place at least once a minute, removed after the job).
+A report older than two minutes, or of more than the machine has, is left out, and what the containers no longer hold counts as still to come. Work booked here
 that runs on the other surface (`on=peer`) is charged its whole booking: neither side measures it. A waiter is judged at its prediction where it has one, not at a
 flag or floor booked over it.
 
