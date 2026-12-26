@@ -99,14 +99,17 @@ public static class Reaper
             var (childPid, childStartUtc, childStartTicks) = r.State != RunState.Queued ? (r.Pid, r.ChildStartUtc, r.ChildStartTicks)
                 : (mark?.ChildPid ?? 0, mark?.ChildStartUtc, mark?.ChildStartTicks);
             var started = r.State != RunState.Queued || childPid > 0;
-            var childAlive = started && ProcUtil.Identify(childPid, childStartUtc, childStartTicks) == ProcessIdentity.Mine;
+            var rootAlive = started && ProcUtil.Identify(childPid, childStartUtc, childStartTicks) == ProcessIdentity.Mine;
+            // a runner that died while it stopped its command: the root may have left, and others not
+            var childAlive = rootAlive || PoliteStop.AnyLives(r);
             if (childAlive)
             {
                 if (!quiet)
                     Console.Error.WriteLine($"tman: reaping orphan pid {childPid} ({r.Command}, id {r.Id})");
                 // part of the tree survived and said why on stderr: the record stays running, so the
                 // next sweep finds whatever is left rather than a run marked reaped that is not
-                if (!ProcUtil.KillTree(childPid, childStartUtc, childStartTicks)) continue;
+                if (rootAlive && !ProcUtil.KillTree(childPid, childStartUtc, childStartTicks)) continue;
+                if (!PoliteStop.KillAsked(r)) continue;
             }
 
             var ended = Store.ChangeIfStill(r.Id, now =>
@@ -140,6 +143,7 @@ public static class Reaper
                     now.State = RunState.Killed;
                     now.KillReason = Runner.ExitStatusUnknownReason;
                 }
+                PoliteStop.EndFor(now, killed: childAlive);
                 now.HeartbeatUtc = DateTime.UtcNow;
                 return true;
             });
@@ -179,28 +183,58 @@ public static class Reaper
     /// the outcome itself; only a run whose runner is gone is finished here. False when part of the
     /// tree could not be killed, which is said on stderr.
     /// </summary>
-    public static bool KillRun(RunRecord r, string reason)
+    /// <param name="now">Kill the tree at once, without the grace its tman would give it (<see cref="PoliteStop"/>).</param>
+    /// <param name="askedAt">The run was asked already, then (a <see cref="Stopwatch"/> stamp): its grace has run since.</param>
+    public static bool KillRun(RunRecord r, string reason, bool now = false, long? askedAt = null)
     {
-        if (r.Hold) return EndHold(r, reason, now => now.EndOnKillRequest(reason));
-        AskToEnd(r, reason);
+        if (r.Hold) return EndHold(r, reason, end => end.EndOnKillRequest(reason));
+        if (askedAt is null) AskToEnd(r, reason, now);
         // an elevated run this tman may not end: its own runner, elevated too, reads the request on its next tick and ends it
         if (RunnerAlive(r) && ProcUtil.IsMineButClosed(r.Pid, r.ChildStartUtc, r.ChildStartTicks))
         {
             Console.Error.WriteLine($"tman: run {r.Id} runs elevated, so its own tman was asked to end it");
             return true;
         }
-        if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) return false;
+        // its own tman asks the command, waits and kills it; only a tman that does not get there is overtaken here
+        if (!now && r is { State: RunState.Running, StopGraceSeconds: > 0 and { } grace } && WaitForEnd(r, askedAt ?? Stopwatch.GetTimestamp(), grace)) return true;
+        var lived = ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine;
+        var rootKilled = ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks);
+        // read now: whom its tman asked is written after r was read, and the root may have left them behind
+        var asked = Store.TryLoad(r.Id, out var saved) && saved is not null ? saved : r;
+        lived |= PoliteStop.AnyLives(asked);
+        if (!PoliteStop.KillAsked(asked) || !rootKilled) return false;
         if (RunnerAlive(r)) return true;
         // r was read before the kill: its runner may have ended it since (a child that exited 0 just before the
         // request is a run that succeeded), so the outcome is written only on a record still unfinished now
-        Store.ChangeIfStill(r.Id, now =>
+        Store.ChangeIfStill(r.Id, last =>
         {
-            if (RunnerAlive(now)) return false;
-            now.EndOnKillRequest(reason);
-            now.HeartbeatUtc = DateTime.UtcNow;
+            if (RunnerAlive(last)) return false;
+            last.EndOnKillRequest(reason);
+            PoliteStop.EndFor(last, lived);
+            last.HeartbeatUtc = DateTime.UtcNow;
             return true;
         });
         return true;
+    }
+
+    /// <summary>Kills several runs as <see cref="KillRun"/> does, asked together: their graces run at the same time. Whether each was killed, in order.</summary>
+    internal static List<bool> KillRuns(IReadOnlyList<RunRecord> runs, string reason, bool now)
+    {
+        var askedAt = Stopwatch.GetTimestamp();
+        foreach (var r in runs.Where(r => !r.Hold)) AskToEnd(r, reason, now);
+        return runs.Select(r => KillRun(r, reason, now, r.Hold ? null : askedAt)).ToList();
+    }
+
+    /// <summary>Waits until the run's tman has ended it: false when its time is over, or that tman has gone and left the command.</summary>
+    static bool WaitForEnd(RunRecord r, long askedAt, double graceSeconds)
+    {
+        var most = TimeSpan.FromSeconds(graceSeconds) + PoliteStop.AskerSlack;
+        while (Stopwatch.GetElapsedTime(askedAt) < most && RunnerAlive(r))
+        {
+            if (Store.TryLoad(r.Id, out var last) && last is not { IsFinished: false }) return true;
+            Thread.Sleep(50);
+        }
+        return Store.TryLoad(r.Id, out var left) && left is not { IsFinished: false };
     }
 
     /// <summary>
@@ -208,9 +242,9 @@ public static class Reaper
     /// the request alone reaches a running child's runner but never a waiter: the queue is touched so the waiter
     /// wakes now rather than at the backstop.
     /// </summary>
-    static void AskToEnd(RunRecord r, string reason)
+    static void AskToEnd(RunRecord r, string reason, bool now = false)
     {
-        Store.RequestKill(r.Id, reason);
+        Store.RequestKill(r.Id, reason, now);
         if (r.Queue is { } queue) Store.TouchQueue(Admission.QueueKey(queue));
         foreach (var also in r.AlsoQueues ?? []) Store.TouchQueue(Admission.QueueKey(also.Name));
     }
@@ -333,7 +367,7 @@ public static class Reaper
             var alive = r.State switch
             {
                 RunState.Running when r.Detached => RunnerAlive(r),
-                RunState.Running => ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine,
+                RunState.Running => ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine || PoliteStop.AnyLives(r),
                 RunState.Queued => RunnerAlive(r),
                 _ => false,
             };

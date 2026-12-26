@@ -143,7 +143,7 @@ public static partial class Program
                     case "--slots": cliSlots = ParseSlotsFlag(Next()); break;
                     case "--also-queue": alsoRaw.Add(Next()); break;
                     case "--max-time" or "--stall" or "--max-mem" or "--max-cpu" or "--max-cpu-action" or "--max-parallel" or "--limit-cpus"
-                        or "--limit-mem" or "--queue-timeout":
+                        or "--limit-mem" or "--stop-grace" or "--queue-timeout":
                         cliCaps = Caps.With(cliCaps, a[2..], Next(), a);
                         break;
                     default: throw new FormatException($"unknown flag {a}");
@@ -306,6 +306,7 @@ public static partial class Program
         double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
         bool service = false)
     {
+        if (service) caps = caps with { StopGrace = caps.StopGrace ?? PoliteStop.DefaultGrace };
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
         // live run that books cost (Nesting): a made-up, ended or slots-only parent covers nothing, and the run books as its own
         var parentId = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
@@ -1316,12 +1317,13 @@ public static partial class Program
                 throw new FormatException("--reason needs the text to record with the kill");
             why = argv[++i];
         }
-        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued" or "--if-exists"));
+        var unknown = rest.FirstOrDefault(a => a.StartsWith("--") && a is not ("--everywhere" or "--queued" or "--if-exists" or "--now"));
         if (unknown is not null) throw new FormatException($"unknown flag {unknown}");
         var everywhere = rest.Contains("--everywhere");
         var queuedOnly = rest.Contains("--queued");
         var ifExists = rest.Contains("--if-exists");
-        var targets = rest.Where(a => a is not ("--everywhere" or "--queued" or "--if-exists")).ToList();
+        var atOnce = rest.Contains("--now");
+        var targets = rest.Where(a => a is not ("--everywhere" or "--queued" or "--if-exists" or "--now")).ToList();
         if (queuedOnly && (targets.Count != 1 || targets[0] == "all"))
             throw new FormatException("--queued takes one run by id or name: it answers whether that run was taken out of line");
         // --queued already answers "nothing was taken out of line" with its own exit 3; tolerating that would
@@ -1374,9 +1376,10 @@ public static partial class Program
                     ? $" — outside this scope, belonging to {Scope.Describe(r)}"
                     : "";
                 Console.WriteLine($"tman: killing {r.Name ?? r.Id} (pid {r.Pid}){owner}");
-                if (Reaper.KillRun(r, killReason)) killed++;
-                else failed++;
             }
+            var ended = Reaper.KillRuns(matches, killReason, atOnce).Count(done => done);
+            killed += ended;
+            failed += matches.Count - ended;
         }
         if (spared.Count > 0)
             Console.WriteLine(

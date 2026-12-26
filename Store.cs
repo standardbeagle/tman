@@ -165,6 +165,14 @@ public sealed class RunRecord
     public DateTime? RoomBackUtc { get; set; }
     /// <summary>How long it has been without room, all times together, in seconds: no part of its age (<see cref="Measured.WorkedFor"/>).</summary>
     public double? RoomWaitedSeconds { get; set; }
+    /// <summary>The grace its tman gives its command before a kill (<see cref="PoliteStop"/>). Null for a run of an older tman, which kills at once and is not waited for.</summary>
+    public double? StopGraceSeconds { get; set; }
+    /// <summary>When its command was asked to end, why, and what came of it: <c>ended</c> in its grace, or <c>killed</c>; null while that is open.</summary>
+    public DateTime? StopAskedUtc { get; set; }
+    public string? StopAskedFor { get; set; }
+    public string? StopOutcome { get; set; }
+    /// <summary>The processes that were asked, until they are gone: the command's first one may leave at once, and then nothing else names the others.</summary>
+    public List<AskedProcess>? StopAsked { get; set; }
     /// <summary>How often it was stopped to give its room back and go on later (<see cref="StopOrder"/>). Null for never.</summary>
     public int? Stops { get; set; }
     /// <summary>Its tman takes it back into its line when it is stopped (<see cref="StopOrder"/>). Null for one that cannot, as every run of an older tman.</summary>
@@ -1040,7 +1048,7 @@ public static class Store
     /// <summary>The record in the store file at <paramref name="path"/>, or null when it cannot be read.</summary>
     internal static RunRecord? LoadPath(string path) => ReadFile(path);
 
-    static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
+    internal static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
 
     static string StartingPathFor(string id) => Path.Combine(RunsDir, id + ".starting");
 
@@ -1328,16 +1336,30 @@ public static class Store
     /// copy it holds — so whoever kills a run leaves this beside the record first and lets the
     /// runner write the outcome from it. Written whole by a rename, like the record.
     /// </summary>
-    public static void RequestKill(string id, string reason) => Writing(() =>
+    /// <param name="now">Without the grace the run's tman would give its command (<see cref="KillsNow"/>).</param>
+    public static void RequestKill(string id, string reason, bool now = false) => Writing(() =>
     {
         EnsureDirs();
         var tmp = $"{KillRequestPathFor(id)}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
-        File.WriteAllText(tmp, reason);
+        // a later request without it does not take an earlier `--now` back
+        File.WriteAllText(tmp, now || KillsNow(id) ? reason + NowMark : reason);
         StoreRename.Replace(tmp, KillRequestPathFor(id));
     });
 
+    const string NowMark = "\n--now";
+
     /// <summary>The reason a kill was requested for, or null when none was.</summary>
-    public static string? ReadKillRequest(string id)
+    public static string? ReadKillRequest(string id) =>
+        ReadRequest(id) is not { } text ? null : text.EndsWith(NowMark, StringComparison.Ordinal) ? text[..^NowMark.Length] : text;
+
+    /// <summary>Whether the kill was requested with `--now`. A request that cannot be read says nothing: the stop goes on with its grace, and then kills.</summary>
+    internal static bool KillsNow(string id)
+    {
+        try { return ReadRequest(id)?.EndsWith(NowMark, StringComparison.Ordinal) == true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    static string? ReadRequest(string id)
     {
         try { return ReadShared(KillRequestPathFor(id)); }
         catch (FileNotFoundException) { return null; }

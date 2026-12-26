@@ -102,15 +102,15 @@ public class TreeStatsTests
     /// </summary>
     static readonly string StableCwd = AppContext.BaseDirectory;
 
-    static TreeSample SampleOnceTheTreeHas(int rootPid, int procs)
+    static TreeSample SampleOnceTheTreeHas(int rootPid, int procs, string state = "")
     {
         for (var i = 0; i < 100; i++)
         {
             Assert.True(TreeStats.TrySample(rootPid, out var s), "the root vanished");
-            if (s.Procs >= procs) return s;
+            if (s.Procs >= procs && s.States.Contains(state)) return s;
             Thread.Sleep(50);
         }
-        throw new TimeoutException($"the tree under {rootPid} never reached {procs} processes");
+        throw new TimeoutException($"the tree under {rootPid} never reached {procs} processes{(state == "" ? "" : $" with one in state {state}")}");
     }
 
     [Fact]
@@ -119,10 +119,10 @@ public class TreeStatsTests
         using var shell = ShellWithBusyChild();
         try
         {
-            var s = SampleOnceTheTreeHas(shell.Id, procs: 2);
+            // the child is there a moment before the shell goes to sleep in its wait
+            var s = SampleOnceTheTreeHas(shell.Id, procs: 2, state: OperatingSystem.IsLinux() ? "S" : "");
             Assert.True(s.RssMb > 0, "tree rss should be reported alongside the child");
-            if (OperatingSystem.IsLinux()) Assert.Contains('S', s.States);
-            else Assert.Equal("", s.States);
+            if (!OperatingSystem.IsLinux()) Assert.Equal("", s.States);
         }
         finally
         {

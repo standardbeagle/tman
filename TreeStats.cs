@@ -78,16 +78,17 @@ public static partial class TreeStats
     /// The root and every live descendant of it. Every <c>tman run</c> asks once a second, so it reads the run's own processes
     /// and not the whole machine's, where the kernel lists children.
     /// </summary>
-    internal static List<int> LinuxTreePids(int root) => s_listsChildren ? LinuxTreeByChildren(root) : LinuxTreeByScan(root);
+    internal static List<int> LinuxTreePids(int root) => LinuxTreePids([root]);
+    static List<int> LinuxTreePids(int[] roots) => s_listsChildren ? LinuxTreeByChildren(roots) : LinuxTreeByScan(roots);
 
     /// <summary>
     /// The tree walked down from the root. A child is listed under the thread that started it, so every thread is asked. Like a
     /// scan, a walk can miss a process that is started or changes parent under it; the next sample has it.
     /// </summary>
-    internal static List<int> LinuxTreeByChildren(int root)
+    internal static List<int> LinuxTreeByChildren(params int[] roots)
     {
-        var tree = new List<int> { root };
-        var seen = new HashSet<int> { root };
+        var tree = roots.ToList();
+        var seen = roots.ToHashSet();
         for (var i = 0; i < tree.Count; i++)
         {
             try
@@ -107,8 +108,21 @@ public static partial class TreeStats
         return tree;
     }
 
+    /// <summary>The pids of the trees below <paramref name="roots"/>, the roots first and each pid once.</summary>
+    internal static List<int> TreePids(IReadOnlyCollection<int> roots)
+    {
+        if (OperatingSystem.IsLinux()) return LinuxTreePids([.. roots]);
+        var tree = roots.ToList();
+        if (OperatingSystem.IsMacOS())
+            for (var i = 0; i < tree.Count; i++)
+                foreach (var child in ChildPidsMacOS(tree[i]))
+                    if (!tree.Contains(child)) tree.Add(child);
+        if (OperatingSystem.IsWindows()) AddWindowsTree(tree);
+        return tree;
+    }
+
     /// <summary>The same tree from one pass over all of /proc, for a kernel that does not list children.</summary>
-    internal static List<int> LinuxTreeByScan(int root)
+    internal static List<int> LinuxTreeByScan(params int[] roots)
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var dir in Directory.EnumerateDirectories("/proc"))
@@ -121,9 +135,10 @@ public static partial class TreeStats
             }
             catch (Exception e) when (ProcUtil.VerdictFor(e) is not null) { }
         }
-        var tree = new List<int> { root };
+        var tree = roots.ToList();
+        var seen = roots.ToHashSet();
         for (var i = 0; i < tree.Count; i++)
-            if (children.TryGetValue(tree[i], out var kids)) tree.AddRange(kids);
+            if (children.TryGetValue(tree[i], out var kids)) tree.AddRange(kids.Where(seen.Add));
         return tree;
     }
 
