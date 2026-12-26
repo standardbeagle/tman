@@ -361,13 +361,13 @@ public static class Runner
         record.StartedUtc = record.HeartbeatUtc = record.LastOutputUtc = Utc();
 
         // only a restart asked for before this start is given by it: one that comes while it is under way may be for a program replaced since
-        var asked = service is not null && ServiceKeeper.IsAsked(record.Id);
+        var asked = service is not null && ServiceKeeper.Take(record.Id);
         Confinement confinement;
         try { confinement = Confinement.For(record); }
         catch (Exception e) when (e is FormatException or Win32Exception)
         {
             Interrupt.Unlisten(onCancel);
-            return RecordStartFailure(record, e.Message, log, service, asked, Utc());
+            return RecordStartFailure(record, e.Message, log, service, asked, StopReason(), Utc());
         }
 
         // the child's own temp, removed once it has exited and its output has drained (PrivateTmp)
@@ -387,7 +387,7 @@ public static class Runner
             Interrupt.Unlisten(onCancel);
             confinement.Dispose();
             if (privateTmp is { } failed) PrivateTmp.Remove(failed.Dir);
-            return RecordStartFailure(record, $"cannot start '{command}': {e.Message}", log, service, asked, Utc());
+            return RecordStartFailure(record, $"cannot start '{command}': {e.Message}", log, service, asked, StopReason(), Utc());
         }
         var startedAt = clock.GetTimestamp();
         // a Windows job that could not take the child with its CPU rate cap gave the cap up at start
@@ -854,13 +854,18 @@ public static class Runner
                 Say($"tman: {killReason}");
             }
             var (startsAgain, stoppedByOwner) = (false, false);
+            // why the service was stopped, if it was. `tman kill` goes before a signal to tman: it means the service, the signal only this tman
+            string? ServiceStopped()
+            {
+                if (Store.ReadKillRequest(record.Id) is not { } killed) return StopReason();
+                killRequested = true;
+                return killed;
+            }
             if (service is not null && stopReason is null && unrecorded is null && !killRequested)
             {
                 // a stop wins over all that was ending the command, also one that came while it was given its grace: the record says who
                 // stopped the service, for that says whether anyone may start it again
-                var stoppedMeanwhile = StopReason();
-                if (stoppedMeanwhile is null && Store.ReadKillRequest(record.Id) is { } killedMeanwhile) (stoppedMeanwhile, killRequested) = (killedMeanwhile, true);
-                if (stoppedMeanwhile is not null)
+                if (ServiceStopped() is { } stoppedMeanwhile)
                     (stoppedByOwner, killReason, killState, culledBy, restartAsked) = (true, stoppedMeanwhile, RunState.Killed, null, false);
             }
             if (service is not null && stopReason is null && unrecorded is null && !killRequested && !stoppedByOwner)
@@ -872,7 +877,8 @@ public static class Runner
                 {
                     service.Reset();
                     (startsAgain, restartAsked) = (false, false);
-                    (killReason, killState) = (ServiceKeeper.StillLivesReason, RunState.Killed);
+                    // ending what is left can take a while, and a stop can have come in it
+                    (killReason, killState, culledBy) = (ServiceStopped() ?? ServiceKeeper.StillLivesReason, RunState.Killed, null);
                     Say($"tman: {killReason}");
                 }
             }
@@ -964,7 +970,8 @@ public static class Runner
     /// A service that ran before is started again after a start that failed, as after a crash: its program may be being replaced just now.
     /// One that never ran has a wrong command, and ends.
     /// </param>
-    static int RecordStartFailure(RunRecord record, string reason, RunLog? log, ServiceKeeper? service, bool asked, DateTime nowUtc)
+    /// <param name="stopped">Why tman itself was told to end, when it was: with a `tman kill`, that is the end of such a service, and not a crash.</param>
+    static int RecordStartFailure(RunRecord record, string reason, RunLog? log, ServiceKeeper? service, bool asked, string? stopped, DateTime nowUtc)
     {
         Say($"tman: {reason}");
         record.State = RunState.StartFailed;
@@ -973,7 +980,13 @@ public static class Runner
         if (service is not null)
         {
             service.Reset();
-            var again = record.Supervised is { Restarts: > 0 } && service.Judge(asked: false, failed: true, TimeSpan.Zero, nowUtc);
+            var again = false;
+            if (record.Supervised is { Restarts: > 0 })
+            {
+                if (Store.ReadKillRequest(record.Id) is { } killed) record.EndOnKillRequest(killed);
+                else if (stopped is not null) (record.State, record.KillReason) = (RunState.Killed, stopped);
+                else again = service.Judge(asked: false, failed: true, TimeSpan.Zero, nowUtc);
+            }
             record.Pid = 0;
             record.HeartbeatUtc = nowUtc;
             service.Write(record, asked: false, TimeSpan.Zero, nowUtc);

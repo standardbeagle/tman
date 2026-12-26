@@ -1639,7 +1639,7 @@ public static class Store
             Retention.AfterCompactionSummaryForTest?.Invoke(id);
             if (Delete(live)) Retention.CountCompacted(text.Length);
             Delete(KillRequestPathFor(id));
-            Delete(ServiceKeeper.RequestPath(id));
+            ServiceKeeper.Forget(id);
             Delete(ExitHintPathFor(id));
             Delete(StartingPathFor(id));
             foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
@@ -1659,7 +1659,7 @@ public static class Store
         catch (DirectoryNotFoundException) { }
         // a kill request (or an exit hint) for a run that has ended is moot
         Delete(KillRequestPathFor(id));
-        Delete(ServiceKeeper.RequestPath(id));
+        ServiceKeeper.Forget(id);
         Delete(ExitHintPathFor(id));
         Delete(StartingPathFor(id));
         foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
@@ -1702,7 +1702,7 @@ public static class Store
         Delete(PathFor(id));
         Delete(ArchivePathFor(id));
         Delete(KillRequestPathFor(id));
-        Delete(ServiceKeeper.RequestPath(id));
+        ServiceKeeper.Forget(id);
         Delete(ExitHintPathFor(id));
     }
 

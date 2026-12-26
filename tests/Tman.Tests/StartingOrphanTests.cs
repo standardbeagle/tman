@@ -103,6 +103,33 @@ public sealed class StartingOrphanTests : IDisposable
         Assert.Equal((RunState.Reaped, _command.Id), (ended.State, ended.Pid));
     }
 
+    /// <summary>`tman kill` read the service while it waited; its tman started it since and was killed: with the save of its command, or before it.</summary>
+    [UnixTheory("runs the sleep binary")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AKillOfAServiceReadBeforeItsNextStart_EndsTheCommandStartedSince(bool saved)
+    {
+        var runner = Gone();
+        Store.Save(new RunRecord
+        {
+            Id = _id, Command = "sleep", Args = ["600"], State = RunState.Running, StartedUtc = DateTime.UtcNow.AddMinutes(-1), HeartbeatUtc = DateTime.UtcNow,
+            RunnerPid = runner.Pid, RunnerStartUtc = runner.Utc, RunnerStartTicks = runner.Ticks,
+            Supervised = new Supervised { Restart = ServiceKeeper.Always, Restarts = 1 },
+        });
+        var seen = Store.Load(_id)!;
+        if (saved)
+        {
+            var run = Store.Load(_id)!;
+            var child = ProcUtil.StartStamp(_command);
+            (run.Pid, run.ChildStartUtc, run.ChildStartTicks) = (_command.Id, child.Utc, child.Ticks);
+            Store.Save(run);
+        }
+        else Mark(runner);
+        Assert.True(Reaper.KillRun(seen, "killed via tman kill"));
+        Assert.True(_command.WaitForExit(10_000), "the run was ended and its command runs on");
+        Assert.Equal("stopped", ServiceKeeper.StateOf(Store.Load(_id)!));
+    }
+
     void EndCommand()
     {
         _command.Kill();

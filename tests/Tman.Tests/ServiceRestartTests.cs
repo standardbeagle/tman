@@ -272,6 +272,60 @@ public class ServiceRestartTests : IDisposable
         Assert.Equal(("stopped", true), (ServiceKeeper.StateOf(ended), ended.KillRequested));
     }
 
+    /// <summary>Whoever sent the signal may start the service again; whoever killed it by name wants it down.</summary>
+    [UnixFact("sends a signal to tman")]
+    public async Task AKillGivenWhileASignalEndsIt_IsWhatTheRecordSays()
+    {
+        var psi = new ProcessStartInfo(AppHost.Path) { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = _dir.Path };
+        psi.Environment["TMAN_HOME"] = _home.Path;
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        foreach (var a in (string[])["run", "--service", "--restart", "always", "--stop-grace", "4s", "--", "sh", "-c", "trap '' TERM; " + StaysUp]) psi.ArgumentList.Add(a);
+        using var tman = AppHost.Start(psi);
+        _ = tman.StandardOutput.ReadToEndAsync();
+        _ = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            await Said(1);
+            using (var term = Process.Start("kill", ["-TERM", tman.Id.ToString()])!) term.WaitForExit();
+            var stopping = await When(r => ServiceKeeper.StateOf(r) == "stopping", "stopping");
+            Assert.Equal(0, await Program.Main(["kill", stopping.Id]));
+            Assert.True(tman.WaitForExit(20_000), "tman did not end");
+            Assert.Equal(Runner.ExitStoppedByTman, tman.ExitCode);
+            Assert.Equal("stopped", ServiceKeeper.StateOf(Store.Load(stopping.Id)!));
+        }
+        finally { if (!tman.HasExited) tman.Kill(entireProcessTree: true); }
+    }
+
+    [Fact]
+    public void ARestartAskedForWhileAStartIsUnderWay_IsNotUsedUpByIt()
+    {
+        Assert.False(ServiceKeeper.Take("a1"));
+        ServiceKeeper.Ask("a1");
+        Assert.True(ServiceKeeper.Take("a1"));
+        // the first is under way: its asker still waits, and the command that comes up does not see it as a new one
+        Assert.Equal((true, false), (ServiceKeeper.IsPending("a1"), ServiceKeeper.IsAsked("a1")));
+        ServiceKeeper.Ask("a1");
+        ServiceKeeper.Given("a1");
+        Assert.Equal((true, true), (ServiceKeeper.IsPending("a1"), ServiceKeeper.IsAsked("a1")));
+        Assert.True(ServiceKeeper.Take("a1"));
+        ServiceKeeper.Given("a1");
+        Assert.False(ServiceKeeper.IsPending("a1"));
+    }
+
+    [Theory]
+    [InlineData(ServiceKeeper.Never)]
+    [InlineData(ServiceKeeper.Always)]
+    public async Task AStopThatComesJustBeforeAStartThatFails_IsAStop(string rule)
+    {
+        var run = Runner.NewRecord(Path.Combine(_dir.Path, "gone"), [], new Caps(), null, null, null, _dir.Path);
+        run.Supervised = new Supervised { Restart = rule, Restarts = 1 };
+        var keeper = new ServiceKeeper(run.Supervised);
+        Store.RequestKill(run.Id, "killed via tman kill", false);
+        Assert.Equal(Runner.ExitStoppedByTman, await Runner.Supervise(run, service: keeper));
+        Assert.False(keeper.StartsAgain);
+        Assert.Equal("stopped", ServiceKeeper.StateOf(Store.Load(run.Id)!));
+    }
+
     [Theory]
     [InlineData(Admission.CancelledReason, "stopped")]
     [InlineData(Admission.CancelledReason + ": " + Interrupt.TerminatedWords, "ended")]

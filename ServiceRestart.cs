@@ -39,7 +39,7 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
 {
     internal const string Always = "always", OnFailure = "on-failure", Never = "never";
     internal const string Stopped = "stopped", CrashLooping = "crash-looping", Ended = "ended";
-    internal const string RequestExtension = ".restart";
+    internal const string RequestExtension = ".restart", TakenExtension = ".restarting";
     internal const string AskedReason = "restarted via tman restart";
     internal const string StillLivesReason = "part of the ended command could not be ended, so the service is not started again";
 
@@ -88,13 +88,38 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
     internal static void Ask(string id) => Store.WriteMark(RequestPath(id), AskedReason);
     internal static bool IsAsked(string id) => File.Exists(RequestPath(id));
 
+    static string TakenPath(string id) => Store.MarkerPath(id + TakenExtension);
+
+    /// <summary>
+    /// A start is about to begin, and gives the restart asked for before it: the request goes under another name, so one that comes while the
+    /// start is under way stands beside it and is not used up by it. False when none was asked for.
+    /// </summary>
+    internal static bool Take(string id)
+    {
+        if (!IsAsked(id)) return false;
+        try { StoreRename.Replace(RequestPath(id), TakenPath(id)); }
+        // whoever asked took it back, or it cannot be renamed just now: then it stands, and the command that comes up is restarted for it
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        return true;
+    }
+
+    /// <summary>Asked for and not given yet. In this order: a request that is taken between the two looks is seen by the first.</summary>
+    internal static bool IsPending(string id) => IsAsked(id) || File.Exists(TakenPath(id));
+
+    /// <summary>What is left of requests, once the run is over.</summary>
+    internal static void Forget(string id)
+    {
+        Store.Delete(RequestPath(id));
+        Store.Delete(TakenPath(id));
+    }
+
     // ── what an end of the command means ────────────────────────────────────────────────────────
 
     /// <summary>
     /// The command is up and its record says so, or it could not be started and the record says that: a restart that was asked for has been
     /// given either way. After the save, for whoever asked waits for the request to go and then reads the record.
     /// </summary>
-    internal static void Given(string id) => Store.Delete(RequestPath(id));
+    internal static void Given(string id) => Store.Delete(TakenPath(id));
 
     /// <summary>
     /// Judges one end of the command that no stop caused; called once for each. Every end nobody asked for counts as a crash, exit 0 too under
@@ -219,7 +244,7 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
             // an earlier stop, of a command that is long gone
             (r.StopAskedUtc, r.StopAskedFor, r.StopOutcome) = (null, null, null);
             Runner.SaveOutcome(r, log);
-            Store.Delete(RequestPath(r.Id));
+            Forget(r.Id);
             Containers.AfterRun(r);
             return Runner.ExitCodeFor(r);
         }
@@ -268,11 +293,11 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
         var since = Stopwatch.GetTimestamp();
         while (true)
         {
-            var given = !IsAsked(r.Id);
+            var given = !IsPending(r.Id);
             var read = Store.TryLoad(r.Id, out var now);
             if (read && now is not { IsFinished: false })
             {
-                Store.Delete(RequestPath(r.Id));
+                Forget(r.Id);
                 return Refuse($"it ended ({now?.KillReason ?? "its record is gone"})");
             }
             if (read && given && now is { Pid: > 0 })

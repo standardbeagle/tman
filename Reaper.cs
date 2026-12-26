@@ -206,6 +206,7 @@ public static class Reaper
         lived |= PoliteStop.AnyLives(asked);
         if (!PoliteStop.KillAsked(asked) || !rootKilled) return false;
         if (RunnerAlive(r)) return true;
+        if (!KillStartedSince(r, ref lived)) return false;
         // r was read before the kill: its runner may have ended it since (a child that exited 0 just before the
         // request is a run that succeeded), so the outcome is written only on a record still unfinished now
         Store.ChangeIfStill(r.Id, last =>
@@ -217,6 +218,20 @@ public static class Reaper
             return true;
         });
         return true;
+    }
+
+    /// <summary>
+    /// The runner of <paramref name="r"/> is gone, and may have started a command after <paramref name="r"/> was read: a service starts one more than
+    /// once. The record names it now, or the starting mark does where the runner went before it saved that. False when part of it could not be killed.
+    /// </summary>
+    static bool KillStartedSince(RunRecord r, ref bool lived)
+    {
+        if (!Store.TryLoad(r.Id, out var last) || last is not { IsFinished: false }) return true;
+        var (pid, startUtc, startTicks) = (last.Pid, last.ChildStartUtc, last.ChildStartTicks);
+        if (pid == 0 && Store.ReadStarting(r.Id) is { } mark) (pid, startUtc, startTicks) = (mark.ChildPid, mark.ChildStartUtc, mark.ChildStartTicks);
+        if (pid == 0 || (pid == r.Pid && startTicks == r.ChildStartTicks && startUtc == r.ChildStartUtc)) return true;
+        lived |= ProcUtil.Identify(pid, startUtc, startTicks) == ProcessIdentity.Mine;
+        return ProcUtil.KillTree(pid, startUtc, startTicks);
     }
 
     /// <summary>Kills several runs as <see cref="KillRun"/> does, asked together: their graces run at the same time. Whether each was killed, in order.</summary>
