@@ -976,9 +976,18 @@ about 2 cores would have run it.
   predicted N"); the run says "admitted at N of its predicted M cores" as it starts; `measured.jsonl` logs `capped`; the history
   reads a capped run that used its whole grant at its prediction, so capping never lowers the next prediction to the grant.
   `tman queue --json`'s probe carries `cappedAdmitsAtCores`.
+- Its `max-time` and `stall` limits are as many times longer as its grant is smaller (predicted ÷ granted cores; `limitStretch` in `--json`), so no
+  run is ended for the speed its grant gave it. They stay that long when the grant is raised, and when the run is stopped and starts again. A
+  `tman run` inside it reads the same from `TMAN_LIMIT_STRETCH`.
+- Its child reads the cores it is held to from `TMAN_CPU_LIMIT_CORES`: a wrapper that starts a scope of its own inside the run holds the work to them
+  there, or it would leave the quota behind. A grant raised later is not told.
+- A run whose result depends on its speed (a measurement, a test with tight times) says `--label cores=whole` and waits for all its cores.
+  `cpu-capped-not "mine" "owner/other"` in the machine config says it for every run with one of these `repo` labels. The queue in `tman queue --json` has
+  `capsCpu` (runs may be capped here) and `neverCapped` (that list).
 
 ```kdl
 scheduler { cpu-capped "off" }   // on | observe (logs would-cap, admits nothing) | off
+// scheduler { cpu-capped "on"; cpu-capped-not "mine" }   // never for the runs of this repository
 ```
 
 Unset, it is `on` where `measured "on"` and `observe` elsewhere: a machine that admits on its measured room is one whose record the
