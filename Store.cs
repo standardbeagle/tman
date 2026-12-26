@@ -376,6 +376,13 @@ public sealed class RunRecord
     public double? CappedAtCores { get; set; }
 
     /// <summary>
+    /// How many times longer than asked its max-time and stall limits are, because it was admitted at fewer cores
+    /// (<see cref="Admission.LimitStretch"/>). It stays when the run is stopped and starts again at all its cores: the time it ran slowly
+    /// still counts toward max-time. Null for a run that was never capped.
+    /// </summary>
+    public double? LimitStretch { get; set; }
+
+    /// <summary>
     /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,
     /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
     /// </summary>

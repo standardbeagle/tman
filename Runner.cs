@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace Tman;
 
@@ -135,6 +136,20 @@ public static class Runner
     }
 
     const int MonitorTickMs = 1000;
+    /// <summary>What a capped run tells the runs inside it: how many times longer its limits are (<see cref="RunRecord.LimitStretch"/>).</summary>
+    internal const string LimitStretchEnvVar = "TMAN_LIMIT_STRETCH";
+
+    /// <summary>
+    /// How many times longer this run's limits are: by its own capped start, or by that of the run it is nested in, whichever is more.
+    /// An outer value counts only for a nested run, and one that is no number of 1 or more says nothing.
+    /// </summary>
+    static double LimitStretch(RunRecord record)
+    {
+        var own = record.LimitStretch ?? 1;
+        return record.IsNested && double.TryParse(Environment.GetEnvironmentVariable(LimitStretchEnvVar), NumberStyles.Float, CultureInfo.InvariantCulture, out var outer)
+            && double.IsFinite(outer) ? Math.Max(own, outer) : Math.Max(own, 1);
+    }
+
     /// <summary>How often a capped run looks for a grant a pass raised (<see cref="Arbiter.RaisedGrant"/>): a read of its own record.</summary>
     static readonly TimeSpan GrantLookEvery = TimeSpan.FromSeconds(5);
 
@@ -285,6 +300,10 @@ public static class Runner
         // a nested run is part of its outer run's command, and is told what that one was told
         if (record.Stops is > 0) psi.Environment[StopOrder.RestartVariable] = "1";
         else if (!record.IsNested) psi.Environment.Remove(StopOrder.RestartVariable);
+        // a run inside a capped one is as slow as that one: its own limits grow with it
+        var stretch = LimitStretch(record);
+        if (stretch > 1) psi.Environment[LimitStretchEnvVar] = stretch.ToString("0.###", CultureInfo.InvariantCulture);
+        else psi.Environment.Remove(LimitStretchEnvVar);
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
@@ -440,7 +459,9 @@ public static class Runner
 
         var lastOutput = record.LastOutputUtc;
         var lastProgress = startedAt;
-        var activity = new TreeActivity(caps.Stall);
+        var (maxTime, stall) = (caps.MaxTime * stretch, caps.Stall * stretch);
+        var longer = stretch > 1 ? $" ({stretch:0.#}x what it asked for: it was started on fewer cores)" : "";
+        var activity = new TreeActivity(stall);
         var lastGrantLook = DateTime.MinValue;
         var prevOutputBytes = 0L;
         var haveSample = TrySample(sampler, record.Pid, out var prevSample);
@@ -588,11 +609,11 @@ public static class Runner
                 { killReason = requested; killState = RunState.Killed; killRequested = true; }
                 else if (confinement.Breach() is { } breach)
                 { killReason = breach; killState = RunState.Culled; culledBy = "limit-mem"; }
-                else if (caps.MaxTime is { } mt && ranBefore + clock.GetElapsedTime(startedAt, now) - (room?.Waited ?? TimeSpan.Zero) > mt)
-                { killReason = $"exceeded max-time {mt}"; killState = RunState.TimedOut; }
-                else if (caps.Stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
+                else if (maxTime is { } mt && ranBefore + clock.GetElapsedTime(startedAt, now) - (room?.Waited ?? TimeSpan.Zero) > mt)
+                { killReason = $"exceeded max-time {mt}{longer}"; killState = RunState.TimedOut; }
+                else if (stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
                          (sampleOk || sampleFailures >= SampleFailLimit))
-                { killReason = $"no output or activity for {st} (tree: {treeDiag})"; killState = RunState.Stalled; }
+                { killReason = $"no output or activity for {st}{longer} (tree: {treeDiag})"; killState = RunState.Stalled; }
                 else if (caps.MaxMemMb is { } mm && treeMemory.Above(record.Pid, memMb, mm, sampleOk) is { } counted)
                 { killReason = $"tree memory {counted}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
                 // max-cpu is a limit the kernel holds, or none where it cannot: only `max-cpu-action kill` culls (CpuHold.Unheld)

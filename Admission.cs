@@ -1732,6 +1732,14 @@ public static class Admission
     internal const string WholeCoresLabel = "cores";
 
     /// <summary>
+    /// How much longer than it asked for a run's own time limits are, admitted at <paramref name="granted"/> of <paramref name="predicted"/>
+    /// cores: the whole ratio, so that no run is ended for being as slow as its grant made it. Never less than <paramref name="before"/>, what an
+    /// earlier start of the same run got: its limit counts the time of that start too.
+    /// </summary>
+    internal static double LimitStretch(double granted, double predicted, double? before) =>
+        Math.Max(before ?? 1, granted > 0 ? Math.Max(1, predicted / granted) : 1);
+
+    /// <summary>
     /// True when <paramref name="w"/> may be admitted at fewer cores than it asked for: finite work tman can hold to a CPU quota. A hold
     /// books work that runs elsewhere, an exclusive run starts whatever the budget, a service never ends (so its stretch is no plan), and a
     /// run joined to other queues or on the light lane is admitted by rules of their own. Nor one that says it takes no fewer cores: work
