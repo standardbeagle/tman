@@ -48,6 +48,14 @@ public class TakeBackTests : IDisposable
         return s;
     }
 
+    /// <summary>The floor is shut, and jobs wait on memory as well.</summary>
+    static PressureState Waiting()
+    {
+        var s = Short();
+        s.Memory = true;
+        return s;
+    }
+
     static readonly Config.Switches Observing = new(TakeBack: Config.Switch.Observe), Off = new(TakeBack: Config.Switch.Off);
 
     static string? Chosen(long shortMb, params RunRecord[] runs) => TakeBack.Choose(runs, [], shortMb)?.Run.Id;
@@ -269,7 +277,7 @@ public class TakeBackTests : IDisposable
     static RunRecord Unanswered(Config.Switches on, Action<RunRecord>? then = null, params RunRecord[] others)
     {
         var r = Follower("r", 4000, but: x => x.CanGoOnLater = true);
-        var s = Short();
+        var s = Waiting();
         TakeBack.See(s, [r, .. others], on, T0);
         Assert.NotNull(RoomFile.Read("r")!.AskedUtc);
         then?.Invoke(r);
@@ -324,6 +332,23 @@ public class TakeBackTests : IDisposable
     }
 
     [Fact]
+    public void AShutFloorAlone_Asks_AndStopsOnlyOnceJobsWaitOnMemory()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var r = Follower("r", 4000, but: x => x.CanGoOnLater = true);
+        var s = Short();
+        TakeBack.See(s, [r], Stopping, T0);
+        TakeBack.See(s, [r], Stopping, T0 + TakeBack.PieceTime);
+        TakeBack.See(s, [r], Stopping, T0.AddMinutes(5));
+        Assert.Equal(["asked", "no answer"], Events());
+        Assert.Null(StopOrder.Read("r"));
+        s.Memory = true;
+        TakeBack.See(s, [r], Stopping, T0.AddMinutes(6));
+        Assert.NotNull(StopOrder.Read("r"));
+        Assert.Equal(["stopping r"], Stops());
+    }
+
+    [Fact]
     public void AStopThatCannotBeWrittenDown_IsNotOrdered()
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -346,7 +371,7 @@ public class TakeBackTests : IDisposable
     public void AStoppedRunThatIsBack_IsAskedBeforeItIsStoppedAgain()
     {
         if (!OperatingSystem.IsLinux()) return;
-        var s = Short();
+        var s = Waiting();
         var r = Follower("r", 4000, but: x => x.CanGoOnLater = true);
         TakeBack.See(s, [r], Stopping, T0);
         TakeBack.See(s, [r], Stopping, T0 + TakeBack.PieceTime);
@@ -507,7 +532,9 @@ public class TakeBackTests : IDisposable
         var labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["by"] = "agent", ["kind"] = "test", ["repo"] = "mine" };
         // it is asked from its first moment on, by itself, and does nothing for longer than either limit
         var ask = asked ? "printf '{\"cores\":0,\"memMb\":0,\"askedAt\":\"2026-12-25T12:00:00Z\"}' > \"$TMAN_ROOM_FILE\"; " : "test -n \"$TMAN_ROOM_FILE\" && ";
-        var run = Runner.NewRecord("sh", ["-c", ask + "exec sleep 7"], new Caps { Stall = TimeSpan.FromSeconds(3), MaxTime = TimeSpan.FromSeconds(5) }, null, null, null, _home.Path, labels);
+        // not asked, only the stall may end it: a slow machine looks late, and would find a max-time close to the stall passed as well
+        var (sleep, maxTime) = asked ? (7, 5) : (120, 100);
+        var run = Runner.NewRecord("sh", ["-c", ask + $"exec sleep {sleep}"], new Caps { Stall = TimeSpan.FromSeconds(3), MaxTime = TimeSpan.FromSeconds(maxTime) }, null, null, null, _home.Path, labels);
         var exit = await Runner.Supervise(run);
         Assert.Equal(asked ? RunState.Exited : RunState.Stalled, run.State);
         if (asked) Assert.Equal(0, exit);

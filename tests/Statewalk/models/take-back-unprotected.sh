@@ -50,6 +50,10 @@ variant taken-in-silence one-has-the-run \
 variant slot-not-looked-at no-slot-is-kept-by-a-run-that-does-nothing \
   'requires "not (slot is Held) and slot is Held"' \
   'requires "slot is Held"'
+# stopped because the floor is shut, though no job waits on memory
+variant stopped-on-a-forecast stopped-only-when-short \
+  'requires "not (mem is Near) and mem is Near"' \
+  'requires "mem is Near"'
 # the same run is chosen again and again
 variant always-the-same not-stopped-for-ever \
   'mem is Short and not (book is RaisedTwice) and book is RaisedTwice' \

@@ -3040,6 +3040,10 @@ the stops. Once the net has proved itself it should come down, one machine at a 
   own p99 of growth within 2 min over the last 7 days. It needs T2: without a net, wrong sizes make it worse than today (2,280 h against 1,209).
   Three limits: with a run let past a waiting head, every growth counts whole, in both projections of the head's start (INV-S2); runs under 60 s old count whole, outside the p99, since the samples were
   taken while starts were held back by the full sum; only samples with waiters make the p99, and it is never less than the largest single growth.
+- **T1b. Book closer to need, after T1.** 25 December, one machine, 24 h, 2,895 jobs, replayed with tman's own arithmetic, each run's memory every 15 s and the need of all its runs (three calibrations, six plays each):
+  booking need × 1.1 takes 13 to 18% off the waiting by itself, T1 41 to 46%, both 53 to 56%. Need × 1.25 brings nothing (-1 to +1%). Of 910 runs, 23 outgrow today's booking, 30 at × 1.1 (by 0.4 GB in the middle,
+  3.8 GB at most) and 55 at × 1.0, which is too tight. The machine never went over its floor in any play, but the replay has no memory kills. So × 1.1 comes as a change of its own, with fresh figures once T1 is in service.
+  Two things stay out of it: a run's memory ceiling is worked out from what today's rule would have booked, and a run back in line after a stop keeps its 1.25 times.
 - **T2. The net.** When memory is short (§7 A3's trigger), one run gives way: agents' runs before merge batches, and of those the one whose stop loses least. People's work, services, holds
   and runs whose owner or the user reserved the room never; a run promised only for its size (PM1) comes last, once at most (*Agreed for the steps that act*). A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
   Without that last rule it starts again with the same wrong size and is stopped again.
@@ -3047,7 +3051,11 @@ the stops. Once the net has proved itself it should come down, one machine at a 
   end. A finished run clears its notes, so a suite run twice runs twice. First built in dev-setup's pytest runner; for other suites it belongs in testwalk (`resume`, its `batches.jsonl`), not in tman.
 - **T4. Whole runs go to any machine with room.** This is N10 and finish-first; §17.1 found no gain in N10 under *bookings*. Under real use the replay finds the largest one, so it is measured again after T1.
 - **T5. Small parts.** They shorten a run (6.1 to 3.5 min) and make a stop nearly free. On one machine they shorten no wait. testwalk's batches are the place for them.
-- **Not built: skipping a whole run whose answer is known.** Of 567 finished runs that carried tree and command, none repeated a pair that had passed. Only finer inputs (per project or per test) could pay.
+- **Not built: skipping a whole run whose answer is known.** Of 567 finished runs that carried tree and command, none repeated a pair that had passed.
+- **Not built either: skipping single tests whose inputs are the same.** 25 December, four machines, 15.7 h, 181.5 core-hours: runs of the same command on other content took 59.1 core-hours, but what had
+  changed between them reaches nearly every test. In the .NET suites every repeat changed code or tests, and a test's inputs are the built assemblies, so nothing is proven unchanged. In the largest Python suite
+  about 2% of the test files name nothing that changed, followed all the way (0.3 of 12.2 core-hours); counting only what a test file names itself, which proves nothing, it would be 7.9. Worth another look
+  only with a record of the files each test really opens.
 
 **Freezing, and the two problems §10 left open**
 
@@ -3091,7 +3099,7 @@ Before either acts, the numbers of the watching step are looked at.
 - `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 are untouched, and so are the promises, but for the one stop of a run promised for its size, which keeps its promise: T2 only takes work
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
-- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
+- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its twelve variants, each without one rule, must fail
   (`take-back-unprotected.sh`). Asking and stopping are built and off (below, each with a model of its own); freezing is not built.
 
 **Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
@@ -3108,6 +3116,9 @@ The room comes back in the look that finds the shortage over, before the line is
 **Built, and off: stop** (`take-back "stop"`; `StopOrder.cs`). It asks as above. A run that still holds most of its room after 2 min is stopped, before another is asked. What the text above did not say:
 
 - *Only where the line stays shut.* `pressure` and `floor` must be `on`: with gates that only observe, the stopped run comes back at once into the same shortage.
+- *Only while jobs wait on memory.* The floor closes on a forecast, a minute of growth, and the forecast mostly does not come true: on the 32-core machine it shut 67 times in a day,
+  and in none of 91 closings over 43 h did use reach the limit within 2.5 min (23.6 of 26.8 GB at most; some of that because it shut). So a shut floor asks, which costs a wait, and starts nothing;
+  a stop, which costs work, needs the shortage itself. A run that was asked early has had its 2 min by then and is stopped at once.
 - *Twice at most*, so that a run ends some day. In one that comes back nothing is counted from before: it is asked again before it is stopped again.
 - *Still following.* The tests may be over and the command at its next step. A run in which nothing follows the file any more is not stopped.
 - *It keeps its project's slot* (`max-parallel`) in line, as every run does. Given back and taken again after the room, it could wait for the slot of a run that waits for that room.
