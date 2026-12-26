@@ -122,7 +122,7 @@ public static class QueueReport
             capped = cap.Cost.Cores;
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped,
+            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now), admitted, queue, now), capped,
             surface.Machine is { } m ? MachineMemory.Account(m, queue.Name, now) : null, surface.Machine?.Setting.Mode ?? Config.Switch.Off,
             MachineAlone(surface));
     }
@@ -218,7 +218,7 @@ public static class QueueReport
                 // the two verdicts apart: by bookings alone, and by the room the machine really has (whichever mode is set)
                 w.WriteBoolean("bookedAdmitsNow", q.BookedAdmitsProbe);
                 w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
-                // when such a run is expected to start here, the waiters counted as ahead of it (Measured.ExpectedStart): what a scheduler over several machines compares
+                // when such a run is expected to start here, at the end of the line (Measured.ExpectedStart): what a scheduler over several machines compares
                 JsonReport.Time(w, "expectedStartAt", q.ProbeStart, now);
                 // admitted now at fewer cores, held to them (cpu-capped); null when it is admitted in full, or would wait anyway
                 if (q.CappedProbeCores is { } cc) w.WriteNumber("cappedAdmitsAtCores", cc); else w.WriteNull("cappedAdmitsAtCores");
@@ -318,10 +318,11 @@ public static class QueueReport
                     // its place in line (tman prio) and an override asked for it (tman start-now)
                     // when it is predicted to start: when the admitted runs' predicted ends free room for it and for every waiter ahead of
                     // it together (an estimate for an ETA, never a promise; null when nothing ahead is predictable)
-                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
+                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).ToList();
+                    var withAhead = ahead.Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
-                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, q.Queue, now) : null, now);
+                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(withAhead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, ahead, q.Admitted, q.Queue, now) : null, now);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);

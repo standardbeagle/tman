@@ -60,6 +60,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **The expected start of a waiting run no longer counts the runs behind it.** `expectedStartAt` in `tman queue --json` took every other waiter to start first, and
+  one without a history never to end, so it was often much too late or missing. It now counts the waiters ahead, one without a history for 5 minutes.
+  Who starts when is unchanged.
 - **A shared lock this user may not write is not taken for a busy one.** Where the wait for it ended between two readings of the clock, the pass gave up as if
   the other side held the lock, named no reason and tried again later. The clock is read once a round now.
 - **A run keeps the note of whom it passed.** The first save by the run itself took off its record which draining waiter it had started before, by which
