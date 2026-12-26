@@ -10,6 +10,7 @@ namespace Tman.Tests;
 /// runs predicted to be done before it could start go past it (backfill). build3 and beagle-ab, 2026-12-07.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public sealed class QueueHeadTests : IDisposable
 {
     readonly TempDir _home = new();

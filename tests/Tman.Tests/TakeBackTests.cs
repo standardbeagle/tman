@@ -6,6 +6,7 @@ namespace Tman.Tests;
 
 /// <summary>Whose room would be taken back while memory is short, and that saying so changes nothing.</summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class TakeBackTests : IDisposable
 {
     static readonly DateTime T0 = new(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);

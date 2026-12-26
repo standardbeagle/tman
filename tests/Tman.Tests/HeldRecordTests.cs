@@ -11,6 +11,7 @@ namespace Tman.Tests;
 /// held for the whole grace ends the run, and then as before.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class HeldRecordTests : IDisposable
 {
     readonly TempDir _home = new();

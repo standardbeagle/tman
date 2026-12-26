@@ -1898,6 +1898,11 @@ The `models-*` tiers (`.github/workflows/models.yml` runs each as a job on a Git
 model and drives the Release tman built from the checkout through every transition, pair and refusal, each
 scenario on a fresh `TMAN_HOME`. See [tests/Statewalk/README.md](tests/Statewalk/README.md).
 
+CI runs the long parts once, before a merge. A push to a pull request builds, publishes and tests on Linux and Windows, without the test classes marked
+`[Trait("Tier", "long")]` on Linux (mark a class that takes 10 seconds or more), and has TLC check the models. The label `merge-ready` runs all of it on the
+pull request's head: every test, the models, the races and the admission tiers. When all of that passed, the head has the status `merge-checks` and can be merged.
+A push takes the label off.
+
 ## Docs + demo
 
 - **Full docs** — https://dev.standardbeagle.com/tman/docs/

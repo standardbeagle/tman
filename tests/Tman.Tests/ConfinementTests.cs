@@ -149,6 +149,7 @@ public sealed class CpuScopeFactAttribute : FactAttribute
 /// affinity, its own cgroup's memory.max — since that is the only proof the kernel holds the limit.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class ConfinementRunTests : IDisposable
 {
     readonly TempDir _home = new();

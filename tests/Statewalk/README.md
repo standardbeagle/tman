@@ -9,8 +9,8 @@ the tman built from this checkout, comparing state and bookings after every step
 
 They run as four `models-*` tiers of the repository's [testwalk.kdl](../../testwalk.kdl) (`models-run`,
 `models-queue-pairs`, `models-queue-rest`, `models-hold`), named only (together they take over an hour on a 2-core
-runner, so `./test` leaves them out; `.github/workflows/models.yml` runs each as its own job, side by side, on every
-pull request and push to main). `./test --tier models` runs all four. TLC is the `tlc` tier, named only too:
+runner, so `./test` leaves them out; `.github/workflows/models.yml` runs each as its own job, side by side, before a
+merge: the label `merge-ready`). `./test --tier models` runs all four. TLC is the `tlc` tier, named only too:
 
 ```
 ./test --tier models              # every model: check, then every generated scenario against the Release tman
@@ -148,7 +148,7 @@ Two models of what starts past the bookings, and of what still holds it, on numb
   not in `admission.kdl` because only here the holder can end, so both halves of that rule show.
 
 They are the `admission-rooms` and `admission-lane` tiers of testwalk.kdl (named only: `./test --tier admission` runs both; `.github/workflows/models.yml` runs each
-as a job of its own, on every push to main, and on a pull request that touches a file a pass reads), and their TLC runs in the `tlc` tier.
+as a job of its own, on every push to main, and before the merge of a pull request that touches a file a pass reads), and their TLC runs in the `tlc` tier.
 
 statewalk's guards read states only, so each model is written by a script of its name (`admission.py`, `admission_lane.py`),
 which first evaluates every pass guard in every world a pass reads against an oracle of `Arbiter.PassHeld`, and refuses to
