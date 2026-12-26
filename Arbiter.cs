@@ -1001,8 +1001,7 @@ public static class Arbiter
         var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => held[c], now, Admission.BackfillUntil(live.Queue));
         var unheld = classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList();
         if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is not { } delay) return null;
-        var waiting = all.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queueName);
-        return (delay, Measured.ExpectedStart(room, w, waiting, admitted, effective, now));
+        return (delay, Measured.ExpectedStart(room, w, Admission.EarlierWaiters(w, all), admitted, effective, now));
     }
 
     /// <summary><paramref name="effective"/> as a pass judges it, able to say whether a hold's memory is really free: for what looks at the line outside a pass.</summary>

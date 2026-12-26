@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Tman;
 using Xunit;
 
@@ -18,8 +19,8 @@ public class ExpectedStartTests
         Prediction = p90Minutes > 0 ? new History.Prediction { MemMb = memMb, Cores = cores, MedianWallSeconds = p90Minutes * 30, WallSeconds = p90Minutes * 60 } : null,
     };
 
-    static double? Minutes(Measured.Room room, RunRecord run, RunRecord[] waiting, params RunRecord[] admitted) =>
-        Measured.ExpectedStart(room, run, waiting, admitted, new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now) is { } at ? (at - Now).TotalMinutes : null;
+    static double? Minutes(Measured.Room room, RunRecord run, RunRecord[] ahead, params RunRecord[] admitted) =>
+        Measured.ExpectedStart(room, run, ahead, admitted, new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now) is { } at ? (at - Now).TotalMinutes : null;
 
     [Fact]
     public void ARunThatFitsNowStartsNow() => Assert.Equal(0, Minutes(Room(4, 4096), Run("r", 4, 4096), []));
@@ -33,11 +34,34 @@ public class ExpectedStartTests
         Assert.Equal(15, Minutes(Room(0, 0), Run("r", 4, 4096), [], Run("a", 4, 4096, p90Minutes: 10, admittedMinutes: 15)));
 
     [Fact]
-    public void TheOtherWaitersTakeTheRoomFirst()
+    public void TheWaitersAheadTakeTheRoomFirst() =>
+        Assert.Equal(20, Minutes(Room(4, 4096), Run("r", 4, 4096), [Run("w", 4, 4096, p90Minutes: 20)]));
+
+    [Fact]
+    public void AWaiterAheadOfUnknownLengthEndsAfterAFewMinutes_OneThatStaysDoesNot()
     {
         var run = Run("r", 4, 4096);
-        Assert.Equal(20, Minutes(Room(4, 4096), run, [Run("w", 4, 4096, p90Minutes: 20), run]));
-        Assert.Null(Minutes(Room(4, 4096), run, [Run("unknown", 4, 4096), run]));
+        Assert.Equal(Measured.UnknownWaiterTakes.TotalMinutes, Minutes(Room(4, 4096), run, [Run("unknown", 4, 4096)]));
+        Assert.Null(Minutes(Room(4, 4096), run, [Run("hold", 4, 4096, hold: true)]));
+        var service = Run("service", 4, 4096, p90Minutes: 20);
+        service.Service = true;
+        Assert.Null(Minutes(Room(4, 4096), run, [service]));
+    }
+
+    /// <summary>The report counts only those ahead: a run is not said to wait for one that joined after it.</summary>
+    [Fact]
+    public void TheReportCountsNoWaiterBehind()
+    {
+        var queue = new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024);
+        var snap = QueueReport.Take(queue, [], null, null, Now) with
+        {
+            Room = Room(4, 4096),
+            Waiting = [Run("first", 4, 4096, p90Minutes: 10), Run("second", 4, 4096, p90Minutes: 30), Run("third", 4, 4096, p90Minutes: 1)],
+        };
+        using var json = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), Now));
+        var starts = json.RootElement.GetProperty("queues")[0].GetProperty("waiting").EnumerateArray()
+            .Select(w => w.GetProperty("expectedStartInSeconds").GetDouble() / 60);
+        Assert.Equal([0, 10, 30], starts);
     }
 
     [Fact]

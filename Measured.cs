@@ -297,12 +297,13 @@ public static class Measured
 
     /// <summary>
     /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
-    /// until its p90 (stretched when it is capped) and each other waiter as if it started now. What a scheduler over several machines compares, an estimate and never a
-    /// promise: the line's own rules decide who starts. A run past its p90, or with no history, is expected to take its age again. Null when the
-    /// room is closed or a hold, a service, a waiter of unknown length or an idle run the starvation rule starts it beside stands in its way for good; a CI job's hold ends as its job has
-    /// (<see cref="Admission.Projected"/>).
+    /// until its p90 (stretched when it is capped) and each waiter of <paramref name="ahead"/>, those before it in the line, as if it started now.
+    /// Waiters behind it are left out: they start after it, or pass it only where that does not delay it. What a scheduler over several machines
+    /// compares, an estimate and never a promise: the line's own rules decide who starts. An admitted run past its p90, or with no history, is expected
+    /// to take its age again, a waiter with no history <see cref="UnknownWaiterTakes"/>. Null when the room is closed or a hold, a service or an idle run
+    /// the starvation rule starts it beside stands in its way for good; a CI job's hold ends as its job has (<see cref="Admission.Projected"/>).
     /// </summary>
-    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> waiting, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
+    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
     {
         if (room.Closed is not null) return null;
         var need = CandidateCost(run, Admission.CostOf(run));
@@ -313,12 +314,14 @@ public static class Measured
         var pastIdle = Admission.StartsBesideIdle(run, here.Where(r => Admission.IdleRun(r, now) || !Admission.EndsFor(run, r, now)), queue);
         foreach (var r in here.Where(r => Admission.EndsFor(run, r, now) && !(pastIdle && Admission.IdleRun(r, now))))
             ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), room.GivesBackMb(r, now), r));
-        foreach (var w in waiting.Where(w => w.Id != run.Id))
+        foreach (var w in ahead)
         {
             var c = CandidateCost(w, Admission.CostOf(w));
             (cores, lasting, mem) = (cores - c.Cores, lasting - c.Cores, mem - room.MemOf(c));
             standing.Add(w);
-            if (Admission.Projected(w) && w.Prediction is { WallSeconds: > 0 } p) ends.Add((now + TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)), c.Cores, room.MemOf(c), w));
+            if (!Admission.Projected(w)) continue;
+            var takes = w.Prediction is { WallSeconds: > 0 } p ? TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)) : UnknownWaiterTakes;
+            ends.Add((now + takes, c.Cores, room.MemOf(c), w));
         }
         // a peak counts for as long as it is remembered, as in StartEta; nobody knows how long a machine stays slowed, so there a start past
         // the bookings has no time to give, or a scheduler would prefer this machine to one that is free in three minutes
@@ -338,6 +341,12 @@ public static class Measured
         }
         return once;
     }
+
+    /// <summary>
+    /// How long a waiter with no history is taken to run by <see cref="ExpectedStart"/>. Counted as never ending, one such waiter left every run
+    /// behind it without a time. 2 and 5 minutes did equally well against 2,401 recorded waits' looks (2026-12-26); the longer one errs late.
+    /// </summary>
+    internal static readonly TimeSpan UnknownWaiterTakes = TimeSpan.FromMinutes(5);
 
     internal static DateTime EndOf(RunRecord r, DateTime now)
     {
