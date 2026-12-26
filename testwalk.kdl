@@ -165,7 +165,8 @@ tier "races-outcome" {
   // each protection of the three nesting models taken out must fail check, the code before each fix among them
   build "sh" "tests/Statewalk/models/nesting-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/sizes.kdl"
-  statewalk "check" "tests/Statewalk/models/outcome-declared.kdl"
+  // its variant "timing" (the classifier goes by timing) must break the rules it names
+  statewalk "check" "tests/Statewalk/models/outcome-declared.kdl" "--variants"
   // young-charge.kdl is check-only; each of its protections taken out must fail check
   statewalk "check" "tests/Statewalk/models/young-charge.kdl"
   build "sh" "tests/Statewalk/models/young-charge-unprotected.sh"
