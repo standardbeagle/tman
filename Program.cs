@@ -93,7 +93,7 @@ public static partial class Program
             RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
             queue: alias.NoQueue ? null : Join(alias.Queue ?? config.DefaultQueue, null, alias.Exclusive, alias.Service),
             expectedCores: alias.ExpectedCores ?? config.ExpectedCores, expectedMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb,
-            projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: Labels.ForNewRun(null), service: alias.Service, restart: alias.Restart);
+            projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: Labels.ForNewRun(null), service: alias.Service, restart: alias.Restart, recycle: alias.Recycle);
     }
 
     static async Task<int> CmdRun(string[] argv, string? _)
@@ -103,6 +103,7 @@ public static partial class Program
         string? name = null, aliasName = null, queueName = null, restart = null;
         bool replace = false, noQueue = false, exclusive = false, service = false, reserve = false;
         var cliCaps = new Caps();
+        var cliRecycle = new RecycleRules();
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cliCores = null;
         long? cliMemMb = null;
@@ -147,6 +148,9 @@ public static partial class Program
                     case "--max-time" or "--stall" or "--max-mem" or "--max-cpu" or "--max-cpu-action" or "--max-parallel" or "--limit-cpus"
                         or "--limit-mem" or "--stop-grace" or "--queue-timeout":
                         cliCaps = Caps.With(cliCaps, a[2..], Next(), a);
+                        break;
+                    case var f when RecycleRules.Keys.Contains(f[2..]):
+                        cliRecycle = RecycleRules.With(cliRecycle, a[2..], Next(), a);
                         break;
                     default: throw new FormatException($"unknown flag {a}");
                 }
@@ -200,7 +204,8 @@ public static partial class Program
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
                 projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: labels, service: alias.Service || service,
-                restart: Rule(restart ?? alias.Restart, alias.Service || service));
+                restart: Rule(restart ?? alias.Restart, alias.Service || service),
+                recycle: cliRecycle.Over(alias.Recycle).Checked(alias.Service || service));
         }
 
         if (cmdArgs.Count == 0) throw new FormatException("run requires a command");
@@ -212,7 +217,8 @@ public static partial class Program
                 RunKey.ScopeDir(config), config?.Dir,
                 queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve, alsoRaw),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
-                projectMemMb: config?.ExpectedMemMb, labels: labels, service: service, restart: Rule(restart, service));
+                projectMemMb: config?.ExpectedMemMb, labels: labels, service: service, restart: Rule(restart, service),
+                recycle: cliRecycle.Checked(service));
         }
     }
 
@@ -311,7 +317,7 @@ public static partial class Program
         string command, string[] args, Caps caps, string? name, string? alias, bool replace,
         string scopeDir, string? logDir = null, string? cwd = null, QueueJoin? queue = null,
         double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
-        bool service = false, string restart = ServiceKeeper.Never)
+        bool service = false, string restart = ServiceKeeper.Never, RecycleRules? recycle = null)
     {
         if (service) caps = caps with { StopGrace = caps.StopGrace ?? PoliteStop.DefaultGrace };
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
@@ -451,7 +457,7 @@ public static partial class Program
         Interrupt.Listen(onCancel, onStop);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
-        var keeper = service ? new ServiceKeeper(record.Supervised = new Supervised { Restart = restart }) : null;
+        var keeper = service ? new ServiceKeeper(record.Supervised = new Supervised { Restart = restart }, rules: recycle) : null;
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
         if (nesting.Kind is Nesting.Kind.UnderSlotsHold or Nesting.Kind.UnboundedParent && nesting.Parent is { } outer)
             record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
@@ -1695,7 +1701,8 @@ public static partial class Program
         Admission.Position(r, all) is { } position
             ? (r.Reserve && Admission.ReservationHolder(r.Queue!, all)?.Id == r.Id ? "reserving" : StateLabel(r.State)) + $" #{position}"
         // held by its max-cpu quota this second: slow because limited, not stuck
-        : ServiceKeeper.StateOf(r) == "waiting-to-restart" ? "restarting"
+        : ServiceKeeper.StateOf(r) is "waiting-to-restart" ? "restarting"
+        : ServiceKeeper.StateOf(r) is "recycling" ? "recycling"
         : r.State == RunState.Running && (r.ThrottledNow || r.MemThrottledNow) ? "throttled"
         : StateLabel(r.State);
 
