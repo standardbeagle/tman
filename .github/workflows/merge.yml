@@ -1,0 +1,116 @@
+name: merge
+
+# The long checks, once, when a pull request is about to be merged: put the label `merge-ready` on it. They are ci with every test
+# (a push to a pull request leaves out the classes marked Tier=long on Linux) and the models, races and admission tiers of models.yml.
+# The outcome is the commit status `merge-checks` on the pull request's head, which main's rule asks for. A status and not a job: a
+# required job that was skipped counts as passed, a status that was never written does not.
+#
+# The label stands for one commit. A push takes it off and stops the checks; put it on again for the new head. After a failure that was
+# not the change's, re-run the failed jobs. A fork's pull request is not checked here: a maintainer pushes its branch.
+on:
+  pull_request:
+    types: [labeled, synchronize, closed]
+
+# A push and a close stop the checks. Another label's event gets a group of its own, so it stops nothing.
+concurrency:
+  group: merge-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && github.event.label.name != 'merge-ready' && github.run_id || 'checks' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  label-off:
+    if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'merge-ready') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: the label was for the commit before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/merge-ready"
+
+  # ci skips a change to .github/ and docs alone by its paths; here that has to be a job's answer, for the status must come either way.
+  # The list is ci.yml's `paths`. Fails open: an API error or 3000+ files run it.
+  changes:
+    if: github.event.action == 'labeled' && github.event.label.name == 'merge-ready' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      ci: ${{ steps.files.outputs.ci }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ci=true
+          if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            ci=false
+            while IFS= read -r f; do
+              case "$f" in
+                .github/scripts/*|.github/actions/*|.github/workflows/ci.yml|.github/workflows/merge.yml) ci=true ;;
+                .github/*|docs/*|*.md) ;;
+                *) ci=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "ci=$ci" >> "$GITHUB_OUTPUT"
+          echo "ci needed: $ci"
+
+  ci:
+    needs: changes
+    if: needs.changes.outputs.ci == 'true'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+
+  models:
+    needs: changes
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/models.yml
+    with:
+      full: true
+
+  # Says `success` only when each part passed, or was left out because `changes` said so. A stopped run writes nothing.
+  merge-checks:
+    needs: [changes, ci, models]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: write the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          CHANGES: ${{ needs.changes.result }}
+          CI_NEEDED: ${{ needs.changes.outputs.ci }}
+          CI_RESULT: ${{ needs.ci.result }}
+          MODELS: ${{ needs.models.result }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          state=failure
+          if [ "$CHANGES" = success ] && [ "$MODELS" = success ] \
+             && { [ "$CI_RESULT" = success ] || { [ "$CI_RESULT" = skipped ] && [ "$CI_NEEDED" = false ]; }; }; then state=success; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f context=merge-checks -f state="$state" -f target_url="$URL" \
+            -f description="ci: $CI_RESULT, models: $MODELS" --silent
+          echo "merge-checks: $state (ci: $CI_RESULT, models: $MODELS)"
+          [ "$state" = success ]

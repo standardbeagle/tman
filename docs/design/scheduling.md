@@ -2956,8 +2956,8 @@ FleetSim does not model reclaim or slowdown.
 
 ### 18.4 Where they run
 
-- Models: `.github/workflows/models.yml`, as today, on every pull request that touches a file a pass
-  reads. TLC in the `tlc` tier.
+- Models: `.github/workflows/models.yml`, once before a merge (the label `merge-ready`), for a pull
+  request that touches a file a pass reads. TLC in the `tlc` tier, on every push.
 - Sims: through fleet-run (never on the hub), on the pull request that changes a rule, with the result
   table in the pull request body, as PR #76 does. The rollback rule of each change is stated in its
   body.

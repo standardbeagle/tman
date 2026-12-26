@@ -25,12 +25,15 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      full: # merge.yml: every test, where a push to a pull request leaves out the classes marked Tier=long on Linux
+        type: boolean
+        default: false
       mac_only: # mac.yml: the macOS part alone, for a pull request that carries the label `mac`
         type: boolean
         default: false
 
 concurrency:
-  group: ci-${{ github.ref }}${{ inputs.mac_only && '-mac' || '' }}
+  group: ci-${{ github.ref }}${{ inputs.mac_only && '-mac' || inputs.full && '-full' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -60,14 +63,34 @@ jobs:
           fi
           bash .github/scripts/changelog-unreleased.sh HEAD^1 HEAD
 
+  # Whether a push to main is a merge whose very files passed merge.yml's checks: then only macOS, which they leave out, is left to do.
+  landed:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      checked: ${{ steps.tree.outputs.checked }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "checked=$(bash .github/scripts/tree-was-checked.sh "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: landed
+    # `landed` is skipped but on a push, and one that failed runs everything
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        # Hosted macOS machines are few and shared by all our repositories: main runs on all five, a pull request leaves
-        # out macOS unless it carries the label `mac` (mac.yml). A release tests macOS itself (build.yml).
+        # Hosted macOS machines are few and shared by all our repositories: main runs on them, a pull request leaves
+        # them out unless it carries the label `mac` (mac.yml). A release tests macOS itself (build.yml).
         include: >-
-          ${{ fromJSON(inputs.mac_only
+          ${{ fromJSON((inputs.mac_only || needs.landed.outputs.checked == 'true')
           && '[{"rid":"osx-arm64","os":"macos-15"},{"rid":"osx-x64","os":"macos-15-intel"}]'
           || github.event_name == 'pull_request'
           && '[{"rid":"linux-x64","os":"ubuntu-latest"},{"rid":"linux-arm64","os":"ubuntu-24.04-arm"},{"rid":"win-x64","os":"windows-latest"}]'
@@ -83,9 +106,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - name: test
         shell: bash
+        env:
+          # 21 classes take 21 of the suite's 24 minutes (build3, 2026-12-26). Windows skips most of them and needs 5 minutes for all
+          FILTER: ${{ github.event_name == 'pull_request' && !inputs.full && !inputs.mac_only && runner.os == 'Linux' && 'Tier!=long' || '' }}
         run: |
           set +e
-          dotnet test tests/Tman.Tests/Tman.Tests.csproj --nologo \
+          dotnet test tests/Tman.Tests/Tman.Tests.csproj --nologo ${FILTER:+--filter "$FILTER"} \
             --logger trx --results-directory .test-results
           rc=$?
           if [ "$rc" -ne 0 ]; then

@@ -3,8 +3,9 @@ name: models
 # The statewalk models (testwalk.kdl's four `models-*` tiers), race models (its three `races-*` tiers) and the admission models
 # (its two `admission` tiers): every model checked and every generated scenario run against the Release tman built from the commit,
 # the race models' with the pause points only that build carries. A job per tier. They are named-only, so `./test` (the unit
-# tier) leaves them out; this workflow is where they run on every push to main, and on every pull request that touches a file
-# they can be affected by (the `changes` job below).
+# tier) leaves them out; this workflow is where they run: once for a pull request that is about to be merged (merge.yml calls it), on a
+# push to main whose files were not checked there, and before a release, each time only if a file they can be affected by was touched
+# (the `changes` job below). A push to a pull request runs the tlc job alone.
 #
 # The models and race tiers run on GitHub-hosted runners (ubuntu-latest: 4 vCPU, 16 GB; free for a public repository, about
 # 20 at once), installing dotnet, testwalk and statewalk from nuget.org and tman from its latest release, as the tlc job does.
@@ -44,9 +45,14 @@ on:
       - ".github/actions/**"
       - ".github/workflows/models.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      full: # merge.yml: every tier, where a push to a pull request runs only tlc
+        type: boolean
+        default: false
 
 concurrency:
-  group: models-${{ github.event.pull_request.number || github.ref }}
+  group: models-${{ github.event.pull_request.number || github.ref }}${{ inputs.full && '-full' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -69,25 +75,31 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
+      long: ${{ steps.files.outputs.long }}
       admission: ${{ steps.files.outputs.admission }}
     steps:
+      - uses: actions/checkout@v4
       - id: files
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          FULL: ${{ inputs.full }}
         run: |
           relevant=true; admission=true
+          # main, or a release's tag: what the merge ran on these very files is not run again. Admission is: the merge runs it for the files below only
+          if [ "$EVENT" = push ] && [ "$(bash .github/scripts/tree-was-checked.sh "$GITHUB_SHA")" = true ]; then relevant=false; fi
           if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
              && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
             relevant=false; admission=false
             while IFS= read -r f; do
               case "$f" in
                 *.md|LICENSE|docs/*|site/*|assets/*|installers/*|install.sh|install.ps1|scripts/*|tests/Tman.Tests/*|tests/CrossVersion/*|.claude/*|.worktrack/*) ;;
-                .github/workflows/models.yml) relevant=true ;;
+                .github/workflows/models.yml|.github/workflows/merge.yml) relevant=true ;;
                 .github/*) ;;
                 *) relevant=true ;;
               esac
@@ -100,16 +112,19 @@ jobs:
               esac
             done <<< "$files"
           fi
+          long=$relevant
+          if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then long=false; admission=false; fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "long=$long" >> "$GITHUB_OUTPUT"
           echo "admission=$admission" >> "$GITHUB_OUTPUT"
-          echo "models and races needed: $relevant; admission needed: $admission"
+          echo "tlc needed: $relevant; models and races: $long; admission: $admission"
 
   # The lifecycle models are four testwalk tiers (models-*), one job each, side by side: as one tier they took 72-81 minutes on
   # main and a busy runner ran them past a 90-minute cap (2026-12-20). Hosted, each takes 6-12 minutes, its build and tools
   # included (2026-12-21). A models-* tier missing from the matrix fails the "every models tier has a job" step.
   models:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.long == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -150,7 +165,7 @@ jobs:
   # minutes; split, 2-19 minutes, race-outcome's ~13 s scenarios the longest (2026-12-21).
   races:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.long == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -190,7 +205,7 @@ jobs:
   # The admission models, two testwalk tiers side by side: measured admission, start-now and prio (`admission-rooms`), the light lane and the
   # guard (`admission-lane`), replayed from the build machine's traces: what a pass reads of its machine comes from the trace, so any machine
   # with cores to spare will do. Not the 2-core ones (2026-12-20: `tman queue --json` took over 30 s there, and 81 of 97 walks were not run).
-  # On every push to main, and on a pull request only for the files listed in `changes`.
+  # On every push to main, and before a merge only for the files listed in `changes`.
   admission:
     needs: changes
     if: needs.changes.outputs.admission == 'true'
