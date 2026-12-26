@@ -191,6 +191,18 @@ public sealed class StopOrderTests : IDisposable
         Assert.True(File.Exists(Path.Combine(docker.Path, "removed")));
     }
 
+    [Fact]
+    public void TheSummaryInTheArchive_KeepsTheStopsAndTheFirstStart()
+    {
+        var r = Runner.NewRecord("x", [], new Caps(), null, null, "g", _proj.Path);
+        var began = DateTime.UtcNow.AddMinutes(-30);
+        (r.State, r.ExitCode, r.Pid, r.Stops, r.FirstStartUtc, r.StartedUtc) = (RunState.Exited, 0, 4711, 2, began, began.AddMinutes(20));
+
+        var back = RunSummary.FromLine(RunSummary.From(r).ToLine())!.ToRecord();
+
+        Assert.Equal((2, began, began), (back.Stops, back.FirstStartUtc, JsonReport.StartedAt(back)));
+    }
+
     // 137 is also what a killed command leaves: there only the look before the kill tells whose end it was
     [UnixTheory("runs a shell script under the tman apphost")]
     [InlineData(3)]
