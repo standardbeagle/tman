@@ -145,6 +145,27 @@ public sealed class StopOrderTests : IDisposable
         Assert.False(File.Exists(File_("second")));
     }
 
+    [MemScopeFact]
+    public async Task AProcessThatLeftTheTree_IsGoneBeforeTheRunWaits_AndDoesNotBlockItsSecondStart()
+    {
+        // the subshell ends at once, so the sleep is no descendant of the command: only the run's scope still holds it
+        Start("if [ -n \"$TMAN_RESTART\" ]; then touch second; exit 0; fi; (setsid sleep 300 >/dev/null 2>&1 & echo $! > left); touch first; sleep 60",
+            "--limit-mem", "200m");
+        var first = await Await(r => r is { State: RunState.Running, ChildStartUtc: not null } && File.Exists(File_("first")));
+        var left = int.Parse(File.ReadAllText(File_("left")));
+        Assert.True(Directory.Exists($"/proc/{left}"));
+        var occupant = Occupant();
+        StopOrder.Give(first.Id, "memory is short");
+        var waiting = await Await(r => r.Id == first.Id && r is not { State: RunState.Running });
+
+        Assert.Equal(RunState.Queued, waiting.State);
+        Assert.False(Directory.Exists($"/proc/{left}"), "a process of the stopped command lives on while the run waits");
+        await Await(r => r.Id == first.Id && r is { State: RunState.Queued, Queue: "q" });
+        Leaves(occupant);
+        Assert.Equal(0, Exit());
+        Assert.True(File.Exists(File_("second")));
+    }
+
     // 137 is also what a killed command leaves: there only the look before the kill tells whose end it was
     [UnixTheory("runs a shell script under the tman apphost")]
     [InlineData(3)]

@@ -28,6 +28,10 @@ variant final-state-first no-end-before-the-end \
 variant tree-not-waited-for in-line-with-no-process \
   'order is Given and cmd is Stopped and not (kill is Asked)' \
   'order is Given and not (cmd is EndedItself) and not (kill is Asked)'
+# only the root is waited for: what left the tree keeps its room, and the name of the run's scope
+variant part-not-looked-for in-line-with-no-process \
+  'order is Given and cmd is Stopped and not (kill is Asked)' \
+  'order is Given and (cmd is Stopped or cmd is PartLives) and not (kill is Asked)'
 # the kill came while the command was being stopped, and nobody looks for it
 variant kill-not-looked-for a-kill-is-the-end \
   'sup is Up and not (kill is Asked) and kill is Asked' \

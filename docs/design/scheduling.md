@@ -3098,12 +3098,14 @@ The room comes back in the look that finds the shortage over, before the line is
 - *Still following.* The tests may be over and the command at its next step. A run in which nothing follows the file any more is not stopped.
 - *It keeps its project's slot* (`max-parallel`) in line, as every run does. Given back and taken again after the room, it could wait for the slot of a run that waits for that room.
 - *What the command left up goes too:* the containers labelled with the run or with one nested in it, before it is back in line, for they hold memory and would meet the next start's own.
+- *Nothing of it lives on.* A process that left the command's tree keeps its memory, and the name of the run's scope, so the second start would be refused. The run's own cgroup is emptied
+  before the run is back in line. If that fails, the run ends with a reason of tman's own. Without a cgroup of its own tman sees only the tree; a caller's scope is the caller's to empty.
 - *Only a run whose tman can take it back.* The record says so (`canGoOnLater`); one supervised by an older tman is only asked.
 - *A run promised for its size is not stopped yet*, nor asked. The rule above for it (last, once) comes when promises by size are on anywhere.
 - *`stops.jsonl`* has the line before the stop. If it cannot be written, nothing is stopped.
 - `queuedSeconds` of a run that was stopped counts from its first joining, so it holds the time of its first start as well.
 
-Model: `take-back-stop.kdl`, seven variants that must fail.
+Model: `take-back-stop.kdl`, eight variants that must fail.
 
 **A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
 From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the

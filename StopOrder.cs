@@ -19,6 +19,9 @@ static class StopOrder
     /// <summary>How often one run is stopped at most: then it stays, whatever memory does, so that it ends some day.</summary>
     internal const int Most = 2;
 
+    /// <summary>Why a run that was stopped to go on later ended instead: tman's own doing, not a failure of the command.</summary>
+    internal const string StillLivesReason = "stopped to give its room back, but part of its command could not be ended, so it does not start again";
+
     /// <summary>One line before each stop and one with what came of it, both with the run's id: the first alone means a stop that was meant and never told of.</summary>
     internal const string LogName = "stops.jsonl";
     internal const long LogCapBytes = 1024 * 1024;

@@ -426,6 +426,8 @@ public static class Runner
 
         string? killReason = null;
         string? stopReason = null;
+        // whether the kill of a stopped command's tree reached all of it
+        var treeEnded = true;
         var ranBefore = TimeSpan.FromSeconds(record.RanBeforeSeconds ?? 0);
         RunState killState = RunState.Killed;
         string? culledBy = null;
@@ -680,7 +682,7 @@ public static class Runner
             // a command that came to its own end first has a result, and that result stands
             else if (stopReason is not null && !proc.HasExited)
             {
-                ProcUtil.KillTree(proc);
+                treeEnded = ProcUtil.KillTree(proc);
                 Say($"tman: stopping pid {record.Pid} to go on later: {stopReason}");
             }
             else stopReason = null;
@@ -719,9 +721,17 @@ public static class Runner
                 killState = RunState.Culled;
                 culledBy = "limit-mem";
             }
-            confinement.Dispose();
             // it may have ended by itself in the moment before the kill reached it; the exit code tells whose end it was
             if (stopReason is not null && TryReadExitCode(proc) is { } own && own != ExitWhenKilled) stopReason = null;
+            // in line it must hold nothing, and its next start must not meet a process of this one
+            if (stopReason is not null && killReason is null && !(await confinement.EndWhatIsLeft() ?? treeEnded))
+            {
+                killReason = StopOrder.StillLivesReason;
+                killState = RunState.Killed;
+                killRequested = true;
+                Say($"tman: {killReason}");
+            }
+            confinement.Dispose();
             // a kill can come while the tree ends and its output drains, and it is the end of the run
             if (stopReason is not null && killReason is null && Store.ReadKillRequest(record.Id) is { } late)
             {
