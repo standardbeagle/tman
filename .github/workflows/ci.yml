@@ -107,7 +107,7 @@ jobs:
       - name: test
         shell: bash
         env:
-          # 21 classes take 21 of the suite's 24 minutes (build3, 2026-12-26). Windows skips most of them and needs 5 minutes for all
+          # 21 classes take 21 of the suite's 24 minutes (measured 2026-12-26). Windows skips most of them and needs 5 minutes for all
           FILTER: ${{ github.event_name == 'pull_request' && !inputs.full && !inputs.mac_only && runner.os == 'Linux' && 'Tier!=long' || '' }}
         run: |
           set +e
