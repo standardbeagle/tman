@@ -50,6 +50,9 @@ on:
       full: # merge.yml: every tier, where a push to a pull request runs only tlc
         type: boolean
         default: false
+    outputs:
+      ran: # whether the models, the races and tlc were needed, and so ran
+        value: ${{ jobs.changes.outputs.long }}
 
 concurrency:
   group: models-${{ github.event.pull_request.number || github.ref }}${{ inputs.full && '-full' || '' }}
@@ -92,8 +95,8 @@ jobs:
         run: |
           relevant=true; admission=true
           # main, or a release's tag: what the merge ran on these very files is not run again. Admission is: the merge runs it for the files below only
-          if [ "$EVENT" = push ] && [ "$(bash .github/scripts/tree-was-checked.sh "$GITHUB_SHA")" = true ]; then relevant=false; fi
-          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+          if [ "$EVENT" = push ] && [ "$(bash .github/scripts/tree-was-checked.sh "$GITHUB_SHA" models)" = true ]; then relevant=false; fi
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
              && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
             relevant=false; admission=false
             while IFS= read -r f; do

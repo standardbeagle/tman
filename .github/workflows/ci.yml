@@ -78,7 +78,7 @@ jobs:
       - id: tree
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "checked=$(bash .github/scripts/tree-was-checked.sh "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+        run: echo "checked=$(bash .github/scripts/tree-was-checked.sh "$GITHUB_SHA" ci)" >> "$GITHUB_OUTPUT"
 
   test:
     needs: landed

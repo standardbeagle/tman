@@ -36,8 +36,9 @@ jobs:
 
   # ci skips a change to .github/ and docs alone by its paths; here that has to be a job's answer, for the status must come either way.
   # The list is ci.yml's `paths`. Fails open: an API error or 3000+ files run it.
+  # Only for main: what a pull request touches says nothing about the branch it stands on, and its head keeps the status when it is moved to main.
   changes:
-    if: github.event.action == 'labeled' && github.event.label.name == 'merge-ready' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.action == 'labeled' && github.event.label.name == 'merge-ready' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,7 +53,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           ci=true
-          if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+          if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
              && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
             ci=false
             while IFS= read -r f; do
@@ -104,13 +105,16 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CI_NEEDED: ${{ needs.changes.outputs.ci }}
           CI_RESULT: ${{ needs.ci.result }}
-          MODELS: ${{ needs.models.result }}
+          MODELS_RESULT: ${{ needs.models.result }}
+          MODELS_RAN: ${{ needs.models.outputs.ran }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          state=failure
-          if [ "$CHANGES" = success ] && [ "$MODELS" = success ] \
-             && { [ "$CI_RESULT" = success ] || { [ "$CI_RESULT" = skipped ] && [ "$CI_NEEDED" = false ]; }; }; then state=success; fi
+          # tree-was-checked.sh reads these words
+          ci=$CI_RESULT models=$MODELS_RESULT state=success
+          case "$CI_NEEDED $CI_RESULT" in "true success") ci=passed ;; "false skipped") ci="not needed" ;; *) state=failure ;; esac
+          case "$MODELS_RAN $MODELS_RESULT" in "true success") models=passed ;; "false success") models="not needed" ;; *) state=failure ;; esac
+          [ "$CHANGES" = success ] || state=failure
           gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f context=merge-checks -f state="$state" -f target_url="$URL" \
-            -f description="ci: $CI_RESULT, models: $MODELS" --silent
-          echo "merge-checks: $state (ci: $CI_RESULT, models: $MODELS)"
+            -f description="ci: $ci, models: $models" --silent
+          echo "merge-checks: $state (ci: $ci, models: $models)"
           [ "$state" = success ]
