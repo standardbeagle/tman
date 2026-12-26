@@ -9,7 +9,12 @@
 //   the booking goes back with the last end, whatever that end was
 //   a restart a person asked for is no crash, and what was counted before it no longer counts
 // An end nobody asked for counts whether it said 0 or not: a server that leaves at once with 0 loops as well.
-// Not here: how long the waits are and what a stable run is (arithmetic, tested by itself), the grace of a stop (polite-stop.kdl), a tman
+//   a service that is recycled (for its age, memory, growth, stall or health) is stopped like one a person restarts, and a stop wins there too
+//   age and growth can wait for a good moment: the service is not cut off in its work for them
+//   a recycling is no crash, but one of a start that was not up for long counts as one, or a memory limit below its need goes round for ever
+//   (the code leaves out one for its age, which is asked for by the clock, and counts a health command that never passes at any age)
+//   when the start after a recycling fails it is tried again whatever the rule: tman itself took down a service that was up
+// Not here: which moment is a good one and when the wait for it is over (arithmetic, tested by itself), how long the waits are and what a stable run is (arithmetic, tested by itself), the grace of a stop (polite-stop.kdl), a tman
 // that dies (its run is written off by the next look, as any), and a leftover that cannot be killed (then the run ends).
 model "service-restart"
 fixture "one-service-and-one-person"
@@ -22,12 +27,16 @@ machine "Service" {
     state "Runs" observe="supervised.state running"
     state "Waits" observe="supervised.state waiting-to-restart"
     state "Stopping" observe="supervised.state stopping"
+    state "Recycling" observe="supervised.state recycling; it goes on saying so in Stopping when the order is a restart"
+    state "Recycled" observe="the recycled command has ended, its tman has not decided yet"
     state "Down" observe="the asked command has ended, its tman has not decided yet"
     state "Stopped" terminal=#true observe="supervised.state stopped"
     state "Ended" terminal=#true observe="supervised.state ended"
     state "CrashLoops" terminal=#true observe="supervised.state crash-looping, endReason crash-loop"
     state "StartedDespiteStop" terminal=#true observe="witness"
     state "LoopsOn" terminal=#true observe="witness: started again after the third end in the window"
+    state "LeftDown" terminal=#true observe="witness: ended because the one start after a recycling failed"
+    state "CutOff" terminal=#true observe="witness: recycled in the middle of its work, for something that could wait"
     instance "svc"
     action "starts" {
         requires "rule in (Always, OnFailure, Never)"
@@ -69,6 +78,7 @@ machine "Service" {
     action "isAsked" {
         requires "order in (Stop, Restart)"
         move from="Runs" to="Stopping"
+        move from="Recycling" to="Stopping"
         roles "tman"
     }
     action "commandGone" environment=#true description="by itself in its grace, or killed after it" {
@@ -77,6 +87,89 @@ machine "Service" {
             effect machine="Left" from="Nothing" to="Some"
         }
         roles "work"
+    }
+    action "recycles" {
+        requires "order is None and due is Now and via is Other"
+        move from="Runs" to="Recycling"
+        roles "tman"
+    }
+    action "recycledGone" environment=#true description="by itself in its grace, or killed after it" {
+        requires "left is Nothing"
+        move from="Recycling" to="Recycled" {
+            effect machine="Left" from="Nothing" to="Some"
+        }
+        roles "work"
+    }
+    action "orderSeen" description="given after the command went and before its tman decided" {
+        requires "order in (Stop, Restart)"
+        move from="Recycled" to="Down"
+        roles "tman"
+    }
+    action "goesOnRecycled" {
+        requires "order is None and age is Old"
+        move from="Recycled" to="Waits" {
+            effect machine="Via" from="Other" to="Recycling"
+        }
+        roles "tman"
+    }
+    action "earlyFirst" {
+        requires "order is None and age is Young and crashes is None"
+        move from="Recycled" to="Waits" {
+            effect machine="Via" from="Other" to="Recycling"
+            effect machine="Crashes" from="None" to="One"
+        }
+        roles "tman"
+    }
+    action "earlyAgain" {
+        requires "order is None and age is Young and crashes is One"
+        move from="Recycled" to="Waits" {
+            effect machine="Via" from="Other" to="Recycling"
+            effect machine="Crashes" from="One" to="Two"
+        }
+        roles "tman"
+    }
+    action "earlyThirdTime" {
+        requires "order is None and age is Young and crashes is Two"
+        move from="Recycled" to="CrashLoops" {
+            effect machine="Booking" from="Held" to="Back"
+        }
+        roles "tman"
+    }
+    action "startFailsFirst" environment=#true description="its program is being replaced just now" {
+        requires "via is Recycling and order is None and left is Nothing and due is None and age is Young and crashes is None"
+        move from="Waits" to="Waits" {
+            effect machine="Crashes" from="None" to="One"
+        }
+        roles "work"
+    }
+    action "startFailsAgain" environment=#true {
+        requires "via is Recycling and order is None and left is Nothing and due is None and age is Young and crashes is One"
+        move from="Waits" to="Waits" {
+            effect machine="Crashes" from="One" to="Two"
+        }
+        roles "work"
+    }
+    action "startFailsThirdTime" environment=#true {
+        requires "via is Recycling and order is None and left is Nothing and due is None and age is Young and crashes is Two"
+        move from="Waits" to="CrashLoops" {
+            effect machine="Booking" from="Held" to="Back"
+        }
+        roles "work"
+    }
+    action "givesUp" description="never enabled: the rule never is asked about a start that tman itself owes" {
+        requires "via is Recycling and rule is Never and crashes is None and crashes is One"
+        move from="Waits" to="LeftDown"
+        roles "tman"
+    }
+    action "recyclesOn" description="never enabled: an early recycling is not counted" {
+        requires "order is None and age is Young and crashes is Two and crashes is None"
+        move from="Recycled" to="LoopsOn"
+        roles "tman"
+    }
+    action "cutsOff" description="never enabled: what can wait does not wait" {
+        requires "order is None and due is CanWait and due is Now"
+        move from="Runs" to="CutOff"
+        roles "tman"
     }
     action "stops" {
         requires "order is Stop"
@@ -89,7 +182,7 @@ machine "Service" {
         roles "tman"
     }
     action "startsAsAsked" {
-        requires "order is Restart and crashes is None and left is Nothing"
+        requires "order is Restart and crashes is None and left is Nothing and due is None and age is Young"
         move from="Down" to="Runs" {
             effect machine="Order" from="Restart" to="None"
         }
@@ -99,7 +192,7 @@ machine "Service" {
         roles "tman"
     }
     action "waitIsOver" description="the last look for an order is right before the start" {
-        requires "order is None and left is Nothing"
+        requires "order is None and left is Nothing and due is None and age is Young"
         move from="Waits" to="Runs"
         roles "tman"
     }
@@ -141,13 +234,13 @@ machine "Order" {
     state "Restart" terminal=#true observe="a restart request"
     instance "order"
     action "personStops" description="also over a restart that has not been done yet" {
-        requires "svc in (Runs, Waits, Stopping, Down)"
+        requires "svc in (Runs, Waits, Stopping, Recycling, Recycled, Down)"
         move from="None" to="Stop"
         move from="Restart" to="Stop"
         roles "person"
     }
     action "personRestarts" description="refused when no live run matches, and when it is being stopped" {
-        requires "svc in (Runs, Waits)"
+        requires "svc in (Runs, Waits, Recycling, Recycled)"
         move from="None" to="Restart"
         roles "person"
     }
@@ -159,7 +252,7 @@ machine "Crashes" {
     state "Two" terminal=#true
     instance "crashes"
     action "leavesTheWindow" environment=#true description="ten minutes are over" {
-        requires "svc in (Runs, Waits)"
+        requires "svc in (Runs, Waits, Recycling, Recycled)"
         move from="Two" to="One"
         move from="One" to="None"
         roles "work"
@@ -168,6 +261,62 @@ machine "Crashes" {
         requires "order is Restart and svc in (Waits, Down)"
         move from="Two" to="None"
         move from="One" to="None"
+        roles "tman"
+    }
+}
+
+machine "Due" {
+    state "None" initial=#true terminal=#true
+    state "CanWait" terminal=#true observe="its age or its growth, and it is at work or the window is closed"
+    state "Now" terminal=#true observe="its memory, stall or health; or the good moment, or the end of the wait for it"
+    instance "due"
+    action "ageOrGrowth" environment=#true {
+        requires "svc is Runs"
+        move from="None" to="CanWait"
+        roles "work"
+    }
+    action "memoryStallOrHealth" environment=#true {
+        requires "svc is Runs"
+        move from="None" to="Now"
+        move from="CanWait" to="Now"
+        roles "work"
+    }
+    action "momentComes" environment=#true {
+        requires "svc is Runs"
+        move from="CanWait" to="Now"
+        roles "work"
+    }
+    action "wasOfTheLastStart" {
+        requires "svc in (Waits, Down)"
+        move from="CanWait" to="None"
+        move from="Now" to="None"
+        roles "tman"
+    }
+}
+
+machine "Via" {
+    state "Other" initial=#true terminal=#true
+    state "Recycling" terminal=#true observe="the start that is due comes of a recycling"
+    instance "via"
+    action "isUp" {
+        requires "svc in (Runs, Stopping)"
+        move from="Recycling" to="Other"
+        roles "tman"
+    }
+}
+
+machine "Age" {
+    state "Young" initial=#true terminal=#true
+    state "Old" terminal=#true observe="up for as long as a stable run"
+    instance "age"
+    action "getsOld" environment=#true {
+        requires "svc is Runs"
+        move from="Young" to="Old"
+        roles "work"
+    }
+    action "isNewAgain" {
+        requires "svc in (Waits, Down)"
+        move from="Old" to="Young"
         roles "tman"
     }
 }
@@ -196,8 +345,11 @@ machine "Booking" {
 invariant "a-stop-wins" "not (svc is StartedDespiteStop)"
 invariant "a-loop-ends" "not (svc is LoopsOn)"
 invariant "one-copy" "not (svc is Runs and left is Some)"
-invariant "booked-while-it-is-up" "not (svc in (Runs, Waits, Stopping, Down) and booking is Back)"
+invariant "booked-while-it-is-up" "not (svc in (Runs, Waits, Stopping, Recycling, Recycled, Down) and booking is Back)"
 invariant "given-back-with-the-end" "not (svc in (Stopped, Ended, CrashLoops) and booking is Held)"
+
+invariant "tman-leaves-nothing-down" "not (svc is LeftDown)"
+invariant "work-is-not-cut-off" "not (svc is CutOff)"
 
 variant "no-look-before-the-start" expect="a-stop-wins" description="a stop given while it waits to restart is not seen" {
     change "Service.startsDespiteStop" "requires" from="order is Stop and order is None" to="order is Stop"
@@ -206,8 +358,17 @@ variant "nobody-counts" expect="a-loop-ends" description="it is started again ho
     change "Service.loopsOn" "requires" from="rule is Always and crashes is Two and crashes is None" to="rule is Always and crashes is Two"
 }
 variant "leftovers-stay" expect="one-copy" description="the next start comes beside what the last one left up" {
-    change "Service.waitIsOver" "requires" from="order is None and left is Nothing" to="order is None"
+    change "Service.waitIsOver" "requires" from="order is None and left is Nothing and due is None and age is Young" to="order is None and due is None and age is Young"
 }
 variant "books-anew" expect="booked-while-it-is-up" description="the wait to restart gives the booking back" {
     change "Booking.givenBackEarly" "requires" from="svc is Waits and svc is Runs" to="svc is Waits"
+}
+variant "early-recycling-is-free" expect="a-loop-ends" description="a health command that never passes has it recycled for ever" {
+    change "Service.recyclesOn" "requires" from="order is None and age is Young and crashes is Two and crashes is None" to="order is None and age is Young and crashes is Two"
+}
+variant "does-not-wait" expect="work-is-not-cut-off" description="its age has it stopped in the middle of its work" {
+    change "Service.cutsOff" "requires" from="order is None and due is CanWait and due is Now" to="order is None and due is CanWait"
+}
+variant "asks-the-rule" expect="tman-leaves-nothing-down" description="recycled under --restart never, and its program cannot be started at that moment" {
+    change "Service.givesUp" "requires" from="via is Recycling and rule is Never and crashes is None and crashes is One" to="via is Recycling and rule is Never and crashes is None"
 }
