@@ -2774,6 +2774,19 @@ Room is given out once, and the hours are what these runs went on waiting after 
 - *Limits.* One day, and not an ordinary one. Eight runs on one machine make up 18.6 of the 25.3 h.
 - *Look at it again* only when a running job can be paused (§20, §21.5) and that is in use: a run that takes too long could then give the room back, and the large run would start on time.
 
+**A run whose machine is gone, and results kept for a whole run** (25 December). Two ways to save work that is done twice. *Neither is built.*
+
+- *A started run goes on elsewhere when its machine stops answering* (§11, N3's `--at-least-once`, with the notes of §20 copied to where the run was started). In the three days
+  up to the evening of 25 December fleet-run wrote down the end of 5,681 runs. For none did it note a lost connection or machine; ten ended without a record, so their cause is not known.
+  tman's own records of those days name one run whose supervisor died, after one core-hour.
+- *The whole run's result is used again for the same content and command.* Since fleet-run labels a run with both, 15.7 h on 25 December, 1,208 runs on four machines had used 181.5 core-hours.
+  Five of them repeated an earlier one, 0.2 core-hours together, and only three of those repeated a pass. A run started again after a change is another run by this measure, and that is what people and agents do.
+- *Where the repeated work is.* 279 of those runs, 59.1 core-hours or a third, gave a command that had run before, on other content. That is the upper bound for results kept per test, by the inputs each test names:
+  the change always touches some of them, and a test that failed runs again. How much of it can be had is not measured.
+- *What follows.* Results per test come first, in the suites that repeat most. A result is used only where the inputs a test names are proven to be all it reads.
+- *Look at the first one again* when machines come and go by design, as GitHub's hosted ones do (§21.3).
+- *Limits.* One day for the second and third figure, and not an ordinary one. On the largest machine booked memory is the brake, not cores, so core-hours saved do not shorten the line by as much.
+
 ## 18. Verification plan
 
 ### 18.1 What each tool can prove
@@ -3101,6 +3114,8 @@ The room comes back in the look that finds the shortage over, before the line is
 - *What the command left up goes too:* the containers labelled with the run or with one nested in it, before it is back in line, for they hold memory and would meet the next start's own.
 - *Nothing of it lives on.* A process that left the command's tree keeps its memory, and the name of the run's scope, so the second start would be refused. The run's own cgroup is emptied
   before the run is back in line. If that fails, the run ends with a reason of tman's own. Without a cgroup of its own tman sees only the tree; a caller's scope is the caller's to empty.
+  One gap is known, from the code and not tried: a run with a scope of its own nested in one without `limit-mem`. Its tman dies with the outer tree, and a process that left the nested tree
+  lives on in that scope and keeps its memory while the outer run waits. The second start is not held up by it, for the nested run then has a new id.
 - *Its old place counts its running time.* `InLine` runs from the first `QueuedUtc`, so a run stopped after 20 min is past `backfill-until` at once and the line drains for it. Meant so: it has been set back once.
 - *Only a run whose tman can take it back.* The record says so (`canGoOnLater`); one supervised by an older tman is only asked.
 - *A run promised for its size is not stopped yet*, nor asked. The rule above for it (last, once) comes when promises by size are on anywhere.

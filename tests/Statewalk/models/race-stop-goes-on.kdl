@@ -7,6 +7,7 @@
 // before r3, which came later but was in line first.
 //
 // The order comes as the file the watcher writes, runs/<id>.stop: no command gives it, by design.
+// A model of its own and not part of run.kdl: it needs that pause point and three runs in a known order, and run.kdl's scenarios would multiply.
 // Not here: a kill while r1's tman is held, because `tman kill` waits for that tman (take-back-stop.kdl, StopOrderTests.cs).
 model "tman-race-stop-goes-on"
 fixture "q-slots-1"
