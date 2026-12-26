@@ -3040,6 +3040,10 @@ the stops. Once the net has proved itself it should come down, one machine at a 
   own p99 of growth within 2 min over the last 7 days. It needs T2: without a net, wrong sizes make it worse than today (2,280 h against 1,209).
   Three limits: with a run let past a waiting head, every growth counts whole, in both projections of the head's start (INV-S2); runs under 60 s old count whole, outside the p99, since the samples were
   taken while starts were held back by the full sum; only samples with waiters make the p99, and it is never less than the largest single growth.
+- **T1b. Book closer to need, after T1.** 25 December, one machine, 24 h, 2,895 jobs, replayed with tman's own arithmetic, each run's memory every 15 s and the need of all its runs (three calibrations, six plays each):
+  booking need × 1.1 takes 13 to 18% off the waiting by itself, T1 41 to 46%, both 53 to 56%. Need × 1.25 brings nothing (-1 to +1%). Of 910 runs, 23 outgrow today's booking, 30 at × 1.1 (by 0.4 GB in the middle,
+  3.8 GB at most) and 55 at × 1.0, which is too tight. The machine never went over its floor in any play, but the replay has no memory kills. So × 1.1 comes as a change of its own, with fresh figures once T1 is in service.
+  Two things stay out of it: a run's memory ceiling is worked out from what today's rule would have booked, and a run back in line after a stop keeps its 1.25 times.
 - **T2. The net.** When memory is short (§7 A3's trigger), one run gives way: agents' runs before merge batches, and of those the one whose stop loses least. People's work, services, holds
   and runs whose owner or the user reserved the room never; a run promised only for its size (PM1) comes last, once at most (*Agreed for the steps that act*). A test run whose runner keeps results is asked to stop at the end of the pieces it is in; one that does not answer in time, or while memory runs out faster, is frozen, or stopped if it cannot be. What it had proved stays (T3), and it goes back to its place in line with its booking raised to 1.25 times what it had reached.
   Without that last rule it starts again with the same wrong size and is stopped again.
