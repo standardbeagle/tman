@@ -3177,6 +3177,10 @@ There is no second scheduler: a machine's tman is the only one that admits work 
 
 ### 21.2 Services
 
+*Not built, measured first (25 December 2026).* The project with the most database tests already shares one server per engine and machine, gives each test its own database, starts the servers on demand and allows 500 connections.
+The Postgres servers' logs on four machines name no refused connection, and at most three of its runs were on one machine at once. MySQL and SQL Server were judged by the runs' own logs only, and one machine was not looked at.
+So counting connections would gain nothing today. What follows is the rule for the day a server does run out.
+
 testwalk already has Postgres and Keycloak this way: one container per host on loopback, a database per run cloned from a template, logins made on the host. That is kept and widened.
 
 - *Life.* Off, starting, healthy, idle, stopping. The first piece that needs it starts it. Nothing is given an address before the health check passes.
@@ -3193,6 +3197,18 @@ long as it lies there (P3). Stopping costs one piece. A piece that goes on, or r
 The model (`service`, `piece`, `connections`) must show: no connection held by a stopped piece, no service stopped under a running piece, no database used twice, and the variant that freezes instead must fail.
 
 ### 21.3 GitHub's machines as part of the pool
+
+*Not built, replayed first (25 December 2026, 4:00 AM to 6:50 PM, 2,755 runs).* A test, build or lint run of the public repository goes to GitHub after 5 minutes in our line. Hours waited by all runs:
+
+| Rule | no hosted machines | half of the possible runs were public when they queued | all of them were |
+|---|---|---|---|
+| as today | 611 | 359 | 229 |
+| whole runs on any machine, on fewer cores where needed | 247 | 182 | 145 |
+
+Fewer cores on our own machines bring about as much as GitHub's machines could at best. After them the hosted machines add less than the factor of two this replay can be trusted for, so they come after that step has been measured in service.
+Eight lanes do about as well as twenty. Assumed, not measured: 4 or 8 minutes of setup, cores 1.3 times slower, 3.5 of 4 cores usable. The replay starts with an empty line and is a third under the recorded waiting (931 h).
+It describes tman 0.28.8 only: for 0.29.0 the same replay shows two to four times the waiting that was recorded, so these hours rank the rules for that day and promise nothing for a later version.
+Only a commit that is already public when its run queues may go there. Unfinished work is never pushed for it.
 
 - *Which work.* Public repositories only. Contents are read-only, there are no secrets, and a fork's run gains nothing by it.
 - *How it takes pieces.* A job per lane of pieces, started with the list it is to run. Its results come back as the run's own artifacts, in the same form as ours, with commit and toolchain. A piece whose
