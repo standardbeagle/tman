@@ -548,6 +548,8 @@ public static partial class Program
                 if (await backInLine!()) continue;
                 // it ended while it waited: the log of what ran before is completed with that end
                 log?.Complete(record);
+                // what docker did not remove at the stop
+                Containers.AfterRun(record);
                 return Runner.ExitCodeFor(record);
             }
         }

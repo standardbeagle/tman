@@ -16,6 +16,7 @@ public sealed class StopOrderTests : IDisposable
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
     readonly string? _prevParent = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
     Process? _tman;
+    readonly Dictionary<string, string> _env = [];
 
     public StopOrderTests()
     {
@@ -46,6 +47,7 @@ public sealed class StopOrderTests : IDisposable
         };
         psi.Environment["TMAN_HOME"] = _home.Path;
         foreach (var name in TmanProcess.Inherited.Append(StopOrder.RestartVariable)) psi.Environment.Remove(name);
+        foreach (var (k, v) in _env) psi.Environment[k] = v;
         foreach (var a in (string[])["run", "--queue", "q", "--cores", "1", "--mem", "512m", .. extra, "--", "sh", "-c", script]) psi.ArgumentList.Add(a);
         _tman = AppHost.Start(psi);
         _tman.OutputDataReceived += (_, _) => { };
@@ -164,6 +166,29 @@ public sealed class StopOrderTests : IDisposable
         Leaves(occupant);
         Assert.Equal(0, Exit());
         Assert.True(File.Exists(File_("second")));
+    }
+
+    [UnixFact("runs sh and a docker script under the tman apphost")]
+    public async Task WhatDockerKeptAtTheStop_GoesWhenTheRunIsKilledInLine()
+    {
+        using var docker = new TempDir();
+        _env[Containers.EngineEnvVar] = docker.WriteScript("docker", ContainerRunTests.FakeDocker + "\n");
+        _env["FAKE_DOCKER_STATE"] = docker.Path;
+        docker.WriteFile("down", "");
+        Start(ContainerRunTests.LabelAContainer + "; touch first; sleep 60");
+        var first = await Await(r => r is { State: RunState.Running, ChildStartUtc: not null } && File.Exists(File_("first")));
+        Occupant();
+        StopOrder.Give(first.Id, "memory is short");
+        await Await(r => r.Id == first.Id && r is { State: RunState.Queued, Queue: "q" });
+        Assert.False(File.Exists(Path.Combine(docker.Path, "removed")));
+
+        // docker is back, and the backoff its silence began is up
+        File.Delete(Path.Combine(docker.Path, "down"));
+        File.Delete(Path.Combine(_home.Path, "runs", "containers.backoff"));
+        Assert.True(Reaper.KillRun(Store.Load(first.Id)!, "killed by test"));
+
+        Assert.Equal(Runner.ExitStoppedByTman, Exit());
+        Assert.True(File.Exists(Path.Combine(docker.Path, "removed")));
     }
 
     // 137 is also what a killed command leaves: there only the look before the kill tells whose end it was

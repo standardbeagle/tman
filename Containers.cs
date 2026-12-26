@@ -128,8 +128,11 @@ public static class Containers
         : run.OuterId is { Length: > 0 } outer && !outer.StartsWith(Nesting.PeerPrefix, StringComparison.Ordinal) ? outer
         : null;
 
-    /// <summary>A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything.</summary>
-    static bool HadAChild(RunRecord r) => r.Pid != 0 && !r.Hold;
+    /// <summary>
+    /// A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything. One that was stopped and ended in
+    /// line has no pid any more, and may have left something up (<see cref="AfterStop"/>).
+    /// </summary>
+    static bool HadAChild(RunRecord r) => (r.Pid != 0 || r.Stops is > 0) && !r.Hold;
 
     /// <summary>An ended run whose containers have not yet been looked for.</summary>
     internal static bool Unswept(RunRecord r) => r.IsFinished && !r.ContainersSwept && HadAChild(r);

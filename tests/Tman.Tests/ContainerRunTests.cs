@@ -24,7 +24,7 @@ public class ContainerRunTests : IDisposable
         _docker.Dispose();
     }
 
-    const string FakeDocker = """
+    internal const string FakeDocker = """
         #!/bin/sh
         state="$FAKE_DOCKER_STATE"
         echo "$*" >> "$state/calls"
@@ -47,7 +47,7 @@ public class ContainerRunTests : IDisposable
         """;
 
     /// <summary>The child's half of a fixture: label "its container" with the run it is part of.</summary>
-    const string LabelAContainer = "printf %s \"$TMAN_RUN_ID\" > \"$FAKE_DOCKER_STATE/label\"";
+    internal const string LabelAContainer = "printf %s \"$TMAN_RUN_ID\" > \"$FAKE_DOCKER_STATE/label\"";
 
     Dictionary<string, string> Env()
     {
