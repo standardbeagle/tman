@@ -3061,6 +3061,7 @@ the stops. Once the net has proved itself it should come down, one machine at a 
 - *The run comes back by itself, and tman does it:* the `tman run` that supervises it stays, takes its old place in line with 1.25 times what it had reached, and starts the same command with `TMAN_RESTART` set, which tells the test runner to go on from its notes.
   tman holds the place, the booking and the promise; fleet-run would join as a new run, and could not do it for one it did not start. fleet-run sees one run that takes longer. It acts only when the machine itself is gone.
   Only a run that follows its room file comes back like this, for only its command is known to go on where it was.
+- *The limits it is judged by* are the machine config's when it joins the line again, not those of its first start.
 - *Its clocks.* `max-time` counts all its starts together, without the waits between them. `queue-timeout` never ends a run that was given back: it would lose its place for having made room.
 - *Promised for its size:* only when no other run may give way, at most once, and it keeps its place and its promise. Having just started it has worked least, so the usual choice would take the one that waited longest, every time.
 - *The record.* Two lines in the stop log with the run's id: one before the stop, one with what came of it (ended, frozen, no answer). After a crash between them the first alone says that a stop was meant.

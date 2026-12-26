@@ -579,6 +579,13 @@ public static class Admission
         // waiter follows the file only to say what changed and to keep its own queue-timeout: the
         // arbiter (see Arbiter) judges every pass by the file as it is
         var live = new LiveQueue(queue);
+        // the caller of a run that was stopped read the queue before its first start, hours ago perhaps. A follower takes what it is given for
+        // the file as it is, so it would pass the whole line by the old budget until the next edit
+        if (again && LiveQueue.ForArbiter(queue.Name) is { } fresh)
+        {
+            (live, queue) = (fresh, fresh.Queue);
+            cost = WithinBudget(cost, queue);
+        }
         record.Queue = queue.Name;
         if (!again || record.QueuedUtc is null) record.QueuedUtc = Clock.UtcNow;
         record.AdmittedCores = cost.Cores;

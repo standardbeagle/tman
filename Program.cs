@@ -531,7 +531,7 @@ public static partial class Program
                     // in no queue yet, so the next start cannot meet them
                     Containers.AfterStop(record);
                     // it keeps its project's slot in line, as at first: taken after the room, it could wait for the slot of one that waits for that room
-                    var again = Admission.WithinBudget(cost with { Cores = record.AdmittedCores ?? cost.Cores, MemMb = record.AdmittedMemMb ?? cost.MemMb }, queue.Queue);
+                    var again = cost with { Cores = record.AdmittedCores ?? cost.Cores, MemMb = record.AdmittedMemMb ?? cost.MemMb };   // cut to the budget as it is then
                     return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also), again: true);
                 };

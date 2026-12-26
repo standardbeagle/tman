@@ -134,6 +134,26 @@ public sealed class StopOrderTests : IDisposable
     }
 
     [UnixFact("runs a shell script under the tman apphost")]
+    public async Task AQueueMadeSmallerWhileItRan_IsWhatAStoppedRunIsJudgedBy()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 2\n    mem 2g\n}\n");
+        Start(FirstSleepsThenPasses);
+        var first = await Await(r => r is { State: RunState.Running, ChildStartUtc: not null } && File.Exists(File_("first")));
+        var occupant = Occupant();   // beside it: there is room for both
+        _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 1\n    mem 1g\n}\n");
+        StopOrder.Give(first.Id, "memory is short");
+        await Await(r => r.Id == first.Id && r.Stops == 1);
+
+        await Task.Delay(2000);
+        Assert.False(File.Exists(File_("second")), "it started beside the other run, past the queue's one core");
+        Assert.Equal((RunState.Queued, "q"), (Store.Load(first.Id)!.State, Store.Load(first.Id)!.Queue));
+
+        Leaves(occupant);
+        Assert.Equal(0, Exit());
+        Assert.True(File.Exists(File_("second")));
+    }
+
+    [UnixFact("runs a shell script under the tman apphost")]
     public async Task AKillWhileItWaits_IsTheEnd_AndNotTheCancelOfARunThatNeverStarted()
     {
         var (first, _, _) = await Stopped();
