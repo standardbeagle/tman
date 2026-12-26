@@ -19,7 +19,7 @@ public sealed class Shortage
 /// <c>pressure.jsonl</c>: nothing is asked. The record is to show, before anything acts on it, how often that would happen, whom it
 /// would meet and what would be lost. With `take-back "ask"` a run that follows its <see cref="RoomFile"/> is asked for its room, and
 /// gets it again in the look that finds the shortage over, before anything new is let in. With `take-back "stop"` one that gave no answer
-/// is stopped and goes on later (<see cref="StopOrder"/>). Nothing is frozen.
+/// is stopped and goes on later (<see cref="StopOrder"/>), but only while jobs here wait on memory: a closed floor is a forecast. Nothing is frozen.
 /// <para>
 /// Only a test run an agent started may be named: it can be run again. Never a hold, a service, a run its owner reserved room for or
 /// that the user started now, an exclusive run, one nested in another, or one whose kind of work is not known.
@@ -116,7 +116,7 @@ static class TakeBack
         var first = shortage.LastUtc is null;
         shortage.LastUtc = now;
         // before another is asked: that one would need its two minutes too, and memory has been short for as long already
-        if (Choose(all.Where(r => MayBeStopped(r, all, shortage, switches)), [], left) is { } last && Stop(s, last, left, now)) return;
+        if (Choose(all.Where(r => MayBeStopped(r, all, s, shortage, switches)), [], left) is { } last && Stop(s, last, left, now)) return;
         if (Choose(all.Where(r => MayBeAsked(r, all, switches, now)), [], left) is not { } c)
         {
             if (first) Nobody("no run here may be asked for its room, or none follows its room file", true, s, all, left, now);
@@ -149,10 +149,11 @@ static class TakeBack
     /// Whether it may be stopped now: it was asked in this shortage and gave no answer, and a process of it follows its room file still, for only
     /// such a command is known to go on where it was. Its tman can take it back into line, and it was stopped less than
     /// <see cref="StopOrder.Most"/> times. Only where shortage keeps the line shut (`pressure "on"`, `floor "on"`): else it comes back at once,
-    /// into the same shortage.
+    /// into the same shortage. And only while jobs wait on memory: a floor that closed foresees a minute of growth that mostly does not come, which is
+    /// reason enough to ask and to start nothing, not to undo work.
     /// </summary>
-    static bool MayBeStopped(RunRecord r, IReadOnlyCollection<RunRecord> all, Shortage shortage, Config.Switches on) =>
-        on is { TakeBackStops: true, Pressure: Config.Switch.On, Floor: Config.Switch.On }
+    static bool MayBeStopped(RunRecord r, IReadOnlyCollection<RunRecord> all, PressureState s, Shortage shortage, Config.Switches on) =>
+        s.Memory && on is { TakeBackStops: true, Pressure: Config.Switch.On, Floor: Config.Switch.On }
         && shortage.Silent.Contains(r.Id) && MayEverBeAsked(r, on) && MayGiveWay(r) && !KeepsASlot(r) && !OwnerWaits(r.OuterId, all) && !OwnerWaits(r.ProvenWithin, all)
         && r.CanGoOnLater == true && (r.Stops ?? 0) < StopOrder.Most && StopOrder.Read(r.Id) is null && RoomFile.Follows(r);
 

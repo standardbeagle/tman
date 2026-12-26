@@ -3095,7 +3095,7 @@ Before either acts, the numbers of the watching step are looked at.
 - `INV-R1` stays, with one more cause: a run is stopped or frozen for memory, never to give another its place. INV-S2, INV-F1 to F3, INV-I1 to I4, INV-D1 to D4 are untouched, and so are the promises, but for the one stop of a run promised for its size, which keeps its promise: T2 only takes work
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
-- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
+- Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its twelve variants, each without one rule, must fail
   (`take-back-unprotected.sh`). Asking and stopping are built and off (below, each with a model of its own); freezing is not built.
 
 **Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
@@ -3112,6 +3112,9 @@ The room comes back in the look that finds the shortage over, before the line is
 **Built, and off: stop** (`take-back "stop"`; `StopOrder.cs`). It asks as above. A run that still holds most of its room after 2 min is stopped, before another is asked. What the text above did not say:
 
 - *Only where the line stays shut.* `pressure` and `floor` must be `on`: with gates that only observe, the stopped run comes back at once into the same shortage.
+- *Only while jobs wait on memory.* The floor closes on a forecast, a minute of growth, and the forecast mostly does not come true: on the 32-core machine it shut 67 times in a day,
+  and in none of 91 closings over 43 h did use reach the limit within 2.5 min (23.6 of 26.8 GB at most; some of that because it shut). So a shut floor asks, which costs a wait, and starts nothing;
+  a stop, which costs work, needs the shortage itself. A run that was asked early has had its 2 min by then and is stopped at once.
 - *Twice at most*, so that a run ends some day. In one that comes back nothing is counted from before: it is asked again before it is stopped again.
 - *Still following.* The tests may be over and the command at its next step. A run in which nothing follows the file any more is not stopped.
 - *It keeps its project's slot* (`max-parallel`) in line, as every run does. Given back and taken again after the room, it could wait for the slot of a run that waits for that room.

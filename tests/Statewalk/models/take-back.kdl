@@ -9,6 +9,7 @@
 // The rules, each needed (take-back-unprotected.sh takes one away at a time, and the check must then fail):
 //   while a run is frozen, nobody else starts by measured room: the room it left is the room it comes back to   (INV-T1)
 //   a frozen run can always be stopped; it never waits for a thaw that cannot come                                (INV-T2)
+//   a run is stopped or frozen only while jobs wait on memory: a floor that closed is a forecast, enough to ask and to start nothing
 //   a stop leaves the notes alone                                                                                (INV-T3)
 //   of two runs that would go on from the same notes one does, also when the lost machine comes back             (INV-T5)
 //   a run that holds a counted slot (a database) is stopped, never frozen or left waiting: it would keep it from others
@@ -24,15 +25,23 @@ actor "work" role="work"
 
 machine "Memory" {
     state "Enough" initial=#true terminal=#true
-    state "Short" terminal=#true observe="§7 A3's trigger"
+    state "Near" terminal=#true observe="the floor is shut: a minute of growth would not fit"
+    state "Short" terminal=#true observe="§7 A3's trigger: jobs wait on memory"
     instance "mem"
-    action "runsShort" environment=#true {
+    action "floorShuts" environment=#true {
         requires "r is Runs"
-        move from="Enough" to="Short"
+        move from="Enough" to="Near"
         roles "work"
     }
-    action "eases" environment=#true description="something ended by itself" {
+    action "runsShort" environment=#true {
+        requires "r is Runs or r is Asked"
+        move from="Enough" to="Short"
+        move from="Near" to="Short"
+        roles "work"
+    }
+    action "eases" environment=#true description="something ended by itself, or the growth did not come" {
         move from="Short" to="Enough"
+        move from="Near" to="Enough"
         roles "work"
     }
 }
@@ -49,6 +58,7 @@ machine "Run" {
     state "Done" terminal=#true observe="came to its end"
     state "KeepsASlot" terminal=#true observe="witness: frozen or left waiting with a counted slot"
     state "StoppedAThirdTime" terminal=#true observe="witness"
+    state "StoppedOnAForecast" terminal=#true observe="witness: no job waited on memory"
     state "AskedBeforeAnother" terminal=#true observe="witness: promised for its size, and asked though another could give way"
     state "AskedAgain" terminal=#true observe="witness: promised for its size, and asked a second time"
     instance "r"
@@ -59,7 +69,7 @@ machine "Run" {
         roles "pass"
     }
     action "asked" {
-        requires "mem is Short and not (book is RaisedTwice) and not (size is Promised and o is Runs) and not (size is PromisedAndAsked)"
+        requires "(mem is Near or mem is Short) and not (book is RaisedTwice) and not (size is Promised and o is Runs) and not (size is PromisedAndAsked)"
         move from="Runs" to="Asked" {
             effect machine="Size" from="Promised" to="PromisedAndAsked"
         }
@@ -69,6 +79,7 @@ machine "Run" {
         requires "not (slot is Held)"
         move from="Asked" to="Small" {
             effect machine="Memory" from="Short" to="Enough"
+            effect machine="Memory" from="Near" to="Enough"
         }
         roles "work"
     }
@@ -117,6 +128,11 @@ machine "Run" {
         move from="Asked" to="KeepsASlot"
         roles "pass"
     }
+    action "stoppedOnAForecast" description="witness: only a rule that takes a shut floor for a shortage enables this" {
+        requires "not (mem is Near) and mem is Near"
+        move from="Asked" to="StoppedOnAForecast"
+        roles "pass"
+    }
     action "stoppedAThirdTime" description="witness: only a rule that chooses the same run for ever enables this" {
         requires "mem is Short and not (book is RaisedTwice) and book is RaisedTwice"
         move from="Runs" to="StoppedAThirdTime"
@@ -136,11 +152,13 @@ machine "Run" {
         move from="Runs" to="Done" {
             effect machine="Notes" from="Some" to="None"
             effect machine="Memory" from="Short" to="Enough"
+            effect machine="Memory" from="Near" to="Enough"
             effect machine="Slot" from="Held" to="Free"
         }
         move from="Asked" to="Done" {
             effect machine="Notes" from="Some" to="None"
             effect machine="Memory" from="Short" to="Enough"
+            effect machine="Memory" from="Near" to="Enough"
             effect machine="Slot" from="Held" to="Free"
         }
         roles "work"
@@ -252,6 +270,7 @@ machine "Host" {
             effect machine="Run" from="Back" to="Gone"
             effect machine="Run" from="Waits" to="Gone"
             effect machine="Memory" from="Short" to="Enough"
+            effect machine="Memory" from="Near" to="Enough"
             effect machine="Slot" from="Held" to="Free"
             effect machine="Frost" from="Young" to="None"
             effect machine="Frost" from="Old" to="None"
@@ -309,6 +328,7 @@ invariant "one-has-the-run" "not ((q is GoesOn or q is RunsAll) and not (r is Mo
 invariant "no-slot-is-kept-by-a-run-that-does-nothing" "not (r is KeepsASlot) and not ((r is Frozen or r is Small or r is Back) and slot is Held)"
 invariant "booked-larger-after-a-stop" "r is Back => not (book is Predicted)"
 invariant "not-stopped-for-ever" "not (r is StoppedAThirdTime)"
+invariant "stopped-only-when-short" "not (r is StoppedOnAForecast)"
 invariant "promised-is-asked-last" "not (r is AskedBeforeAnother)"
 invariant "promised-is-asked-once" "not (r is AskedAgain)"
 invariant "promise-stays" "not (size is Ordinary) => promise is Given"
