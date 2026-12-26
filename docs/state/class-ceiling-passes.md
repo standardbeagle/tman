@@ -5,8 +5,8 @@ The class's ceiling as the passes decide it (RunClass.Blocker, RunClass.HeldWait
 judging its own line, with the code's own rules as the guards, written as the arithmetic the code does (a member's charge in units;
 `have` is what the class's admitted members are charged). class-ceiling.kdl states what a class guarantees; this model is how the
 passes keep it. Its invariants are about states that other actions reach on their own; no guard here mentions an invariant's bad
-state, so a rule that lets one in is caught, and every action is reachable (class-ceiling-passes-unprotected.sh refuses a protected
-model with an action no reachable state enables). docs/design/scheduling.md §6.1, "Why the model missed them".
+state, so a rule that lets one in is caught, and every action is reachable. docs/design/scheduling.md §6.1, "Why the model missed them".
+The variants at the end each put one rule back as the code had it before the reviews of #113.
 
 Class A, ceiling 3: a member d of 2 units in queue x that ages past backfill-until (B), and two members of 1 unit in queue y. Only
 y's pass admits s1/s2 and only x's pass admits d, and either pass may come first. Once d is past B and the class has had room for it,
@@ -21,62 +21,19 @@ while a verdict about it stands, and the invariants read the verdict against the
 ## Machines
 ```mermaid
 stateDiagram-v2
-    %% class-ceiling-passes: machine Drainer
-    [*] --> Young
-    Young --> PastB : ages by work
-    PastB --> Owed : owes by work [count(Small, Admitted) + 2 <= 3]
-    Young --> Admitted : admitYoungD by passX [count(Small, Admitted) + 2 <= 3]
-    Owed --> Admitted : admitOwedD by passX [count(Small, Admitted) + 2 <= 3]
-    Admitted --> Young : endsD by work
-    Young --> [*]
+    %% class-ceiling-passes: machine Member
+    [*] --> Waits
+    PastB --> Owed : owes by work [fits]
+    Stamped --> Waits : lapses by work
+    Admitted --> Waits : ends by work [not judged and not stamped]
+    Waits --> PastB : ages by work when self is Waits and kind == ages
+    Waits --> Admitted : admit by pass [fits and not judged] when self is Waits and kind != reserves and not stamped and not owedRoom
+    Waits --> Stamped : stamp by pass [fits and not judged] when self is Waits and kind == reserves
+    Stamped --> Admitted : admit by pass [fits and not judged] when self is Stamped or self is Owed
+    Owed --> Admitted : admit by pass [fits and not judged] when self is Stamped or self is Owed
+    Waits --> [*]
     PastB --> [*]
     Owed --> [*]
-    Admitted --> [*]
-
-```
-
-```mermaid
-stateDiagram-v2
-    %% class-ceiling-passes: machine Small
-    [*] --> Waits
-    Waits --> Admitted : admitS by passY [count(Small, Admitted) + count(Drainer, Admitted) + count(Drainer, Admitted) + 1 <= 3 and not ((d is PastB or d is Owed) and count(Small, Admitted) + 2 + 1 > 3)]
-    Admitted --> Waits : endsS by work
-    Waits --> [*]
-    Admitted --> [*]
-
-```
-
-```mermaid
-stateDiagram-v2
-    %% class-ceiling-passes: machine Keeper
-    [*] --> Waits
-    Waits --> Admitted : admitK by passQ [not (n is ToldBehind) and not (r is Stamped) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3]
-    Admitted --> Waits : endsK by work [not (n is ToldBehind) and not (r is Stamped)]
-    Waits --> [*]
-    Admitted --> [*]
-
-```
-
-```mermaid
-stateDiagram-v2
-    %% class-ceiling-passes: machine Joint
-    [*] --> Waits
-    Waits --> Admitted : admitJ by passJoint [not (n is ToldBehind) and not (r is Stamped) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3]
-    Admitted --> Waits : endsJ by work [not (n is ToldBehind) and not (r is Stamped)]
-    Waits --> [*]
-    Admitted --> [*]
-
-```
-
-```mermaid
-stateDiagram-v2
-    %% class-ceiling-passes: machine Reserver
-    [*] --> Waits
-    Waits --> Stamped : stampR by passQ [not (n is ToldBehind) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3]
-    Stamped --> Admitted : admitR by passQ [not (n is ToldBehind) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3]
-    Admitted --> Waits : endsR by work [not (n is ToldBehind)]
-    Stamped --> Waits : lapsesR by work
-    Waits --> [*]
     Stamped --> [*]
     Admitted --> [*]
 
@@ -84,25 +41,20 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    %% class-ceiling-passes: machine Queue
-    [*] --> Room
-    Room --> Full : fills by work [not (n is ToldBehind)]
-    Full --> Room : frees by work [not (n is ToldBehind)]
-    Room --> [*]
-    Full --> [*]
-
-```
-
-```mermaid
-stateDiagram-v2
     %% class-ceiling-passes: machine Other
     [*] --> Behind
-    Behind --> Admitted : admitN by passQ [q is Room and not (j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3)]
-    Behind --> Told : tellN by passQ [q is Full]
-    Behind --> ToldBehind : tellNBehindJ by passQ [q is Room and j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3]
-    Told --> Behind : againN by work
-    ToldBehind --> Behind : againNBehind by work
-    Admitted --> Behind : endsN by work
+    Admitted --> Behind : ends by work
+    Behind --> Behind : fills by work when room and not (self is ToldBehind)
+    Behind --> ToldBehind : judge by pass [self is Behind] when heldUp
+    Behind --> Admitted : judge by pass [self is Behind]
+    Behind --> Behind : frees by work when not room and not (self is ToldBehind)
+    Behind --> Told : judge by pass [self is Behind] when not room
+    ToldBehind --> Behind : again by work when self in (Told, ToldBehind)
+    Admitted --> Admitted : fills by work when room and not (self is ToldBehind)
+    Told --> Told : frees by work when not room and not (self is ToldBehind)
+    Told --> Behind : again by work when self in (Told, ToldBehind)
+    Admitted --> Admitted : frees by work when not room and not (self is ToldBehind)
+    Told --> Told : fills by work when room and not (self is ToldBehind)
     Behind --> [*]
     Admitted --> [*]
     Told --> [*]
@@ -113,107 +65,44 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling-passes (fixture ci-class-passes)
-actors: passX (passX), passY (passY), passQ (passQ), passJoint (passJoint), work (work)
+actors: pass (pass), work (work)
 
-machine Drainer (instances d)
+machine Member (instances d, s1, s2, k, j, r)
   observable states:
-    Young [terminal]: a member of 2 units waiting in queue x, younger than backfill-until
+    Waits [terminal]: a member waiting in its queue's line, younger than backfill-until
     PastB [terminal]: still waiting, past backfill-until
-    Owed [terminal]: past backfill-until, and the class has had room for it since: x's next pass admits it
-    Admitted [terminal]: admitted by x's pass
+    Owed [terminal]: past backfill-until, and the class has had room for it since: its queue's next pass admits it
+    Stamped [terminal]: stamped the queue's reservation holder by this pass (its lapse clock runs; notes name it)
+    Admitted [terminal]: admitted by its queue's pass: its units of the class
+  data:
+    class (choice, initially 'A'): (not stated in the model)
+    units (int, initially 1): (not stated in the model)
+    queue (choice, initially 'x'): the queue whose pass judges it
+    kind (choice, initially 'plain'): ages: waits past backfill-until; joint: also books a slot of r, so only the joint pass admits it; reserves: started with --reserve
+  rule owed-member-fits: self is Owed => fits
+  rule held-member-holds-no-reservation: self is Stamped => fits
   actions:
     ages (by work) [environment]: it waits past backfill-until
-      moves: Young -> PastB
+      case self is Waits and kind == ages: to PastB
     owes (by work) [environment]: room for it comes back, a member having ended
       moves: PastB -> Owed
-      requires: count(Small, Admitted) + 2 <= 3
-    admitYoungD (by passX): x's pass: have + 2 <= 3
-      moves: Young -> Admitted
-      requires: count(Small, Admitted) + 2 <= 3
+      requires: fits
+    admit (by pass): its queue's pass: have + units <= 3, and the room kept for a member past backfill-until
+      case self is Stamped or self is Owed: to Admitted
+      case self is Waits and kind != reserves and not stamped and not owedRoom: to Admitted
+      requires: fits and not judged
       refusals: (not stated in the model)
       controls: (not stated in the model)
-    admitOwedD (by passX): x's pass: have + 2 <= 3
-      moves: Owed -> Admitted
-      requires: count(Small, Admitted) + 2 <= 3
+    stamp (by pass): q's pass stamps it the holder: it is the first reserver in the line less the class-held
+      case self is Waits and kind == reserves: to Stamped
+      requires: fits and not judged
       refusals: (not stated in the model)
       controls: (not stated in the model)
-    endsD (by work) [environment]: and the next member like it joins x's line
-      moves: Admitted -> Young
-
-machine Small (instances s1, s2)
-  observable states:
-    Waits [terminal]: a member of 1 unit waiting in queue y
-    Admitted [terminal]: admitted by y's pass
-  actions:
-    admitS (by passY): y's pass
-      moves: Waits -> Admitted
-      requires: count(Small, Admitted) + count(Drainer, Admitted) + count(Drainer, Admitted) + 1 <= 3 and not ((d is PastB or d is Owed) and count(Small, Admitted) + 2 + 1 > 3)
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    endsS (by work) [environment]: and the next member like it joins y's line
-      moves: Admitted -> Waits
-
-machine Keeper (instances k)
-  observable states:
-    Waits [terminal]: a member of 2 units, in line
-    Admitted [terminal]: admitted: 2 units of class B
-  actions:
-    admitK (by passQ): q's pass: have + 2 <= 3
-      moves: Waits -> Admitted
-      requires: not (n is ToldBehind) and not (r is Stamped) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    endsK (by work) [environment]: and the next member like it joins the line
-      moves: Admitted -> Waits
-      requires: not (n is ToldBehind) and not (r is Stamped)
-
-machine Joint (instances j)
-  observable states:
-    Waits [terminal]: a member of 2 units in q that also books a slot of r; only the joint pass admits it
-    Admitted [terminal]: admitted by the joint pass
-  actions:
-    admitJ (by passJoint): the joint pass: have + 2 <= 3
-      moves: Waits -> Admitted
-      requires: not (n is ToldBehind) and not (r is Stamped) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    endsJ (by work) [environment]: and the next joint member joins the line
-      moves: Admitted -> Waits
-      requires: not (n is ToldBehind) and not (r is Stamped)
-
-machine Reserver (instances r)
-  observable states:
-    Waits [terminal]: a member of 2 units with --reserve, waiting
-    Stamped [terminal]: stamped the queue's reservation holder by this pass (its lapse clock runs; notes name it)
-    Admitted [terminal]: admitted
-  actions:
-    stampR (by passQ): q's pass stamps it the holder: it is the first reserver in the line less the class-held
-      moves: Waits -> Stamped
-      requires: not (n is ToldBehind) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    admitR (by passQ): q's pass: have + 2 <= 3
-      moves: Stamped -> Admitted
-      requires: not (n is ToldBehind) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    endsR (by work) [environment]: it ends, and the next reserver joins the line
-      moves: Admitted -> Waits
-      requires: not (n is ToldBehind)
-    lapsesR (by work) [environment]: the next pass judges it again, or its reservation lapses
+    lapses (by work) [environment]: the next pass judges it again, or its reservation lapses
       moves: Stamped -> Waits
-
-machine Queue (instances q)
-  observable states:
-    Room [terminal]: q's own budget has room for n
-    Full [terminal]: q's own budget has none
-  actions:
-    fills (by work) [environment]: other work takes q's room
-      moves: Room -> Full
-      requires: not (n is ToldBehind)
-    frees (by work) [environment]: and gives it back
-      moves: Full -> Room
-      requires: not (n is ToldBehind)
+    ends (by work) [environment]: and the next member like it joins the line
+      moves: Admitted -> Waits
+      requires: not judged and not stamped
 
 machine Other (instances n)
   observable states:
@@ -221,31 +110,24 @@ machine Other (instances n)
     Admitted [terminal]: admitted
     Told [terminal]: told to wait: q has no room
     ToldBehind [terminal]: told to wait behind j, which is ahead of it in the line q's pass sees and fits q
+  data:
+    room (bool, initially true): q's own budget has room for n
+    behind (choice, initially 'j'): (not stated in the model)
+  rule nonmember-not-held-by-class: self is ToldBehind => behind.fits
   actions:
-    admitN (by passQ): q's pass: room, and j is not ahead of it in the line it sees
-      moves: Behind -> Admitted
-      requires: q is Room and not (j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3)
+    fills (by work) [environment]: other work takes q's room
+      case room and not (self is ToldBehind): set room false
+    frees (by work) [environment]: and gives it back
+      case not room and not (self is ToldBehind): set room true
+    judge (by pass): q's pass: no room, or j is ahead of it in the line it sees and fits q, or it is admitted
+      case not room: to Told
+      case heldUp: to ToldBehind
+      else: to Admitted
+      requires: self is Behind
       refusals: (not stated in the model)
       controls: (not stated in the model)
-    tellN (by passQ): q's pass: no room
-      moves: Behind -> Told
-      requires: q is Full
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    tellNBehindJ (by passQ): q's pass: j is ahead of it in the line it sees, and fits q
-      moves: Behind -> ToldBehind
-      requires: q is Room and j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3
-      refusals: (not stated in the model)
-      controls: (not stated in the model)
-    againN (by work) [environment]: the next pass judges it again
-      moves: Told -> Behind
-    againNBehind (by work) [environment]: the next pass judges it again
-      moves: ToldBehind -> Behind
-    endsN (by work) [environment]: it ends, and the next non-member joins
+    again (by work) [environment]: the next pass judges it again
+      case self in (Told, ToldBehind): to Behind
+    ends (by work) [environment]: it ends, and the next non-member joins
       moves: Admitted -> Behind
-
-rules:
-  owed-member-fits: not (d is Owed and count(Small, Admitted) + 2 > 3)
-  nonmember-not-held-by-class: not (n is ToldBehind and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 > 3)
-  held-member-holds-no-reservation: not (r is Stamped and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 > 3)
 ```

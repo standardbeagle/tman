@@ -41,24 +41,7 @@ EOF
     echo "class-ceiling-passes-unprotected: $name: failed, but not on $invariant:" >&2; printf '%s\n' "$out" >&2; failed=1
   fi
 }
-# the drain as it was: a past-B member counted only while it did not fit (have + need(d) > ceiling), so once room came back, y's pass
-# admitted its own next member into it before x's pass came
-variant class-ceiling-passes cross-queue-drain owed-member-fits \
-  'count(Small, Admitted) + 2 + 1 > 3' \
-  'count(Small, Admitted) + 2 > 3'
-# the line as it was: classBlocked held only waiters this pass judged, and q's own pass leaves a joint member to the joint pass unjudged,
-# so the joint member stayed in the line n was judged against, its class holding it or not
-variant class-ceiling-passes joint-unjudged nonmember-not-held-by-class \
-  'requires "q is Room and not (j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3)"' \
-  'requires "q is Room and not (j is Waits)"' \
-  'requires "q is Room and j is Waits and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Reserver, Admitted) + count(Reserver, Admitted) + 2 <= 3"' \
-  'requires "q is Room and j is Waits"'
-# the holder as it was: stamped over every waiter, before any class was judged
-variant class-ceiling-passes held-reserver held-member-holds-no-reservation \
-  'requires "not (n is ToldBehind) and count(Keeper, Admitted) + count(Keeper, Admitted) + count(Joint, Admitted) + count(Joint, Admitted) + 2 <= 3"
-        move from="Waits" to="Stamped"' \
-  'requires "not (n is ToldBehind)"
-        move from="Waits" to="Stamped"'
+# class-ceiling-passes declares its own three variants (statewalk check --variants)
 # a hold's job's run, not known as the hold's work: held for the past-B member as any member is (the first review's drain, and the
 # room kept for it since), it waits on h, h on p's room, p on it
 variant class-ceiling-children job-run-drained deadlock \
