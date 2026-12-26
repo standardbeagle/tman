@@ -117,6 +117,7 @@ tman init --shims --gitignore
 | `--reserve` | off | drain the queue for this run now, not after the starvation bound: no later run is admitted ahead of it unless its history says it ends before this run could start. One reservation per queue; it lapses after 30 min. See [Reservations](#reservations) |
 | `--service` | off | a long-lived run (a dev server, a watcher): it books its cost in the queue like a `tman hold`, so it never holds back an exclusive or a starving run, which cannot wait for it to end |
 | `--restart R` | never | with `--service`, when tman starts it again: `always`, or `on-failure` (an exit other than 0, a signal, max-time, stall, a memory kill). See [Services that are started again](#services-that-are-started-again) |
+| `--recycle-after T`, `--recycle-mem M`, `--recycle-growth P%`, `--recycle-stall T`, `--health CMD` | — | with `--service`, stop it and start it anew in the same run when it is old, holds too much memory, grows, stands still or fails its health command. With `--health-every T` (30s), `--health-fails N` (3), `--recycle-window 02:00-05:00` and `--recycle-wait T` (1h). See [Services that are recycled](#services-that-are-recycled) |
 | `--label K=V` | — | file the run under scope `K=V`; repeatable. `TMAN_LABELS="k=v,k=v"` in the environment does the same for every tman a shell starts, so a supervisor sets it once in an agent's environment and every run in that turn carries its task, step and attempt without the commands changing; a flag wins a key both name. The run hands the merged set to its children as `TMAN_LABELS`, so a nested run carries its parent's scope. A key is letters, digits, `_`, `-` or `.`; a value is non-empty and holds no comma. A label tman cannot read refuses the run with exit 127. `tman list` and `tman queue` filter by labels |
 
 Cap precedence: CLI flags > alias block > `defaults` block > built-ins.
@@ -1690,6 +1691,30 @@ id, record and booking, so the queue does not give its room away between two sta
   scope of its own (Linux: `limit-mem`, or a queue that limits runs to their booking) that is every process of it. Elsewhere it is what still holds the
   command's output; a process that let go of it can stay.
 
+### Services that are recycled
+
+A service that leaks or gets stuck can be stopped and started anew before it does harm, whatever its `--restart` says: it gets its stop grace, and the run, its id and its
+booking stay. Each of these is off until it is set, on the command line or without the dashes in an alias's block:
+
+- `--recycle-after 24h`: it has run that long.
+- `--recycle-growth 50%`: the least memory it held over 10 minutes is that much, and at least 32 MB, over the least of its first 10 minutes (counted from 5 minutes after
+  its start). Ups and downs do not count, only what never comes back down.
+- `--recycle-mem 1g`: its process tree holds more than that. Set it above what the service needs when it is well.
+- `--recycle-stall 10m`: no output and no work for that long. It replaces `--stall` for the run.
+- `--health "curl -fs localhost:8080/up"`: the command, run in a shell in the service's directory, failed 3 times in a row (`--health-fails`). It is asked every 30 s
+  (`--health-every`), first that long after the start, and fails when it exits with anything but 0 or takes longer than the time between two, at most 30 s.
+
+Memory, stall and health act at once. Age and growth wait for a minute without output or work, at most an hour (`--recycle-wait`). With `--recycle-window 02:00-05:00`, in the
+machine's own time, they also wait for that window, and go in its last minute at the latest.
+
+A service that logs each request its health command makes is never quiet for a minute: age and growth then wait the whole `--recycle-wait`, and `--recycle-stall` does not
+see it stand still.
+
+A recycling is no crash. But one for memory, stall or health within 10 minutes of the start counts as one, with the waits and the crash loop above, even under
+`--restart never`. Three starts in a row in which the health command did not pass once are a crash loop too, however long they took. When the start after a recycling
+fails, it is tried again like a crash, whatever the rule. Three recyclings for memory or growth within 24 hours are reported as `leak`.
+`tman restart` starts all these counts over.
+
 ## Reports for another program
 
 `tman list --json` prints the run store as one document a supervisor reads instead of tman's
@@ -1726,13 +1751,17 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `features`, beside `runs` (and in `tman queue --json`), has a word for each part a caller may build on; an older tman has no such list.
   `stop-grace`: `--stop-grace`, `kill --now`, and the two fields below.
   `restart`: `--restart`, `tman restart`, and `supervised`.
+  `recycle`: `--recycle-…`, `--health`, and in `supervised` `recycles`, `lastRecycle` and `leak`.
 - `stopGraceSeconds` is what the command gets before a kill. `stop` is `null` until it is asked to end, then `askedAt`, `killsAt`, `reason` and
   `outcome`: `null` while it has time, `ended` when it left by itself, `killed` when it had to be ended.
-- `supervised` is `null` unless the run was started with `--service`. `state`: `running`, `stopping`, `waiting-to-restart` (the run's `state` stays `running`
+- `supervised` is `null` unless the run was started with `--service`. `state`: `running`, `stopping`, `recycling` (from the stop until the next start), `waiting-to-restart` (the run's `state` stays `running`
   and its `pid` is 0), and at the end `stopped` (`tman kill`, Ctrl+C), `crash-looping`, or `ended` (its rule asks for no restart, or tman itself was told to end or died);
-  `null` while it waits in its queue. `restart` is the rule, `restarts` the starts after the first, `restartAt` when the next one is due, `crashes` those of the last
+  `null` while it waits in its queue. `restart` is the rule, `restarts` the starts after the first that were no recycling, `restartAt` when the next one is due, `crashes` those of the last
   10 minutes. `lastExit`: `at`, `exitCode`, `reason` and `output`, the last lines the command said (8 lines, 1,200 characters), exactly as it said them:
   a secret in them is still in them. `startedAt` stays the first start; `restartedAt` is the latest.
+  `recycles` counts the recyclings; `lastRecycle` has `at`, `reason` (`age`, `memory`, `growth`, `stall`, `health`), `memBeforeMb`, and `memAfterMb`, what the next
+  start held after a minute (`null` until then). `leak` is `null` until there were three for memory or growth in a day: `at`, `reason`, `mbPerHour`. It keeps its `at`, so
+  a reader can tell it once.
 - `endReason`, `null` while the run is live: `exit` (the child exited; `exitCode` is its code),
   `max-time`, `stall`, `mem` (max-mem or limit-mem, named in `culledBy`), `cpu` (max-cpu culled it),
   `queue-timeout`, `too-large` (a hold refused because it asks for more memory than the machine could

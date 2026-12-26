@@ -67,6 +67,15 @@ public static class Help
                               waits over. Three such ends within 10m are a crash loop, which ends
                               the run. TMAN_RESTART=1 is set for every start after the first.
                               `restart "always"` in an alias's block does the same
+          --recycle-after T   with --service, whatever its --restart: stop it and start it anew in the
+          --recycle-mem M     same run once it has run for T; once its tree holds more than M; once the
+          --recycle-growth P%  least it holds in 10m is P% over what it was at first; once it was silent
+          --recycle-stall T   and idle for T (instead of --stall); or once CMD, asked every 30s in a
+          --health CMD        shell, failed 3 times in a row (--health-every T, --health-fails N).
+                              Not a crash, but one within 10m of its start counts as one, except for
+                              its age. Age and growth wait up to 1h (--recycle-wait T) for a minute
+                              without work or output, inside --recycle-window 02:00-05:00 if given
+                              (local time). The same words, without dashes, in an alias's block
           --cores N           the run's expected cores: a floor under what the queue has measured
                       for this command (an alias's `cores`), so a first run books its cost
           --mem M             the run's expected memory, a floor the same way (4096, 2g)
