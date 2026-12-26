@@ -128,8 +128,11 @@ public static class Containers
         : run.OuterId is { Length: > 0 } outer && !outer.StartsWith(Nesting.PeerPrefix, StringComparison.Ordinal) ? outer
         : null;
 
-    /// <summary>A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything.</summary>
-    static bool HadAChild(RunRecord r) => r.Pid != 0 && !r.Hold;
+    /// <summary>
+    /// A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything. One that was stopped and ended in
+    /// line has no pid any more, and may have left something up (<see cref="AfterStop"/>).
+    /// </summary>
+    static bool HadAChild(RunRecord r) => (r.Pid != 0 || r.Stops is > 0) && !r.Hold;
 
     /// <summary>An ended run whose containers have not yet been looked for.</summary>
     internal static bool Unswept(RunRecord r) => r.IsFinished && !r.ContainersSwept && HadAChild(r);
@@ -247,6 +250,39 @@ public static class Containers
                     string.Join(", ", kept.Select(c => c.Name)));
         }
         catch (KnownError) { }
+    }
+
+    /// <summary>
+    /// The part of a run that was stopped to go on later (<see cref="StopOrder"/>), before it is back in line: what its command left up holds
+    /// memory, which the stop was for, and would meet the next start's own. Only containers labelled with this run or with one nested in it: its
+    /// processes are gone, so nobody uses them. What docker does not remove now goes with the run's end, as ever.
+    /// </summary>
+    internal static void AfterStop(RunRecord record)
+    {
+        if (FindEngine() is not { } engine) return;
+        if (engine.ListLabelled() is not { } found)
+        {
+            Touch(BackoffStampPath);
+            Runner.Say($"tman: docker did not answer; containers labelled {Label}={record.Id} stay up until the run ends");
+            return;
+        }
+        var own = found.Where(c => PartOf(c.RunId, record.Id)).ToList();
+        if (own.Count == 0) return;
+        var gone = engine.Remove(own);
+        if (gone.Count > 0) Runner.Say($"tman: removed {Count(gone.Count)} of the stopped command: " + string.Join(", ", own.Where(c => gone.Contains(c.Id)).Select(c => c.Name)));
+        if (gone.Count < own.Count) Runner.Say($"tman: docker did not remove {string.Join(", ", own.Where(c => !gone.Contains(c.Id)).Select(c => c.Name))}; they stay up until the run ends");
+    }
+
+    /// <summary>Whether <paramref name="id"/> is <paramref name="run"/> or nested in it. Not one it only wraps (<see cref="RunRecord.OuterId"/>), which has a booking and a life of its own.</summary>
+    static bool PartOf(string id, string run)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var at = id; !string.IsNullOrWhiteSpace(at) && seen.Add(at); at = Store.Load(at)?.ParentId)
+        {
+            if (at == run) return true;
+            if (!Store.Issued(at)) return false;
+        }
+        return false;
     }
 
     /// <summary>

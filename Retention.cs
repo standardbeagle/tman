@@ -326,7 +326,7 @@ public static class Retention
     internal static void ReapKillRequests(RetentionPolicy p, DateTime at, PruneReport report)
     {
         if (!Directory.Exists(RunsDir)) return;
-        foreach (var f in new DirectoryInfo(RunsDir).EnumerateFiles().Where(f => f.Extension is ".kill" or RoomFile.Extension or RoomFile.FollowsExtension).ToList())
+        foreach (var f in new DirectoryInfo(RunsDir).EnumerateFiles().Where(f => f.Extension is ".kill" or StopOrder.Extension or RoomFile.Extension or RoomFile.FollowsExtension).ToList())
         {
             if (at - f.LastWriteTimeUtc <= p.TempAge) continue;
             var id = Path.GetFileNameWithoutExtension(f.Name);

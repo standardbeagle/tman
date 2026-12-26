@@ -151,7 +151,7 @@ public class TakeBackTests : IDisposable
         _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"off\"\n}\n");
         Assert.Equal(Config.Switch.Off, Config.MachineSwitches().TakeBack);
         _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"on\"\n}\n");
-        Assert.Contains("expected off, observe or ask", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
+        Assert.Contains("expected off, observe, ask or stop", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
         _home.WriteFile("tman.kdl", "");
         Assert.Equal(Config.Switch.Observe, Config.MachineSwitches().TakeBack);
     }
@@ -256,6 +256,110 @@ public class TakeBackTests : IDisposable
         TakeBack.See(s, [a, b], Asking, T0 + TakeBack.PieceTime);
         Assert.Equal(["asked", "no answer", "asked"], Events());
         Assert.NotNull(RoomFile.Read("b"));
+    }
+
+    // ── take-back "stop" ─────────────────────────────────────────────────────────────────────
+
+    static readonly Config.Switches Stopping = Asking with { TakeBackStops = true, Pressure = Config.Switch.On, Floor = Config.Switch.On };
+
+    string?[] Stops() => File.Exists(Path.Combine(_home.Path, StopOrder.LogName))
+        ? [.. File.ReadAllLines(Path.Combine(_home.Path, StopOrder.LogName)).Select(l => JsonDocument.Parse(l).RootElement).Select(l => $"{l.GetProperty("event")} {l.GetProperty("run")}")] : [];
+
+    /// <summary>r is asked at T0, gives no answer, and the watcher looks again when its time is up.</summary>
+    static RunRecord Unanswered(Config.Switches on, Action<RunRecord>? then = null, params RunRecord[] others)
+    {
+        var r = Follower("r", 4000, but: x => x.CanGoOnLater = true);
+        var s = Short();
+        TakeBack.See(s, [r, .. others], on, T0);
+        Assert.NotNull(RoomFile.Read("r")!.AskedUtc);
+        then?.Invoke(r);
+        TakeBack.See(s, [r, .. others], on, T0 + TakeBack.PieceTime);
+        return r;
+    }
+
+    [Fact]
+    public void OneThatGivesNoAnswer_IsStopped_BeforeAnotherIsAsked_AndTheLogSaysSoFirst()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var other = Follower("other", 3000, cpu: 900, but: x => x.CanGoOnLater = true);
+        Unanswered(Stopping, null, other);
+        Assert.NotNull(StopOrder.Read("r"));
+        Assert.Equal(["stopping r"], Stops());
+        Assert.Equal(["asked", "no answer", "stopped"], Events());
+        Assert.Null(RoomFile.Read("other"));
+    }
+
+    public static TheoryData<string, Action<RunRecord>> NotStoppable => new()
+    {
+        { "stopped twice already", r => r.Stops = StopOrder.Most },
+        { "its tman cannot take it back into line", r => r.CanGoOnLater = null },
+        { "nobody follows any more: the tests are over", r => File.Delete(Store.MarkerPath(r.Id + RoomFile.FollowsExtension)) },
+        { "it gave its room", r => r.MemNeedNowMb = 1000 },
+        { "it is being killed", r => r.KillRequested = true },
+        { "its owner waits for it", r => r.OuterId = Nesting.PeerPrefix + "x" },
+        { "it has its room again", r => RoomFile.GiveBack(r.Id, T0.AddSeconds(60)) },
+    };
+
+    [Theory]
+    [MemberData(nameof(NotStoppable))]
+    public void NotStopped(string what, Action<RunRecord> then)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Unanswered(Stopping, then);
+        Assert.True(StopOrder.Read("r") is null, what);
+        Assert.Empty(Stops());
+    }
+
+    [Fact]
+    public void NothingIsStopped_WhereItIsOnlyAsked_OrWhereTheLineStaysOpenInAShortage()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        foreach (var on in new[] { Asking, Stopping with { Floor = Config.Switch.Observe }, Stopping with { Pressure = Config.Switch.Observe } })
+        {
+            Unanswered(on);
+            Assert.Null(StopOrder.Read("r"));
+            RoomFile.Forget("r");
+        }
+        Assert.Empty(Stops());
+    }
+
+    [Fact]
+    public void AStopThatCannotBeWrittenDown_IsNotOrdered()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Directory.CreateDirectory(Path.Combine(_home.Path, StopOrder.LogName));
+        Unanswered(Stopping);
+        Assert.Null(StopOrder.Read("r"));
+    }
+
+    [Fact]
+    public void AnOrderNobodyTookUp_IsWithdrawnWhenTheShortageEnds()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var r = Unanswered(Stopping);
+        TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [r], Stopping, T0.AddSeconds(125));
+        Assert.Null(StopOrder.Read("r"));
+        Assert.Equal(["stopping r", "not stopped r"], Stops());
+    }
+
+    [Fact]
+    public void AStoppedRunThatIsBack_IsAskedBeforeItIsStoppedAgain()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var s = Short();
+        var r = Follower("r", 4000, but: x => x.CanGoOnLater = true);
+        TakeBack.See(s, [r], Stopping, T0);
+        TakeBack.See(s, [r], Stopping, T0 + TakeBack.PieceTime);
+        // it was stopped and has started again, all in one shortage
+        StopOrder.Forget("r");
+        RoomFile.Forget("r");
+        r.Stops = 1;
+        SaysItFollows("r", Environment.ProcessId, ProcUtil.OwnStart().Ticks);
+        TakeBack.See(s, [r], Stopping, T0.AddSeconds(200));
+        Assert.Null(StopOrder.Read("r"));
+        Assert.NotNull(RoomFile.Read("r")!.AskedUtc);
+        TakeBack.See(s, [r], Stopping, T0.AddSeconds(200) + TakeBack.PieceTime);
+        Assert.Equal(["stopping r", "stopping r"], Stops());
     }
 
     [Fact]

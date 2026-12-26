@@ -455,6 +455,8 @@ public static partial class Program
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
+        // set for a run that books in a queue of its own: only such a run has a place to come back to (StopOrder)
+        Func<Task<bool>>? backInLine = null;
         // the work of a run that is live now, whose record is saved only once its command starts (or it queues): marked first, then
         // the parent looked at again, so a release of that hold either sees this run or is seen by it (Nesting.VerifyParentStillHolds)
         var marked = !string.IsNullOrEmpty(record.ParentId) || !string.IsNullOrEmpty(record.OuterId);
@@ -524,12 +526,32 @@ public static partial class Program
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also)))
                     return Runner.ExitCodeFor(record);
+                backInLine = async () =>
+                {
+                    // in no queue yet, so the next start cannot meet them
+                    Containers.AfterStop(record);
+                    // it keeps its project's slot in line, as at first: taken after the room, it could wait for the slot of one that waits for that room
+                    var again = cost with { Cores = record.AdmittedCores ?? cost.Cores, MemMb = record.AdmittedMemMb ?? cost.MemMb };   // cut to the budget as it is then
+                    return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
+                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also), again: true);
+                };
             }
 
             // the same reasoning as the slot: a nested run is the parent's work, and the parent is
             // already capturing it — a second log would carry the same output under another name
             using var log = logDir is null || booked ? null : RunLog.Open(logDir, name, alias, command);
-            return await Runner.Supervise(record, interrupt.Token, log: log);
+            while (true)
+            {
+                var exit = await Runner.Supervise(record, interrupt.Token, log: log, mayGoOnLater: backInLine is not null);
+                // queued: its command was stopped to give the room back, and the run goes on once it is admitted again
+                if (record.State != RunState.Queued) return exit;
+                if (await backInLine!()) continue;
+                // it ended while it waited: the log of what ran before is completed with that end
+                log?.Complete(record);
+                // what docker did not remove at the stop
+                Containers.AfterRun(record);
+                return Runner.ExitCodeFor(record);
+            }
         }
         finally
         {

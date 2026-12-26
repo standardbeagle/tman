@@ -410,13 +410,14 @@ public sealed partial class Confinement : IDisposable
     /// root is, and a leftover inside the cgroup is the run's by construction — as the scope's would
     /// be, which systemd ends with it.
     /// </summary>
-    static void RemoveMemLeaf(string leaf)
+    /// <returns>Whether it is gone.</returns>
+    static bool RemoveMemLeaf(string leaf)
     {
-        if (!Directory.Exists(leaf)) return;
+        if (!Directory.Exists(leaf)) return true;
         var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
         while (true)
         {
-            try { Directory.Delete(leaf); return; }
+            try { Directory.Delete(leaf); return true; }
             catch (IOException) when (Stopwatch.GetTimestamp() < deadline)
             {
                 try { File.WriteAllText(Path.Combine(leaf, "cgroup.kill"), "1"); }
@@ -426,7 +427,7 @@ public sealed partial class Confinement : IDisposable
             catch (IOException e)
             {
                 Runner.Say($"tman: cannot remove the run's cgroup {leaf}: {e.Message}");
-                return;
+                return false;
             }
         }
     }
@@ -626,6 +627,32 @@ public sealed partial class Confinement : IDisposable
         }
         return false;
     }
+
+    /// <summary>
+    /// Ends whatever a stopped command left in the run's own cgroup, and waits until that is gone. The run starts again under the same
+    /// name, and systemd refuses a scope whose name is still loaded; a process that left the tree (setsid) keeps it so, and keeps its memory.
+    /// Null when the run has no cgroup of its own; false when something still lives in it, or systemd could not be asked. After
+    /// <see cref="Verdict"/>, which reads what the cgroup says.
+    /// </summary>
+    internal async Task<bool?> EndWhatIsLeft()
+    {
+        if (_leaf is not null) return RemoveMemLeaf(_leaf);
+        if (_scope is null) return null;
+        var since = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            var state = Systemctl("show", _scope, "-p", "LoadState", "-p", "ActiveState");
+            if (state is not null && state.Contains("LoadState=not-found", StringComparison.Ordinal)) return true;
+            if (Stopwatch.GetElapsedTime(since) >= ScopeEndTimeout) return false;
+            if (state is not null && state.Contains("ActiveState=failed", StringComparison.Ordinal)) Systemctl("reset-failed", _scope);
+            // not `stop`: it asks with SIGTERM first and waits up to 90 s
+            else if (state is not null) Systemctl("kill", "--kill-whom=all", "--signal=SIGKILL", _scope);
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>How long the processes of a stopped run get to be gone after SIGKILL.</summary>
+    static readonly TimeSpan ScopeEndTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>systemctl --user's trimmed stdout, or null when it could not be asked.</summary>
     static string? Systemctl(params string[] args)

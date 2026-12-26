@@ -165,6 +165,14 @@ public sealed class RunRecord
     public DateTime? RoomBackUtc { get; set; }
     /// <summary>How long it has been without room, all times together, in seconds: no part of its age (<see cref="Measured.WorkedFor"/>).</summary>
     public double? RoomWaitedSeconds { get; set; }
+    /// <summary>How often it was stopped to give its room back and go on later (<see cref="StopOrder"/>). Null for never.</summary>
+    public int? Stops { get; set; }
+    /// <summary>Its tman takes it back into its line when it is stopped (<see cref="StopOrder"/>). Null for one that cannot, as every run of an older tman.</summary>
+    public bool? CanGoOnLater { get; set; }
+    /// <summary>How long its earlier starts ran, in seconds, without the waits: <c>max-time</c> counts all starts together. Null when it was never stopped.</summary>
+    public double? RanBeforeSeconds { get; set; }
+    /// <summary>When its command first started; <see cref="StartedUtc"/> is the latest start. Null when it was never stopped.</summary>
+    public DateTime? FirstStartUtc { get; set; }
     /// <summary>
     /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
@@ -271,7 +279,7 @@ public sealed class RunRecord
     /// </summary>
     public void EndOnKillRequest(string reason)
     {
-        Cancelled = State == RunState.Queued;
+        Cancelled = State == RunState.Queued && Stops is null;
         State = RunState.Killed;
         KillReason = reason;
         KillRequested = true;
@@ -295,7 +303,8 @@ public sealed class RunRecord
     {
         State = RunState.Killed;
         KillReason = reason;
-        Cancelled = true;
+        // one that was stopped to go on later had started: it did not end before anything ran
+        Cancelled = Stops is null;
     }
 
     /// <summary>

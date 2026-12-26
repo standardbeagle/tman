@@ -113,6 +113,8 @@ public sealed class RunSummary
     public bool? CpuClean { get; set; }
     public long? AskedMemMb { get; set; }
     public long? SizedMemMb { get; set; }
+    public int? Stops { get; set; }
+    public DateTime? FirstStartUtc { get; set; }
 
     public static RunSummary From(RunRecord r)
     {
@@ -205,6 +207,8 @@ public sealed class RunSummary
             CpuClean = r.CpuClean,
             AskedMemMb = r.AskedMemMb,
             SizedMemMb = r.SizedMemMb,
+            Stops = r.Stops,
+            FirstStartUtc = r.FirstStartUtc,
         };
     }
 
@@ -299,6 +303,8 @@ public sealed class RunSummary
         CpuClean = CpuClean,
         AskedMemMb = AskedMemMb,
         SizedMemMb = SizedMemMb,
+        Stops = Stops,
+        FirstStartUtc = FirstStartUtc,
         // nothing is owed for a run that reached the archive (Store.Archivable)
         ContainersSwept = true,
     };

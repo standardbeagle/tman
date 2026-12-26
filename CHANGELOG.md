@@ -11,6 +11,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A run that keeps its room when it is asked can be stopped, and goes on later.** `take-back "stop"`, off by default, and only where `pressure` and `floor` are
+  `on`: a run that was asked and gave no answer in 2 minutes, twice at most. `~/.tman/stops.jsonl` has a line before each stop and one after. Its own tman stops the command, removes the containers labelled with the run, takes the
+  run's old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set. `max-time` counts all
+  its starts together, without the waits; no `queue-timeout` ends it. `list --json` has `stops` and `restartedAt`; `startedAt` stays its first start.
 - **The memory of a job's containers can be reported for its hold.** They are not in the process tree a hold is measured by, so all of its booking stayed
   "still to come". Whoever booked it may write what they hold now to `~/.tman/hold-use/<hold id>.json`; a report older than two minutes is left out, and what
   the containers gave back counts as still to come again.

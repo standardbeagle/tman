@@ -143,6 +143,7 @@ public class RunSamplerTests : IDisposable
         r.Waiting = new Arbiter.WaitNote { BudgetCores = 7.5, BudgetMemMb = 9000, Position = 3 };
         var back = RunSummary.FromLine(RunSummary.From(r).ToLine())!.ToRecord();
         Assert.True(back.HeldRunning);
+        Assert.Equal((null, null), (back.Stops, back.FirstStartUtc));
         Assert.Equal((7.5, 9000L), (back.Waiting!.BudgetCores, back.Waiting.BudgetMemMb));
         Assert.Null(RunSummary.From(Run()).ToRecord().Waiting);
     }

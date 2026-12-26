@@ -2346,6 +2346,18 @@ both limits are settings.
     whether or not a start can be projected. S6 protects its holder. The share is of the queue's budget, the front of the line for 20 to
     35% is not built, and nothing turns it on before the replay shows what the other runs pay. One share does not fit all machines: over
     22 to 24 December 0.33 promises 135 of 3,371 runs on the largest, all by memory, and about a third of the runs on the smaller ones, by cores.
+  - *What the replay says of it: leave it off.* Simulated, the work of 22 to 24 December on four machines, about 296 runs above a third of their
+    home machine; hours waited in all against the same growth rule without the promise, ± the standard error over six shaken works. With
+    today's growth rule the promised runs do not gain and the others wait longer: at 0.33 promised +3.4 ± 1.9, others +22.9 ± 16.1; at 0.5
+    promised +7.7 ± 2.8, others +50.4 ± 24.3. With the growth rule as built (overlap 0.5, apart, keep whole) 0.33 shows nothing (+0.8 ± 5.1,
+    others -1.2 ± 19.1), and at 0.5 the promised runs gain nothing (-1.5 ± 4.5) while the others wait less (-31.3 ± 4.2). That last figure is one of many
+    comparisons and 0.33 does not show it, so nothing is built on it. The 32-core machine had only 7 such runs: this says little about it.
+  - *Nor does it make up for the limit on `start-now` (S6).* Simulated, 24 to 25 December on four machines, every tenth job asked for with
+    `start-now` (about 118 runs); hours waited in all against neither rule, ± the standard error over eight shaken works. The promise alone (0.33):
+    asked-for runs +0.6 ± 0.7, others -2.0 ± 7.2. The limit alone: asked-for runs +21.7 ± 1.6 (26.6 to 48.2 h, median 7 to 24 min), others
+    -12.8 ± 9.8. Both: asked-for runs +23.3 ± 0.9, others -2.8 ± 6.8. So the limit costs the asked-for runs what it is meant to cost them, and what
+    it gives the others is hardly more than the error. One stretch of days, with batches and holidays, and the simulator does not match the
+    recorded waits of most groups of runs: read the differences, not the hours.
   - *Several in turn* (`reservers-in-turn.kdl`). A reservation changes what a later run may do only while its holder is younger than `B`:
     from `B` on it drains anyway. A run waits only behind reservers that joined before it, and their clocks run side by side, so however many there
     are, their reservations add at most `B` to its wait (and the head start of a higher priority). An exclusive run was the exception: it
@@ -3049,6 +3061,7 @@ the stops. Once the net has proved itself it should come down, one machine at a 
 - *The run comes back by itself, and tman does it:* the `tman run` that supervises it stays, takes its old place in line with 1.25 times what it had reached, and starts the same command with `TMAN_RESTART` set, which tells the test runner to go on from its notes.
   tman holds the place, the booking and the promise; fleet-run would join as a new run, and could not do it for one it did not start. fleet-run sees one run that takes longer. It acts only when the machine itself is gone.
   Only a run that follows its room file comes back like this, for only its command is known to go on where it was.
+- *The limits it is judged by* are the machine config's when it joins the line again, not those of its first start.
 - *Its clocks.* `max-time` counts all its starts together, without the waits between them. `queue-timeout` never ends a run that was given back: it would lose its place for having made room.
 - *Promised for its size:* only when no other run may give way, at most once, and it keeps its place and its promise. Having just started it has worked least, so the usual choice would take the one that waited longest, every time.
 - *The record.* Two lines in the stop log with the run's id: one before the stop, one with what came of it (ended, frozen, no answer). After a crash between them the first alone says that a stop was meant.
@@ -3066,7 +3079,7 @@ Before either acts, the numbers of the watching step are looked at.
   back when memory is short, and T1 changes a figure in the measured room, not the line.
 
 - Model: `take-back.kdl` (asked, waiting at nothing, frozen, stopped, its machine gone and back, another machine going on); its eleven variants, each without one rule, must fail
-  (`take-back-unprotected.sh`). Its first step, asking, is built and off (below, with a model of its own); freezing and stopping are not built.
+  (`take-back-unprotected.sh`). Asking and stopping are built and off (below, each with a model of its own); freezing is not built.
 
 **Built, and off: ask only** (`take-back "ask"`, `take-back-repos`; `TakeBack.cs`, `RoomFile.cs`). Three things the direction above did not say:
 
@@ -3078,6 +3091,23 @@ Before either acts, the numbers of the watching step are looked at.
   until it holds as much again, 10 min at most, and leaves the wait out of its age. Its projected end moves on by the wait too, for reservations read it. Without this a run past 1.5 times its median came back to a room that was offered to the line.
 
 The room comes back in the look that finds the shortage over, before the line is let in, so nobody passes the run that gave way. Model: `take-back-ask.kdl`, four variants that must fail.
+
+**Built, and off: stop** (`take-back "stop"`; `StopOrder.cs`). It asks as above. A run that still holds most of its room after 2 min is stopped, before another is asked. What the text above did not say:
+
+- *Only where the line stays shut.* `pressure` and `floor` must be `on`: with gates that only observe, the stopped run comes back at once into the same shortage.
+- *Twice at most*, so that a run ends some day. In one that comes back nothing is counted from before: it is asked again before it is stopped again.
+- *Still following.* The tests may be over and the command at its next step. A run in which nothing follows the file any more is not stopped.
+- *It keeps its project's slot* (`max-parallel`) in line, as every run does. Given back and taken again after the room, it could wait for the slot of a run that waits for that room.
+- *What the command left up goes too:* the containers labelled with the run or with one nested in it, before it is back in line, for they hold memory and would meet the next start's own.
+- *Nothing of it lives on.* A process that left the command's tree keeps its memory, and the name of the run's scope, so the second start would be refused. The run's own cgroup is emptied
+  before the run is back in line. If that fails, the run ends with a reason of tman's own. Without a cgroup of its own tman sees only the tree; a caller's scope is the caller's to empty.
+- *Its old place counts its running time.* `InLine` runs from the first `QueuedUtc`, so a run stopped after 20 min is past `backfill-until` at once and the line drains for it. Meant so: it has been set back once.
+- *Only a run whose tman can take it back.* The record says so (`canGoOnLater`); one supervised by an older tman is only asked.
+- *A run promised for its size is not stopped yet*, nor asked. The rule above for it (last, once) comes when promises by size are on anywhere.
+- *`stops.jsonl`* has the line before the stop. If it cannot be written, nothing is stopped.
+- `queuedSeconds` of a run that was stopped counts from its first joining, so it holds the time of its first start as well.
+
+Model: `take-back-stop.kdl`, eight variants that must fail.
 
 **A large waiter, 25 December.** A run predicted at 11.8 GB (40% of the 32-core machine) waited 54 min. It had no promise, for only `--reserve` makes one and §15's PM1 is not built.
 From its 15th minute the line let 2 later runs past it, both under 70 s; `start-now` let 21 past, 41 GB booked in all. Meanwhile 8 to 19 GB were kept for growth, and use rose by 2.1 GB within 10 min in the

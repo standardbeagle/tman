@@ -1,0 +1,147 @@
+// A run stopped to give its room back, as those who watch the store see it: running, in line again, running again, and never ended in
+// between (docs/design/scheduling.md §20, "Then, stop"; StopOrder.cs). take-back-stop.kdl has the steps inside its tman and what may
+// come between them; this drives the real one, beside a run that waited before the stop and one that comes after it.
+//
+// r1 runs and is stopped. The driver holds its tman just after the save that says so ("runner.final", Seams.cs): r1 is queued, in no
+// queue yet, and its slot is free for others. Let go, r1 joins the queue again in its old place: at once when the slot is free, else
+// before r3, which came later but was in line first.
+//
+// The order comes as the file the watcher writes, runs/<id>.stop: no command gives it, by design.
+// Not here: a kill while r1's tman is held, because `tman kill` waits for that tman (take-back-stop.kdl, StopOrderTests.cs).
+model "tman-race-stop-goes-on"
+fixture "q-slots-1"
+
+actor "agent" role="caller"
+
+machine "Queue" {
+    // it is there before and after every run: a world where all runs are over is the end
+    state "Declared" initial=#true terminal=#true observe="tman queue q --json lists it"
+    field "booked" type="int" initial=0 bound=2 observe="booked.slots in tman queue q --json"
+    instance "q"
+}
+
+machine "Stopped" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Running" observe="state running, no stops"
+    state "Aside" observe="state queued, stops 1, queue null: its command is gone and it has not joined the line again"
+    state "Back" observe="state queued, stops 1, queue q"
+    state "Again" observe="state running, stops 1"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    state "Killed" terminal=#true observe="state exited, endReason killed: also in line, for its command had run"
+    field "exit" type="int" initial=-1 observe="tmanExit: what its tman exited with (null while it is to go on)"
+    instance "r1" initial="Absent"
+
+    action "start" creates=#true description="tman run --queue q" {
+        move from="Absent" to="Running"
+        roles "caller"
+        requires "r2 is Absent" bound=#true
+        add "q.booked" "1"
+    }
+    action "stop" environment=#true description="the order to stop, nobody waiting: its slot is free" {
+        move from="Running" to="Aside"
+        roles "caller"
+        requires "r2 is Absent" bound=#true
+        add "q.booked" "-1"
+    }
+    action "stopHandoff" environment=#true description="the same with r2 in line: the slot passes to it" {
+        move from="Running" to="Aside"
+        roles "caller"
+        requires "r2 is Queued" bound=#true
+        effect instance="r2" from="Queued" to="Running"
+    }
+    action "rejoin" environment=#true description="its tman goes on and finds the slot free" {
+        move from="Aside" to="Again"
+        roles "caller"
+        requires "not (r2 is Running or r3 is Running)" bound=#true
+        add "q.booked" "1"
+    }
+    action "rejoinWaiting" environment=#true description="its tman goes on and finds the slot taken" {
+        move from="Aside" to="Back"
+        roles "caller"
+        requires "r2 is Running or r3 is Running" bound=#true
+    }
+    action "exitOk" environment=#true description="the second start's command exits 0" {
+        move from="Again" to="Succeeded"
+        roles "caller"
+        requires "not (r3 is Queued)" bound=#true
+        add "q.booked" "-1"
+        set "exit" "0"
+    }
+    action "exitOkHandoff" environment=#true description="the same with r3 in line" {
+        move from="Again" to="Succeeded"
+        roles "caller"
+        requires "r3 is Queued" bound=#true
+        effect instance="r3" from="Queued" to="Running"
+        set "exit" "0"
+    }
+    action "kill" environment=#true description="tman kill <id> while it is in line again: the end, and it does not start a second time" {
+        move from="Back" to="Killed"
+        roles "caller"
+        set "exit" "75"
+    }
+}
+
+// in line before r1 is stopped
+machine "Early" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Queued" observe="state queued"
+    state "Running" observe="state running"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    instance "r2" initial="Absent"
+
+    action "enqueue" creates=#true description="tman run --queue q while r1 runs" {
+        move from="Absent" to="Queued"
+        roles "caller"
+        requires "r1 is Running" bound=#true
+    }
+    // r1 held aside while r2 ends with r3 in line would give r3 the slot, rightly: nothing of r1's place shows there
+    action "exitOk" environment=#true description="nobody is in line" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        requires "not (r1 is Back) and not (r3 is Queued)" bound=#true
+        add "q.booked" "-1"
+    }
+    action "exitOkToStopped" environment=#true description="only r1 is in line" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        requires "r1 is Back and not (r3 is Queued)" bound=#true
+        effect instance="r1" from="Back" to="Again"
+    }
+    action "exitOkPastLater" environment=#true description="r1 and r3 are in line: r1 has the older place, though r3 joined this line before it" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        requires "r1 is Back and r3 is Queued" bound=#true
+        effect instance="r1" from="Back" to="Again"
+    }
+    action "exitOkToLater" environment=#true description="r1 was killed in line: r3 is next" {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        requires "r1 is Killed and r3 is Queued" bound=#true
+        effect instance="r3" from="Queued" to="Running"
+    }
+}
+
+// in line after r1 was stopped, and before r1 is back in it
+machine "Later" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Queued" observe="state queued"
+    state "Running" observe="state running"
+    state "Succeeded" terminal=#true observe="state exited, endReason exit, exitCode 0"
+    instance "r3" initial="Absent"
+
+    action "enqueue" creates=#true description="tman run --queue q while r1 is aside and r2 runs" {
+        move from="Absent" to="Queued"
+        roles "caller"
+        requires "r1 is Aside and r2 is Running" bound=#true
+    }
+    action "exitOk" environment=#true {
+        move from="Running" to="Succeeded"
+        roles "caller"
+        add "q.booked" "-1"
+    }
+}
+
+invariant "one-slot" "q.booked <= 1"
+invariant "booked-is-admitted" "q.booked == count(Stopped, Running, Again) + count(Early, Running) + count(Later, Running)"
+invariant "a-stopped-run-goes-before-later-ones" "r1 is Back => not (r3 is Running)"
+invariant "over-only-when-its-tman-is" "r1 in (Succeeded, Killed) => r1.exit >= 0"
