@@ -291,6 +291,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/reservers-in-turn.kdl"
   statewalk "tlc" "tests/Statewalk/models/pass-cutoff.kdl"
   statewalk "tlc" "tests/Statewalk/models/capped-limits.kdl"
+  statewalk "tlc" "tests/Statewalk/models/polite-stop.kdl"
   statewalk "tlc" "tests/Statewalk/models/ci-hold-drains.kdl"
   statewalk "tlc" "tests/Statewalk/models/starved-ci-hold.kdl"
   statewalk "tlc" "tests/Statewalk/models/ci-hold-place.kdl"

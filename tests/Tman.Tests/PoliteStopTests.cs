@@ -10,6 +10,7 @@ namespace Tman.Tests;
 /// gone after its grace. Real programs under a real tman, which alone can be sent a signal.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class PoliteStopTests : IDisposable
 {
     readonly TempDir _home = new();
