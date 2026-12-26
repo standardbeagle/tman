@@ -271,6 +271,7 @@ public sealed class StopOrderTests : IDisposable
         (r.AdmittedCores, r.CappedFromCores, r.CappedAtCores, r.AdmittedMemMb) = (2, 4, 2, 1000);
         (r.MemNeedMb, r.MemNeedNowMb, r.CurrentMemMb, r.Pid) = (2000, 1900, 1900, 4711);
         (r.StartNowUtc, r.StartNowBy) = (DateTime.UtcNow, "somebody");
+        (r.ProjectedStartUtc, r.CutoffSeconds) = (DateTime.UtcNow, 60);
 
         StopOrder.GoesOnLater(r, TimeSpan.FromSeconds(30), DateTime.UtcNow);
         StopOrder.GoesOnLater(r, TimeSpan.FromSeconds(12), DateTime.UtcNow);
@@ -280,5 +281,6 @@ public sealed class StopOrderTests : IDisposable
         Assert.Equal((2500L, 4d), (saved.AdmittedMemMb, saved.AdmittedCores));
         Assert.Equal((null, null, null, 0), (saved.CappedFromCores, saved.MemNeedNowMb, saved.CurrentMemMb, saved.Pid));
         Assert.Equal((null, null, null), (saved.AdmittedUtc, saved.StartNowUtc, saved.Queue));
+        Assert.Equal((null, null), (saved.ProjectedStartUtc, saved.CutoffSeconds));
     }
 }
