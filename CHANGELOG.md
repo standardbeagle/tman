@@ -11,6 +11,11 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A command that is stopped is asked first.** SIGTERM to its process tree, `--stop-grace` (10 s) to save and leave, then the kill as before: for `tman kill`,
+  `--replace`, max-time, stall, and SIGTERM or SIGHUP to tman itself. `tman kill --now` and `--stop-grace 0` kill at once, and so does memory over its limit.
+  A program that takes no notice of SIGTERM now ends up to 10 s later than it did, and whoever stops tman must give it longer than the grace. On
+  Windows it is a Ctrl+Break, for `--service` and for runs that name a grace. `list --json` has `stopGraceSeconds` and `stop`.
+- **`tman list --json` and `tman queue --json` say what this tman can do.** `features` has a word per part, so a caller need not compare versions.
 - **A run that keeps its room when it is asked can be stopped, and goes on later.** `take-back "stop"`, off by default, and only where `pressure` and `floor` are
   `on`: a run that was asked and gave no answer in 2 minutes, while jobs wait on memory, twice at most. `~/.tman/stops.jsonl` has a line before each stop and one after. Its own tman stops the command, removes the containers labelled with the run, takes the
   run's old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set. `max-time` counts all

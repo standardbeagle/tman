@@ -27,10 +27,22 @@ public static class JsonReport
     public static string Runs(IEnumerable<RunRecord> runs, IReadOnlyCollection<RunRecord> all) =>
         Document(w =>
         {
+            Features(w);
             w.WriteStartArray("runs");
             foreach (var r in runs) WriteRun(w, r, all);
             w.WriteEndArray();
         });
+
+    /// <summary>
+    /// <c>features</c>: a word for each part a caller may build on, so it need not compare versions; an older tman has no such list.
+    /// <c>stop-grace</c>: `run --stop-grace`, `kill --now`, and a run's <c>stopGraceSeconds</c> and <c>stop</c>.
+    /// </summary>
+    internal static void Features(Utf8JsonWriter w)
+    {
+        w.WriteStartArray("features");
+        w.WriteStringValue("stop-grace");
+        w.WriteEndArray();
+    }
 
     /// <summary>One line of a stream (`tman watch --json`, `tman hold --wait --json`): unindented, schema first.</summary>
     internal static string Line(Action<Utf8JsonWriter> body) => Document(body, LineOptions);
@@ -143,6 +155,8 @@ public static class JsonReport
         Time(w, "queuedAt", QueuedAt(r));
         Time(w, "admittedAt", r.AdmittedUtc);
         Time(w, "startedAt", StartedAt(r));
+        Number(w, "stopGraceSeconds", r.StopGraceSeconds);
+        Stop(w, r);
         // a run stopped to give its room back: how often, and its latest start
         Number(w, "stops", r.Stops);
         Time(w, "restartedAt", r.Stops is > 0 && r.State != RunState.Queued && r.Pid != 0 ? r.StartedUtc : null);
@@ -181,6 +195,18 @@ public static class JsonReport
         WaitingForOutside(w, r);
         QueueReport.Predicted(w, r);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary><c>stop</c>: when the run's command was asked to end, when it is killed, why, and what came of it; null when it was never asked.</summary>
+    static void Stop(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.StopAskedUtc is not { } at) { w.WriteNull("stop"); return; }
+        w.WriteStartObject("stop");
+        Time(w, "askedAt", at);
+        Time(w, "killsAt", at + TimeSpan.FromSeconds(r.StopGraceSeconds ?? 0));
+        String(w, "reason", r.StopAskedFor);
+        String(w, "outcome", r.StopOutcome);
         w.WriteEndObject();
     }
 

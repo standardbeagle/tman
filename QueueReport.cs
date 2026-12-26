@@ -141,6 +141,7 @@ public static class QueueReport
         {
             // this machine's clock: every *At below is in it, and has an *InSeconds beside it relative to this (N5)
             JsonReport.Time(w, "now", now);
+            JsonReport.Features(w);
             w.WriteStartObject("host");
             // the name a window's grant for a run here must carry (WindowGrant), and whether this machine can check one
             w.WriteString("name", Environment.MachineName);

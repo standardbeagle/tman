@@ -179,28 +179,52 @@ public static class Reaper
     /// the outcome itself; only a run whose runner is gone is finished here. False when part of the
     /// tree could not be killed, which is said on stderr.
     /// </summary>
-    public static bool KillRun(RunRecord r, string reason)
+    /// <param name="now">Kill the tree at once, without the grace its tman would give it (<see cref="PoliteStop"/>).</param>
+    /// <param name="askedAt">The run was asked already, then (a <see cref="Stopwatch"/> stamp): its grace has run since.</param>
+    public static bool KillRun(RunRecord r, string reason, bool now = false, long? askedAt = null)
     {
-        if (r.Hold) return EndHold(r, reason, now => now.EndOnKillRequest(reason));
-        AskToEnd(r, reason);
+        if (r.Hold) return EndHold(r, reason, end => end.EndOnKillRequest(reason));
+        if (askedAt is null) AskToEnd(r, reason);
         // an elevated run this tman may not end: its own runner, elevated too, reads the request on its next tick and ends it
         if (RunnerAlive(r) && ProcUtil.IsMineButClosed(r.Pid, r.ChildStartUtc, r.ChildStartTicks))
         {
             Console.Error.WriteLine($"tman: run {r.Id} runs elevated, so its own tman was asked to end it");
             return true;
         }
+        // its own tman asks the command, waits and kills it; only a tman that does not get there is overtaken here
+        if (!now && r is { State: RunState.Running, StopGraceSeconds: > 0 and { } grace } && WaitForEnd(r, askedAt ?? Stopwatch.GetTimestamp(), grace)) return true;
         if (!ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks)) return false;
         if (RunnerAlive(r)) return true;
         // r was read before the kill: its runner may have ended it since (a child that exited 0 just before the
         // request is a run that succeeded), so the outcome is written only on a record still unfinished now
-        Store.ChangeIfStill(r.Id, now =>
+        Store.ChangeIfStill(r.Id, last =>
         {
-            if (RunnerAlive(now)) return false;
-            now.EndOnKillRequest(reason);
-            now.HeartbeatUtc = DateTime.UtcNow;
+            if (RunnerAlive(last)) return false;
+            last.EndOnKillRequest(reason);
+            last.HeartbeatUtc = DateTime.UtcNow;
             return true;
         });
         return true;
+    }
+
+    /// <summary>Kills several runs as <see cref="KillRun"/> does, asked together: their graces run at the same time. Whether each was killed, in order.</summary>
+    internal static List<bool> KillRuns(IReadOnlyList<RunRecord> runs, string reason, bool now)
+    {
+        var askedAt = Stopwatch.GetTimestamp();
+        foreach (var r in runs.Where(r => !r.Hold)) AskToEnd(r, reason);
+        return runs.Select(r => KillRun(r, reason, now, r.Hold ? null : askedAt)).ToList();
+    }
+
+    /// <summary>Waits until the run's tman has ended it: false when its time is over, or that tman has gone and left the command.</summary>
+    static bool WaitForEnd(RunRecord r, long askedAt, double graceSeconds)
+    {
+        var most = TimeSpan.FromSeconds(graceSeconds) + PoliteStop.AskerSlack;
+        while (Stopwatch.GetElapsedTime(askedAt) < most && RunnerAlive(r))
+        {
+            if (Store.TryLoad(r.Id, out var last) && last is not { IsFinished: false }) return true;
+            Thread.Sleep(50);
+        }
+        return Store.TryLoad(r.Id, out var left) && left is not { IsFinished: false };
     }
 
     /// <summary>

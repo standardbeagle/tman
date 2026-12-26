@@ -165,6 +165,12 @@ public sealed class RunRecord
     public DateTime? RoomBackUtc { get; set; }
     /// <summary>How long it has been without room, all times together, in seconds: no part of its age (<see cref="Measured.WorkedFor"/>).</summary>
     public double? RoomWaitedSeconds { get; set; }
+    /// <summary>The grace its tman gives its command before a kill (<see cref="PoliteStop"/>). Null for a run of an older tman, which kills at once and is not waited for.</summary>
+    public double? StopGraceSeconds { get; set; }
+    /// <summary>When its command was asked to end, why, and what came of it: <c>ended</c> in its grace, or <c>killed</c>; null while that is open.</summary>
+    public DateTime? StopAskedUtc { get; set; }
+    public string? StopAskedFor { get; set; }
+    public string? StopOutcome { get; set; }
     /// <summary>How often it was stopped to give its room back and go on later (<see cref="StopOrder"/>). Null for never.</summary>
     public int? Stops { get; set; }
     /// <summary>Its tman takes it back into its line when it is stopped (<see cref="StopOrder"/>). Null for one that cannot, as every run of an older tman.</summary>

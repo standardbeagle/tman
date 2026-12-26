@@ -22,6 +22,11 @@ public static class Help
                               the name (up to --queue-timeout; refuses to start if still held)
           --max-time T        wall-clock limit (30s, 10m, 2h)
           --stall T           kill if no output or cpu/io/io-wait activity for T
+          --stop-grace T      what the command gets to save and leave when it is stopped (tman kill,
+                              --replace, max-time, stall, SIGTERM or SIGHUP to tman): SIGTERM, T
+                              (default 10s), then the kill; 0 kills at once. Over its memory it is
+                              always killed at once. Windows: Ctrl+Break, and only for --service or
+                              a T given here
           --max-mem M         kill above process-tree memory (4096, 2g)
           --max-cpu P         hold the tree to P% of the machine's CPUs with a kernel quota (Linux: a
                               cgroup, as limit-mem's; Windows: a Job Object CPU rate cap): it is
@@ -139,11 +144,11 @@ public static class Help
             """,
             ["ls"]),
         new("kill",
-            ["tman kill <id|name|id-prefix|all>... [--if-exists] [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
+            ["tman kill <id|name|id-prefix|all>... [--now] [--if-exists] [--reason <text>]", "tman kill <id> --queued [--reason <text>]", "tman kill all --everywhere"],
             "kill run(s)",
             """
-            Kills each matching live run's process tree, queued runs included — a queued run ends
-            without ever starting its child. The run's own tman records it `killed: killed via tman
+            Ends each matching live run, queued runs included — a queued run ends without ever starting
+            its child. A running command is asked first (SIGTERM) and killed after its --stop-grace. The run's own tman records it `killed: killed via tman
             kill` (`killed via tman kill: <text>` with --reason), marks the record killRequested, and
             exits 75 — its own code, so a supervisor tells the kill from the run failing or a
             Ctrl+C (130). An id prefix needs at least 4 characters.
@@ -154,6 +159,7 @@ public static class Help
             counted. A run named by id or name is killed wherever it is, and its owner is printed
             when that is outside your scope.
 
+              --now               without the grace: the process tree is killed at once
               --everywhere        with `all`: every live run on the machine. Needs a controlling
                                   terminal (/dev/tty); without one it refuses with exit 77
               --queued            only if the run still waits in its machine queue. Decided under the

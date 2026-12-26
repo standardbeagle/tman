@@ -107,6 +107,19 @@ public static partial class TreeStats
         return tree;
     }
 
+    /// <summary>The pids of <paramref name="root"/>'s tree, the root first.</summary>
+    internal static List<int> TreePids(int root)
+    {
+        if (OperatingSystem.IsLinux()) return LinuxTreePids(root);
+        var tree = new List<int> { root };
+        if (OperatingSystem.IsMacOS())
+            for (var i = 0; i < tree.Count; i++)
+                foreach (var child in ChildPidsMacOS(tree[i]))
+                    if (!tree.Contains(child)) tree.Add(child);
+        if (OperatingSystem.IsWindows()) AddWindowsTree(tree);
+        return tree;
+    }
+
     /// <summary>The same tree from one pass over all of /proc, for a kernel that does not list children.</summary>
     internal static List<int> LinuxTreeByScan(int root)
     {

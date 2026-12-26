@@ -50,6 +50,22 @@ public static partial class TreeStats
         return true;
     }
 
+    /// <summary>Adds the processes below <paramref name="tree"/>'s one root; as in the sample's walk, a child started after the parent it names.</summary>
+    [SupportedOSPlatform("windows")]
+    static void AddWindowsTree(List<int> tree)
+    {
+        if (!TryMeasureWindows(tree[0], out var root)) return;
+        var byParent = WindowsProcessTable().Where(p => p.Pid != p.Ppid).ToLookup(p => p.Ppid, p => p.Pid);
+        var started = new List<DateTime> { root.Started };
+        for (var i = 0; i < tree.Count; i++)
+            foreach (var child in byParent[tree[i]])
+            {
+                if (!TryMeasureWindows(child, out var m) || m.Started < started[i]) continue;
+                tree.Add(child);
+                started.Add(m.Started);
+            }
+    }
+
     /// <summary>The commit found by the latest walk: the tick that samples cpu has just made one, and a second would double its cost.</summary>
     static (int Root, long Bytes)? s_lastCommit;
 

@@ -287,6 +287,11 @@ public static class Runner
             UseShellExecute = false,
         };
         foreach (var a in record.Args) psi.ArgumentList.Add(a);
+        var grace = PoliteStop.GraceOf(record);
+        record.StopGraceSeconds = grace.TotalSeconds;
+        (record.StopAskedUtc, record.StopAskedFor, record.StopOutcome) = (null, null, null);
+        // only a group of its own can be sent a Ctrl+Break that does not reach tman too
+        if (OperatingSystem.IsWindows() && grace > TimeSpan.Zero) psi.CreateNewProcessGroup = true;
         psi.Environment[ParentIdEnvVar] = record.Id;
         // this run's own, never an outer run's: a hint is about the exit of the program this run started
         psi.Environment[ExitHintEnvVar] = Store.ExitHintPathFor(record.Id);
@@ -442,8 +447,10 @@ public static class Runner
 
         Store.ClearStarting(record.Id);
         long outputBytes = 0;
-        var outPump = new OutputPump(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
-        var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), ct).Start();
+        // not the caller's token: a command asked to end by the signal that cancels it still says what it saves
+        using var stopReading = new CancellationTokenSource();
+        var outPump = new OutputPump(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), stopReading.Token).Start();
+        var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), stopReading.Token).Start();
 
         string? killReason = null;
         string? stopReason = null;
@@ -478,6 +485,48 @@ public static class Runner
         var samples = RunSampler.ForRun();
         KnownError? unrecorded = null;
         long? heldSince = null;
+
+        // Asks the tree to end, waits at most the grace, and kills what is left. Memory over its limit or a Ctrl+C meanwhile ends the wait;
+        // so does `tman kill --now`, which kills the tree itself
+        async Task EndPolitely(string reason)
+        {
+            (record.StopAskedUtc, record.StopAskedFor) = (Utc(), reason);
+            var asked = PoliteStop.Ask(proc);
+            Say(asked.Count > 0
+                ? $"tman: asking pid {record.Pid} to end within {Canon.Duration(grace)}: {reason}"
+                : $"tman: killing pid {record.Pid}: {reason}");
+            var since = Stopwatch.GetTimestamp();
+            var nextLook = TimeSpan.Zero;
+            string? cut = null;
+            while (true)
+            {
+                asked.RemoveAll(p => !p.Lives);
+                var waited = Stopwatch.GetElapsedTime(since);
+                if (asked.Count == 0 || waited >= grace) break;
+                if (interrupted || Interrupt.Received != sigintsBefore) { cut = "interrupted"; break; }
+                if (waited >= nextLook)
+                {
+                    nextLook = waited + TimeSpan.FromSeconds(1);
+                    cut = confinement.Breach();
+                    if (cut is null && caps.MaxMemMb is { } most && TrySample(sampler, record.Pid, out var now)
+                        && treeMemory.Above(record.Pid, now.RssMb, most, true) is { } counted)
+                        cut = $"tree memory {counted}MB > max-mem {most}MB";
+                    if (cut is not null) break;
+                    record.HeartbeatUtc = Utc();
+                    // the outcome's save says it when the store refuses for good
+                    try { Store.SaveLive(record); }
+                    catch (KnownError) { }
+                }
+                await Task.Delay(50);
+            }
+            record.StopOutcome = asked.Count == 0 && proc.HasExited ? "ended" : "killed";
+            if (record.StopOutcome == "ended") return;
+            ProcUtil.KillTree(proc);
+            // the root may have gone first, and then nothing names what it left
+            foreach (var p in asked) ProcUtil.KillTree(p.Pid, p.StartUtc, p.StartTicks);
+            if (asked.Count > 0) Say($"tman: killed what was left of pid {record.Pid}: {cut ?? $"it did not end within {Canon.Duration(grace)}"}");
+        }
+
         var saidHeld = false;
 
         try
@@ -696,8 +745,17 @@ public static class Runner
                 killRequested = true;
             }
 
-            if (killReason is not null)
+            // a Ctrl+C has reached the command through the terminal already, and whoever pressed it waits
+            bool CtrlC() => interrupted || Interrupt.Received != sigintsBefore;
+            var cancelledAtOnce = interrupt.IsCancellationRequested && Interrupt.StopWords is null;
+            if (killReason is not null && grace > TimeSpan.Zero && killState != RunState.Culled && unrecorded is null
+                && !CtrlC() && !cancelledAtOnce && !proc.HasExited)
             {
+                await EndPolitely(killReason);
+            }
+            else if (killReason is not null)
+            {
+                if (ct.IsCancellationRequested) stopReading.Cancel();
                 // through the object that started it: its pid cannot have been handed on while it is held
                 ProcUtil.KillTree(proc);
                 Say($"tman: killing pid {record.Pid}: {killReason}");
