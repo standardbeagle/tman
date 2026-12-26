@@ -532,7 +532,9 @@ public class TakeBackTests : IDisposable
         var labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["by"] = "agent", ["kind"] = "test", ["repo"] = "mine" };
         // it is asked from its first moment on, by itself, and does nothing for longer than either limit
         var ask = asked ? "printf '{\"cores\":0,\"memMb\":0,\"askedAt\":\"2026-12-25T12:00:00Z\"}' > \"$TMAN_ROOM_FILE\"; " : "test -n \"$TMAN_ROOM_FILE\" && ";
-        var run = Runner.NewRecord("sh", ["-c", ask + "exec sleep 7"], new Caps { Stall = TimeSpan.FromSeconds(3), MaxTime = TimeSpan.FromSeconds(5) }, null, null, null, _home.Path, labels);
+        // not asked, only the stall may end it: a slow machine looks late, and would find a max-time close to the stall passed as well
+        var (sleep, maxTime) = asked ? (7, 5) : (120, 100);
+        var run = Runner.NewRecord("sh", ["-c", ask + $"exec sleep {sleep}"], new Caps { Stall = TimeSpan.FromSeconds(3), MaxTime = TimeSpan.FromSeconds(maxTime) }, null, null, null, _home.Path, labels);
         var exit = await Runner.Supervise(run);
         Assert.Equal(asked ? RunState.Exited : RunState.Stalled, run.State);
         if (asked) Assert.Equal(0, exit);
