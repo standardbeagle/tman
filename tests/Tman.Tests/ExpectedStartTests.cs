@@ -5,6 +5,7 @@ using Xunit;
 namespace Tman.Tests;
 
 /// <summary>When a run is expected to start on this machine (Measured.ExpectedStart): what a scheduler compares machines by.</summary>
+[Collection("cwd")]
 public class ExpectedStartTests
 {
     static readonly DateTime Now = new(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
