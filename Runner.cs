@@ -530,9 +530,9 @@ public static class Runner
             record.StopOutcome = gone && inTime && TryReadExitCode(proc) != ExitWhenKilled && !Store.KillsNow(record.Id) ? "ended" : "killed";
             if (!gone)
             {
+                if (!asking.Over) Say($"tman: killing what is left of pid {record.Pid}: {cut ?? $"it did not end within {Canon.Duration(grace)}"}");
                 ProcUtil.KillTree(proc);
                 // the root may have gone first, and then nothing else names what it left
-                if (!asking.Over) Say($"tman: killing what is left of pid {record.Pid}: {cut ?? $"it did not end within {Canon.Duration(grace)}"}");
                 PoliteStop.KillAsked(record);
             }
             record.StopAsked = null;

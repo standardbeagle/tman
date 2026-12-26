@@ -222,7 +222,8 @@ public class PoliteStopTests : IDisposable
             if (who == "kill")
             {
                 Assert.Contains(Reaper.LiveRuns(), r => r.Id == run.Id);
-                Assert.Equal(0, await Program.Main(["kill", run.Id]));
+                // not `tman kill`, which sweeps before it looks: this is a tman that dies after that look
+                Assert.True(Reaper.KillRun(Store.Load(run.Id)!, "enough"));
             }
             else Reaper.ReapOrphans(quiet: true);
             Assert.False(program.Lives, "the program outlived its run");
