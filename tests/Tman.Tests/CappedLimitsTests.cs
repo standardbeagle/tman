@@ -9,6 +9,7 @@ namespace Tman.Tests;
 /// cores. Model: tests/Statewalk/models/capped-limits.kdl.
 /// </summary>
 [Collection("cwd")] // changes TMAN_HOME and the variables a nested run reads
+[Trait("Tier", "long")]
 public sealed class CappedLimitsTests : IDisposable
 {
     static readonly NamedQueue Box = new("q", 6, 20 * 1024, TimeSpan.FromHours(1), 1, 1024) { CapsCpu = true };

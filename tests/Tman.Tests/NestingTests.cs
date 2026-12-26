@@ -367,6 +367,7 @@ public class NestingDecideTests
 
 /// <summary>The rule, end to end through GatedRun: what each kind of parent makes a run book.</summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class NestingRunTests : IDisposable
 {
     readonly TempDir _home = new();

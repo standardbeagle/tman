@@ -4,6 +4,7 @@ using Xunit;
 namespace Tman.Tests;
 
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class RunnerTests : IDisposable
 {
     readonly TempDir _home = new();

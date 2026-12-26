@@ -8,6 +8,7 @@ namespace Tman.Tests;
 /// wrote last is in its log and digest all the same, and its outcome is on record.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public sealed class OutputEndTests : IDisposable
 {
     readonly TempDir _home = new();

@@ -9,6 +9,7 @@ namespace Tman.Tests;
 /// whole feature would otherwise introduce — it reads exactly like a real one.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class RunLogTests : IDisposable
 {
     readonly TempDir _home = new();

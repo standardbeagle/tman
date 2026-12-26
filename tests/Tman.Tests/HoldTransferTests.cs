@@ -11,6 +11,7 @@ namespace Tman.Tests;
 /// behind it: a release-and-rebook let that waiter take the slot, a transfer must not. Every owner is
 /// a real process this test starts and kills.
 /// </summary>
+[Trait("Tier", "long")]
 public class HoldTransferTests : IDisposable
 {
     readonly TempDir _home = new();

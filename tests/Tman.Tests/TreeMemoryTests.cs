@@ -127,6 +127,7 @@ public class TreeMemoryTests
 
 /// <summary>The same against real processes: 160 MB of heap shared by a parent and two forked children is 480 MB as a sum.</summary>
 [Collection("cwd")] // changes TMAN_HOME
+[Trait("Tier", "long")]
 public class TreeMemoryRunTests : IDisposable
 {
     readonly TempDir _home = new();

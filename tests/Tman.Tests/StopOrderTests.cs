@@ -9,6 +9,7 @@ namespace Tman.Tests;
 /// Driven against the real tman, in a store of its own.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public sealed class StopOrderTests : IDisposable
 {
     readonly TempDir _home = new();

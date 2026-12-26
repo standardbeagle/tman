@@ -12,6 +12,7 @@ namespace Tman.Tests;
 /// start: their runner is this test process, so the queue sees them live.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class ReservationTests : IDisposable
 {
     readonly TempDir _home = new();
