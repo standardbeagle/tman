@@ -14,7 +14,8 @@ fixture "q-slots-1"
 actor "agent" role="caller"
 
 machine "Queue" {
-    state "Declared" initial=#true observe="tman queue q --json lists it"
+    // it is there before and after every run: a world where all runs are over is the end
+    state "Declared" initial=#true terminal=#true observe="tman queue q --json lists it"
     field "booked" type="int" initial=0 bound=2 observe="booked.slots in tman queue q --json"
     instance "q"
 }
