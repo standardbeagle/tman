@@ -70,7 +70,7 @@ public static class Measured
 
     /// <summary>How long an admitted run has run, without the time it was asked to hold nothing (<see cref="RoomFile"/>): it got no further then.</summary>
     internal static TimeSpan WorkedFor(RunRecord r, DateTime now) =>
-        r.AdmittedUtc is { } at ? now - at - TimeSpan.FromSeconds(r.RoomWaitedSeconds ?? 0) : TimeSpan.Zero;
+        ServiceKeeper.AtWorkSince(r) is { } at ? now - at - TimeSpan.FromSeconds(r.RoomWaitedSeconds ?? 0) : TimeSpan.Zero;
 
     /// <summary>What is kept for a run that was asked for its room, MB: all it held then, until it holds that again or <see cref="RoomFile.Rest"/> is over.</summary>
     static long KeptMb(RunRecord r, DateTime now) =>

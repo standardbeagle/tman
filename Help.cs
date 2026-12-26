@@ -60,6 +60,13 @@ public static class Help
           --service           a run that never ends (a dev server, a watch): booked in the queue
                               like a hold, so no exclusive or starving run waits for it to end;
                               an alias whose block sets `service true` does the same
+          --restart R         with --service, when tman starts it again after it ended: always,
+                              on-failure (an exit other than 0, a signal, max-time, stall, memory)
+                              or never (the default). The same run goes on, and keeps its booking:
+                              after 5s, 10s, 20s ... at most 5m; a command that ran 10m starts the
+                              waits over. Three such ends within 10m are a crash loop, which ends
+                              the run. TMAN_RESTART=1 is set for every start after the first.
+                              `restart "always"` in an alias's block does the same
           --cores N           the run's expected cores: a floor under what the queue has measured
                       for this command (an alias's `cores`), so a first run books its cost
           --mem M             the run's expected memory, a floor the same way (4096, 2g)
@@ -279,6 +286,18 @@ public static class Help
 
             exit: 0 when admitted (--wait) or when the held pid exited, 75 when stopped by tman
             (`tman kill`, queue timeout), 130 when cancelled or refused.
+            """),
+        new("restart",
+            ["tman restart <id|name|id-prefix>..."],
+            "stop service(s) and start them again",
+            """
+            Asks the command of a run started with --service to end, as `tman kill` does, and starts it
+            again in the same run, whatever its --restart says: the same id, record and booking. It is no
+            crash, and the waits and the count of crashes start over. One that waits for its next start is
+            started now. Returns once the command is up again. A stop given meanwhile wins.
+
+            exit: 0; 1 when a run was not restarted (not a service, still queued, being stopped, or it did
+            not come up); 3 when no live run matches.
             """),
         new("release",
             ["tman release <hold-id>... [--force] [--reason <text>]",

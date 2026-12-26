@@ -36,11 +36,13 @@ public static class JsonReport
     /// <summary>
     /// <c>features</c>: a word for each part a caller may build on, so it need not compare versions; an older tman has no such list.
     /// <c>stop-grace</c>: `run --stop-grace`, `kill --now`, and a run's <c>stopGraceSeconds</c> and <c>stop</c>.
+    /// <c>restart</c>: `run --service --restart`, `tman restart`, and a run's <c>supervised</c>.
     /// </summary>
     internal static void Features(Utf8JsonWriter w)
     {
         w.WriteStartArray("features");
         w.WriteStringValue("stop-grace");
+        w.WriteStringValue("restart");
         w.WriteEndArray();
     }
 
@@ -159,7 +161,7 @@ public static class JsonReport
         Stop(w, r);
         // a run stopped to give its room back: how often, and its latest start
         Number(w, "stops", r.Stops);
-        Time(w, "restartedAt", r.Stops is > 0 && r.State != RunState.Queued && r.Pid != 0 ? r.StartedUtc : null);
+        Time(w, "restartedAt", (r.Stops is > 0 || r.Supervised is { Restarts: > 0 }) && r.State != RunState.Queued && r.Pid != 0 ? r.StartedUtc : null);
         Time(w, "endedAt", r.IsFinished ? r.HeartbeatUtc : null);
         Time(w, "heartbeatAt", r.HeartbeatUtc);
         String(w, "queue", r.Queue);
@@ -182,6 +184,7 @@ public static class JsonReport
         w.WriteBoolean("released", r.Released);
         Owner(w, r);
         w.WriteBoolean("service", r.Service);
+        SupervisedPart(w, r);
         var used = HoldUsage.Reported(r);
         w.WriteNumber("peakMemMb", used.PeakMemMb);
         w.WriteNumber("peakCores", used.PeakCores);
@@ -195,6 +198,33 @@ public static class JsonReport
         WaitingForOutside(w, r);
         QueueReport.Predicted(w, r);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary><c>supervised</c>: what the tman of a run with `--service` does with it; null for any other run.</summary>
+    static void SupervisedPart(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.Supervised is not { } s) { w.WriteNull("supervised"); return; }
+        w.WriteStartObject("supervised");
+        String(w, "state", ServiceKeeper.StateOf(r));
+        w.WriteString("restart", s.Restart);
+        w.WriteNumber("restarts", s.Restarts);
+        Time(w, "restartAt", r.IsFinished ? null : s.RestartAtUtc);
+        w.WriteNumber("crashes", ServiceKeeper.CrashesNow(s, DateTime.UtcNow));
+        if (s.LastExit is not { } last) w.WriteNull("lastExit");
+        else
+        {
+            w.WriteStartObject("lastExit");
+            Time(w, "at", last.AtUtc);
+            Number(w, "exitCode", last.ExitCode);
+            w.WriteString("reason", last.Reason);
+            String(w, "output", last.Output);
+            w.WriteEndObject();
+        }
+        // named already for readers that build on them; nothing recycles a service yet
+        w.WriteNumber("recycles", 0);
+        w.WriteNull("lastRecycle");
+        w.WriteNull("leak");
         w.WriteEndObject();
     }
 
@@ -369,6 +399,7 @@ public static class JsonReport
     {
         RunState.Running or RunState.Queued => null,
         _ when r.Released => "released",
+        _ when r.Supervised?.End == ServiceKeeper.CrashLooping => "crash-loop",
         RunState.Exited => "exit",
         RunState.TimedOut => "max-time",
         RunState.Stalled => "stall",
@@ -396,7 +427,7 @@ public static class JsonReport
 
     /// <summary>
     /// When the child started: null for a run that never had one — still queued, ended while
-    /// queued, or unable to start. One stopped to go on later keeps its first start. A hold starts nothing of its own; it is under way once admitted.
+    /// queued, or unable to start. One stopped to go on later, or started again as a service, keeps its first start. A hold starts nothing of its own; it is under way once admitted.
     /// </summary>
     internal static DateTime? StartedAt(RunRecord r) =>
         r.FirstStartUtc is { } first ? first

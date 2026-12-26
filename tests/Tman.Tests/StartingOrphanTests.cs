@@ -79,6 +79,30 @@ public sealed class StartingOrphanTests : IDisposable
         Assert.False(File.Exists(MarkPath));
     }
 
+    /// <summary>A service between two starts names no command either: its record says running with pid 0, and only the mark knows of the new one.</summary>
+    [UnixTheory("runs the sleep binary")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheCommandOfAServiceBeingStartedAgain_IsNotLostWithItsTman(bool runnerLives)
+    {
+        var own = ProcUtil.OwnStart();
+        var runner = runnerLives ? (Environment.ProcessId, own.Utc, own.Ticks) : Gone();
+        Store.Save(new RunRecord
+        {
+            Id = _id, Command = "sleep", Args = ["600"], State = RunState.Running, StartedUtc = DateTime.UtcNow.AddMinutes(-1), HeartbeatUtc = DateTime.UtcNow,
+            RunnerPid = runner.Item1, RunnerStartUtc = runner.Item2, RunnerStartTicks = runner.Item3,
+            Supervised = new Supervised { Restart = ServiceKeeper.Always, Restarts = 1 },
+        });
+        Mark(runner);
+        Sweep();
+        // while its tman lives the mark is all that names the command, so nobody else takes it away
+        Assert.Equal(runnerLives, File.Exists(MarkPath));
+        if (runnerLives) { Assert.False(_command.HasExited); return; }
+        Assert.True(_command.WaitForExit(10_000), "the command runs on, and nothing lists it");
+        var ended = Store.Load(_id)!;
+        Assert.Equal((RunState.Reaped, _command.Id), (ended.State, ended.Pid));
+    }
+
     void EndCommand()
     {
         _command.Kill();

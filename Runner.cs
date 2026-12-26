@@ -264,13 +264,18 @@ public static class Runner
     /// The caller takes the run back into its line when it was stopped to give its room back (<see cref="StopOrder"/>): the record then says
     /// <see cref="RunState.Queued"/> when this returns, and the number returned means nothing. Otherwise such an order is not read.
     /// </param>
+    /// <param name="service">
+    /// Judges each end of a service's command. When it is to be started again (<see cref="ServiceKeeper.StartsAgain"/>) the record says so when this
+    /// returns, the run is not over, and the number returned means nothing.
+    /// </param>
     internal static async Task<int> Supervise(
         RunRecord record,
         CancellationToken ct = default,
         Func<int, TreeSample?>? sampler = null,
         RunLog? log = null,
         TimeProvider? clock = null,
-        bool mayGoOnLater = false)
+        bool mayGoOnLater = false,
+        ServiceKeeper? service = null)
     {
         // An NTP step, a WSL resync after sleep, or a user setting the date moves the wall clock by
         // any amount in either direction; a deadline measured on it fires early or never.
@@ -303,7 +308,7 @@ public static class Runner
             else psi.Environment[RoomFile.Variable] = RoomFile.PathFor(record.Id);
         }
         // a nested run is part of its outer run's command, and is told what that one was told
-        if (record.Stops is > 0) psi.Environment[StopOrder.RestartVariable] = "1";
+        if (record.Stops is > 0 || record.Supervised is { Restarts: > 0 }) psi.Environment[StopOrder.RestartVariable] = "1";
         else if (!record.IsNested) psi.Environment.Remove(StopOrder.RestartVariable);
         // a run inside a capped one is as slow as that one: its own limits grow with it
         var stretch = LimitStretch(record);
@@ -355,12 +360,14 @@ public static class Runner
         record.State = RunState.Running;
         record.StartedUtc = record.HeartbeatUtc = record.LastOutputUtc = Utc();
 
+        // only a restart asked for before this start is given by it: one that comes while it is under way may be for a program replaced since
+        var asked = service is not null && ServiceKeeper.IsAsked(record.Id);
         Confinement confinement;
         try { confinement = Confinement.For(record); }
         catch (Exception e) when (e is FormatException or Win32Exception)
         {
             Interrupt.Unlisten(onCancel);
-            return RecordStartFailure(record, e.Message, log);
+            return RecordStartFailure(record, e.Message, log, service, asked, Utc());
         }
 
         // the child's own temp, removed once it has exited and its output has drained (PrivateTmp)
@@ -380,7 +387,7 @@ public static class Runner
             Interrupt.Unlisten(onCancel);
             confinement.Dispose();
             if (privateTmp is { } failed) PrivateTmp.Remove(failed.Dir);
-            return RecordStartFailure(record, $"cannot start '{command}': {e.Message}", log);
+            return RecordStartFailure(record, $"cannot start '{command}': {e.Message}", log, service, asked, Utc());
         }
         var startedAt = clock.GetTimestamp();
         // a Windows job that could not take the child with its CPU rate cap gave the cap up at start
@@ -446,17 +453,23 @@ public static class Runner
         }
 
         Store.ClearStarting(record.Id);
+        service?.Reset();
+        if (asked) ServiceKeeper.Given(record.Id);
         long outputBytes = 0;
         // not the caller's token: a command asked to end by the signal that cancels it still says what it saves
         using var stopReading = new CancellationTokenSource();
-        var outPump = new OutputPump(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), stopReading.Token).Start();
-        var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), stopReading.Token).Start();
+        var outPump = new OutputPump(proc.StandardOutput, Console.Out, log, n => Interlocked.Add(ref outputBytes, n), stopReading.Token, service?.Tail).Start();
+        var errPump = new OutputPump(proc.StandardError, Console.Error, log, n => Interlocked.Add(ref outputBytes, n), stopReading.Token, service?.Tail).Start();
 
         string? killReason = null;
         string? stopReason = null;
         // whether the kill of a stopped command's tree reached all of it
         var treeEnded = true;
         var ranBefore = TimeSpan.FromSeconds(record.RanBeforeSeconds ?? 0);
+        // max-time is of one start of a service; what the run used is of all of them
+        var servedBefore = TimeSpan.FromSeconds(record.Supervised?.RanBeforeSeconds ?? 0);
+        // a person asked for the service to be started again: it is stopped as for a kill, and the run goes on
+        var restartAsked = false;
         RunState killState = RunState.Killed;
         string? culledBy = null;
         var killRequested = false;
@@ -531,9 +544,9 @@ public static class Runner
             if (!gone)
             {
                 if (!asking.Over) Say($"tman: killing what is left of pid {record.Pid}: {cut ?? $"it did not end within {Canon.Duration(grace)}"}");
-                ProcUtil.KillTree(proc);
+                treeEnded = ProcUtil.KillTree(proc);
                 // the root may have gone first, and then nothing else names what it left
-                PoliteStop.KillAsked(record);
+                treeEnded &= PoliteStop.KillAsked(record);
             }
             record.StopAsked = null;
 
@@ -566,7 +579,7 @@ public static class Runner
                 var now = clock.GetTimestamp();
                 var nowUtc = Utc();
                 record.HeartbeatUtc = nowUtc;
-                record.WallSeconds = (ranBefore + clock.GetElapsedTime(startedAt, now)).TotalSeconds;
+                record.WallSeconds = (servedBefore + ranBefore + clock.GetElapsedTime(startedAt, now)).TotalSeconds;
 
                 var outNow = Interlocked.Read(ref outputBytes);
                 var progressed = outNow != prevOutputBytes;
@@ -699,6 +712,9 @@ public static class Runner
                     { killReason = $"cpu {cpuPct:F0}% > max-cpu {mc:F0}% sustained"; killState = RunState.Culled; culledBy = "max-cpu"; }
                 }
 
+                if (killReason is null && service is not null && ServiceKeeper.IsAsked(record.Id))
+                { killReason = ServiceKeeper.AskedReason; killState = RunState.Killed; restartAsked = true; }
+
                 if (killReason is not null) break;
                 // last: whatever ends the run for good goes before it
                 if (mayGoOnLater && StopOrder.Read(record.Id) is { } order)
@@ -781,7 +797,7 @@ public static class Runner
             {
                 if (ct.IsCancellationRequested) stopReading.Cancel();
                 // through the object that started it: its pid cannot have been handed on while it is held
-                ProcUtil.KillTree(proc);
+                treeEnded = ProcUtil.KillTree(proc);
                 Say($"tman: killing pid {record.Pid}: {killReason}");
             }
             // a command that came to its own end first has a result, and that result stands
@@ -793,7 +809,8 @@ public static class Runner
             else stopReason = null;
 
             await proc.WaitForExitAsync();
-            await DrainOutput([outPump, errPump], outputPipes);
+            // what holds the output is of the ended command: a service must not be started beside it
+            var drained = await DrainOutput([outPump, errPump], outputPipes);
             // after the drain: a process the run left behind holding its output was killed there,
             // and one still writing into the temp dir would race its removal
             if (privateTmp is { } done) PrivateTmp.Remove(done.Dir);
@@ -836,6 +853,29 @@ public static class Runner
                 killRequested = true;
                 Say($"tman: {killReason}");
             }
+            var (startsAgain, stoppedByOwner) = (false, false);
+            if (service is not null && stopReason is null && unrecorded is null && !killRequested)
+            {
+                // a stop wins over all that was ending the command, also one that came while it was given its grace: the record says who
+                // stopped the service, for that says whether anyone may start it again
+                var stoppedMeanwhile = StopReason();
+                if (stoppedMeanwhile is null && Store.ReadKillRequest(record.Id) is { } killedMeanwhile) (stoppedMeanwhile, killRequested) = (killedMeanwhile, true);
+                if (stoppedMeanwhile is not null)
+                    (stoppedByOwner, killReason, killState, culledBy, restartAsked) = (true, stoppedMeanwhile, RunState.Killed, null, false);
+            }
+            if (service is not null && stopReason is null && unrecorded is null && !killRequested && !stoppedByOwner)
+            {
+                restartAsked |= ServiceKeeper.IsAsked(record.Id);
+                startsAgain = service.Judge(restartAsked, failed: killReason is not null || TryReadExitCode(proc) is not 0, clock.GetElapsedTime(startedAt), Utc());
+                // the next start must not meet a process of this one: they would share a port, and one booking
+                if (startsAgain && !(await confinement.EndWhatIsLeft() ?? (treeEnded && drained)))
+                {
+                    service.Reset();
+                    (startsAgain, restartAsked) = (false, false);
+                    (killReason, killState) = (ServiceKeeper.StillLivesReason, RunState.Killed);
+                    Say($"tman: {killReason}");
+                }
+            }
             confinement.Dispose();
             // a kill can come while the tree ends and its output drains, and it is the end of the run
             if (stopReason is not null && killReason is null && Store.ReadKillRequest(record.Id) is { } late)
@@ -848,14 +888,14 @@ public static class Runner
 
             record.HeartbeatUtc = Utc();
             var ranThisTime = clock.GetElapsedTime(startedAt);
-            record.WallSeconds = (ranBefore + ranThisTime).TotalSeconds;
+            record.WallSeconds = (servedBefore + ranBefore + ranThisTime).TotalSeconds;
             samples?.Finish(record);
             Measured.LogYoungCharge(record, record.HeartbeatUtc);
             BookingLimits.Finish(record);
             record.ThrottledNow = false;
             record.MemThrottledNow = false;
             // the curves are of one start, by tenths of a life this record spreads over several: no shape to learn from
-            if (stopReason is not null || record.Stops is > 0) (record.MemNeedCurve, record.CpuCurve) = (null, null);
+            if (stopReason is not null || startsAgain || record.Stops is > 0 || record.Supervised is { Restarts: > 0 }) (record.MemNeedCurve, record.CpuCurve) = (null, null);
             if (stopReason is not null)
             {
                 log?.Write($"tman: stopped to give its room back: {stopReason}; it goes on later{Environment.NewLine}");
@@ -871,7 +911,7 @@ public static class Runner
                 record.State = killState;
                 record.KillReason = killReason;
                 if (killState == RunState.Culled) record.CulledBy = culledBy;
-                TellParentWhyItEnded(record);
+                if (!startsAgain) TellParentWhyItEnded(record);
             }
             else if (TryReadExitCode(proc) is { } exitCode)
             {
@@ -879,7 +919,7 @@ public static class Runner
                 record.ExitCode = exitCode;
                 record.ExitHint = TakeExitHintFor(record, DateTime.UtcNow);
                 // ended by a nested run's limit it took: passed on, so a run three deep still names it at the top
-                TellParentWhyItEnded(record);
+                if (!startsAgain) TellParentWhyItEnded(record);
             }
             else
             {
@@ -887,11 +927,13 @@ public static class Runner
                 record.KillReason = ExitStatusUnknownReason;
                 Say($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
             }
+            if (service is not null && stopReason is null) service.Write(record, restartAsked, ranThisTime, record.HeartbeatUtc);
 #if TMAN_STATEWALK_SEAMS
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
 #endif
-            if (stopReason is null)
+            if (startsAgain) KeepForNextStart(record, log, service!);
+            else if (stopReason is null)
             {
                 SaveOutcome(record, log);
                 // after the outcome: until then the watcher may still ask it
@@ -904,7 +946,7 @@ public static class Runner
             proc.Dispose();
         }
         if (unrecorded is not null) throw unrecorded;
-        if (stopReason is not null) return 0;
+        if (stopReason is not null || service is { StartsAgain: true }) return 0;
         // what the work used, under its key, for the next run's prediction
         History.Record(record);
         // after the outcome is on disk: the run is over in the store before its fixtures are judged
@@ -918,12 +960,28 @@ public static class Runner
     /// `tman status` can answer for it, and completed in its log, so the digest that was cleared when
     /// the log opened is replaced by one saying why — not left absent, which reads as a pass.
     /// </summary>
-    static int RecordStartFailure(RunRecord record, string reason, RunLog? log)
+    /// <param name="service">
+    /// A service that ran before is started again after a start that failed, as after a crash: its program may be being replaced just now.
+    /// One that never ran has a wrong command, and ends.
+    /// </param>
+    static int RecordStartFailure(RunRecord record, string reason, RunLog? log, ServiceKeeper? service, bool asked, DateTime nowUtc)
     {
         Say($"tman: {reason}");
         record.State = RunState.StartFailed;
         record.KillReason = reason;
         log?.Write($"tman: {reason}{Environment.NewLine}");
+        if (service is not null)
+        {
+            service.Reset();
+            var again = record.Supervised is { Restarts: > 0 } && service.Judge(asked: false, failed: true, TimeSpan.Zero, nowUtc);
+            record.Pid = 0;
+            record.HeartbeatUtc = nowUtc;
+            service.Write(record, asked: false, TimeSpan.Zero, nowUtc);
+            if (again) KeepForNextStart(record, log, service);
+            else SaveOutcome(record, log);
+            if (asked) ServiceKeeper.Given(record.Id);
+            return again ? 0 : ExitCodeFor(record);
+        }
         SaveOutcome(record, log);
         return ExitCodeFor(record);
     }
@@ -932,10 +990,21 @@ public static class Runner
     /// Puts a decided outcome on disk, and what the log keeps of it: the digest first, then the record. Whoever
     /// sees the run ended looks for the digest, and none there reads as a pass.
     /// </summary>
-    static void SaveOutcome(RunRecord record, RunLog? log)
+    internal static void SaveOutcome(RunRecord record, RunLog? log)
     {
         if (log is null) Store.Save(record);
         else log.Complete(record, () => Store.Save(record));
+    }
+
+    /// <summary>The command of a service ended and the run goes on: on disk in one save, so nobody who reads the store finds the run ended.</summary>
+    static void KeepForNextStart(RunRecord record, RunLog? log, ServiceKeeper service)
+    {
+        Store.Delete(Store.ExitHintPathFor(record.Id));
+        Store.Save(record);
+        if (!record.IsNested) RoomFile.Forget(record.Id);
+        var line = service.Says(record.Supervised!.LastExit!.Reason);
+        log?.Write(line + Environment.NewLine);
+        Say(line);
     }
 
     /// <summary>
@@ -958,6 +1027,8 @@ public static class Runner
         record.State switch
         {
             RunState.Exited => record.ExitCode!.Value,
+            // never 0, whatever its last end was: it did not stay up
+            RunState.Killed when record.Supervised is { End: ServiceKeeper.CrashLooping } s => s.LastExit?.ExitCode is { } last and not 0 ? last : 1,
             RunState.Killed when record.KillRequested || record.QueueTimedOut || record.TooLarge => ExitStoppedByTman,
             RunState.StartFailed => ExitNotFound,
             RunState.TimedOut => ExitTimeout,
@@ -980,13 +1051,14 @@ public static class Runner
     /// read, and no process holds anything. A pump that stood in one write for the whole grace goes on without tman's
     /// stream, and what is left in its pipe goes to the log alone (<see cref="OutputPump.GoesOnAfterGrace"/>).
     /// </remarks>
-    static async Task DrainOutput(OutputPump[] pumps, string[] outputPipes)
+    /// <returns>False when a process of the run may still live: what holds its output could not be named, or not ended.</returns>
+    static async Task<bool> DrainOutput(OutputPump[] pumps, string[] outputPipes)
     {
-        if (await Ends()) return;
+        if (await Ends()) return true;
         if (outputPipes.Length == 0)
         {
             Say("tman: a process the run left behind still holds its output; not waiting for it");
-            return;
+            return false;
         }
         foreach (var pid in ProcUtil.PipeHolders(outputPipes))
         {
@@ -999,8 +1071,9 @@ public static class Runner
             }
             catch (Exception e) when (ProcUtil.VerdictFor(e) is not null || e is InvalidOperationException) { }
         }
-        if (!await Ends())
-            Say("tman: the run's output is still held open after its leftovers were killed; not waiting for it");
+        if (await Ends()) return true;
+        Say("tman: the run's output is still held open after its leftovers were killed; not waiting for it");
+        return false;
 
         async Task<bool> Ends()
         {
