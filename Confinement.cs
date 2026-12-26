@@ -47,6 +47,12 @@ public sealed partial class Confinement : IDisposable
     /// <summary>Set on a run's child: the memory ceiling (MB) its scope or leaf carries, so a wrapper that makes a scope of its own can hold the work to the same number.</summary>
     public const string MemLimitEnvVar = "TMAN_MEM_LIMIT_MB";
 
+    /// <summary>
+    /// Set on a run's child: the cores its scope or leaf is held to when it starts, for the same wrapper. Without it the work of a run started at
+    /// fewer cores left the quota behind and used more than was booked. A grant raised later is not told.
+    /// </summary>
+    public const string CpuLimitEnvVar = "TMAN_CPU_LIMIT_CORES";
+
     /// <summary>Set beside <see cref="MemLimitEnvVar"/> when the ceiling is the machine's limits: the run's booking (MB).</summary>
     public const string MemBookedEnvVar = "TMAN_MEM_BOOKED_MB";
 
@@ -507,6 +513,8 @@ public sealed partial class Confinement : IDisposable
             psi.Environment[MemLimitEnvVar] = (ceilingBytes / (1024 * 1024)).ToString(CultureInfo.InvariantCulture);
             if (_bookedMb is { } booked) psi.Environment[MemBookedEnvVar] = booked.ToString(CultureInfo.InvariantCulture);
         }
+        if (_cpuHold is CpuHold.Scope or CpuHold.Cgroup && _cpuQuotaCores is { } quota)
+            psi.Environment[CpuLimitEnvVar] = quota.ToString("0.##", CultureInfo.InvariantCulture);
         if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit, _memHighBytes);
         if (_leaf is not null) WrapInMemLeaf(psi, _leaf, _ownsMemLimit);
         if (OperatingSystem.IsWindows()) return StartInJob(psi);

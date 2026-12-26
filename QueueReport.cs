@@ -91,7 +91,7 @@ public static class QueueReport
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
         var capsCpu = Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On;
-        queue = queue with { CapsCpu = capsCpu, Slowed = pressure?.Slowed == true };
+        queue = queue with { CapsCpu = capsCpu, NeverCapped = Arbiter.NeverCapped(), Slowed = pressure?.Slowed == true };
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         // as a pass judges it: without it a starved CI hold that starts past the cores keeps no place here, where such a hold drains for runs (S1)
         queue = Arbiter.KnowingFreeMemory(queue, declared, surface, room);
@@ -186,6 +186,12 @@ public static class QueueReport
                 else w.WriteNull("unattributed");
                 SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
+                // a run may start here at fewer cores than it asked for, with time limits as much longer; and the repositories whose runs never do.
+                // What places a run on several machines reads both before it sends one here for such a start.
+                w.WriteBoolean("capsCpu", q.Queue.CapsCpu);
+                w.WriteStartArray("neverCapped");
+                foreach (var repo in (q.Queue.NeverCapped ?? new HashSet<string>()).Order(StringComparer.Ordinal)) w.WriteStringValue(repo);
+                w.WriteEndArray();
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
                 // unless they end before the run it drains for could start, or fit beside it
                 w.WriteBoolean("draining", q.DrainingFor is not null);

@@ -31,6 +31,11 @@ below 1.0, behavior changes land in minor releases.
   true only while such a run really holds later ones back; it also counted runs that nothing on the machine could start.
 - **A large run can reserve its queue without asking.** `scheduler { promise-share "0.33" }`: a run whose own history needs more than that share of the
   queue's memory or cores holds the reservation from the moment it joins, as `--reserve` gives it. Off by default.
+- **A run can say that it takes no fewer cores.** `--label cores=whole`, or `scheduler { cpu-capped-not "mine" }` for a repository: such a run is never started at
+  fewer cores than it asked for (`cpu-capped`), it waits for them. `tman queue --json` has `capsCpu` and `neverCapped`.
+- **The time limits of a run started at fewer cores are as much longer.** `max-time` and `stall`, times predicted ÷ granted cores, for the runs inside
+  it too. Before, a run could be ended for being as slow as its grant made it. `limitStretch` in `--json`.
+- **A run's CPU quota is told to its child: `TMAN_CPU_LIMIT_CORES`**, as its memory ceiling is, for a wrapper that starts a scope of its own.
 - **When memory is short, `pressure.jsonl` says whose room would be taken back.** A `take-back` line names an agent's test run, what it holds and the CPU time
   it has used. Nothing is asked, paused or stopped. `scheduler { take-back "off" }` ends it.
 - **When memory is short, a test run can be asked for its room and gets it back.** `scheduler { take-back "ask"; take-back-repos "mine" }`: an agent's test run

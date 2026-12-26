@@ -467,7 +467,7 @@ public static class Arbiter
         var lightPrograms = LightPrograms();
         // CPU-capped admission (Admission.CoreCapped), where a CPU quota can hold the run to what it is granted
         var capping = Confinement.CanHoldCpuQuota ? CpuCapping(measuredMode) : Config.Switch.Off;
-        effective = effective with { CapsCpu = capping == Config.Switch.On, Slowed = pressure?.Slowed == true };
+        effective = effective with { CapsCpu = capping == Config.Switch.On, NeverCapped = NeverCapped(), Slowed = pressure?.Slowed == true };
         // design §5 I5: a capped run that blocks a waiter takes the cores that have freed up before anything new is admitted; this
         // pass then judges every waiter against the raised booking. Written under the record lock; its runner takes the grant up
         // (RaisedGrant) and raises its quota. A heartbeat that lands first overwrites it, and the next pass raises it again: the booking
@@ -696,6 +696,7 @@ public static class Arbiter
                 {
                     (cappedFrom, cost, real, admit) = (cost.Cores, cap.Cost, Measured.CandidateCost(cap.Candidate, cap.Cost), true);
                     (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cappedFrom);
+                    w.LimitStretch = Admission.LimitStretch(cap.Cost.Cores, cappedFrom!.Value, w.LimitStretch);
                 }
                 else
                 {
@@ -795,7 +796,7 @@ public static class Arbiter
                     BudgetMemMb = effective.MemMb,
                     Admitted = cappedFrom is { } predicted0
                         ? $"tman: admitted at {w.AdmittedCores:0.#} of its predicted {predicted0:0.#} cores, the cores free in '{queueName}' now; held to them, " +
-                          $"so it may take up to {Admission.Stretch(w):0.#}x as long (scheduler {{ cpu-capped \"off\" }} turns this off)"
+                          $"so it may take up to {Admission.Stretch(w):0.#}x as long, and its max-time and stall limits are {w.LimitStretch ?? 1:0.#}x as long (scheduler {{ cpu-capped \"off\" }} turns this off)"
                         : beside.Count == 0 ? null :
                         $"tman: exclusive run waited past the starvation bound ({Canon.Duration(Admission.StarvationBound)}) in queue " +
                         $"'{queueName}'; starting beside {beside.Count} admitted run(s) that did not end: " +
@@ -930,6 +931,13 @@ public static class Arbiter
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return Config.Switch.Off; }
     }
 
+    /// <summary>The repositories whose runs are never capped (`cpu-capped-not`); none when the file cannot be read: then nothing is capped at all (<see cref="CpuCapping"/>).</summary>
+    internal static IReadOnlySet<string>? NeverCapped()
+    {
+        try { return Config.MachineSwitches().NeverCapped; }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>
     /// The grant a capped run's runner takes up from <paramref name="disk"/>, which a pass may have raised (<see cref="Admission.Uncaps"/>):
     /// only a higher one, never a lower; null for an uncapped run or no change.
@@ -984,6 +992,7 @@ public static class Arbiter
         effective = KnowingFreeMemory(effective, live.Queue, surface, room) with
         {
             CapsCpu = Confinement.CanHoldCpuQuota && CpuCapping(mode) == Config.Switch.On,
+            NeverCapped = NeverCapped(),
             Slowed = pressure?.Slowed == true,
         };
         Func<RunRecord, RunRecord?, DateTime?>? starts = mode == Config.Switch.On ? (head, beside) => Measured.StartEta(room, head, beside, admitted, effective, now) : null;
@@ -1046,7 +1055,7 @@ public static class Arbiter
             (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);
         // so are a capped admission's cores: without them the run books, and is held to, what it asked for
         if (disk.CappedFromCores is not null)
-            (mine.CappedFromCores, mine.CappedAtCores, mine.AdmittedCores) = (disk.CappedFromCores, disk.CappedAtCores, disk.AdmittedCores);
+            (mine.CappedFromCores, mine.CappedAtCores, mine.AdmittedCores, mine.LimitStretch) = (disk.CappedFromCores, disk.CappedAtCores, disk.AdmittedCores, disk.LimitStretch);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
         return true;
     }

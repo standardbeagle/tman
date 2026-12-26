@@ -864,6 +864,9 @@ for agent holds.
 - **I5. A capped run that blocks others is un-capped first.** When cores free up, a CPU-capped run
   that holds a counted slot, runs exclusive, or is what a drainer waits on is raised toward its
   prediction before any new admission is made. Its quota never goes down after admission.
+- **I6. A capped run is never ended for being capped.** Its `max-time` and `stall` limits are predicted ÷ granted cores times as long, and stay so
+  when it is stopped and starts again, because `max-time` counts the slow start too (`Admission.LimitStretch`; model `capped-limits.kdl`). A run
+  whose result depends on its speed says so (`cores=whole`, or `cpu-capped-not` for its repository) and is not capped.
 **Invariants.**
 - `INV-I1 no-self-wait`: no waiter is the descendant, or the same work, of an admitted hold.
 - `INV-I2 ci-in-budget`: a CI hold is admitted only by `Admits` (or as a running hold of work that
