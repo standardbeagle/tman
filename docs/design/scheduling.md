@@ -3047,7 +3047,11 @@ the stops. Once the net has proved itself it should come down, one machine at a 
   end. A finished run clears its notes, so a suite run twice runs twice. First built in dev-setup's pytest runner; for other suites it belongs in testwalk (`resume`, its `batches.jsonl`), not in tman.
 - **T4. Whole runs go to any machine with room.** This is N10 and finish-first; §17.1 found no gain in N10 under *bookings*. Under real use the replay finds the largest one, so it is measured again after T1.
 - **T5. Small parts.** They shorten a run (6.1 to 3.5 min) and make a stop nearly free. On one machine they shorten no wait. testwalk's batches are the place for them.
-- **Not built: skipping a whole run whose answer is known.** Of 567 finished runs that carried tree and command, none repeated a pair that had passed. Only finer inputs (per project or per test) could pay.
+- **Not built: skipping a whole run whose answer is known.** Of 567 finished runs that carried tree and command, none repeated a pair that had passed.
+- **Not built either: skipping single tests whose inputs are the same.** 25 December, four machines, 15.7 h, 181.5 core-hours: runs of the same command on other content took 59.1 core-hours, but what had
+  changed between them reaches nearly every test. In the .NET suites every repeat changed code or tests, and a test's inputs are the built assemblies, so nothing is proven unchanged. In the largest Python suite
+  about 2% of the test files name nothing that changed, followed all the way (0.3 of 12.2 core-hours); counting only what a test file names itself, which proves nothing, it would be 7.9. Worth another look
+  only with a record of the files each test really opens.
 
 **Freezing, and the two problems §10 left open**
 
