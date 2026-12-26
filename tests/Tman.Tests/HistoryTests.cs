@@ -10,6 +10,7 @@ namespace Tman.Tests;
 /// and predicting memory, cores and time with the change factor and the docs-only scale.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public sealed class HistoryTests : IDisposable
 {
     readonly TempDir _home = new();

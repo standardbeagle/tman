@@ -9,6 +9,7 @@ namespace Tman.Tests;
 /// machine being fast enough for a timing window to hold.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class SlotGateTests : IDisposable
 {
     readonly TempDir _home = new();

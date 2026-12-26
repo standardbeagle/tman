@@ -12,6 +12,7 @@ namespace Tman.Tests;
 /// --json` show it with its owner, cost and place in line; `watch --json` streams all of it. Each
 /// owner is a real process this test starts and kills, on every platform.
 /// </summary>
+[Trait("Tier", "long")]
 public class HoldWaitTests : IDisposable
 {
     readonly TempDir _home = new();

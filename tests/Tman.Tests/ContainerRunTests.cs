@@ -11,6 +11,7 @@ namespace Tman.Tests;
 /// is a script TMAN_DOCKER names, which serves one container labelled with whatever the child wrote,
 /// logs every call, and can be told the daemon is down.
 /// </summary>
+[Trait("Tier", "long")]
 public class ContainerRunTests : IDisposable
 {
     readonly TempDir _home = new();
