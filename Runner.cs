@@ -289,7 +289,7 @@ public static class Runner
         foreach (var a in record.Args) psi.ArgumentList.Add(a);
         var grace = PoliteStop.GraceOf(record);
         record.StopGraceSeconds = grace.TotalSeconds;
-        (record.StopAskedUtc, record.StopAskedFor, record.StopOutcome) = (null, null, null);
+        (record.StopAskedUtc, record.StopAskedFor, record.StopOutcome, record.StopAsked) = (null, null, null, null);
         // only a group of its own can be sent a Ctrl+Break that does not reach tman too
         if (OperatingSystem.IsWindows() && grace > TimeSpan.Zero) psi.CreateNewProcessGroup = true;
         psi.Environment[ParentIdEnvVar] = record.Id;
@@ -486,45 +486,69 @@ public static class Runner
         KnownError? unrecorded = null;
         long? heldSince = null;
 
-        // Asks the tree to end, waits at most the grace, and kills what is left. Memory over its limit or a Ctrl+C meanwhile ends the wait;
-        // so does `tman kill --now`, which kills the tree itself
+        // Asks the tree to end, waits at most the grace, and kills what is left. Memory over its limit, a Ctrl+C or `tman kill --now` meanwhile
+        // ends the wait
         async Task EndPolitely(string reason)
         {
             (record.StopAskedUtc, record.StopAskedFor) = (Utc(), reason);
-            var asked = PoliteStop.Ask(proc);
-            Say(asked.Count > 0
-                ? $"tman: asking pid {record.Pid} to end within {Canon.Duration(grace)}: {reason}"
-                : $"tman: killing pid {record.Pid}: {reason}");
+            var asking = new PoliteStop.Asking(proc, record, Save);
             var since = Stopwatch.GetTimestamp();
+            asking.Look();
+            Say(asking.Over
+                ? $"tman: killing pid {record.Pid}: {reason}"
+                : $"tman: asking pid {record.Pid} to end within {Canon.Duration(grace)}: {reason}");
             var nextLook = TimeSpan.Zero;
+            var nextTick = TimeSpan.Zero;
             string? cut = null;
-            while (true)
+            while (!asking.Over)
             {
-                asked.RemoveAll(p => !p.Lives);
                 var waited = Stopwatch.GetElapsedTime(since);
-                if (asked.Count == 0 || waited >= grace) break;
+                if (waited >= grace) break;
                 if (interrupted || Interrupt.Received != sigintsBefore) { cut = "interrupted"; break; }
                 if (waited >= nextLook)
                 {
-                    nextLook = waited + TimeSpan.FromSeconds(1);
-                    cut = confinement.Breach();
-                    if (cut is null && caps.MaxMemMb is { } most && TrySample(sampler, record.Pid, out var now)
-                        && treeMemory.Above(record.Pid, now.RssMb, most, true) is { } counted)
-                        cut = $"tree memory {counted}MB > max-mem {most}MB";
+                    asking.Look();
+                    // a walk of a large tree is not free: a tenth of the time at most
+                    var after = Stopwatch.GetElapsedTime(since);
+                    nextLook = after + 9 * (after - waited);
+                }
+                if (waited >= nextTick)
+                {
+                    nextTick = waited + TimeSpan.FromSeconds(1);
+                    cut = Store.KillsNow(record.Id) ? "it is to end now" : confinement.Breach() ?? OverMaxMem(asking);
                     if (cut is not null) break;
                     record.HeartbeatUtc = Utc();
-                    // the outcome's save says it when the store refuses for good
-                    try { Store.SaveLive(record); }
-                    catch (KnownError) { }
+                    Save();
                 }
                 await Task.Delay(50);
             }
-            record.StopOutcome = asked.Count == 0 && proc.HasExited ? "ended" : "killed";
-            if (record.StopOutcome == "ended") return;
-            ProcUtil.KillTree(proc);
-            // the root may have gone first, and then nothing names what it left
-            foreach (var p in asked) ProcUtil.KillTree(p.Pid, p.StartUtc, p.StartTicks);
-            if (asked.Count > 0) Say($"tman: killed what was left of pid {record.Pid}: {cut ?? $"it did not end within {Canon.Duration(grace)}"}");
+            // past this whoever asked kills it itself, should this tman have stood still
+            var inTime = Stopwatch.GetElapsedTime(since) < grace + PoliteStop.AskerSlack;
+            // a root that has ended counts as gone before the runtime has read its exit, so that is waited for
+            var gone = asking.Over && !asking.Refused && proc.WaitForExit(ExitConfirmMs);
+            // gone is not left by itself: `--now`, or the kernel out of memory, may have killed it
+            record.StopOutcome = gone && inTime && TryReadExitCode(proc) != ExitWhenKilled && !Store.KillsNow(record.Id) ? "ended" : "killed";
+            if (!gone)
+            {
+                ProcUtil.KillTree(proc);
+                // the root may have gone first, and then nothing else names what it left
+                if (!asking.Over) Say($"tman: killing what is left of pid {record.Pid}: {cut ?? $"it did not end within {Canon.Duration(grace)}"}");
+                PoliteStop.KillAsked(record);
+            }
+            record.StopAsked = null;
+
+            // the outcome's save says it when the store refuses for good
+            void Save() { try { Store.SaveLive(record); } catch (KnownError) { } }
+        }
+
+        // the largest tree of those that are left: once the root has gone each may be one of its own
+        string? OverMaxMem(PoliteStop.Asking asking)
+        {
+            if (caps.MaxMemMb is not { } most) return null;
+            var largest = (Pid: 0, Mb: 0L);
+            foreach (var pid in proc.HasExited ? asking.Living : [record.Pid])
+                if (TrySample(sampler, pid, out var now) && now.RssMb > largest.Mb) largest = (pid, now.RssMb);
+            return largest.Pid != 0 && treeMemory.Above(largest.Pid, largest.Mb, most) is { } counted ? $"tree memory {counted}MB > max-mem {most}MB" : null;
         }
 
         var saidHeld = false;
@@ -749,7 +773,7 @@ public static class Runner
             bool CtrlC() => interrupted || Interrupt.Received != sigintsBefore;
             var cancelledAtOnce = interrupt.IsCancellationRequested && Interrupt.StopWords is null;
             if (killReason is not null && grace > TimeSpan.Zero && killState != RunState.Culled && unrecorded is null
-                && !CtrlC() && !cancelledAtOnce && !proc.HasExited)
+                && !CtrlC() && !cancelledAtOnce && !proc.HasExited && !(killRequested && Store.KillsNow(record.Id)))
             {
                 await EndPolitely(killReason);
             }

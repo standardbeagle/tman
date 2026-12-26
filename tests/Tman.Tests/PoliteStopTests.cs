@@ -176,6 +176,150 @@ public class PoliteStopTests : IDisposable
         Assert.Equal(RunState.Killed, Store.Load(run.Id)!.State);
     }
 
+    /// <summary>A program under a shell that dies of the signal: takes no notice itself, and says its pid.</summary>
+    string[] ShellOverOneThatTakesNoNotice(string grace)
+    {
+        var script = Path.Combine(_dir.Path, "stays.sh");
+        File.WriteAllText(script, $"echo $$ > {Saved}; {TakesNoNotice}");
+        return ["run", "--stop-grace", grace, "--", "sh", "-c", $"sh {script}; echo after"];
+    }
+
+    /// <summary>The process whose pid is in <paramref name="file"/>.</summary>
+    static AskedProcess Named(string file)
+    {
+        var pid = int.Parse(File.ReadAllText(file));
+        var at = ProcUtil.Start(pid)!.Value;
+        return new AskedProcess(pid, at.Utc, at.Ticks);
+    }
+
+    static async Task UntilTheShellIsGone(RunRecord run)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            if (Store.Load(run.Id)!.StopAsked is not null && ProcUtil.Identify(run.Pid, run.ChildStartUtc, run.ChildStartTicks) != ProcessIdentity.Mine) return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("the shell did not die of SIGTERM");
+    }
+
+    [UnixTheory("a shell that dies of SIGTERM over a program that ignores it")]
+    [InlineData("kill")]
+    [InlineData("sweep")]
+    public async Task ATmanThatDiesInTheGrace_LeavesNothing_ThoughTheShellIsGone(string who)
+    {
+        using var tman = Tman(ShellOverOneThatTakesNoNotice("60s"));
+        _ = tman.StandardOutput.ReadToEndAsync();
+        _ = tman.StandardError.ReadToEndAsync();
+        var run = await Up();
+        var program = Named(Saved);
+        try
+        {
+            Signal("TERM", tman.Id);
+            await UntilTheShellIsGone(run);
+            tman.Kill();
+            tman.WaitForExit();
+            Assert.True(program.Lives);
+            if (who == "kill")
+            {
+                Assert.Contains(Reaper.LiveRuns(), r => r.Id == run.Id);
+                Assert.Equal(0, await Program.Main(["kill", run.Id]));
+            }
+            else Reaper.ReapOrphans(quiet: true);
+            Assert.False(program.Lives, "the program outlived its run");
+            var ended = Store.Load(run.Id)!;
+            Assert.True(ended.IsFinished);
+            // null would say the stop is still going on
+            Assert.Equal("killed", ended.StopOutcome);
+            Assert.Null(ended.StopAsked);
+        }
+        finally { ProcUtil.KillTree(program.Pid, program.StartUtc, program.StartTicks); }
+    }
+
+    [UnixFact("a shell that dies of SIGTERM over a program that ignores it")]
+    public async Task NowEndsAGraceThatRuns_ThoughTheShellIsGone()
+    {
+        using var tman = Tman(ShellOverOneThatTakesNoNotice("60s"));
+        _ = tman.StandardOutput.ReadToEndAsync();
+        _ = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            var run = await Up();
+            var program = Named(Saved);
+            Signal("TERM", tman.Id);
+            await UntilTheShellIsGone(run);
+            Assert.Equal(0, await Program.Main(["kill", run.Id, "--now"]));
+            Assert.True(tman.WaitForExit(10_000));
+            Assert.False(program.Lives);
+            var ended = Store.Load(run.Id)!;
+            Assert.Equal("killed", ended.StopOutcome);
+            Assert.Null(ended.StopAsked);
+        }
+        finally { if (!tman.HasExited) tman.Kill(entireProcessTree: true); }
+    }
+
+    [UnixFact("a trap that saves through another program")]
+    public async Task TheProgramThatSaves_IsNotAskedToEnd()
+    {
+        var dump = Path.Combine(_dir.Path, "dump.sh");
+        // no trap of its own: a SIGTERM while it writes would leave the save half done
+        File.WriteAllText(dump, $"for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.1; done; echo yes > {Saved}");
+        using var tman = Tman("run", "--", "sh", "-c", $"trap 'sh {dump}; exit 0' TERM; echo > {Ready}; while :; do sleep 0.1; done");
+        _ = tman.StandardOutput.ReadToEndAsync();
+        _ = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            var run = await Up();
+            Assert.Equal(0, await Program.Main(["kill", run.Id]));
+            Assert.True(File.Exists(Saved), "the program that saves was stopped before it had saved");
+            Assert.Equal("ended", Store.Load(run.Id)!.StopOutcome);
+        }
+        finally { if (!tman.HasExited) tman.Kill(entireProcessTree: true); }
+    }
+
+    [UnixFact("a trap that starts another program")]
+    public async Task WhatIsStartedInTheGrace_IsGoneAfterIt()
+    {
+        var late = Path.Combine(_dir.Path, "late.sh");
+        // its output goes elsewhere, so nothing but the walk finds it
+        File.WriteAllText(late, $"trap '' TERM; echo $$ > {Saved}; while :; do sleep 0.1; done");
+        using var tman = Tman("run", "--stop-grace", "2s", "--", "sh", "-c",
+            $"trap 'sh {late} >/dev/null 2>&1 & sleep 1; exit 0' TERM; echo > {Ready}; while :; do sleep 0.1; done");
+        _ = tman.StandardOutput.ReadToEndAsync();
+        _ = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            var run = await Up();
+            Signal("TERM", tman.Id);
+            for (var i = 0; i < 40 && !(File.Exists(Saved) && File.ReadAllText(Saved).EndsWith('\n')); i++) await Task.Delay(50);
+            var program = Named(Saved);
+            Assert.True(tman.WaitForExit(10_000));
+            Assert.False(program.Lives, "what the trap started outlived the run");
+            Assert.Equal("killed", Store.Load(run.Id)!.StopOutcome);
+        }
+        finally { if (!tman.HasExited) tman.Kill(entireProcessTree: true); }
+    }
+
+    [Fact]
+    public void AKillRequest_SaysWhetherItIsNow_AndItsReasonDoesNot()
+    {
+        Store.RequestKill("a1", "enough");
+        Assert.False(Store.KillsNow("a1"));
+        Store.RequestKill("a1", "enough", now: true);
+        Assert.True(Store.KillsNow("a1"));
+        Assert.Equal("enough", Store.ReadKillRequest("a1"));
+        Store.RequestKill("a1", "again");
+        Assert.True(Store.KillsNow("a1"));
+    }
+
+    [Fact]
+    public void AKillRequestThatCannotBeRead_IsNotNow_AndStopsNothing()
+    {
+        Store.EnsureDirs();
+        // a directory in its place: opening it is refused on every platform, for root too
+        Directory.CreateDirectory(Store.KillRequestPathFor("a1"));
+        Assert.False(Store.KillsNow("a1"));
+    }
+
     [Fact]
     public void ListJson_SaysWhatItCanDo_AndHowAStopWent()
     {
@@ -196,11 +340,10 @@ public class PoliteStopTests : IDisposable
     }
 
     [Fact]
-    public void TheDefaultGrace_IsTenSeconds_AndOnWindowsOnlyForServices()
+    public void TheDefaultGrace_IsTenSeconds_AndNothingOnWindows()
     {
         var plain = new RunRecord { Id = "a", Command = "x", Args = [] };
         Assert.Equal(OperatingSystem.IsWindows() ? TimeSpan.Zero : TimeSpan.FromSeconds(10), PoliteStop.GraceOf(plain));
-        Assert.Equal(TimeSpan.FromSeconds(10), PoliteStop.GraceOf(new RunRecord { Id = "a", Command = "x", Args = [], Service = true }));
         Assert.Equal(TimeSpan.Zero, PoliteStop.GraceOf(new RunRecord { Id = "a", Command = "x", Args = [], Caps = Caps.With(new Caps(), "stop-grace", "0", "--stop-grace") }));
     }
 }

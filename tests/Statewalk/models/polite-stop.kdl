@@ -7,7 +7,10 @@
 //   who asked does not overtake the grace
 //   who asked kills in the end: a tman that went in the middle leaves a command nobody else ends
 //   memory over its limit cuts the grace short
-// Not here: the clock itself, several processes in one tree (PoliteStopTests.cs drives real ones), and the outcome's race with the command's own end
+//   whom it asks is in the record first: the shell it started may die of the signal at once, and then nothing else names the program under it
+// The model is stricter than the code in one place: a note that cannot be saved holds nothing up there, the command is asked all the same.
+// Not here: the clock itself, several processes in one tree and what it starts during the grace (PoliteStopTests.cs drives real ones), `--now`, the
+// sweep that finds a dead tman's command (it does what the caller does), and the outcome's race with the command's own end
 // (race-outcome.kdl).
 model "polite-stop"
 fixture "one-run-and-one-who-stops-it"
@@ -24,7 +27,7 @@ machine "Command" {
     state "Overtaken" terminal=#true observe="witness: killed by who asked, while its tman still gave it its grace"
     instance "cmd"
     action "ask" description="SIGTERM to its tree" {
-        requires "why is Stop and tman is Here"
+        requires "why is Stop and tman is Here and note is Written"
         move from="Works" to="Asked" {
             effect machine="Grace" from="None" to="Runs"
         }
@@ -47,7 +50,7 @@ machine "Command" {
         roles "tman"
     }
     action "killedByCaller" description="the grace and the seconds after it are over" {
-        requires "why is Stop and late is Late"
+        requires "why is Stop and late is Late and (shell is Here or note is Written)"
         move from="Works" to="Killed"
         move from="Asked" to="Killed"
         roles "caller"
@@ -71,6 +74,28 @@ machine "Why" {
     action "stopWanted" {
         move from="None" to="Stop"
         roles "caller"
+    }
+}
+
+machine "Shell" {
+    state "Here" initial=#true terminal=#true observe="the process tman started, over the program"
+    state "Gone" terminal=#true
+    instance "shell"
+    action "shellDies" environment=#true description="of the signal, as a shell without a trap does; the program goes on" {
+        requires "cmd is Asked"
+        move from="Here" to="Gone"
+        roles "work"
+    }
+}
+
+machine "Note" {
+    state "None" initial=#true terminal=#true
+    state "Written" terminal=#true observe="StopAsked in the record"
+    instance "note"
+    action "notesWhomItAsks" {
+        requires "why is Stop and cmd is Works and tman is Here"
+        move from="None" to="Written"
+        roles "tman"
     }
 }
 
@@ -129,5 +154,8 @@ variant "caller-does-not-wait" expect="nobody-overtakes-the-grace" description="
     change "Command.overtaken" "requires" from="grace is Runs and grace is None" to="grace is Runs"
 }
 variant "nobody-after-its-tman" expect="deadlock" description="only the run's own tman kills: one that dies in the grace leaves the command for good" {
-    change "Command.killedByCaller" "requires" from="why is Stop and late is Late" to="why is Stop and late is Late and tman is Here"
+    change "Command.killedByCaller" "requires" from="why is Stop and late is Late and (shell is Here or note is Written)" to="why is Stop and late is Late and tman is Here"
+}
+variant "whom-it-asks-not-noted" expect="deadlock" description="the shell and the run's tman are gone, and nobody can name the program that is left" {
+    change "Command.ask" "requires" from="why is Stop and tman is Here and note is Written" to="why is Stop and tman is Here"
 }
