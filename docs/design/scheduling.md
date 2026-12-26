@@ -3101,6 +3101,7 @@ The room comes back in the look that finds the shortage over, before the line is
 - *What the command left up goes too:* the containers labelled with the run or with one nested in it, before it is back in line, for they hold memory and would meet the next start's own.
 - *Nothing of it lives on.* A process that left the command's tree keeps its memory, and the name of the run's scope, so the second start would be refused. The run's own cgroup is emptied
   before the run is back in line. If that fails, the run ends with a reason of tman's own. Without a cgroup of its own tman sees only the tree; a caller's scope is the caller's to empty.
+- *Its old place counts its running time.* `InLine` runs from the first `QueuedUtc`, so a run stopped after 20 min is past `backfill-until` at once and the line drains for it. Meant so: it has been set back once.
 - *Only a run whose tman can take it back.* The record says so (`canGoOnLater`); one supervised by an older tman is only asked.
 - *A run promised for its size is not stopped yet*, nor asked. The rule above for it (last, once) comes when promises by size are on anywhere.
 - *`stops.jsonl`* has the line before the stop. If it cannot be written, nothing is stopped.
