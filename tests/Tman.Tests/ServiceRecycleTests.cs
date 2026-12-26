@@ -5,6 +5,7 @@ using Xunit;
 namespace Tman.Tests;
 
 /// <summary>When a service is recycled: arithmetic, on a clock that is set by hand.</summary>
+[Collection("cwd")]
 public class ServiceRecycleRuleTests
 {
     sealed class HandClock(DateTimeOffset start) : TimeProvider
@@ -179,6 +180,67 @@ public class ServiceRecycleRuleTests
     }
 
     [Theory]
+    [InlineData(1, true, true)]      // a missing program behind a wrapper ends like this
+    [InlineData(1, false, false)]
+    [InlineData(90, true, false)]    // it was up: its own end, and the rule's word
+    public async Task AFailureRightAfterARecycling_IsTriedAgain_WithTheRuleNever(int seconds, bool failed, bool again)
+    {
+        var (run, keeper, clock) = Kept();
+        Recycle(run, keeper, clock, hours: 1);
+        Assert.Null(await keeper.NextStart(run, null, default));
+        bool End()
+        {
+            clock.Pass(TimeSpan.FromSeconds(seconds));
+            return keeper.Judge(asked: false, failed, TimeSpan.FromSeconds(seconds), clock.GetUtcNow().UtcDateTime);
+        }
+        Assert.Equal(again, End());
+        // still owed after the first try, and no more than a crash loop's three
+        if (again) Assert.Equal((true, false), (End(), End()));
+    }
+
+    [Fact]
+    public async Task AStopBeforeTheNextStart_LeavesTheReportAsItWasBeforeTheRecycling()
+    {
+        using var home = new TempDir();
+        var before = Environment.GetEnvironmentVariable("TMAN_HOME");
+        Environment.SetEnvironmentVariable("TMAN_HOME", home.Path);
+        try
+        {
+            var (run, keeper, clock) = Kept();
+            for (var i = 0; i < 2; i++)
+            {
+                Recycle(run, keeper, clock, hours: 1);
+                Assert.Null(await keeper.NextStart(run, null, default));
+            }
+            var second = run.Supervised!.LastRecycle;
+            Recycle(run, keeper, clock, hours: 1);
+            Assert.NotNull(run.Supervised.Leak);
+            using var stopped = new CancellationTokenSource();
+            stopped.Cancel();
+            Assert.NotNull(await keeper.NextStart(run, null, stopped.Token));
+            Assert.Equal((2, second, null), (run.Supervised.Recycles, run.Supervised.LastRecycle, run.Supervised.Leak));
+        }
+        finally { Environment.SetEnvironmentVariable("TMAN_HOME", before); }
+    }
+
+    static (RunRecord, ServiceKeeper, HandClock) Kept()
+    {
+        var clock = At(0);
+        var run = Runner.NewRecord("x", [], new Caps(), null, null, null, "/");
+        run.Supervised = new Supervised { Restart = ServiceKeeper.Never };
+        return (run, new ServiceKeeper(run.Supervised, clock), clock);
+    }
+
+    static void Recycle(RunRecord run, ServiceKeeper keeper, HandClock clock, int hours)
+    {
+        var ran = TimeSpan.FromHours(hours);
+        clock.Pass(ran);
+        run.CurrentMemMb = 900;
+        Assert.True(keeper.Judge(asked: false, failed: true, ran, clock.GetUtcNow().UtcDateTime, RecycleWatch.Memory));
+        keeper.Write(run, asked: false, ran, clock.GetUtcNow().UtcDateTime, RecycleWatch.Memory, settledMb: 100);
+    }
+
+    [Theory]
     [InlineData("recycle-after", "10s")]
     [InlineData("recycle-mem", "0")]
     [InlineData("recycle-growth", "50")]
@@ -338,7 +400,7 @@ public class ServiceRecycleTests : IDisposable
     [UnixFact("runs a shell")]
     public async Task AStartThatFailsAfterARecycling_IsTriedAgain_WithTheRuleNever()
     {
-        ServiceKeeper.TimesForTest = ServiceKeeper.Times.Default with { First = TimeSpan.FromSeconds(1), Most = TimeSpan.FromSeconds(1) };
+        ServiceKeeper.TimesForTest = ServiceKeeper.Times.Default with { First = TimeSpan.FromSeconds(5), Most = TimeSpan.FromSeconds(5) };
         var program = Path.Combine(_dir.Path, "program");
         void Install()
         {

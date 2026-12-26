@@ -82,8 +82,9 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null,
     const int LeakAfter = 3;
     /// <summary>The start under way, or up, came of a recycling; a start that failed in between does not change that.</summary>
     bool _fromRecycling;
-    /// <summary>What <see cref="Supervised.LastRecycle"/> said before, should a stop come between this recycling and its start.</summary>
+    /// <summary>What <see cref="Supervised.LastRecycle"/> and <see cref="Supervised.Leak"/> said before, should a stop come between this recycling and its start.</summary>
     Recycled? _recycledBefore;
+    Leak? _leakBefore;
     /// <summary>Starts in a row whose health command did not pass once.</summary>
     int _neverWell;
     int _inARow;
@@ -149,14 +150,15 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null,
     /// </param>
     /// <param name="wasWell">its health command passed at least once in this start, or it has none</param>
     /// <param name="startFailed">
-    /// It did not come up at all. After a recycling that is tried again whatever the rule: tman stopped a service that was up, and a program that is
-    /// being replaced just then must not leave it down.
+    /// It did not come up at all. After a recycling that is tried again whatever the rule, and so is a failure in the first minute, which is how a
+    /// missing program ends where a wrapper starts it (<see cref="Confinement"/>): tman stopped a service that was up, and a program that is being
+    /// replaced just then must not leave it down.
     /// </param>
     internal bool Judge(bool asked, bool failed, TimeSpan ran, DateTime nowUtc, string? recycled = null, bool wasWell = true, bool startFailed = false)
     {
         _endedAt = _clock.GetTimestamp();
-        var owesStart = startFailed && _fromRecycling;
-        if (!startFailed) _fromRecycling = false;
+        var owesStart = _fromRecycling && !asked && recycled is null && (startFailed || (failed && ran < RecycleWatch.Times.Default.Settled));
+        if (!owesStart) _fromRecycling = false;
         var neverWell = recycled == RecycleWatch.Health && !wasWell;
         if (neverWell) _neverWell++;
         else if (!startFailed) _neverWell = 0;
@@ -217,7 +219,7 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null,
     /// <summary>Notes the recycling that <see cref="Judge"/> let go on, and whether it is one too many for its memory.</summary>
     void NoteRecycled(string reason, long? memMb, long? settledMb, TimeSpan ran, DateTime nowUtc)
     {
-        _recycledBefore = kept.LastRecycle;
+        (_recycledBefore, _leakBefore) = (kept.LastRecycle, kept.Leak);
         kept.LastRecycle = new Recycled { AtUtc = nowUtc, Reason = reason, MemBeforeMb = memMb };
         if (reason is not (RecycleWatch.Memory or RecycleWatch.Growth)) return;
         _forMemory.RemoveAll(at => _clock.GetElapsedTime(at, _endedAt) > LeakWindow);
@@ -323,7 +325,7 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null,
             StartsAgain = false;
             end();
             kept.RestartAtUtc = null;
-            if (recycling) kept.LastRecycle = _recycledBefore;
+            if (recycling) (kept.LastRecycle, kept.Leak) = (_recycledBefore, _leakBefore);
             kept.Recycling = null;
             kept.End = IsStop(r) ? Stopped : Ended;
             r.HeartbeatUtc = _clock.GetUtcNow().UtcDateTime;

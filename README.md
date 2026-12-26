@@ -1712,7 +1712,7 @@ see it stand still.
 
 A recycling is no crash. But one for memory, stall or health within 10 minutes of the start counts as one, with the waits and the crash loop above, even under
 `--restart never`. Three starts in a row in which the health command did not pass once are a crash loop too, however long they took. When the start after a recycling
-fails, it is tried again like a crash, whatever the rule. Three recyclings for memory or growth within 24 hours are reported as `leak`.
+fails, or ends with a failure in its first minute, it is tried again like a crash, whatever the rule. Three recyclings for memory or growth within 24 hours are reported as `leak`.
 `tman restart` starts all these counts over.
 
 ## Reports for another program

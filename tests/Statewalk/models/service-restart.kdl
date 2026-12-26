@@ -13,7 +13,7 @@
 //   age and growth can wait for a good moment: the service is not cut off in its work for them
 //   a recycling is no crash, but one of a start that was not up for long counts as one, or a memory limit below its need goes round for ever
 //   (the code leaves out one for its age, which is asked for by the clock, and counts a health command that never passes at any age)
-//   when the start after a recycling fails it is tried again whatever the rule: tman itself took down a service that was up
+//   when the start after a recycling fails, or ends with a failure at once, it is tried again whatever the rule: tman itself took down a service that was up
 // Not here: which moment is a good one and when the wait for it is over (arithmetic, tested by itself), how long the waits are and what a stable run is (arithmetic, tested by itself), the grace of a stop (polite-stop.kdl), a tman
 // that dies (its run is written off by the next look, as any), and a leftover that cannot be killed (then the run ends).
 model "service-restart"
@@ -25,7 +25,7 @@ actor "work" role="work"
 machine "Service" {
     state "New" initial=#true
     state "Runs" observe="supervised.state running"
-    state "Waits" observe="supervised.state waiting-to-restart"
+    state "Waits" observe="supervised.state waiting-to-restart, or recycling when a recycling led here"
     state "Stopping" observe="supervised.state stopping"
     state "Recycling" observe="supervised.state recycling; it goes on saying so in Stopping when the order is a restart"
     state "Recycled" observe="the recycled command has ended, its tman has not decided yet"
