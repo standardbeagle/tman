@@ -304,6 +304,8 @@ public static class Runner
         var stretch = LimitStretch(record);
         if (stretch > 1) psi.Environment[LimitStretchEnvVar] = stretch.ToString("0.###", CultureInfo.InvariantCulture);
         else psi.Environment.Remove(LimitStretchEnvVar);
+        // the cores an outer run is held to are no word about a run that is not part of it; this run's own are set as its child starts
+        if (!record.IsNested) psi.Environment.Remove(Confinement.CpuLimitEnvVar);
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
