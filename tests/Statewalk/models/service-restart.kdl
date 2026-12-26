@@ -1,0 +1,213 @@
+// A service that is started again when it ends (`tman run --service --restart always|on-failure`), and a person who stops or restarts it.
+//
+// One run from the first start to the last end: one id, one record, one booking. The rules, each needed (one variant each takes it away,
+// and must break the invariant named there):
+//   a stop wins: over a wait to restart, and over a restart asked for before it
+//   what the ended command left up is ended before the next start: two copies would share one port and one booking
+//   three ends nobody asked for inside the window are a loop, and a loop is not started again
+//   the booking is kept while it waits to restart, or the line gives its room away and the start comes on top of it
+//   the booking goes back with the last end, whatever that end was
+//   a restart a person asked for is no crash, and what was counted before it no longer counts
+// An end nobody asked for counts whether it said 0 or not: a server that leaves at once with 0 loops as well.
+// Not here: how long the waits are and what a stable run is (arithmetic, tested by itself), the grace of a stop (polite-stop.kdl), a tman
+// that dies (its run is written off by the next look, as any), and a leftover that cannot be killed (then the run ends).
+model "service-restart"
+fixture "one-service-and-one-person"
+actor "tman" role="tman"
+actor "person" role="person"
+actor "work" role="work"
+
+machine "Service" {
+    state "New" initial=#true
+    state "Runs" observe="supervised.state running"
+    state "Waits" observe="supervised.state waiting-to-restart"
+    state "Stopping" observe="supervised.state stopping"
+    state "Down" observe="the asked command has ended, its tman has not decided yet"
+    state "Stopped" terminal=#true observe="supervised.state stopped"
+    state "Ended" terminal=#true observe="supervised.state ended"
+    state "CrashLoops" terminal=#true observe="supervised.state crash-looping, endReason crash-loop"
+    state "StartedDespiteStop" terminal=#true observe="witness"
+    state "LoopsOn" terminal=#true observe="witness: started again after the third end in the window"
+    instance "svc"
+    action "starts" {
+        requires "rule in (Always, OnFailure, Never)"
+        move from="New" to="Runs"
+        roles "tman"
+    }
+    action "endsFirst" environment=#true description="nobody asked it to" {
+        requires "rule in (Always, OnFailure) and order is None and crashes is None and left is Nothing"
+        move from="Runs" to="Waits" {
+            effect machine="Crashes" from="None" to="One"
+            effect machine="Left" from="Nothing" to="Some"
+        }
+        roles "work"
+    }
+    action "endsAgain" environment=#true {
+        requires "rule in (Always, OnFailure) and order is None and crashes is One and left is Nothing"
+        move from="Runs" to="Waits" {
+            effect machine="Crashes" from="One" to="Two"
+            effect machine="Left" from="Nothing" to="Some"
+        }
+        roles "work"
+    }
+    action "endsThirdTime" environment=#true {
+        requires "rule in (Always, OnFailure) and order is None and crashes is Two and left is Nothing"
+        move from="Runs" to="CrashLoops" {
+            effect machine="Left" from="Nothing" to="Some"
+            effect machine="Booking" from="Held" to="Back"
+        }
+        roles "work"
+    }
+    action "endsForGood" environment=#true description="its rule says no restart: never, or on-failure and it left with 0" {
+        requires "rule in (OnFailure, Never) and order is None and left is Nothing"
+        move from="Runs" to="Ended" {
+            effect machine="Left" from="Nothing" to="Some"
+            effect machine="Booking" from="Held" to="Back"
+        }
+        roles "work"
+    }
+    action "isAsked" {
+        requires "order in (Stop, Restart)"
+        move from="Runs" to="Stopping"
+        roles "tman"
+    }
+    action "commandGone" environment=#true description="by itself in its grace, or killed after it" {
+        requires "left is Nothing"
+        move from="Stopping" to="Down" {
+            effect machine="Left" from="Nothing" to="Some"
+        }
+        roles "work"
+    }
+    action "stops" {
+        requires "order is Stop"
+        move from="Down" to="Stopped" {
+            effect machine="Booking" from="Held" to="Back"
+        }
+        move from="Waits" to="Stopped" {
+            effect machine="Booking" from="Held" to="Back"
+        }
+        roles "tman"
+    }
+    action "startsAsAsked" {
+        requires "order is Restart and crashes is None and left is Nothing"
+        move from="Down" to="Runs" {
+            effect machine="Order" from="Restart" to="None"
+        }
+        move from="Waits" to="Runs" {
+            effect machine="Order" from="Restart" to="None"
+        }
+        roles "tman"
+    }
+    action "waitIsOver" description="the last look for an order is right before the start" {
+        requires "order is None and left is Nothing"
+        move from="Waits" to="Runs"
+        roles "tman"
+    }
+    action "startsDespiteStop" description="never enabled: the wait ends without a look for an order" {
+        requires "order is Stop and order is None"
+        move from="Waits" to="StartedDespiteStop"
+        roles "tman"
+    }
+    action "loopsOn" description="never enabled: nobody counts" {
+        requires "rule is Always and crashes is Two and crashes is None"
+        move from="Runs" to="LoopsOn"
+        roles "tman"
+    }
+}
+
+machine "Rule" {
+    state "Unset" initial=#true
+    state "Always" terminal=#true
+    state "OnFailure" terminal=#true
+    state "Never" terminal=#true
+    instance "rule"
+    action "isAlways" {
+        move from="Unset" to="Always"
+        roles "person"
+    }
+    action "isOnFailure" {
+        move from="Unset" to="OnFailure"
+        roles "person"
+    }
+    action "isNever" {
+        move from="Unset" to="Never"
+        roles "person"
+    }
+}
+
+machine "Order" {
+    state "None" initial=#true terminal=#true
+    state "Stop" terminal=#true observe="a kill request"
+    state "Restart" terminal=#true observe="a restart request"
+    instance "order"
+    action "personStops" description="also over a restart that has not been done yet" {
+        requires "svc in (Runs, Waits, Stopping, Down)"
+        move from="None" to="Stop"
+        move from="Restart" to="Stop"
+        roles "person"
+    }
+    action "personRestarts" description="refused when no live run matches, and when it is being stopped" {
+        requires "svc in (Runs, Waits)"
+        move from="None" to="Restart"
+        roles "person"
+    }
+}
+
+machine "Crashes" {
+    state "None" initial=#true terminal=#true
+    state "One" terminal=#true
+    state "Two" terminal=#true
+    instance "crashes"
+    action "leavesTheWindow" environment=#true description="ten minutes are over" {
+        requires "svc in (Runs, Waits)"
+        move from="Two" to="One"
+        move from="One" to="None"
+        roles "work"
+    }
+    action "forgottenForPerson" {
+        requires "order is Restart and svc in (Waits, Down)"
+        move from="Two" to="None"
+        move from="One" to="None"
+        roles "tman"
+    }
+}
+
+machine "Left" {
+    state "Nothing" initial=#true terminal=#true
+    state "Some" observe="processes of the ended command that still live"
+    instance "left"
+    action "endsWhatIsLeft" {
+        move from="Some" to="Nothing"
+        roles "tman"
+    }
+}
+
+machine "Booking" {
+    state "Held" initial=#true
+    state "Back" terminal=#true
+    instance "booking"
+    action "givenBackEarly" description="never enabled: the wait to restart gives the room away" {
+        requires "svc is Waits and svc is Runs"
+        move from="Held" to="Back"
+        roles "tman"
+    }
+}
+
+invariant "a-stop-wins" "not (svc is StartedDespiteStop)"
+invariant "a-loop-ends" "not (svc is LoopsOn)"
+invariant "one-copy" "not (svc is Runs and left is Some)"
+invariant "booked-while-it-is-up" "not (svc in (Runs, Waits, Stopping, Down) and booking is Back)"
+invariant "given-back-with-the-end" "not (svc in (Stopped, Ended, CrashLoops) and booking is Held)"
+
+variant "no-look-before-the-start" expect="a-stop-wins" description="a stop given while it waits to restart is not seen" {
+    change "Service.startsDespiteStop" "requires" from="order is Stop and order is None" to="order is Stop"
+}
+variant "nobody-counts" expect="a-loop-ends" description="it is started again however often it falls" {
+    change "Service.loopsOn" "requires" from="rule is Always and crashes is Two and crashes is None" to="rule is Always and crashes is Two"
+}
+variant "leftovers-stay" expect="one-copy" description="the next start comes beside what the last one left up" {
+    change "Service.waitIsOver" "requires" from="order is None and left is Nothing" to="order is None"
+}
+variant "books-anew" expect="booked-while-it-is-up" description="the wait to restart gives the booking back" {
+    change "Booking.givenBackEarly" "requires" from="svc is Waits and svc is Runs" to="svc is Waits"
+}

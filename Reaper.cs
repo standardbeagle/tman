@@ -95,10 +95,12 @@ public static class Reaper
             // the starting mark names it then (Store.MarkStarted)
             Store.StartingMark? mark = null;
             // a mark that is there and cannot be read may name a command: the next sweep looks again
-            if (r.State == RunState.Queued && !Store.TryReadStarting(r.Id, out mark)) continue;
-            var (childPid, childStartUtc, childStartTicks) = r.State != RunState.Queued ? (r.Pid, r.ChildStartUtc, r.ChildStartTicks)
+            // and so for a service between two starts, whose record names none either
+            var namesNoChild = r.State == RunState.Queued || r is { Supervised: not null, Pid: 0 };
+            if (namesNoChild && !Store.TryReadStarting(r.Id, out mark)) continue;
+            var (childPid, childStartUtc, childStartTicks) = !namesNoChild ? (r.Pid, r.ChildStartUtc, r.ChildStartTicks)
                 : (mark?.ChildPid ?? 0, mark?.ChildStartUtc, mark?.ChildStartTicks);
-            var started = r.State != RunState.Queued || childPid > 0;
+            var started = !namesNoChild || childPid > 0;
             var rootAlive = started && ProcUtil.Identify(childPid, childStartUtc, childStartTicks) == ProcessIdentity.Mine;
             // a runner that died while it stopped its command: the root may have left, and others not
             var childAlive = rootAlive || PoliteStop.AnyLives(r);
@@ -116,7 +118,7 @@ public static class Reaper
             {
                 // judged again on the record as it is: a transfer or a new runner can have made it live
                 if (now.Detached || RunnerAlive(now)) return false;
-                if (now.State == RunState.Queued && started)
+                if (started && now.Pid == 0)
                 {
                     // the save its runner died before: this run was no longer waiting, and its end is a started run's
                     now.State = RunState.Running;
@@ -204,6 +206,7 @@ public static class Reaper
         lived |= PoliteStop.AnyLives(asked);
         if (!PoliteStop.KillAsked(asked) || !rootKilled) return false;
         if (RunnerAlive(r)) return true;
+        if (!KillStartedSince(r, ref lived)) return false;
         // r was read before the kill: its runner may have ended it since (a child that exited 0 just before the
         // request is a run that succeeded), so the outcome is written only on a record still unfinished now
         Store.ChangeIfStill(r.Id, last =>
@@ -215,6 +218,20 @@ public static class Reaper
             return true;
         });
         return true;
+    }
+
+    /// <summary>
+    /// The runner of <paramref name="r"/> is gone, and may have started a command after <paramref name="r"/> was read: a service starts one more than
+    /// once. The record names it now, or the starting mark does where the runner went before it saved that. False when part of it could not be killed.
+    /// </summary>
+    static bool KillStartedSince(RunRecord r, ref bool lived)
+    {
+        if (!Store.TryLoad(r.Id, out var last) || last is not { IsFinished: false }) return true;
+        var (pid, startUtc, startTicks) = (last.Pid, last.ChildStartUtc, last.ChildStartTicks);
+        if (pid == 0 && Store.ReadStarting(r.Id) is { } mark) (pid, startUtc, startTicks) = (mark.ChildPid, mark.ChildStartUtc, mark.ChildStartTicks);
+        if (pid == 0 || (pid == r.Pid && startTicks == r.ChildStartTicks && startUtc == r.ChildStartUtc)) return true;
+        lived |= ProcUtil.Identify(pid, startUtc, startTicks) == ProcessIdentity.Mine;
+        return ProcUtil.KillTree(pid, startUtc, startTicks);
     }
 
     /// <summary>Kills several runs as <see cref="KillRun"/> does, asked together: their graces run at the same time. Whether each was killed, in order.</summary>
@@ -367,6 +384,8 @@ public static class Reaper
             var alive = r.State switch
             {
                 RunState.Running when r.Detached => RunnerAlive(r),
+                // between two starts too, and while its tman still judges how the last one ended
+                RunState.Running when r.Supervised is not null && RunnerAlive(r) => true,
                 RunState.Running => ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine || PoliteStop.AnyLives(r),
                 RunState.Queued => RunnerAlive(r),
                 _ => false,

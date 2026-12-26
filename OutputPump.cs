@@ -10,7 +10,7 @@ namespace Tman;
 /// reads the rest of the pipe into the log without the sink.
 /// </para>
 /// </summary>
-internal sealed class OutputPump(StreamReader reader, TextWriter sink, RunLog? log, Action<int> onData, CancellationToken ct)
+internal sealed class OutputPump(StreamReader reader, TextWriter sink, RunLog? log, Action<int> onData, CancellationToken ct, OutputTail? tail = null)
 {
     const int Reading = 0, Writing = 1, SinkGivenUp = 2;
 
@@ -73,6 +73,7 @@ internal sealed class OutputPump(StreamReader reader, TextWriter sink, RunLog? l
             {
                 onData(n);
                 log?.Write(buf.AsSpan(0, n));
+                tail?.Write(buf.AsSpan(0, n));
                 if (!show) continue;
                 Volatile.Write(ref _state, Writing);
                 // a sink that cannot be written any more ends the showing, not the reading: the child would fill its pipe and stop

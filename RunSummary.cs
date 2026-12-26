@@ -115,6 +115,7 @@ public sealed class RunSummary
     public long? SizedMemMb { get; set; }
     public int? Stops { get; set; }
     public DateTime? FirstStartUtc { get; set; }
+    public Supervised? Supervised { get; set; }
 
     public static RunSummary From(RunRecord r)
     {
@@ -209,6 +210,7 @@ public sealed class RunSummary
             SizedMemMb = r.SizedMemMb,
             Stops = r.Stops,
             FirstStartUtc = r.FirstStartUtc,
+            Supervised = r.Supervised,
         };
     }
 
@@ -305,6 +307,7 @@ public sealed class RunSummary
         SizedMemMb = SizedMemMb,
         Stops = Stops,
         FirstStartUtc = FirstStartUtc,
+        Supervised = Supervised,
         // nothing is owed for a run that reached the archive (Store.Archivable)
         ContainersSwept = true,
     };

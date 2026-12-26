@@ -129,10 +129,10 @@ public static class Containers
         : null;
 
     /// <summary>
-    /// A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything. One that was stopped and ended in
-    /// line has no pid any more, and may have left something up (<see cref="AfterStop"/>).
+    /// A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything. One that ended between
+    /// two starts has no pid any more, and may have left something up (<see cref="AfterStop"/>).
     /// </summary>
-    static bool HadAChild(RunRecord r) => (r.Pid != 0 || r.Stops is > 0) && !r.Hold;
+    static bool HadAChild(RunRecord r) => (r.Pid != 0 || r.FirstStartUtc is not null) && !r.Hold;
 
     /// <summary>An ended run whose containers have not yet been looked for.</summary>
     internal static bool Unswept(RunRecord r) => r.IsFinished && !r.ContainersSwept && HadAChild(r);

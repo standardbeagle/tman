@@ -181,6 +181,8 @@ public sealed class RunRecord
     public double? RanBeforeSeconds { get; set; }
     /// <summary>When its command first started; <see cref="StartedUtc"/> is the latest start. Null when it was never stopped.</summary>
     public DateTime? FirstStartUtc { get; set; }
+    /// <summary>What a service's own tman does when its command ends (<see cref="ServiceKeeper"/>). Null for any other run, and for one of an older tman.</summary>
+    public Supervised? Supervised { get; set; }
     /// <summary>
     /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
@@ -1214,7 +1216,7 @@ public static class Store
     /// will. A command such a mark names is ended first; where part of it could not be, the mark stays, for the next sweep.
     /// While an unfinished record of the run is there the mark stays too: a live runner may be about to write its command into
     /// it, and with the runner gone it is <see cref="Reaper.ReapOrphans(bool)"/> that ends the command and says so in the
-    /// record. A live runner's mark goes once its record is past the queue: that one names the command. Returns how many went.
+    /// record. A live runner's mark goes once its record names the command: past the queue, and for a service past its next start. Returns how many went.
     /// </summary>
     internal static int SweepStartingMarks(bool quiet = true)
     {
@@ -1225,7 +1227,7 @@ public static class Store
             if (ReadStartingAt(path, id) is not { } m || !TryLoad(id, out var record)) continue;
             if (StartUnderWay(m))
             {
-                if (record is null or { State: RunState.Queued }) continue;
+                if (record is null or { State: RunState.Queued } or { Supervised: not null, Pid: 0, IsFinished: false }) continue;
             }
             else if (record is { IsFinished: false }) continue;
             else if (m.ChildPid > 0 && ProcUtil.Identify(m.ChildPid, m.ChildStartUtc, m.ChildStartTicks) == ProcessIdentity.Mine)
@@ -1637,6 +1639,7 @@ public static class Store
             Retention.AfterCompactionSummaryForTest?.Invoke(id);
             if (Delete(live)) Retention.CountCompacted(text.Length);
             Delete(KillRequestPathFor(id));
+            ServiceKeeper.Forget(id);
             Delete(ExitHintPathFor(id));
             Delete(StartingPathFor(id));
             foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
@@ -1656,6 +1659,7 @@ public static class Store
         catch (DirectoryNotFoundException) { }
         // a kill request (or an exit hint) for a run that has ended is moot
         Delete(KillRequestPathFor(id));
+        ServiceKeeper.Forget(id);
         Delete(ExitHintPathFor(id));
         Delete(StartingPathFor(id));
         foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
@@ -1698,6 +1702,7 @@ public static class Store
         Delete(PathFor(id));
         Delete(ArchivePathFor(id));
         Delete(KillRequestPathFor(id));
+        ServiceKeeper.Forget(id);
         Delete(ExitHintPathFor(id));
     }
 

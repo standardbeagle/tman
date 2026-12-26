@@ -33,6 +33,7 @@ public static partial class Program
                 case "run": return await CmdRun(rest, null);
                 case "list" or "ls": return CmdList(rest);
                 case "kill": return CmdKill(rest);
+                case "restart": return CmdRestart(rest);
                 case "clean": return CmdClean(rest);
                 case "storage": return CmdStorage(rest);
                 case "status": return CmdStatus(rest);
@@ -92,14 +93,14 @@ public static partial class Program
             RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
             queue: alias.NoQueue ? null : Join(alias.Queue ?? config.DefaultQueue, null, alias.Exclusive, alias.Service),
             expectedCores: alias.ExpectedCores ?? config.ExpectedCores, expectedMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb,
-            projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: Labels.ForNewRun(null), service: alias.Service);
+            projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: Labels.ForNewRun(null), service: alias.Service, restart: alias.Restart);
     }
 
     static async Task<int> CmdRun(string[] argv, string? _)
     {
         Reaper.Sweep(Retention());
 
-        string? name = null, aliasName = null, queueName = null;
+        string? name = null, aliasName = null, queueName = null, restart = null;
         bool replace = false, noQueue = false, exclusive = false, service = false, reserve = false;
         var cliCaps = new Caps();
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -127,6 +128,7 @@ public static partial class Program
                     case "--no-queue": noQueue = true; break;
                     case "--exclusive": exclusive = true; break;
                     case "--service": service = true; break;
+                    case "--restart": restart = ServiceKeeper.ParseRule(Next(), a); break;
                     case "--reserve": reserve = true; break;
                     case "--label": Labels.AddFlag(cliLabels, Next()); break;
                     // The run's expected cost, as an alias's `cores`/`mem` declare it: a floor under the
@@ -197,7 +199,8 @@ public static partial class Program
                     cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve, alsoRaw),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
-                projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: labels, service: alias.Service || service);
+                projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: labels, service: alias.Service || service,
+                restart: Rule(restart ?? alias.Restart, alias.Service || service));
         }
 
         if (cmdArgs.Count == 0) throw new FormatException("run requires a command");
@@ -209,9 +212,13 @@ public static partial class Program
                 RunKey.ScopeDir(config), config?.Dir,
                 queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve, alsoRaw),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
-                projectMemMb: config?.ExpectedMemMb, labels: labels, service: service);
+                projectMemMb: config?.ExpectedMemMb, labels: labels, service: service, restart: Rule(restart, service));
         }
     }
+
+    static string Rule(string? restart, bool service) =>
+        restart is null or ServiceKeeper.Never || service ? restart ?? ServiceKeeper.Never
+            : throw new FormatException("--restart needs --service: only a run that is meant to stay up is started again");
 
     /// <summary>
     /// What queue a run joins. A name is resolved against the machine config: a machine that declares
@@ -304,7 +311,7 @@ public static partial class Program
         string command, string[] args, Caps caps, string? name, string? alias, bool replace,
         string scopeDir, string? logDir = null, string? cwd = null, QueueJoin? queue = null,
         double? expectedCores = null, long? expectedMemMb = null, long? projectMemMb = null, SortedDictionary<string, string>? labels = null,
-        bool service = false)
+        bool service = false, string restart = ServiceKeeper.Never)
     {
         if (service) caps = caps with { StopGrace = caps.StopGrace ?? PoliteStop.DefaultGrace };
         // a supervised process that re-enters tman is one logical run, not a second claim on a slot, when its parent is a
@@ -444,6 +451,7 @@ public static partial class Program
         Interrupt.Listen(onCancel, onStop);
 
         var record = Runner.NewRecord(command, args, caps, name, alias, group, cwd, labels);
+        var keeper = service ? new ServiceKeeper(record.Supervised = new Supervised { Restart = restart }) : null;
         if (sameWork is not null) record.ParentId = sameWork.Id;   // the hold's nested work: listed under it, books nothing
         if (nesting.Kind is Nesting.Kind.UnderSlotsHold or Nesting.Kind.UnboundedParent && nesting.Parent is { } outer)
             record.OuterId = (nesting.OnPeer ? Nesting.PeerPrefix : "") + outer.Id;
@@ -543,7 +551,13 @@ public static partial class Program
             using var log = logDir is null || booked ? null : RunLog.Open(logDir, name, alias, command);
             while (true)
             {
-                var exit = await Runner.Supervise(record, interrupt.Token, log: log, mayGoOnLater: backInLine is not null);
+                var exit = await Runner.Supervise(record, interrupt.Token, log: log, mayGoOnLater: backInLine is not null, service: keeper);
+                // a service whose command ended: this run, its name and its booking stay while it waits for its next start
+                if (keeper is { StartsAgain: true })
+                {
+                    if (await keeper.NextStart(record, log, interrupt.Token) is { } over) return over;
+                    continue;
+                }
                 // queued: its command was stopped to give the room back, and the run goes on once it is admitted again
                 if (record.State != RunState.Queued) return exit;
                 if (await backInLine!()) continue;
@@ -1393,6 +1407,26 @@ public static partial class Program
         return absent.Count > 0 && !ifExists ? ExitNothingToKill : 0;
     }
 
+    /// <summary>`tman restart`: each named service is asked to end, as `tman kill` asks it, and started again in the same run.</summary>
+    static int CmdRestart(string[] argv)
+    {
+        if (argv.FirstOrDefault(a => a.StartsWith('-')) is { } flag) throw new FormatException($"unknown flag {flag}");
+        if (argv.Length == 0) throw new FormatException("restart requires <id|name>");
+        Reaper.Sweep(Retention(), quiet: true);
+        var (absent, failed) = (false, false);
+        foreach (var target in argv)
+        {
+            var matches = Reaper.LiveRuns().Where(r => r.Matches(target)).ToList();
+            if (matches.Count == 0)
+            {
+                Console.Error.WriteLine($"tman: no live run matches '{target}'");
+                absent = true;
+            }
+            foreach (var r in matches) failed |= !ServiceKeeper.Restart(r);
+        }
+        return failed ? 1 : absent ? ExitNothingToKill : 0;
+    }
+
     /// <summary>
     /// `tman kill` named a run (by id, prefix or name) that matched no live run: it has already ended or never
     /// existed. The same code `--queued` gives when nothing was taken out of line — in both, nothing was done.
@@ -1661,6 +1695,7 @@ public static partial class Program
         Admission.Position(r, all) is { } position
             ? (r.Reserve && Admission.ReservationHolder(r.Queue!, all)?.Id == r.Id ? "reserving" : StateLabel(r.State)) + $" #{position}"
         // held by its max-cpu quota this second: slow because limited, not stuck
+        : ServiceKeeper.StateOf(r) == "waiting-to-restart" ? "restarting"
         : r.State == RunState.Running && (r.ThrottledNow || r.MemThrottledNow) ? "throttled"
         : StateLabel(r.State);
 

@@ -82,6 +82,7 @@ tman init --shims --gitignore
 | `tman run --alias <name> [args]` / `tman <alias>` | run a `.tman.kdl` alias |
 | `tman list [--all] [--json] [--label K=V]...` | list live runs — running, and queued for a slot (pid `-`) — or all records; PROJECT is the run's project root, the scope `kill all` works within. `--label K=V` keeps only runs carrying every pair given. `--json` prints one document for another program — see [Reports for another program](#reports-for-another-program) |
 | `tman kill <id\|name\|all> [--now] [--if-exists] [--reason <text>]` | end run(s), queued ones included: a running command is asked first and killed after its `--stop-grace`, `--now` kills at once. `all` means *your* runs: the same project root (nearest `.tman.kdl` above the cwd, else the cwd) and, when both sides have one, the same agent session (`CLAUDE_CODE_SESSION_ID`); other projects' and sessions' runs are left alone and counted, so one agent cannot stop its siblings' runs. A run named by id or name is killed wherever it is, with its owner printed when that is outside your scope. `kill all --everywhere` lifts the scope but needs a controlling terminal (`/dev/tty`); without one it refuses with exit 77 and names the command a person runs — a queued run ends without ever starting its child; the killed run ends `killed: killed via tman kill` (`killed via tman kill: <text>` with `--reason <text>`, which says who is stopping it and why), its record carries `KillRequested: true`, and its `tman` exits 75 — its own code, so a supervisor tells a deploy's or an operator's kill from the run failing or a Ctrl+C (130) without reading the reason's words. `kill` leaves the reason in `~/.tman/runs/<id>.kill` before killing, and the run's own runner writes the outcome from it, so the two never race to save the record. An unknown flag refuses the command with exit 127 rather than being skipped; exits 1 when part of a run's tree could not be killed, and 3 when a run named by id, prefix or name matched no live run (it already ended, or never existed — a typo'd id no longer reads as killed); `--if-exists` makes that exit 0 for a caller that only wants the run gone. `all` matching nothing exits 0 |
+| `tman restart <id\|name>...` | stop a `--service` run's command as `tman kill` does and start it again in the same run, whatever its `--restart`; returns once it is up again. Exit 1 when it was not restarted, 3 when no live run matches |
 | `tman clean` | run the housekeeping sweep now and report what it did |
 | `tman status [id\|name\|id-prefix] [--json]` | summary counts and the host's unattributed load, or one run's detail |
 | `tman init [--shims] [--gitignore]` | scaffold `.tman.kdl` + shims (aliases it cannot detect are left commented out, so `./test` fails loudly instead of faking a pass); shims are named after the aliases in the config on disk, so re-running it in a project that already has one shims that file's aliases; `--gitignore` ignores `.tman/` and the shims, and skips an alias whose name is already a directory, so `/test` never hides a `test/` tree |
@@ -115,6 +116,7 @@ tman init --shims --gitignore
 | `--exclusive` | off | run alone in its queue: wait for admitted runs to finish — not for `tman hold` bookings, service runs or load outside the queue — then hold the queue until it exits; holds are still admitted beside it. Past the starvation bound it stops waiting and starts beside the runs still admitted, naming them on stderr — but never beside another exclusive run |
 | `--reserve` | off | drain the queue for this run now, not after the starvation bound: no later run is admitted ahead of it unless its history says it ends before this run could start. One reservation per queue; it lapses after 30 min. See [Reservations](#reservations) |
 | `--service` | off | a long-lived run (a dev server, a watcher): it books its cost in the queue like a `tman hold`, so it never holds back an exclusive or a starving run, which cannot wait for it to end |
+| `--restart R` | never | with `--service`, when tman starts it again: `always`, or `on-failure` (an exit other than 0, a signal, max-time, stall, a memory kill). See [Services that are started again](#services-that-are-started-again) |
 | `--label K=V` | — | file the run under scope `K=V`; repeatable. `TMAN_LABELS="k=v,k=v"` in the environment does the same for every tman a shell starts, so a supervisor sets it once in an agent's environment and every run in that turn carries its task, step and attempt without the commands changing; a flag wins a key both name. The run hands the merged set to its children as `TMAN_LABELS`, so a nested run carries its parent's scope. A key is letters, digits, `_`, `-` or `.`; a value is non-empty and holds no comma. A label tman cannot read refuses the run with exit 127. `tman list` and `tman queue` filter by labels |
 
 Cap precedence: CLI flags > alias block > `defaults` block > built-ins.
@@ -1673,6 +1675,21 @@ asked on every command. Nothing here changes a run's outcome or its exit code. A
 on its own while tman looks — Testcontainers disposing it, a `--rm` container exiting — is neither:
 tman asks docker again, and a container docker no longer holds, or is already removing, has gone.
 
+## Services that are started again
+
+`tman run --service --restart always -- <cmd>` (in an alias: `service true` and `restart "always"`) starts the command again when it ends. It stays one run: the same
+id, record and booking, so the queue does not give its room away between two starts.
+
+- The next start comes after 5 s, then 10 s, 20 s and so on, at most 5 min. A command that ran for 10 min starts the waits over.
+- Three ends nobody asked for within 10 min are a crash loop. The run ends with `endReason` `crash-loop`, gives its booking back, and exits with the command's last code, or 1
+  if that was 0. Under `always` an exit with 0 counts too.
+- `tman kill` and Ctrl+C end the service for good, also while it waits for its next start. SIGTERM or SIGHUP to tman itself end the run as well.
+- `tman restart <id>` stops the command with its grace and starts it again at once. It is no crash, and those before it are forgotten.
+- `max-time` is of one start, not of all together. Every start after the first has `TMAN_RESTART=1`.
+- Before the next start tman ends what the ended command left running, and removes containers labelled with the run. When something cannot be ended or, on macOS and Windows, still holds the output, the run ends instead. Where the run has a memory
+  scope of its own (Linux: `limit-mem`, or a queue that limits runs to their booking) that is every process of it. Elsewhere it is what still holds the
+  command's output; a process that let go of it can stay.
+
 ## Reports for another program
 
 `tman list --json` prints the run store as one document a supervisor reads instead of tman's
@@ -1708,8 +1725,14 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
 - `state` is `queued` (no child yet; `pid` 0), `running`, or `exited` (over, for any reason).
 - `features`, beside `runs` (and in `tman queue --json`), has a word for each part a caller may build on; an older tman has no such list.
   `stop-grace`: `--stop-grace`, `kill --now`, and the two fields below.
+  `restart`: `--restart`, `tman restart`, and `supervised`.
 - `stopGraceSeconds` is what the command gets before a kill. `stop` is `null` until it is asked to end, then `askedAt`, `killsAt`, `reason` and
   `outcome`: `null` while it has time, `ended` when it left by itself, `killed` when it had to be ended.
+- `supervised` is `null` unless the run was started with `--service`. `state`: `running`, `stopping`, `waiting-to-restart` (the run's `state` stays `running`
+  and its `pid` is 0), and at the end `stopped` (`tman kill`, Ctrl+C), `crash-looping`, or `ended` (its rule asks for no restart, or tman itself was told to end or died);
+  `null` while it waits in its queue. `restart` is the rule, `restarts` the starts after the first, `restartAt` when the next one is due, `crashes` those of the last
+  10 minutes. `lastExit`: `at`, `exitCode`, `reason` and `output`, the last lines the command said (8 lines, 1,200 characters), exactly as it said them:
+  a secret in them is still in them. `startedAt` stays the first start; `restartedAt` is the latest.
 - `endReason`, `null` while the run is live: `exit` (the child exited; `exitCode` is its code),
   `max-time`, `stall`, `mem` (max-mem or limit-mem, named in `culledBy`), `cpu` (max-cpu culled it),
   `queue-timeout`, `too-large` (a hold refused because it asks for more memory than the machine could
@@ -1718,7 +1741,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   reader counting failures leaves it out; tman before 0.23 reported it as `killed`), `killed`
   (`tman kill` or `--replace` when `killRequested`; otherwise Ctrl+C or an exit status nobody read,
   named in `killReason`), `reaped` (its runner died and the orphan was
-  killed), `start-failed`. `culled` is a cap kill recorded by a tman that did not name the cap.
+  killed), `start-failed`, `crash-loop` (a service that kept ending, see `supervised`). `culled` is a cap kill recorded by a tman that did not name the cap.
 - `outcome`, `null` while the run is live, is what the end means for the machine that ran it — as
   opposed to what it means for the work. A run that executed and delivered a verdict is a success for
   the fleet: failing tests, a lint finding or a build error in the code are its result, not a fault.
