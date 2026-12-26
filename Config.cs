@@ -65,6 +65,9 @@ public sealed record NamedQueue(
     /// </summary>
     public bool CapsCpu { get; init; }
 
+    /// <summary>The `repo` labels whose runs are never started at fewer cores (`cpu-capped-not`), or null. Never declared, as <see cref="CapsCpu"/>.</summary>
+    public IReadOnlySet<string>? NeverCapped { get; init; }
+
     /// <summary>
     /// True while the pressure gate calls this side slowed, enforced or not (<see cref="PressureState.Slowed"/>): no start takes the booked
     /// cores past the limit then, short of a run that has waited past backfill-until (A9). Never declared, as <see cref="CapsCpu"/>.
@@ -705,6 +708,8 @@ public static class Config
     /// (<see cref="LightLane"/>) past the line and the bookings. Null (no line): only work whose own history is tiny.</param>
     /// <param name="CpuCapped">`cpu-capped "off"`: a run whose memory fits and which waits only on cores no longer starts at the cores that are free,
     /// held to them (<see cref="Admission.CoreCapped"/>). On unless the file says otherwise; observing logs `would-cap` and admits nothing.</param>
+    /// <param name="NeverCapped">`cpu-capped-not "mine" "other"`: the `repo` labels whose runs start at the cores they asked for or wait, whatever
+    /// <paramref name="CpuCapped"/> says. A single run says so with the label `cores=whole`. Null (no line): none.</param>
     /// <param name="MachineMemory">`machine-memory "on"`: on a machine two surfaces share, work that runs on Windows is judged by the machine's
     /// physical memory, never by the WSL VM's (<see cref="Tman.MachineMemory"/>); observing (the default) logs where that would differ.</param>
     /// <param name="MachineVmByUse">`machine-memory-vm "use"`: that account counts the VM at what runs in it, both surfaces' work in one sum;
@@ -719,7 +724,7 @@ public static class Config
         Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null,
         Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false, TimeSpan? SlipBudget = null,
         double? PromiseShare = null, Switch TakeBack = Switch.Observe, IReadOnlySet<string>? TakeBackRepos = null,
-        bool TakeBackStops = false);
+        bool TakeBackStops = false, IReadOnlySet<string>? NeverCapped = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -743,8 +748,8 @@ public static class Config
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
             if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "promise-share" or "measured" or "measured-margin" or "light"
-                    or "cpu-capped" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos"))
-            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, light, cpu-capped, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back and take-back-repos"); continue; }
+                    or "cpu-capped" or "cpu-capped-not" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos"))
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back and take-back-repos"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -777,20 +782,20 @@ public static class Config
                 switches = switches with { SizesKinds = kinds };
                 continue;
             }
-            if (child.Name == "take-back-repos")
+            if (child.Name is "take-back-repos" or "cpu-capped-not")
             {
-                // one or more repo labels: a typo must fail loudly, never widen who is asked
+                // one or more repo labels: a typo must fail loudly, never change who is asked or capped
                 if (child.Children.Count > 0 || child.Args.Count == 0)
-                    throw new FormatException($"{where}: take-back-repos takes one or more repo labels, as in take-back-repos \"mine\" \"other\"");
+                    throw new FormatException($"{where}: {child.Name} takes one or more repo labels, as in {child.Name} \"mine\" \"other\"");
                 var repos = new HashSet<string>(StringComparer.Ordinal);
                 for (var i = 0; i < child.Args.Count; i++)
                 {
                     var repo = child.Arg(i);
                     if (repo is null || !System.Text.RegularExpressions.Regex.IsMatch(repo, "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$"))
-                        throw new FormatException($"{where}: bad take-back-repos \"{repo}\": a repo label as runs carry it, such as \"mine\" or \"owner/mine\"");
+                        throw new FormatException($"{where}: bad {child.Name} \"{repo}\": a repo label as runs carry it, such as \"mine\" or \"owner/mine\"");
                     repos.Add(repo);
                 }
-                switches = switches with { TakeBackRepos = repos };
+                switches = child.Name == "take-back-repos" ? switches with { TakeBackRepos = repos } : switches with { NeverCapped = repos };
                 continue;
             }
             var value = child.Children.Count == 0 && child.Args.Count == 1 ? child.Arg(0) : null;

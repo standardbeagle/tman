@@ -1728,12 +1728,19 @@ public static class Admission
     /// </summary>
     internal static double CapFloor(double predicted) => Math.Min(predicted, Math.Max(CapFloorCores, CapFloorShare * predicted));
 
+    /// <summary>The label by which a run says that it takes no fewer cores than it asked for: `--label cores=whole`.</summary>
+    internal const string WholeCoresLabel = "cores";
+
     /// <summary>
     /// True when <paramref name="w"/> may be admitted at fewer cores than it asked for: finite work tman can hold to a CPU quota. A hold
     /// books work that runs elsewhere, an exclusive run starts whatever the budget, a service never ends (so its stretch is no plan), and a
-    /// run joined to other queues or on the light lane is admitted by rules of their own.
+    /// run joined to other queues or on the light lane is admitted by rules of their own. Nor one that says it takes no fewer cores: work
+    /// whose result depends on its speed (a measurement, a test with tight times), by its label <see cref="WholeCoresLabel"/> or by its
+    /// repository (`cpu-capped-not`).
     /// </summary>
-    static bool Cappable(RunRecord w) =>
+    static bool Cappable(RunRecord w, NamedQueue queue) =>
+        !(w.Labels is { } l && (l.TryGetValue(WholeCoresLabel, out var cores) && cores == "whole"
+            || l.TryGetValue("repo", out var repo) && queue.NeverCapped?.Contains(repo) == true)) &&
         !w.Hold && !w.Exclusive && !w.Service && w.OnLightLane != true && w.AlsoQueues is not { Count: > 0 } && w.CappedFromCores is null;
 
     /// <summary>
@@ -1744,7 +1751,7 @@ public static class Admission
     /// sooner. Model: tests/Statewalk/models/fewest-cores.kdl.
     /// </summary>
     internal static RunRecord? AtFewestCores(RunRecord w, NamedQueue queue) =>
-        queue.CapsCpu && Cappable(w) && CostOf(w).Cores is > 0 and var cores && CapFloor(cores) is var floor && floor < cores - 1e-9
+        queue.CapsCpu && Cappable(w, queue) && CostOf(w).Cores is > 0 and var cores && CapFloor(cores) is var floor && floor < cores - 1e-9
             ? CappedAt(w, floor, cores) : null;
 
     /// <summary>
@@ -1770,7 +1777,7 @@ public static class Admission
         List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, double? roomFreeCores = null,
         Func<RunRecord, AdmissionCost, bool, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
-        if (!Cappable(w) || cost.Cores <= 0) return null;
+        if (!Cappable(w, queue) || cost.Cores <= 0) return null;
         var free = FreeCores(queue, admitted, outside);
         if (roomFreeCores is { } room && room > free) free = room;
         // tenths of a core, rounded down: the quota is a share of a period, and a grant must never be more than was free
