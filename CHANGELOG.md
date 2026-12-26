@@ -15,6 +15,12 @@ below 1.0, behavior changes land in minor releases.
   `--replace`, max-time, stall, and SIGTERM or SIGHUP to tman itself. `tman kill --now` and `--stop-grace 0` kill at once, and so does memory over its limit.
   A program that takes no notice of SIGTERM now ends up to 10 s later than it did, and whoever stops tman must give it longer than the grace. On
   Windows it is a Ctrl+Break, for `--service` and for runs that name a grace. `list --json` has `stopGraceSeconds` and `stop`.
+- **A service is started again when it ends.** `tman run --service --restart always|on-failure` (in an alias: `restart "always"`), off by default. The run goes on
+  with its id, record and booking: after 5 s, 10 s, 20 s and so on up to 5 min; a command that ran for 10 min starts the waits over. Three ends nobody asked for within
+  10 min are a crash loop: the run ends with `endReason` `crash-loop`, and never with exit 0. What the ended command left running is ended before the next start: every process of it where the run has a memory scope, elsewhere those that
+  still hold its output (README).
+  `tman restart <id>` stops a service and starts it again, whatever its rule. `list --json` has `supervised`: its state, restarts, crashes and last exit
+  with the last lines it said. An alias named `restart` is now run with `tman run --alias restart`.
 - **`tman list --json` and `tman queue --json` say what this tman can do.** `features` has a word per part, so a caller need not compare versions.
 - **A run that keeps its room when it is asked can be stopped, and goes on later.** `take-back "stop"`, off by default, and only where `pressure` and `floor` are
   `on`: a run that was asked and gave no answer in 2 minutes, while jobs wait on memory, twice at most. `~/.tman/stops.jsonl` has a line before each stop and one after. Its own tman stops the command, removes the containers labelled with the run, takes the
