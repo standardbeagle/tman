@@ -64,8 +64,8 @@ public class TerminalMessagesTests
     [InlineData(false, "interrupted", 130, null, false)]                       // Ctrl+C
     [InlineData(false, "cancelled while queued", null, null, false)]           // Ctrl+C in the queue
     [InlineData(false, "terminated", null, "terminated", true)]
-    [InlineData(false, null, 143, null, true)]                                 // the command got the signal first
-    [InlineData(false, null, 129, null, true)]
+    [InlineData(false, null, 143, "terminated", true)]
+    [InlineData(false, null, 143, null, false)]                                // somebody ended the command, and not tman
     [InlineData(false, "cancelled while queued: its terminal closed", null, null, true)]
     public void TheReportStays_OnlyWhereNoPersonEndedTheService(bool killed, string? reason, int? exit, string? stopWords, bool stays)
     {
@@ -74,7 +74,7 @@ public class TerminalMessagesTests
         var terminal = new TerminalMessages(r, s => { sent.Add(s); return true; }, Token);
         terminal.Resumable(["tman", "run"], "/");
         (r.KillRequested, r.KillReason, r.ExitCode, r.State) = (killed, reason, exit, RunState.Exited);
-        terminal.Ends(r, stopWords);
+        terminal.Ends(r, () => stopWords);
         Assert.Equal(stays ? 1 : 2, sent.Count);
         if (!stays) Assert.Matches(@"^\e\]7577;pid=\d+:time=\d+:clear=1:mac=[0-9a-f]{64}\e\\$", sent[1]);
     }
@@ -101,18 +101,38 @@ public class TerminalMessagesTests
             terminal.HandsOver();
             terminal.HandsOver();
             r.ExitCode = 1;   // a command that failed is no error of tman
-            terminal.Ends(r, null);
+            terminal.Ends(r, () => null);
             Assert.Equal("\e]7501;state=clear:id=tman/0b2e5ee52c4f3a91\e\\", Assert.Single(sent.Skip(1)));
         }
         finally { Environment.SetEnvironmentVariable("TMAN_HOME", before); }
     }
 
     [Fact]
+    public void ASignalThatTmanHandlesAfterItsCommandHasGone_StillKeepsTheReport()
+    {
+        var sent = new List<string>();
+        var r = Run(new Supervised { Restart = ServiceKeeper.Never });
+        var terminal = new TerminalMessages(r, s => { sent.Add(s); return true; }, Token);
+        terminal.Resumable(["tman", "run"], "/");
+        r.ExitCode = 129;
+        var looks = 0;
+        terminal.Ends(r, () => ++looks > 3 ? "its terminal closed" : null);
+        Assert.Single(sent);
+    }
+
+    [Theory]
+    [InlineData("xterm-256color", true)]
+    [InlineData("dumb", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void ATerminalThatKnowsNoSequencesGetsNone(string? term, bool understands) => Assert.Equal(understands, TerminalMessages.Understands(term));
+
+    [Fact]
     public void ACrashLoopIsAnError()
     {
         var sent = new List<string>();
         new TerminalMessages(Run(new Supervised { Restart = ServiceKeeper.Always, End = ServiceKeeper.CrashLooping }), s => { sent.Add(s); return true; }, null).Ends(
-            Run(new Supervised { Restart = ServiceKeeper.Always, End = ServiceKeeper.CrashLooping }), null);
+            Run(new Supervised { Restart = ServiceKeeper.Always, End = ServiceKeeper.CrashLooping }), () => null);
         Assert.Contains("state=error:", Assert.Single(sent));
     }
 
@@ -123,7 +143,7 @@ public class TerminalMessagesTests
         var r = Run(new Supervised { Restart = ServiceKeeper.Never });
         var terminal = new TerminalMessages(r, _ => { tries++; return false; }, Token);
         terminal.Resumable(["tman", "run"], "/");
-        terminal.Ends(r, null);
+        terminal.Ends(r, () => null);
         Assert.Equal(1, tries);
     }
 }
@@ -160,6 +180,7 @@ public class TerminalMessagesInATerminalTests : IDisposable
         foreach (var name in TmanProcess.Inherited) psi.Environment.Remove(name);
         psi.Environment["TMAN_HOME"] = _home.Path;
         psi.Environment["SHELL"] = "/bin/sh";
+        psi.Environment["TERM"] = "xterm-256color";
         psi.Environment[TerminalMessages.TokenEnvVar] = Token;
         psi.Environment.Remove(TerminalMessages.NoResumeEnvVar);
         if (windowOwnsIt) psi.Environment[TerminalMessages.NoResumeEnvVar] = "1";
@@ -199,12 +220,61 @@ public class TerminalMessagesInATerminalTests : IDisposable
         Assert.True(Path.IsPathRooted(argv[0]));
     }
 
+    async Task Says(string words)
+    {
+        var since = Stopwatch.GetTimestamp();
+        while (!Said.Contains(words, StringComparison.Ordinal))
+        {
+            if (Stopwatch.GetElapsedTime(since) > TimeSpan.FromSeconds(40)) throw new TimeoutException($"it did not say {words}; it said: {Said}");
+            await Task.Delay(50);
+        }
+    }
+
+    [InATerminalFact]
+    public async Task CtrlCTakesTheReportBack()
+    {
+        using var proc = Start("run --service -- sh -c 'echo is-up; exec sleep 60'");
+        await Says("is-up");
+        proc.StandardInput.Write('\x03');
+        proc.StandardInput.Flush();
+        await Ended(proc);
+        Assert.Equal(["argv", "clear"], Reports(Said).Select(m => m.Groups[2].Value));
+    }
+
+    [InATerminalFact]
+    public async Task ARunWhoseErrorsGoElsewhere_WritesNothingToTheTerminal()
+    {
+        using var proc = Start("run --service -- sh -c 'echo is-up' 2>/dev/null");
+        await Ended(proc);
+        Assert.Contains("is-up", Said);
+        Assert.Empty(Reports(Said));
+    }
+
+    [InATerminalFact]
+    public async Task AServiceStartedWhileItsPredecessorIsEnding_WaitsForIt()
+    {
+        using var first = Start("run --service --name web -- sh -c 'trap \"sleep 2; echo saved; exit 0\" TERM; echo is-up; while :; do sleep 0.1; done'");
+        await Says("is-up");
+        using var kill = Process.Start("kill", ["-TERM", Assert.Single(Reports(Said)).Groups[1].Value]);
+        var asked = Stopwatch.GetTimestamp();
+        while (Directory.EnumerateFiles(Path.Combine(_home.Path, "runs"), "*.json").All(f => !File.ReadAllText(f).Contains("\"StopAskedUtc\": \"") && !File.ReadAllText(f).Contains("\"StopAskedUtc\":\"")))
+        {
+            Assert.True(Stopwatch.GetElapsedTime(asked) < TimeSpan.FromSeconds(20), "it was not asked to stop");
+            await Task.Delay(20);
+        }
+        var second = await TmanProcess.Run(_home.Path, _cwd.Path, null, "run", "--service", "--name", "web", "--", "echo", "second");
+        await Ended(first);
+        Assert.Contains("saved", Said);
+        Assert.Contains("second", second.Out);
+        Assert.Contains("is ending", second.Err);
+        Assert.Equal(0, second.Exit);
+    }
+
     [InATerminalFact]
     public async Task ASignalToTmanLeavesTheReport()
     {
         using var proc = Start("run --service -- sh -c 'echo is-up; exec sleep 60'");
-        var since = Stopwatch.GetTimestamp();
-        while (!Said.Contains("is-up") && Stopwatch.GetElapsedTime(since) < TimeSpan.FromSeconds(40)) await Task.Delay(50);
+        await Says("is-up");
         using var kill = Process.Start("kill", ["-TERM", Assert.Single(Reports(Said)).Groups[1].Value]);
         await Ended(proc);
         Assert.Single(Reports(Said));
@@ -233,6 +303,6 @@ public class TerminalMessagesInATerminalTests : IDisposable
     {
         var env = new Dictionary<string, string> { [TerminalMessages.TokenEnvVar] = Token };
         var ran = await TmanProcess.Run(_home.Path, _cwd.Path, env, "run", "--service", "--", "dotnet", "--version");
-        Assert.DoesNotContain("\e", ran.Out + ran.Err);
+        Assert.DoesNotContain("\e", ran.Out + ran.Err, StringComparison.Ordinal);
     }
 }

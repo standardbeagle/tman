@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -28,6 +29,8 @@ internal sealed class TerminalMessages
     static readonly TimeSpan ReasonEvery = TimeSpan.FromSeconds(10);
     /// <summary>A terminal that takes nothing (Ctrl+S) is given this long, once.</summary>
     static readonly TimeSpan WriteGrace = TimeSpan.FromSeconds(2);
+    /// <summary>How much later than its command this tman may handle a signal they both got.</summary>
+    static readonly TimeSpan SignalGrace = TimeSpan.FromMilliseconds(500);
 
     readonly Func<string, bool> _write;
     readonly string? _token;
@@ -57,9 +60,12 @@ internal sealed class TerminalMessages
             Environment.SetEnvironmentVariable(TokenEnvVar, null);
             if (Environment.GetEnvironmentVariable(NoResumeEnvVar) is { Length: > 0 }) token = null;
         }
-        if (nested || OperatingSystem.IsWindows() || Console.IsErrorRedirected) return null;
+        if (nested || OperatingSystem.IsWindows() || Console.IsErrorRedirected || !Understands(Environment.GetEnvironmentVariable("TERM"))) return null;
         return new TerminalMessages(r, WriteToTerminal, token);
     }
+
+    /// <summary>A terminal that says it knows no sequences (an editor's shell window, a job with a made-up one) would show them as text.</summary>
+    internal static bool Understands(string? term) => term is { Length: > 0 } and not "dumb";
 
     static bool WriteToTerminal(string text)
     {
@@ -67,12 +73,20 @@ internal sealed class TerminalMessages
         {
             // shared for writing too: any other share locks the terminal against the next one who opens it so
             using var tty = new FileStream("/dev/tty", FileMode.Open, FileAccess.Write, FileShare.ReadWrite, bufferSize: 0);
+            // a job in the background is not what the terminal shows, and under `stty tostop` the write would stop it
+            if (tcgetpgrp((int)tty.SafeFileHandle.DangerousGetHandle()) != getpgrp()) return true;
             tty.Write(Encoding.UTF8.GetBytes(text));
             return true;
         }
         // no terminal, or it has gone
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { return false; }
     }
+
+    [DllImport("libc")]
+    static extern int tcgetpgrp(int fd);
+
+    [DllImport("libc")]
+    static extern int getpgrp();
 
     void Send(string sequence)
     {
@@ -92,6 +106,9 @@ internal sealed class TerminalMessages
         var why = r.Waiting?.Reservation ?? WaitReason.Now(r, queue);
         Status("working", $"queued for '{queue.Name}'" + (position is { } at ? $", position {at}" : "") + (why is null ? "" : $": {why}"));
     }
+
+    /// <summary>The run waits for something that is not its queue.</summary>
+    internal void Waits(string why) => Status("working", "queued: " + why);
 
     /// <summary>The run is admitted: from here the terminal is the command's.</summary>
     internal void HandsOver()
@@ -123,9 +140,13 @@ internal sealed class TerminalMessages
     /// The run is over. The report stays when the terminal or a signal ended it, for that is when it is wanted, and is taken back otherwise. A
     /// crash loop is said: the command is gone, and nobody else says why.
     /// </summary>
-    internal void Ends(RunRecord r, string? stopWords)
+    /// <param name="stopWords">What signal this tman got, if it got one (<see cref="Interrupt.StopWords"/>).</param>
+    internal void Ends(RunRecord r, Func<string?> stopWords)
     {
-        if (_resumable && !WasSignalled(r, stopWords))
+        // the command can get the terminal's signal and leave before this tman has handled its own
+        if (_resumable && r is { ExitCode: 128 + 1 or 128 + 15, KillRequested: false })
+            SpinWait.SpinUntil(() => stopWords() is not null, SignalGrace);
+        if (_resumable && !WasSignalled(r, stopWords()))
         {
             _resumable = false;
             Send(Signed($"pid={Environment.ProcessId}:time={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}:clear=1", _token!));
@@ -136,13 +157,12 @@ internal sealed class TerminalMessages
     }
 
     /// <summary>
-    /// Whether a SIGTERM, a SIGHUP or a caller that went ended the run, and no person. The command can get the signal and leave before this tman
-    /// has handled its own, so its exit says it too; a wrong guess there costs nothing, for the terminal drops the report with the process.
+    /// Whether a SIGTERM, a SIGHUP or a caller that went ended the run, and no person. A command that somebody ended by such a signal, and tman
+    /// not, ended by itself: not every terminal sees that the process has gone.
     /// </summary>
     internal static bool WasSignalled(RunRecord r, string? stopWords) =>
         !r.KillRequested && r.KillReason != ServiceKeeper.Interrupted
-        && (stopWords is not null || r.ExitCode is 128 + 1 or 128 + 15
-            || r.KillReason?.StartsWith(Admission.CancelledReason + ":", StringComparison.Ordinal) == true);
+        && (stopWords is not null || r.KillReason?.StartsWith(Admission.CancelledReason + ":", StringComparison.Ordinal) == true);
 
     /// <summary>
     /// How this process was started. A bare name stays one: it is looked up again then, and an update may have moved the program. Under

@@ -1718,7 +1718,8 @@ fails, or ends with a failure in its first minute, it is tried again like a cras
 ### What the terminal is told
 
 Started by a person in a terminal, a run says there what tman itself is doing. A terminal that does not know the sequences ignores them, and nothing of it is in the
-run's output or log. A run whose stderr is not a terminal says nothing, nor does a nested one or one on Windows.
+run's output or log. A run whose stderr is not a terminal says nothing, nor does a nested one,
+one in the background, one with `TERM=dumb` or one on Windows.
 
 - Its [status](https://superlogical.com/rex/docs/build/program-status) (OSC 7501): `working` while it is queued, with its place and the reason it waits; nothing once the
   command starts, which may report for itself; `error` when it gave up waiting or a service ended in a crash loop. A command that fails is no error of tman.
@@ -1728,6 +1729,7 @@ run's output or log. A run whose stderr is not a terminal says nothing, nor does
   A command line over 64 arguments or 8 KB, or with a line break in it, is not reported.
 
 The command of a service never gets the token. When something else starts the service again, set `TMAN_NO_RESUME=1` for the tman run, or there would be two copies.
+A service that is started while the run of the same name is still in its stop grace waits for that run to end, instead of being refused.
 Variables of the environment are in no report: what the service needs belongs into its command line or `.tman.kdl`.
 
 ## Reports for another program

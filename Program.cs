@@ -384,6 +384,8 @@ public static partial class Program
             // holding the name is the claim on it; a name held by a runner that died is free again
             // the moment the kernel drops its handle, so nothing here breaks a lock to take it
             lockFile = Store.TryAcquireNameLock(group);
+            // a terminal that comes back starts its services at once, while the ones it lost are still in their stop grace
+            if (lockFile is null && service && !replace) lockFile = await AwaitEndingHolder(group);
             if (lockFile is null)
             {
                 var holder = Reaper.FindLiveInGroup(group);
@@ -495,7 +497,8 @@ public static partial class Program
             if (!booked && nesting.Kind != Nesting.Kind.UnboundedParent && caps.MaxParallel is { } maxPar && maxPar > 0
                 && !LightLane.SkipsBucket(record, queue))
             {
-                slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
+                slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone(),
+                    waits: () => terminal?.Waits($"all {maxPar} '{group}' slots are busy"));
                 if (slotFile is null) return Runner.ExitCodeFor(record);
             }
             // A nested run, or the work of a hold, books nothing of its own: it is its parent's work, and takes the slots the parent holds. A slot the
@@ -581,13 +584,37 @@ public static partial class Program
         }
         finally
         {
-            terminal?.Ends(record, Interrupt.StopWords);
+            terminal?.Ends(record, () => Interrupt.StopWords);
             Interrupt.Unlisten(onCancel, onStop);
             // the runner takes it back once the record is saved; a run that never got there (refused, timed out) does it here
             if (marked) Store.ClearStarting(record.Id);
             if (slotFile is not null) Store.ReleaseLock(slotFile);
             if (lockFile is not null) Store.ReleaseLock(lockFile);
         }
+    }
+
+    /// <summary>
+    /// The name of a service whose run is ending already, once that has let go of it. Null as soon as its holder is one that goes on, or when it takes
+    /// longer than its grace and what follows it. Nothing is killed for it.
+    /// </summary>
+    static async Task<FileStream?> AwaitEndingHolder(string group)
+    {
+        var since = Stopwatch.GetTimestamp();
+        var most = TimeSpan.FromSeconds(2);   // a holder without a live record has just ended, or has only just begun
+        var said = false;
+        while (Stopwatch.GetElapsedTime(since) < most)
+        {
+            if (Reaper.FindLiveInGroup(group) is { } holder)
+            {
+                if (!ServiceKeeper.IsEnding(holder)) return null;
+                most = TimeSpan.FromSeconds(holder.StopGraceSeconds ?? 0) + TimeSpan.FromSeconds(15);
+                if (!said) Console.Error.WriteLine($"tman: run '{holder.Name}' (id {holder.Id}) is ending; this one starts after it");
+                said = true;
+            }
+            await Task.Delay(50);
+            if (Store.TryAcquireNameLock(group) is { } claimed) return claimed;
+        }
+        return null;
     }
 
     /// <summary>
