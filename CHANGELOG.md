@@ -11,6 +11,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **`tman swap <file> [--at <path>]` replaces tman while runs go on.** It puts the new program in place by a rename, with `--windows` the one on the Windows side of the same machine too,
+  checks it against the live store, and puts the old one back when it does not know the runs or queues the old one knew. Only versions that cannot share a store need the runs to end,
+  and that is said with nothing changed (exit 75). `install.sh` and `install.ps1` install through it, so an update needs no idle moment; on Windows a running `tman.exe` no longer stops an install.
 - **`tman queue --json` says why there is no expected start.** Where `expectedStartAt` is null, on `probe` and on each waiter, `expectedStartUnknown` names what
   stands in the way: holds, services or idle runs without a known end, a closed or slowed machine, or load that is no run of tman's. The estimate is unchanged.
 - **A command that is stopped is asked first.** SIGTERM to its process tree, `--stop-grace` (10 s) to save and leave, then the kill as before: for `tman kill`,

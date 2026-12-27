@@ -3281,9 +3281,23 @@ runs, waiters, a hold and a reservation under way, and counts from times that th
   pass. It is the older rule, not a broken one; it ends with the last old waiter.
 - *A waiter of 0.28 or 0.29* still starts its passes from its path. A new tman there makes them; a broken file there keeps it waiting until a tman is back.
 
-### 22.3 When a stop cannot be avoided
+### 22.3 The swap itself
 
-Only a change that breaks V2 to V4 on purpose needs one, and then only runs of the two versions that do not get on. None has so far.
+`tman swap <file> --at <path>` (`Swap.cs`), which the installers use, asks nobody to be idle:
+
+1. The new program is copied beside the old one and must say its version. Until here nothing has changed.
+2. The old one is copied aside, and the new one renamed over it, so at no moment is there no tman. The Windows side of the machine is replaced in the same swap when it is given.
+3. The new one is asked for what the old one answered a moment before: the live runs, the queues, the config's errors. Then it carries one small run through the store, unless the old one cannot either.
+4. When it does not know what the old one knew, every side is put back, and the exit is 1. When it does, the copy becomes `tman.previous`, the way back.
+
+**INV-V7** (what-stays-was-checked, undone-on-every-side). **Verified by** `swap-command.kdl` and `SwapTests`.
+
+### 22.4 When a stop cannot be avoided
+
+- *A change that breaks V2 to V4 on purpose.* The release raises `Swap.OldestShared`. `tman swap` asks the newer of the two programs for it, and only when the other is older **and** runs are
+  under way does it refuse (exit 75, nothing changed) and ask for them to end. No release has needed it.
+- *Windows does not replace a program that runs.* It is renamed aside and the new one renamed in, so for the moment between the two a new `tman` is not found. Runs under way do not notice.
+- *The npm, PyPI and PowerShell Gallery packages* are put in place by their package managers, not by `tman swap`: nothing is checked or put back there. The rules above hold for them all the same.
 
 ---
 

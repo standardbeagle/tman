@@ -48,6 +48,7 @@ public static partial class Program
                 case "start-now": return CmdStartNow(rest);
                 case "release": return CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
+                case "swap": return Swap.Cmd(rest, Environment.ProcessPath);
                 // started by a waiting run, never by a person: one admission pass for a queue's line
                 case Arbiter.Command: return Arbiter.Cmd(rest);
                 case "--version" or "-v": Console.WriteLine($"tman {Version}"); return 0;

@@ -29,8 +29,23 @@ trap 'rm -rf "$TMP"' EXIT
 curl -fsSL "$URL" -o "$TMP/$ASSET"
 tar -xzf "$TMP/$ASSET" -C "$TMP"
 
+case "$("$TMP/tman" --version 2>/dev/null || true)" in
+  "tman "*) ;;
+  *) echo "tman: not installed: the tman of $VERSION does not run here" >&2; exit 1 ;;
+esac
+
 mkdir -p "$DEST"
-install -m 755 "$TMP/tman" "$DEST/tman"
+# runs go on through an install (tman help swap): the new tman is checked against the live store, and the old one put back when it fails.
+# The installed tman does it where it can, since a download that does not work cannot be trusted to say so; else the new one; and where
+# neither has `swap` yet, it is one rename
+if [ -x "$DEST/tman" ] && "$DEST/tman" swap --oldest-shared >/dev/null 2>&1; then
+  "$DEST/tman" swap "$TMP/tman" --at "$DEST/tman"
+elif "$TMP/tman" swap --oldest-shared >/dev/null 2>&1; then
+  "$TMP/tman" swap "$TMP/tman" --at "$DEST/tman"
+else
+  install -m 755 "$TMP/tman" "$DEST/.tman.next"
+  mv -f "$DEST/.tman.next" "$DEST/tman"
+fi
 echo "tman: installed $VERSION to $DEST/tman"
 
 case ":$PATH:" in
