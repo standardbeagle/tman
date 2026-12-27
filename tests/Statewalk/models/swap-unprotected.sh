@@ -20,7 +20,7 @@ for old, new in zip(pairs[::2], pairs[1::2]):
 open(out, "w").write(s)' "$model" "$tmp/$name.kdl" "$@" || { echo "swap-unprotected: $name: not built" >&2; failed=1; return; }
   if out=$(statewalk check "$tmp/$name.kdl" --out "$tmp/out-$name" 2>&1); then
     echo "swap-unprotected: $name: passed check without its protection" >&2; failed=1
-  elif printf '%s' "$out" | grep -qF "$invariant"; then
+  elif printf '%s' "$out" | grep -qF "VIOLATION invariant $invariant"; then
     echo "swap-unprotected: $name: fails on $invariant, as it must"
   else
     echo "swap-unprotected: $name: failed, but not on $invariant:" >&2; printf '%s\n' "$out" >&2; failed=1

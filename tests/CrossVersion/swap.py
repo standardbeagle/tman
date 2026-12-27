@@ -7,11 +7,12 @@ The verdict comes from outside tman: each job writes when it began and ended, an
 nothing loads the machine. Exit 0: every check passed; 1: one failed; 4: a precondition did not hold, which is neither.
 """
 import argparse, glob, json, os, shutil, signal, subprocess, sys, tempfile, threading, time
+from datetime import datetime
 
 CORES = 4
 CONFIG = 'queue "default" { cores %d; mem "4g" }\nqueue "pg" { slots 1 }\n' % CORES
-# a value no tman reads yet, as a newer one's is to an older one: the whole file is refused (a setting it does not know is only ignored)
-NEWER = CONFIG.replace("cores %d" % CORES, 'cores "as-many-as-a-newer-tman-says"')
+# a value no tman reads: the whole file is refused (a setting it does not know is only ignored)
+UNREADABLE = CONFIG.replace("cores %d" % CORES, 'cores "as-many-as-there-are"')
 
 failures = []
 
@@ -213,13 +214,14 @@ def swaps(site, old, new, count):
     # runs of one size have one order: who joined first starts first
     passed = []
     for kind in (small, joint, reserved):
-        line = sorted((final[n]["queuedAt"], final[n]["admittedAt"], n) for n in kind if n in final and final[n].get("admittedAt"))
+        # as times: tman leaves the zeros at the end of a fraction out, so the texts do not sort
+        line = sorted((*(datetime.fromisoformat(final[n][at]) for at in ("queuedAt", "admittedAt")), n) for n in kind if n in final and final[n].get("admittedAt"))
         passed += [f"{b[2]} before {a[2]}" for i, a in enumerate(line) for b in line[i + 1:] if b[1] < a[1]]
     check(not passed and not moved, f"places in line lost: {len(passed) + len(moved)} {(passed + moved)[:5] if passed or moved else ''}")
 
 
-def newer_config(site, old, new):
-    """A setting the older tman cannot read, written while its run is in line and nobody newer waits."""
+def unreadable_config(site, old, new):
+    """A config neither tman can read, written while a run of the older one is in line and the newer one is in place."""
     site.install(old)
     site.run("holder", 6, CORES)
     if not site.until("holder", lambda: site.times("holder"), 15):
@@ -227,11 +229,11 @@ def newer_config(site, old, new):
     site.run("waiter", 0, 1)
     site.queued("waiter")
     site.install(new)
-    # a pass by the new tman, and then none of its runs left: what it keeps of the config must not be what the old waiter falls back to
+    # a pass by the new tman, so that both have kept a copy of the config
     site.ask("run", "--cores", "1", "--mem", "64m", "--queue-timeout", "1s", "--", "true")
-    site.config(NEWER)
+    site.config(UNREADABLE)
     got = site.until("waiter", lambda: len(site.times("waiter")) == 2, 45)
-    check(got, "a run in line under the older tman starts after the config got a setting neither can read")
+    check(got, "a run in line under the older tman starts after the config became one neither can read")
 
 
 def no_tman_at_the_path(site, old, new, broken, what):
@@ -269,7 +271,7 @@ def config_next(site, old, new):
 
 SCENARIOS = {
     "swaps": lambda s, o, n: swaps(s, o, n, OPTIONS.swaps),
-    "newer-config": newer_config,
+    "unreadable-config": unreadable_config,
     "no-program": lambda s, o, n: no_tman_at_the_path(s, o, n, "\0not a program\n", "no program"),
     "refusing-program": lambda s, o, n: no_tman_at_the_path(s, o, n, "#!/bin/sh\nexit 64\n", "a program that refuses the pass"),
     "config-next": config_next,
