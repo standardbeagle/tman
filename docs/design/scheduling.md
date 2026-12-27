@@ -3286,9 +3286,9 @@ runs, waiters, a hold and a reservation under way, and counts from times that th
 `tman swap <file> --at <path>` (`Swap.cs`), which the installers use, asks nobody to be idle:
 
 1. The new program is copied beside the old one and must say its version. Until here nothing has changed.
-2. The old one is copied aside as the way back, and the new one renamed over it, so at no moment is there no tman. The Windows side of the machine is replaced in the same swap when it is given.
-3. The new one is asked for what the old one answered a moment before: the live runs, the queues, the config's errors. Then it carries one small run through the store.
-4. When it does not know what the old one knew, every side is put back, and the exit is 1.
+2. The old one is copied aside, and the new one renamed over it, so at no moment is there no tman. The Windows side of the machine is replaced in the same swap when it is given.
+3. The new one is asked for what the old one answered a moment before: the live runs, the queues, the config's errors. Then it carries one small run through the store, unless the old one cannot either.
+4. When it does not know what the old one knew, every side is put back, and the exit is 1. When it does, the copy becomes `tman.previous`, the way back.
 
 **INV-V7** (what-stays-was-checked, undone-on-every-side). **Verified by** `swap-command.kdl` and `SwapTests`.
 

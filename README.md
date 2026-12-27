@@ -61,7 +61,7 @@ t=$(echo bin/Release/net10.0/*/publish/tman) && $t swap $t --at ~/.local/bin/tma
 ```
 
 **Updating** needs no idle machine: run the installer again, or put a file in place yourself. Runs end with the tman they began with, the next
-one has the new one, and both share one store meanwhile. The new tman is checked against the live store first and the old one put back when it fails:
+one has the new one, and both share one store meanwhile. Once in place the new tman is checked against the live store, and the old one put back when it fails:
 ```sh
 tman swap ./tman-new                     # over this tman; --at <path> names another
 tman swap ~/.local/bin/tman.previous     # the way back

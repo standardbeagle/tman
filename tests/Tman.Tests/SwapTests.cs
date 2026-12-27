@@ -11,16 +11,20 @@ public sealed class SwapTests : IDisposable
     readonly TempDir _home = new();
     readonly TempDir _dir = new();
     readonly string? _prevHome = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly string? _prevRun = Environment.GetEnvironmentVariable(Runner.ParentIdEnvVar);
 
     public SwapTests()
     {
         Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+        // a swap started inside a run: what it asks is not part of that run
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, "outer0000001");
         Store.EnsureDirs();
     }
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
+        Environment.SetEnvironmentVariable(Runner.ParentIdEnvVar, _prevRun);
         _home.Dispose();
         _dir.Dispose();
     }
@@ -38,7 +42,8 @@ public sealed class SwapTests : IDisposable
               --version) echo "tman {{version}}" ;;
               list) echo '{"runs":[{{Objects("id", live)}}]}' ;;
               queue) echo '{"configErrors":[{{errors}}],"queues":[{{Objects("name", queues)}}]}' ;;
-              run) exit {{run}} ;;
+              run) [ -z "${{Runner.ParentIdEnvVar}}" ] && [ "$2 $5" = "--no-queue --" ] || exit 98
+                case "$6" in ./*) "$6" "$7" ;; *) exit 97 ;; esac && exit {{run}} ;;
               swap) {{(oldest is null ? "exit 127" : "echo " + oldest)}} ;;
             esac
             """);
@@ -98,7 +103,7 @@ public sealed class SwapTests : IDisposable
     {
         // the old one knew a and b before; asked again beside the new one, b has ended there too
         var installed = Fake("tman", "0.29.0", live: "a b");
-        Under("tman.previous", installed, """echo '{"runs":[{"id":"a"},{"id":"b"}]}'""", """echo '{"runs":[{"id":"a"}]}'""");
+        Under("tman.before", installed, """echo '{"runs":[{"id":"a"},{"id":"b"}]}'""", """echo '{"runs":[{"id":"a"}]}'""");
         var next = Fake("new", "0.30.0", live: "a", oldest: "0.28.8");
 
         Assert.Equal(0, Swap.Cmd([next, "--at", installed], null));
@@ -154,6 +159,84 @@ public sealed class SwapTests : IDisposable
 
         Assert.Equal(current, File.ReadAllText(installed));
         Assert.Equal(given, File.ReadAllText(previous));
+
+        // nor does another swap that fails cost the way back the last good one left
+        Assert.Equal(1, Swap.Cmd([Fake("new", "0.31.0", live: ""), "--at", installed], null));
+        Assert.Equal(given, File.ReadAllText(previous));
+        Assert.Equal(["new", "tman", "tman.previous"], Left());
+    }
+
+    [UnixTheory("its tmans are shell scripts")]
+    [InlineData("list) echo", "list) exit 1; echo")]     // cannot list the runs the old one lists
+    [InlineData("queue) echo", "queue) exit 1; echo")]   // cannot read the config the old one reads
+    public void ANewOneThatDoesNotAnswerAtAll_IsUndone(string text, string there)
+    {
+        var installed = Fake("tman", "0.29.0", live: "a");
+        var old = File.ReadAllText(installed);
+        var next = Fake("new", "0.30.0", live: "a", oldest: "0.28.8");
+        File.WriteAllText(next, File.ReadAllText(next).Replace(text, there));
+
+        Assert.Equal(1, Swap.Cmd([next, "--at", installed], null));
+        Assert.Equal(old, File.ReadAllText(installed));
+
+        // nor does it stay where there was none before
+        Assert.Equal(1, Swap.Cmd([next, "--at", At("first")], null));
+        Assert.False(File.Exists(At("first")));
+
+        // but one that says as little as the one before it is no worse
+        File.WriteAllText(installed, old.Replace(text, there));
+        Assert.Equal(0, Swap.Cmd([next, "--at", installed], null));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void AFileNamedInOtherLetters_IsStillTheOneToKeep()
+    {
+        // on a drive that has one file for both spellings, removing the other would remove the program given
+        var installed = Fake("tman", "0.30.0", oldest: "0.28.8");
+        var given = Fake("TMAN.previous", "0.29.0");
+        Assert.Equal(0, Swap.Cmd([given, "--at", installed], null));
+        Assert.True(File.Exists(At("tman.previous-2")));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void ASmallRunThatTheOldOneCannotCarryEither_IsNoFaultOfTheNewOne()
+    {
+        var installed = Fake("tman", "0.29.0", run: 127);
+        var next = Fake("new", "0.30.0", run: 127, oldest: "0.28.8");
+
+        Assert.Equal(0, Swap.Cmd([next, "--at", installed], null));
+        Assert.Equal(File.ReadAllText(next), File.ReadAllText(installed));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void VersionsThatCannotShareAStore_AreNotMixed_WhenNobodyKnowsWhetherRunsAreUnderWay()
+    {
+        var installed = Fake("tman", "0.29.0", live: "a");
+        File.WriteAllText(installed, File.ReadAllText(installed).Replace("list) echo", "list) exit 1; echo"));
+        var old = File.ReadAllText(installed);
+
+        Assert.Equal(75, Swap.Cmd([Fake("new", "0.30.0", live: "a", oldest: "0.30.0"), "--at", installed], null));
+        Assert.Equal(old, File.ReadAllText(installed));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void ADownloadThatMayNotRunYet_IsMadeToRun()
+    {
+        var next = Fake("new", "0.30.0", oldest: "0.28.8");
+        File.SetUnixFileMode(next, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        Assert.Equal(0, Swap.Cmd([next, "--at", At("tman")], null));
+        Assert.True(File.GetUnixFileMode(At("tman")).HasFlag(UnixFileMode.OtherExecute));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void ASecondSwapAtTheSameTime_ChangesNothing()
+    {
+        var installed = Fake("tman", "0.29.0");
+        var old = File.ReadAllText(installed);
+        using (Store.TryClaimLock(Store.MarkerPath("swap.lock")))
+            Assert.Equal(1, Swap.Cmd([Fake("new", "0.30.0", oldest: "0.28.8"), "--at", installed], null));
+        Assert.Equal(old, File.ReadAllText(installed));
     }
 
     [UnixTheory("its tmans are shell scripts")]
@@ -161,6 +244,7 @@ public sealed class SwapTests : IDisposable
     [InlineData("0.29.0", "", "0.30.0", null, "0.30.0", 0)]      // the same with nothing under way
     [InlineData("0.30.0", "a", "0.29.0", "0.30.0", null, 75)]    // the way back: the installed one is the newer, and says so
     [InlineData("0.30.0", "a", "0.29.0", "0.29.0", null, 0)]
+    [InlineData("0.28.5", "a", "0.28.5", null, null, 0)]         // a version shares with itself
     [InlineData("0.28.5", "a", "0.29.0", null, null, 75)]        // a newer one from before the question: this tman's own floor
     public void OnlyVersionsThatCannotShareAStore_NeedTheRunsToEnd(string was, string live, string becomes, string? wasSays, string? becomesSays, int exit)
     {
