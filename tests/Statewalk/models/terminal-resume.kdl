@@ -1,0 +1,125 @@
+// The report that brings a service back once its terminal is gone (TerminalMessages.cs, OSC 7577), and what ends the service.
+//
+// The rules, each needed (one variant each takes it away, and must break the invariant named there):
+//   it is reported by nobody but the one who starts it again: with a window that does so itself there would be two copies
+//   the command never sees the terminal's token, or it reports itself and comes back without its tman
+//   a person's stop takes the report back, or what was stopped comes back
+//   a lost terminal or a signal does not, for that is what the report is for
+// Not here: what the terminal does with the report, its own rule that a process that ended by itself is not brought back, and a report it cannot carry.
+model "terminal-resume"
+fixture "one-service-in-one-terminal"
+actor "tman" role="tman"
+actor "person" role="person"
+actor "work" role="work"
+
+machine "Service" {
+    state "New" initial=#true
+    state "Ready" observe="the token is out of the environment"
+    state "Up"
+    state "Stopping" observe="a person stopped it: tman kill or Ctrl+C"
+    state "Cut" observe="SIGTERM, SIGHUP, or its caller went"
+    state "Stopped" terminal=#true
+    state "Lost" terminal=#true
+    state "StartedWithToken" terminal=#true observe="witness: the command got the terminal's token"
+    instance "svc"
+    action "takesToken" {
+        requires "owner in (Tman, Window)"
+        move from="New" to="Ready"
+        roles "tman"
+    }
+    action "starts" description="a service of a window is started without a report" {
+        requires "(owner is Tman and report is Stands) or (owner is Window and report is None)"
+        move from="Ready" to="Up"
+        roles "tman"
+    }
+    action "startsWithToken" description="never enabled: the environment is handed on as it is" {
+        requires "owner is Tman and owner is Window"
+        move from="New" to="StartedWithToken"
+        roles "tman"
+    }
+    action "personStops" {
+        requires "owner in (Tman, Window)"
+        move from="Up" to="Stopping"
+        roles "person"
+    }
+    action "terminalGoes" environment=#true {
+        requires "owner in (Tman, Window)"
+        move from="Up" to="Cut"
+        roles "work"
+    }
+    action "endsStopped" {
+        requires "report in (None, Withdrawn)"
+        move from="Stopping" to="Stopped"
+        roles "tman"
+    }
+    action "endsWithReport" description="never enabled: a stop leaves the report" {
+        requires "report is Stands and report is None"
+        move from="Stopping" to="Stopped"
+        roles "tman"
+    }
+    action "endsCut" {
+        requires "owner in (Tman, Window)"
+        move from="Cut" to="Lost"
+        roles "tman"
+    }
+}
+
+machine "Owner" {
+    state "Unset" initial=#true
+    state "Tman" terminal=#true
+    state "Window" terminal=#true observe="TMAN_NO_RESUME is set"
+    instance "owner"
+    action "isTman" {
+        move from="Unset" to="Tman"
+        roles "person"
+    }
+    action "isWindow" {
+        move from="Unset" to="Window"
+        roles "person"
+    }
+}
+
+machine "Report" {
+    state "None" initial=#true terminal=#true
+    state "Stands" terminal=#true
+    state "Withdrawn" terminal=#true observe="clear=1"
+    instance "report"
+    action "reports" {
+        requires "svc is Ready and owner is Tman"
+        move from="None" to="Stands"
+        roles "tman"
+    }
+    action "reportsBesideWindow" description="never enabled: nobody asks who owns it" {
+        requires "svc is Up and owner is Window and owner is Tman"
+        move from="None" to="Stands"
+        roles "tman"
+    }
+    action "withdraws" {
+        requires "svc is Stopping"
+        move from="Stands" to="Withdrawn"
+        roles "tman"
+    }
+    action "withdrawsWhenCut" description="never enabled: every end takes the report back" {
+        requires "svc is Cut and svc is Stopping"
+        move from="Stands" to="Withdrawn"
+        roles "tman"
+    }
+}
+
+invariant "one-owner" "not (owner is Window and report is Stands)"
+invariant "command-has-no-token" "not (svc is StartedWithToken)"
+invariant "stopped-stays-stopped" "not (svc is Stopped and report is Stands)"
+invariant "lost-can-come-back" "not (svc in (Cut, Lost) and owner is Tman and report is Withdrawn)"
+
+variant "does-not-ask-who-owns-it" expect="one-owner" description="a window that starts its services again gets a second copy" {
+    change "Report.reportsBesideWindow" "requires" from="svc is Up and owner is Window and owner is Tman" to="svc is Up and owner is Window"
+}
+variant "hands-the-token-on" expect="command-has-no-token" description="the command reports for itself" {
+    change "Service.startsWithToken" "requires" from="owner is Tman and owner is Window" to="owner is Tman"
+}
+variant "stop-leaves-the-report" expect="stopped-stays-stopped" description="tman kill, and after a restart it is there again" {
+    change "Service.endsWithReport" "requires" from="report is Stands and report is None" to="report is Stands"
+}
+variant "every-end-withdraws" expect="lost-can-come-back" description="the terminal goes, and its report with it" {
+    change "Report.withdrawsWhenCut" "requires" from="svc is Cut and svc is Stopping" to="svc is Cut"
+}
