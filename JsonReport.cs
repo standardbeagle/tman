@@ -38,6 +38,7 @@ public static class JsonReport
     /// <c>stop-grace</c>: `run --stop-grace`, `kill --now`, and a run's <c>stopGraceSeconds</c> and <c>stop</c>.
     /// <c>restart</c>: `run --service --restart`, `tman restart`, and a run's <c>supervised</c>.
     /// <c>recycle</c>: `run --service --recycle-…` and `--health`, and in <c>supervised</c> <c>recycles</c>, <c>lastRecycle</c> and <c>leak</c>.
+    /// <c>terminal-messages</c>: <see cref="TerminalMessages"/>, and <c>TMAN_NO_RESUME</c> for a caller that starts the service again itself.
     /// </summary>
     internal static void Features(Utf8JsonWriter w)
     {
@@ -45,6 +46,7 @@ public static class JsonReport
         w.WriteStringValue("stop-grace");
         w.WriteStringValue("restart");
         w.WriteStringValue("recycle");
+        w.WriteStringValue("terminal-messages");
         w.WriteEndArray();
     }
 

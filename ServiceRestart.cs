@@ -356,6 +356,10 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null,
         _ => "running",
     };
 
+    /// <summary>Whether its command has been asked to end and, as far as is known, no other start follows.</summary>
+    internal static bool IsEnding(RunRecord r) =>
+        r is { StopAskedUtc: not null, StopOutcome: null } && r.Supervised?.Recycling is null && !IsPending(r.Id);
+
     /// <summary>
     /// Since when an admitted run is at its work: a service that was started again takes its memory from nothing again, however long ago it
     /// was admitted. Null for a run that is not admitted.
