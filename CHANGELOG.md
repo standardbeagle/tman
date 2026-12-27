@@ -74,6 +74,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run in line outlasts an update of tman.** A waiting run started its admission passes from whatever lay at tman's path; a broken or refusing file there kept it
+  waiting until its queue-timeout. It now passes by itself once its own program is no longer there.
+- **An older and a newer tman no longer spoil each other's files.** Fields of a run's record that a tman does not know are written back as they were read, and
+  the last readable machine config is kept per version, so a config only the newer one reads no longer leaves the older one's waiting runs without a queue definition.
 - **The expected start of a waiting run no longer counts the runs behind it.** `expectedStartAt` in `tman queue --json` took every other waiter to start first, and
   one without a history never to end, so it was often much too late or missing. It now counts the waiters ahead, one without a history for 5 minutes.
   Who starts when is unchanged.
