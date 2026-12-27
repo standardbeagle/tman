@@ -28,7 +28,7 @@ public sealed class SwapTests : IDisposable
     string At(string name) => Path.Combine(_dir.Path, name);
 
     /// <summary>A stand-in tman: a script with a version, the live runs and queues it knows, how its small run ends, and the oldest it shares with.</summary>
-    string Fake(string file, string version, string live = "", string queues = "default", int run = 0, string? oldest = null)
+    string Fake(string file, string version, string live = "", string queues = "default", int run = 0, string? oldest = null, string errors = "")
     {
         static string Objects(string field, string names) =>
             string.Join(",", names.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(n => $"{{\"{field}\":\"{n}\"}}"));
@@ -37,7 +37,7 @@ public sealed class SwapTests : IDisposable
             case "$1" in
               --version) echo "tman {{version}}" ;;
               list) echo '{"runs":[{{Objects("id", live)}}]}' ;;
-              queue) echo '{"configErrors":[],"queues":[{{Objects("name", queues)}}]}' ;;
+              queue) echo '{"configErrors":[{{errors}}],"queues":[{{Objects("name", queues)}}]}' ;;
               run) exit {{run}} ;;
               swap) {{(oldest is null ? "exit 127" : "echo " + oldest)}} ;;
             esac
@@ -83,6 +83,77 @@ public sealed class SwapTests : IDisposable
         Assert.Equal(old, File.ReadAllText(installed));
         Assert.Equal(oldWindows, File.ReadAllText(windows));
         Assert.Equal(["new", "new.exe", "tman", "tman.exe"], Left());
+    }
+
+    /// <summary>A stand-in that answers otherwise under another name: <paramref name="text"/> of its script becomes <paramref name="there"/> where its file is called <paramref name="name"/>.</summary>
+    static void Under(string name, string file, string text, string there)
+    {
+        var script = File.ReadAllText(file);
+        Assert.Contains(text, script);
+        File.WriteAllText(file, script.Replace(text, $"case \"$0\" in */{name}) {there} ;; *) {text} ;; esac"));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void ARunThatEndsDuringTheSwap_IsNoFaultOfTheNewOne()
+    {
+        // the old one knew a and b before; asked again beside the new one, b has ended there too
+        var installed = Fake("tman", "0.29.0", live: "a b");
+        Under("tman.previous", installed, """echo '{"runs":[{"id":"a"},{"id":"b"}]}'""", """echo '{"runs":[{"id":"a"}]}'""");
+        var next = Fake("new", "0.30.0", live: "a", oldest: "0.28.8");
+
+        Assert.Equal(0, Swap.Cmd([next, "--at", installed], null));
+        Assert.Equal(File.ReadAllText(next), File.ReadAllText(installed));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void ANewOneThatIsAnotherVersionOnceInPlace_IsUndone()
+    {
+        var installed = Fake("tman", "0.29.0");
+        var old = File.ReadAllText(installed);
+        var next = Fake("new", "0.30.0", oldest: "0.28.8");
+        Under("tman", next, "echo \"tman 0.30.0\"", "echo \"tman 0.27.0\"");
+
+        Assert.Equal(1, Swap.Cmd([next, "--at", installed], null));
+        Assert.Equal(old, File.ReadAllText(installed));
+    }
+
+    [UnixTheory("its tmans are shell scripts")]
+    [InlineData("", "\"cores: not a number\"", 1)]                          // it refuses what the old one reads
+    [InlineData("\"cores: not a number\"", "\"cores: not a number\"", 0)]   // a fault the config had before is not the new one's
+    public void ANewOneThatRefusesMoreOfTheConfig_IsUndone(string before, string now, int exit)
+    {
+        var installed = Fake("tman", "0.29.0", errors: before);
+        var old = File.ReadAllText(installed);
+        var next = Fake("new", "0.30.0", oldest: "0.28.8", errors: now);
+
+        Assert.Equal(exit, Swap.Cmd([next, "--at", installed], null));
+        Assert.Equal(exit == 0 ? File.ReadAllText(next) : old, File.ReadAllText(installed));
+    }
+
+    [UnixFact("its tmans are shell scripts, one behind a link")]
+    public void ALinkToTheInstalledOne_StaysALink_AndItsTargetIsReplaced()
+    {
+        var installed = Fake("real", "0.29.0");
+        File.CreateSymbolicLink(At("tman"), installed);
+        var next = Fake("new", "0.30.0", oldest: "0.28.8");
+
+        Assert.Equal(0, Swap.Cmd([next, "--at", At("tman")], null));
+
+        Assert.Equal(installed, new FileInfo(At("tman")).LinkTarget);
+        Assert.Equal(File.ReadAllText(next), File.ReadAllText(installed));
+    }
+
+    [UnixFact("its tmans are shell scripts")]
+    public void AWayBackThatFails_KeepsTheFileItWasGiven()
+    {
+        var installed = Fake("tman", "0.30.0", live: "a", oldest: "0.28.8");
+        var previous = Fake("tman.previous", "0.29.0", live: "");
+        var (current, given) = (File.ReadAllText(installed), File.ReadAllText(previous));
+
+        Assert.Equal(1, Swap.Cmd([previous, "--at", installed], null));
+
+        Assert.Equal(current, File.ReadAllText(installed));
+        Assert.Equal(given, File.ReadAllText(previous));
     }
 
     [UnixTheory("its tmans are shell scripts")]
