@@ -179,6 +179,30 @@ public class QueueBudgetReloadTests : IDisposable
     }
 
     [Fact]
+    public void OfTheKeptCopies_TheLatestReadableOneCounts_WhicheverVersionKeptIt()
+    {
+        static string Slots(int n) => $"queue \"agents\" {{\n    slots {n}\n}}\n";
+        _home.WriteFile("tman.kdl", Slots(4));
+        Store.EnsureDirs();
+        LiveQueue.RememberGood("agents");
+        var own = Directory.GetFiles(_home.Path, "*-gate-*.kdl", SearchOption.AllDirectories).Single();
+        File.SetLastWriteTimeUtc(own, DateTime.UtcNow.AddMinutes(-2));
+        var others = Store.MarkerPath(RunKey.LockStem(Admission.QueueKey("agents")) + "-gate-99.0.0.kdl");
+        File.WriteAllText(others, Slots(2));
+        File.SetLastWriteTimeUtc(others, DateTime.UtcNow.AddMinutes(-1));
+
+        // the budget was lowered since this version last passed, then the file was broken
+        Deploy("queue \"agents\" {\n    slots \"half an edit");
+        Assert.Equal(2, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+
+        // it was set back, this version passed, and the file was broken again
+        Deploy(Slots(4));
+        LiveQueue.RememberGood("agents");
+        Deploy("queue \"agents\" {\n    slots \"half an edit");
+        Assert.Equal(4, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+    }
+
+    [Fact]
     public void ATmanJustSwappedIn_FallsBackToTheCopyAnOlderOneKept()
     {
         _home.WriteFile("tman.kdl", "queue \"agents\" {\n    slots \"half an edit");

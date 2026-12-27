@@ -129,7 +129,14 @@ internal sealed class LiveQueue
         var bytes = ReadConfigQuietly();
         if (bytes is null) return;
         var kept = LastGoodPath(queueName);
-        if (ReadQuietly(kept) is { } old && old.AsSpan().SequenceEqual(bytes)) return;
+        if (ReadQuietly(kept) is { } old && old.AsSpan().SequenceEqual(bytes))
+        {
+            // another version has kept a copy since, and the config is this one's again: it is the latest good one now
+            if (KeptCopies(queueName).FirstOrDefault() != kept)
+                try { File.SetLastWriteTimeUtc(kept, DateTime.UtcNow); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return;
+        }
         try
         {
             if (!Config.ParseMachine(Text(bytes), Config.MachineConfigPath).Queues.ContainsKey(queueName)) return;
@@ -153,15 +160,12 @@ internal sealed class LiveQueue
 
     static string KeptStem(string queueName) => RunKey.LockStem(Admission.QueueKey(queueName)) + "-gate";
 
-    /// <summary>This version's kept copy, then the others', the latest first: a tman just swapped in has kept none yet, and the config may be broken by then.</summary>
+    /// <summary>Every version's kept copy, the latest first: the first of them this tman can read is the last good config, whoever kept it.</summary>
     static IEnumerable<string> KeptCopies(string queueName)
     {
         var own = LastGoodPath(queueName);
-        yield return own;
-        FileInfo[] others;
-        try { others = new DirectoryInfo(Path.GetDirectoryName(own)!).GetFiles(KeptStem(queueName) + "*.kdl"); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { yield break; }
-        foreach (var file in others.OrderByDescending(f => f.LastWriteTimeUtc)) if (file.FullName != own) yield return file.FullName;
+        try { return new DirectoryInfo(Path.GetDirectoryName(own)!).GetFiles(KeptStem(queueName) + "*.kdl").OrderByDescending(f => f.LastWriteTimeUtc).Select(f => f.FullName).ToList(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
     /// <summary>The machine config's bytes, drop-ins included (<see cref="Config.ReadMachineBytes"/>); null when it cannot be read.</summary>

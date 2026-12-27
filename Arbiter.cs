@@ -241,7 +241,7 @@ public static class Arbiter
 
     static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
     {
-        if (PassHost() is not { } host) return Pass(queue, live: null, PassGateWait, also);
+        if (PassHost() is not { } host) return InProcess(queue, () => Pass(queue, live: null, PassGateWait, also));
         var psi = new ProcessStartInfo
         {
             FileName = host[0],
@@ -300,12 +300,27 @@ public static class Arbiter
             }
         }
 
-        static void Say(string line)
+    }
+
+    /// <summary>
+    /// A waiter's pass in its own process, which must cost it no more than one in another would: whatever goes wrong while the line is passed
+    /// (another run's record that cannot be written) is said and tried again at the next wake, and does not end the waiter.
+    /// </summary>
+    internal static Outcome InProcess(string queue, Func<Outcome> pass)
+    {
+        try { return pass(); }
+        catch (Exception e)
         {
-            if (line == s_saidFailure) return;
-            s_saidFailure = line;
-            Console.Error.WriteLine(line);
+            Say($"tman: the admission pass for queue '{queue}' failed: {e.Message.ReplaceLineEndings(" ")}");
+            return Outcome.Failed;
         }
+    }
+
+    static void Say(string line)
+    {
+        if (line == s_saidFailure) return;
+        s_saidFailure = line;
+        Console.Error.WriteLine(line);
     }
 
     /// <summary>

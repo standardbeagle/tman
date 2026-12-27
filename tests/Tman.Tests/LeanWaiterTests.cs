@@ -193,8 +193,22 @@ public sealed class LeanWaiterTests : IDisposable
         Clear(record.Id);
     }
 
-    [UnixFact("runs a real tman apphost and replaces it while its run waits")]
-    public async Task AWaiter_WhoseProgramIsReplacedByOneThatCannotPass_IsStillAdmitted()
+    [Fact]
+    public void APassInTheWaitersOwnProcess_ThatFails_DoesNotEndTheWaiter()
+    {
+        Assert.Equal(Arbiter.Outcome.Failed, Arbiter.InProcess("q", () => throw new KnownError("another run's record cannot be written", [], Runner.ExitStoreUnwritable)));
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.InProcess("q", () => Arbiter.Outcome.Done));
+    }
+
+    /// <summary>
+    /// The file a waiter was started from is known by its length and its time. One that differs in either is another program, and the waiter passes by
+    /// itself. One that differs in neither is taken for its own: that it is then started, and refuses, shows that a waiter does pass through its file.
+    /// </summary>
+    [UnixTheory("runs a real tman apphost and replaces it while its run waits")]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AWaiter_WhoseProgramIsReplacedByOneThatCannotPass_IsStillAdmitted(bool sameLength, bool sameTime)
     {
         using var installed = new TempDir();
         foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "*tman*")) File.Copy(file, Path.Combine(installed.Path, Path.GetFileName(file)));
@@ -209,11 +223,20 @@ public sealed class LeanWaiterTests : IDisposable
         for (var i = 0; i < 200 && File.GetLastWriteTimeUtc(mark) == joined; i++) await Task.Delay(50);
         Assert.NotEqual(joined, File.GetLastWriteTimeUtc(mark));
 
-        File.WriteAllText(program + ".next", "#!/bin/sh\nexit 64\n");
+        var own = new FileInfo(program);
+        const string refuses = "#!/bin/sh\nexit 64\n";
+        File.WriteAllText(program + ".next", sameLength ? refuses.PadRight((int)own.Length, '\n') : refuses);
+        File.SetLastWriteTimeUtc(program + ".next", sameTime ? own.LastWriteTimeUtc : own.LastWriteTimeUtc.AddMinutes(1));
         File.SetUnixFileMode(program + ".next", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         File.Move(program + ".next", program, overwrite: true);
         Clear("occupy000001");
 
+        if (sameLength && sameTime)
+        {
+            for (var i = 0; i < 600 && !Text(w).Contains("failed (exit 64)"); i++) await Task.Delay(50);
+            Assert.Contains("the admission pass for queue 'q' failed (exit 64)", Text(w));
+            return;
+        }
         Assert.Equal(0, await Exit(w, TimeSpan.FromSeconds(30)));
         Assert.True(File.Exists(Path.Combine(_proj.Path, "across")));
     }
