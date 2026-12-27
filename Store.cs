@@ -588,6 +588,13 @@ public sealed class RunRecord
     /// <summary>Where the waiter stands, as the last arbiter pass saw it; null when no pass has.</summary>
     public Arbiter.WaitNote? Waiting { get; set; }
 
+    /// <summary>
+    /// What a newer tman wrote on this record and this one has no name for, written back as it was read: a record is rewritten by whichever
+    /// tman passes the line, sweeps or hands a hold over, and the older of two on one store would otherwise take the newer one's fields off it.
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
+
     /// <summary>Length of a run id: random hex, then the issuing store's <see cref="Store.Tag"/>.</summary>
     public const int IdLength = 16;
 

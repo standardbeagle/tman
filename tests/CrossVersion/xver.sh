@@ -1,15 +1,15 @@
 #!/bin/bash
-# An older tman (the one on PATH) and the build in this checkout running passes on ONE store, to prove what an older tman does with the
-# records of a run that waits in several queues (--also-queue). Run it from anywhere inside the checkout; it needs `dotnet`, `python3` and an
-# installed tman older than this build, and builds this one with its own version string so every line shows which binary spoke.
+# An older tman and a newer one running passes on ONE store, to prove what the older does with the records of a run that waits in several
+# queues (--also-queue). OLD=<tman> NEW=<tman> tests/CrossVersion/xver.sh; it needs `python3`. Both know --also-queue: every release this
+# build shares a store with does (docs/design/scheduling.md §22).
 #
 # Every precondition is checked: when one does not hold the script says "invalid: ..." and exits 4 (never a pass or a fail). Exit 0: every
 # check passed; 1: a check failed; 4: invalid. TMAN_HOST_LOAD=off for every process, so only tman's own bookings count and the machine's
 # own load cannot hold a queue.
 #
-# Shows, with both binaries on one store: (S1) old passes never admit a run that waits in two queues; (S2) the old tman counts an
-# admitted joint run's cores and memory in its own queue and does not oversubscribe beside it; (S3) an old clean/ls/pass/sweep leaves the
-# waiting record of a dead owner alone and the new tman ends it; (S3b) a live waiter's record is rewritten as it waits; (S5) an old sweep
+# Shows, with both binaries on one store: (S1) old passes never admit a run into two queues while one is full; (S2) the old tman counts an
+# admitted joint run's cores and memory in its own queue and does not oversubscribe beside it; (S3) an old sweep ends the waiting
+# record of a dead owner, and the new tman reads that end; (S3b) a live waiter's record is rewritten as it waits; (S5) an old sweep
 # and an old kill of a live joint run: the other queue keeps counting it until it ends; (S4) two joint runs and one slot, an old and a new
 # watcher running, never two holders.
 cd "$(git rev-parse --show-toplevel)" || exit 4
@@ -21,12 +21,10 @@ pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 PIDS=()
 cleanup() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; [ -n "${H:-}" ] && TMAN_HOME=$H $NEW kill --all >/dev/null 2>&1; [ -n "${H:-}" ] && rm -rf "$H"; }
-OLD=$(command -v tman); NEWDIR=/tmp/xver-new-$$; NEW=$NEWDIR/tman
-dotnet build tman.csproj -c Release -p:Version=0.19.0-test -o "$NEWDIR" -v q >/tmp/xver-build.log 2>&1 || { tail -5 /tmp/xver-build.log; invalid "the new build failed"; }
-[ -x "$NEW" ] || invalid "no new binary at $NEW"
+OLD=$(realpath "${OLD:?the older tman}"); NEW=$(realpath "${NEW:?the newer tman}")
 OV=$($OLD --version); NV=$($NEW --version)
 echo "old: $OV   new: $NV"
-[ "$NV" = "tman 0.19.0-test" ] || invalid "the new build does not say 0.19.0-test ($NV)"
+[ -n "$OV" ] && [ -n "$NV" ] || invalid "one of the two does not say its version"
 [ "$OV" != "$NV" ] || invalid "both binaries are the same version"
 H=$(mktemp -d); export TMAN_HOME=$H
 cat > $H/tman.kdl <<'KDL'
@@ -45,8 +43,7 @@ qjson() { $1 queue "$2" --json 2>/dev/null | python3 -c "import json,sys; q=json
 runf() { $NEW run --queue default --also-queue pg --cores 1 --mem 256m --name "$1" -- "${@:2}" >$H/$1.log 2>&1 & PIDS+=($!); }
 
 echo "== S0: what a script can ask without running anything"
-$OLD run --help 2>&1 | grep -q -- '--also-queue' && fail "S0: the older tman claims to know --also-queue" || pass "S0: the older tman's run --help does not name --also-queue"
-$NEW run --help 2>&1 | grep -q -- '--also-queue' && pass "S0: the new tman's run --help names --also-queue" || fail "S0: the new tman's run --help does not name --also-queue"
+for T in "$OLD" "$NEW"; do $T run --help 2>&1 | grep -q -- '--also-queue' || invalid "$T does not know --also-queue"; done
 $NEW queue pg --json >/dev/null 2>&1 && pass "S0: tman queue pg --json exits 0 for a declared queue" || fail "S0: tman queue pg --json failed for a declared queue"
 $NEW queue nosuchqueue --json >/dev/null 2>&1 && fail "S0: tman queue exits 0 for an undeclared queue" || pass "S0: tman queue exits non-zero for an undeclared queue"
 [ "$(qjson $NEW pg "q['budget']['slots']")" = 1 ] && pass "S0: its json says the queue counts 1 slot (budget.slots)" || fail "S0: budget.slots of pg is not 1"
@@ -63,7 +60,7 @@ echo "   j0 running, j1 queued for pg, default has $FREE cores free"
 echo "== S2a: the OLD tman counts the admitted joint run's cores and memory in its own queue"
 OB=$($OLD queue default --json 2>&1 | python3 -c "import json,sys; q=json.load(sys.stdin)['queues'][0]; print(q['booked']['cores'], q['booked']['memMb'], q['waitingCount'])")
 echo "   old says booked cores/mem/waiting: $OB   ($OV)"
-[ "$OB" = "1.0 256 0" ] || [ "$OB" = "1 256 0" ] && pass "old counts 1 core, 256 MB for the admitted joint run and no waiter (it does not list the waiting joint run)" || fail "old booked/waiting is '$OB', expected '1 256 0'"
+[ "$OB" = "1.0 256 1" ] || [ "$OB" = "1 256 1" ] && pass "old counts 1 core, 256 MB for the admitted joint run, and the waiting one in line" || fail "old booked/waiting is '$OB', expected '1 256 1'"
 for i in 1 2 3 4 5; do
   $OLD run --queue default --cores 1 --mem 64m --name old$i -- true >$H/old$i.log 2>&1 || invalid "old run $i did not finish ok: $(cat $H/old$i.log | tail -2)"
   $OLD _arbitrate default >/dev/null 2>&1 || invalid "the old _arbitrate pass failed ($?)"
@@ -93,20 +90,9 @@ grep -q '"Schema":3' $F || invalid "j3's record is not schema 3"
 kill -9 "$J3PID" 2>/dev/null || invalid "could not kill j3's owner ($J3PID)"
 sleep 1
 kill -0 "$J3PID" 2>/dev/null && invalid "j3's owner is still alive"
-SUM=$(sha256sum $F | cut -d' ' -f1)
 $OLD clean >/dev/null 2>&1; $OLD ls >/dev/null 2>&1; $OLD _arbitrate default >/dev/null 2>&1
-$OLD run --queue default --cores 1 --mem 64m --name oldsweep -- true >/dev/null 2>&1
-[ -f $F ] && [ "$(sha256sum $F | cut -d' ' -f1)" = "$SUM" ] && pass "S3: the old clean, ls, pass and sweep left the dead owner's waiting record alone" || fail "S3: the old tman changed or removed it"
-$NEW clean >/dev/null 2>&1
 ST=$(J j3 state)
-[ "$ST" != queued ] && [ -n "$ST" ] && pass "S3: the new tman ended it ($ST)" || fail "S3: the new tman left it ($ST)"
-echo "   (info) the same, 10 days old, under the old clean:"
-runf j4 true
-wait_for j4 queued 10 || invalid "j4 is not queued"
-F4=$H/runs/$(J j4 id).json; kill -9 "$(J j4 runnerPid)" 2>/dev/null; sleep 1
-touch -d '10 days ago' $F4
-$OLD clean >/dev/null 2>&1
-[ -f $F4 ] && echo "   INFO: the old clean kept the 10-day-old record" || echo "   INFO: the old clean aged out a 10-day-old record of a dead owner (it ages out any file it cannot read, as it always has; a live waiter rewrites its record at every heartbeat, so this is only ever garbage)"
+[ "$ST" = exited ] && pass "S3: the old sweep ended it, and the new tman reads that ($(J j3 endReason))" || fail "S3: j3 is '$ST' for the new tman after the old sweep"
 $NEW kill j2 >/dev/null 2>&1
 
 echo "== S3b: a live waiter's record is rewritten as it waits"

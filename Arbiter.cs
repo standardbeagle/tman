@@ -239,9 +239,20 @@ public static class Arbiter
 
     static string? s_saidFailure;
 
-    static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
+    internal static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
     {
-        if (PassHost() is not { } host) return Pass(queue, live: null, PassGateWait, also);
+        if (PassHost() is { } host)
+        {
+            var outcome = await StartPass(host, queue, also, ct);
+            // a pass that failed because the program was replaced between the look and the start is made here after all: it may be the
+            // waiter's last before its timeout
+            if (outcome != Outcome.Failed || ct.IsCancellationRequested || PassHost() is not null) return outcome;
+        }
+        return InProcess(queue, () => Pass(queue, live: null, PassGateWait, also));
+    }
+
+    static async Task<Outcome> StartPass(string[] host, string queue, IReadOnlyList<string>? also, CancellationToken ct)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = host[0],
@@ -290,10 +301,6 @@ public static class Arbiter
             {
                 case 0: return Outcome.Done;
                 case ExitGateBusy: return Outcome.GateBusy;
-                // the executable at this path no longer knows `_arbitrate`: a rollback replaced it while
-                // this run waited. No older tman admits an arbitrated waiter, so the pass is made here,
-                // heap and all, rather than leaving the line to its queue-timeouts
-                case Runner.ExitNotFound: return Pass(queue, live: null, PassGateWait, also);
                 default:
                     // said once per distinct failure: a store the pass cannot write is the waiter's
                     // problem too, but a line per wake would bury the run's own output
@@ -304,26 +311,60 @@ public static class Arbiter
             }
         }
 
-        static void Say(string line)
+    }
+
+    /// <summary>
+    /// A waiter's pass in its own process, which must cost it no more than one in another would: whatever goes wrong while the line is passed
+    /// (another run's record that cannot be written) is said and tried again at the next wake, and does not end the waiter.
+    /// </summary>
+    internal static Outcome InProcess(string queue, Func<Outcome> pass)
+    {
+        try { return pass(); }
+        catch (Exception e)
         {
-            if (line == s_saidFailure) return;
-            s_saidFailure = line;
-            Console.Error.WriteLine(line);
+            Say($"tman: the admission pass for queue '{queue}' failed: {e.Message.ReplaceLineEndings(" ")}");
+            return Outcome.Failed;
         }
+    }
+
+    static void Say(string line)
+    {
+        if (line == s_saidFailure) return;
+        s_saidFailure = line;
+        Console.Error.WriteLine(line);
     }
 
     /// <summary>
     /// This executable, when it can be started as tman: the published apphost, or the JIT host running
     /// tman's own dll as its entry point (`dotnet tman.dll`, as the suite's out-of-process tests run
     /// it). Anything else — the test host this suite runs in — passes in process.
+    /// <para>
+    /// THE INVARIANT: a waiter's pass is made by the program the waiter is. Another tman may be at its path by now (an update, or the way
+    /// back), or a file that is no program at all, and nothing says that one can make this waiter's pass; so a waiter whose file has been
+    /// replaced passes in process, heap and all. Those are the few that wait across a swap, and one of them passes at a time.
+    /// </para>
     /// </summary>
-    static string[]? DefaultPassHost()
+    static string[]? DefaultPassHost() => s_startedFrom is { } own && OwnProgram() is { } now && now.File == own.File && now.Stamp == own.Stamp ? now.Host : null;
+
+    static (string[] Host, string File, (DateTime, long) Stamp)? s_startedFrom;
+
+    /// <summary>Notes the file this process was started from, before anything can have replaced it (<see cref="DefaultPassHost"/>).</summary>
+    internal static void NoteOwnProgram() => s_startedFrom = OwnProgram();
+
+    static (string[] Host, string File, (DateTime, long) Stamp)? OwnProgram()
     {
         var path = Environment.ProcessPath;
-        if (Hook.IsProvenTmanExecutable(path)) return [path!];
-        if (path is null || System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name != "tman") return null;
-        var dll = Path.Combine(AppContext.BaseDirectory, "tman.dll");
-        return File.Exists(dll) ? [path, dll] : null;
+        string[] host;
+        if (Hook.IsProvenTmanExecutable(path)) host = [path!];
+        else if (path is not null && System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "tman")
+            host = [path, Path.Combine(AppContext.BaseDirectory, "tman.dll")];
+        else return null;
+        try
+        {
+            var file = new FileInfo(host[^1]);
+            return file.Exists ? (host, file.FullName, (file.LastWriteTimeUtc, file.Length)) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>`tman _arbitrate &lt;queue&gt;`: one pass, started by a waiter (<see cref="Request"/>).</summary>
@@ -1056,6 +1097,8 @@ public static class Arbiter
         if (disk.CappedFromCores is not null)
             (mine.CappedFromCores, mine.CappedAtCores, mine.AdmittedCores, mine.LimitStretch) = (disk.CappedFromCores, disk.CappedAtCores, disk.AdmittedCores, disk.LimitStretch);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
+        // what a newer tman's pass wrote of this waiter goes on with it
+        foreach (var (name, value) in disk.Unknown ?? []) (mine.Unknown ??= [])[name] = value;
         return true;
     }
 

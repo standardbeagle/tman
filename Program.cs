@@ -5,7 +5,7 @@ namespace Tman;
 
 public static partial class Program
 {
-    static string Version
+    internal static string Version
     {
         get
         {
@@ -25,6 +25,7 @@ public static partial class Program
             // before the store is touched: help must neither create ~/.tman nor need it writable
             if (Help.Requested(argv) is { } topic) return PrintHelp(topic);
             Store.EnsureDirs();
+            Arbiter.NoteOwnProgram();
 
             var cmd = argv[0];
             var rest = argv[1..];
