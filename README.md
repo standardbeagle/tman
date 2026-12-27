@@ -66,6 +66,7 @@ one has the new one, and both share one store meanwhile. Once in place the new t
 tman swap ./tman-new                     # over this tman; --at <path> names another
 tman swap ~/.local/bin/tman.previous     # the way back
 ```
+A tman before 0.30 has no `swap`. Let the new one do it: `./tman-new swap ./tman-new --at ~/.local/bin/tman`.
 
 Prebuilt binaries are attached to every [GitHub release](https://github.com/standardbeagle/tman/releases) for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64.
 
