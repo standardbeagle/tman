@@ -45,7 +45,8 @@ public static class QueueReport
         double? CappedProbeCores = null,
         HostAccount? Machine = null,
         Config.Switch MachineMode = Config.Switch.Off,
-        string? MachineAlone = null);
+        string? MachineAlone = null,
+        string? ProbeStartUnknown = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -120,11 +121,12 @@ public static class QueueReport
                     (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) && FreeOnTheMachine(c), startOnTheMachine) : null,
                 mode == Config.Switch.On ? startOf : null) is { } cap)
             capped = cap.Cost.Cores;
+        var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now), admitted, queue, now, out var startUnknown);
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now), admitted, queue, now), capped,
+            room, byRoom && !refused, booked0 && !refused, mode, probeStart, capped,
             surface.Machine is { } m ? MachineMemory.Account(m, queue.Name, now) : null, surface.Machine?.Setting.Mode ?? Config.Switch.Off,
-            MachineAlone(surface));
+            MachineAlone(surface), startUnknown);
     }
 
     // the lock and the kept room bind only a surface that takes part: said here, since the machine is oversubscribed without a trace otherwise
@@ -220,6 +222,7 @@ public static class QueueReport
                 w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
                 // when such a run is expected to start here, at the end of the line (Measured.ExpectedStart): what a scheduler over several machines compares
                 JsonReport.Time(w, "expectedStartAt", q.ProbeStart, now);
+                JsonReport.String(w, "expectedStartUnknown", q.ProbeStartUnknown);
                 // admitted now at fewer cores, held to them (cpu-capped); null when it is admitted in full, or would wait anyway
                 if (q.CappedProbeCores is { } cc) w.WriteNumber("cappedAdmitsAtCores", cc); else w.WriteNull("cappedAdmitsAtCores");
                 w.WriteEndObject();
@@ -322,7 +325,9 @@ public static class QueueReport
                     var withAhead = ahead.Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
                     JsonReport.Time(w, "predictedStartAt", Admission.StartEta(withAhead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, ahead, q.Admitted, q.Queue, now) : null, now);
+                    string? startUnknown = null;
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, ahead, q.Admitted, q.Queue, now, out startUnknown) : null, now);
+                    JsonReport.String(w, "expectedStartUnknown", startUnknown);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
