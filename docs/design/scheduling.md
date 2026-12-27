@@ -3253,7 +3253,7 @@ started from. So for as long as the longest run of the old tman, two versions re
 | **The gate, the election, bucket and record locks** | the operating system, by file | names and meaning are the same in both; one pass at a time, of either version |
 | **What a waiter starts its pass from** | the installer | its own program while that is at its path, else itself in process (`Arbiter.DefaultPassHost`): never what was put there since |
 | **`tman.kdl` and `tman.d`** | the user | read again at each decision. A setting a tman does not know is ignored with a warning; a value it cannot read leaves its waiters on the last config that it could |
-| **That last good config** | each pass, a file per queue **and version** (`LiveQueue.LastGoodPath`) | the older tman's waiters fall back to what the older could read |
+| **That last good config** | each pass, a file per queue **and version** (`LiveQueue.LastGoodPath`) | a waiter falls back to the latest copy that its own tman can read, whoever kept it |
 | **Side files of a run** (`kill`, `starting`, `releasing`, hold use, room, stop and restart requests) | either | small texts; a word the reader does not know is skipped |
 | **Host load, the machine's gate, the other surface's store** | the Linux and the Windows tman of one machine | the same rule: each reads the other's records as an other version's. The two sides may be swapped apart |
 
@@ -3262,8 +3262,9 @@ started from. So for as long as the longest run of the old tman, two versions re
 - **V1. How far back.** A tman shares a store with the two newest published releases, in both directions. CI runs every change beside them (`cross-version` in `ci.yml`) and is
   red before the merge when they do not get on.
 - **V2. What a record change needs.** A new field may be added at any time if a tman that does not know it books, orders and ends the run as well as before, and if the run
-  survives that the field is lost. From 0.30 a tman writes the fields it does not know back as it read them (`RunRecord.Unknown`); 0.28 and 0.29 drop them. So until those two are out of
-  V1's reach, a field that **another** tman than the run's own writes and that must not get lost goes into a side file.
+  survives that the field is lost. From 0.30 a tman writes the fields it does not know back as it read them (`RunRecord.Unknown`); 0.28 and 0.29 drop them, and every version drops what is new
+  inside a field it knows (`Waiting`, `Caps`). So what must not get lost is a field of the record itself, and only once those two are out of V1's reach. A **running** run's record is
+  saved by its own tman from memory, at every heartbeat and in every version: what another tman has to tell it always goes into a side file.
 - **V3. What must not be read by an older tman** gets a schema of its own, only for as long as it must not (`JointWaitingSchema`): an older one leaves such a record alone. It must be one that both releases of V1 leave
   alone or know, and a run may only be in it while it books nothing.
 - **V4. A field, a file name or a lock is never given another meaning.** The new meaning gets a new name.

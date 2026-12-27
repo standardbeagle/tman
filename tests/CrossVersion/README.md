@@ -14,7 +14,7 @@ OLD=.statewalk/xver/<version>/tman NEW=.statewalk/xver/new/tman bash tests/Cross
 `swap.py` swaps the two at one path, back and forth, while small runs sleep, wait, are held and are reserved. It prints how many of each were
 under way at the swaps, and checks that no run was ended or ran twice, no hold or booking was lost, no more was at work at once than the queue
 has, and nobody lost a place in line. The verdict is taken from the times the jobs write themselves, not from what tman says. It then
-puts something at tman's path that cannot pass, writes a config only a newer tman could read, and raises a budget under a waiting run.
+puts something at tman's path that cannot pass, writes a config that neither can read, and raises a budget under a waiting run. (A config that only the newer one reads is a unit test, `QueueBudgetReloadTests`: no released setting is refused by 0.28 or 0.29.)
 
 `xver.sh` checks what the older one does with a run that waits in several queues (`--also-queue`): it must neither admit it on its own queue
 alone, nor oversubscribe beside it once it is admitted, nor drop the slot it holds elsewhere when it sweeps or kills.
