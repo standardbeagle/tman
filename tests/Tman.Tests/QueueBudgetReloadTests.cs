@@ -162,6 +162,30 @@ public class QueueBudgetReloadTests : IDisposable
         Assert.NotNull(Store.Load(waiter.Id)!.AdmittedUtc);
     }
 
+    [Fact]
+    public void WhatANewerTmanKeepsAsGood_IsNotWhatThisOneFallsBackTo()
+    {
+        const string readable = "queue \"agents\" {\n    slots 3\n}\n", newer = "queue \"agents\" {\n    slots \"as-a-newer-tman-says\"\n}\n";
+        _home.WriteFile("tman.kdl", readable);
+        LiveQueue.RememberGood("agents");
+        // the newer tman reads its own setting, and keeps it as good: in its copy, and in the one file every version up to 0.29 shares
+        Deploy(newer);
+        var stem = RunKey.LockStem(Admission.QueueKey("agents")) + "-gate";
+        foreach (var kept in new[] { stem + ".kdl", stem + "-99.0.0.kdl" }) File.WriteAllText(Store.MarkerPath(kept), newer);
+
+        Assert.Equal(3, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+    }
+
+    [Fact]
+    public void ATmanJustSwappedIn_FallsBackToTheCopyAnOlderOneKept()
+    {
+        _home.WriteFile("tman.kdl", "queue \"agents\" {\n    slots \"half an edit");
+        Store.EnsureDirs();
+        File.WriteAllText(Store.MarkerPath(RunKey.LockStem(Admission.QueueKey("agents")) + "-gate.kdl"), "queue \"agents\" {\n    slots 3\n}\n");
+
+        Assert.Equal(3, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+    }
+
     [UnixFact("writes records this process's runner owns")]
     public async Task AQueueRemovedMidWait_KeepsItsWaiter_AndADeclarationThatReturnsIsFollowed()
     {

@@ -42,6 +42,38 @@ public class StoreTests : IDisposable
         Assert.Equal(new[] { "hi" }, loaded.Args);
     }
 
+    /// <summary>What a newer tman wrote on <paramref name="id"/>'s record: one field this one has no name for.</summary>
+    static void WrittenByANewerTman(string id, string value)
+    {
+        var path = Store.RecordPathFor(id);
+        File.WriteAllText(path, File.ReadAllText(path).TrimEnd()[..^1] + $",\"FieldOfANewerTman\":{{\"cores\":{value}}}}}");
+    }
+
+    [Fact]
+    public void ARewrite_KeepsTheFieldsOnlyANewerTmanKnows()
+    {
+        Store.Save(NewRecord("newer1"));
+        WrittenByANewerTman("newer1", "3");
+
+        Assert.NotNull(Store.ChangeIfStill("newer1", r => { r.Name = "renamed"; return true; }));
+
+        Assert.Equal("renamed", Store.Load("newer1")!.Name);
+        Assert.Contains("\"FieldOfANewerTman\":{\"cores\":3}", File.ReadAllText(Store.RecordPathFor("newer1")));
+    }
+
+    [Fact]
+    public void AWaiterThatTakesUpAPass_KeepsWhatANewerTmansPassWrote()
+    {
+        var mine = NewRecord("newer2", RunState.Queued);
+        Store.Save(mine);
+        WrittenByANewerTman("newer2", "3");
+
+        Assert.True(Arbiter.Adopt(mine));
+        Store.Save(mine);
+
+        Assert.Contains("\"FieldOfANewerTman\":{\"cores\":3}", File.ReadAllText(Store.RecordPathFor("newer2")));
+    }
+
     // Several tman processes list the store at once (every queued run polls it). On Windows a reader
     // opened without FILE_SHARE_DELETE made a runner's save of that record fail its rename until the
     // retries ran out, and the run was killed as "tman can no longer record this run".

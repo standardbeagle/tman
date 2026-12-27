@@ -49,9 +49,11 @@ public sealed class LeanWaiterTests : IDisposable
     /// <summary>A tman apphost run, its stderr collected as fleet-run collects it.</summary>
     sealed record Waiter(Process Proc, System.Text.StringBuilder Err);
 
-    Waiter Start(params string[] args)
+    Waiter Start(params string[] args) => StartAt(Apphost, args);
+
+    Waiter StartAt(string program, string[] args)
     {
-        var psi = new ProcessStartInfo(Apphost)
+        var psi = new ProcessStartInfo(program)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -189,6 +191,31 @@ public sealed class LeanWaiterTests : IDisposable
         // the waiter itself read the store for one pass only: the one it made as it joined
         Assert.Equal(1, Interlocked.Read(ref Admission.AttemptsForTest));
         Clear(record.Id);
+    }
+
+    [UnixFact("runs a real tman apphost and replaces it while its run waits")]
+    public async Task AWaiter_WhoseProgramIsReplacedByOneThatCannotPass_IsStillAdmitted()
+    {
+        using var installed = new TempDir();
+        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "tman*")) File.Copy(file, Path.Combine(installed.Path, Path.GetFileName(file)));
+        var program = Path.Combine(installed.Path, "tman");
+        Occupy("occupy000001", cores: 1, memMb: 1024);
+        var w = StartAt(program, ["run", "--name", "across", "--queue", "q", "--cores", "1", "--mem", "512m", "--", "touch", Path.Combine(_proj.Path, "across")]);
+        await InLine(w);
+        // a pass it starts from its path: before the first of them it has not read that path, and passes in process whatever is there
+        var mark = Directory.GetFiles(_home.Path, "*-gate.arb", SearchOption.AllDirectories).Single();
+        var joined = File.GetLastWriteTimeUtc(mark);
+        Store.TouchQueue(Admission.QueueKey("q"));
+        for (var i = 0; i < 200 && File.GetLastWriteTimeUtc(mark) == joined; i++) await Task.Delay(50);
+        Assert.NotEqual(joined, File.GetLastWriteTimeUtc(mark));
+
+        File.WriteAllText(program + ".next", "#!/bin/sh\nexit 64\n");
+        File.SetUnixFileMode(program + ".next", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.Move(program + ".next", program, overwrite: true);
+        Clear("occupy000001");
+
+        Assert.Equal(0, await Exit(w, TimeSpan.FromSeconds(30)));
+        Assert.True(File.Exists(Path.Combine(_proj.Path, "across")));
     }
 
     [UnixFact("runs real tman apphosts")]
