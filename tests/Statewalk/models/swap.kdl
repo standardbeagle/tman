@@ -77,9 +77,9 @@ machine "Wide" {
         move from="Absent" to="WaitsNew"
         roles "work"
     }
-    // a pass by whichever tman waits: both count what the other admitted
+    // a pass by whichever tman waits: both count what the other admitted (said by state: a guard reads no field)
     action "wideStarts" {
-        requires "q.booked == 0"
+        requires "job is Ended and held is Ended and not (late is Runs)"
         move from="WaitsOld" to="Runs"
         move from="WaitsNew" to="Runs"
         roles "tman"
@@ -111,7 +111,7 @@ machine "Late" {
         roles "work"
     }
     action "lateStarts" description="a pass of either tman, which keeps the reservation the other wrote" {
-        requires "q.booked <= 1 and not (wide in (WaitsOld, WaitsNew))"
+        requires "not (wide in (WaitsOld, WaitsNew)) and not (wide is Runs) and (job is Ended or held is Ended)"
         move from="WaitsOld" to="Runs"
         move from="WaitsNew" to="Runs"
         roles "tman"

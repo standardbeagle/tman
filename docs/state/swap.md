@@ -57,8 +57,8 @@ stateDiagram-v2
     [*] --> Absent
     Absent --> WaitsOld : joinsOld by work [path is Old]
     Absent --> WaitsNew : joinsNew by work [path is New]
-    WaitsOld --> Runs : wideStarts by tman [q.booked == 0]
-    WaitsNew --> Runs : wideStarts by tman [q.booked == 0]
+    WaitsOld --> Runs : wideStarts by tman [job is Ended and held is Ended and not (late is Runs)]
+    WaitsNew --> Runs : wideStarts by tman [job is Ended and held is Ended and not (late is Runs)]
     Runs --> Ended : wideEnds by work
     Absent --> [*]
     Stranded --> [*]
@@ -72,8 +72,8 @@ stateDiagram-v2
     [*] --> Absent
     Absent --> WaitsOld : followsOld by work [path is Old and not (wide is Absent)]
     Absent --> WaitsNew : followsNew by work [path is New and not (wide is Absent)]
-    WaitsOld --> Runs : lateStarts by tman [q.booked <= 1 and not (wide in (WaitsOld, WaitsNew))]
-    WaitsNew --> Runs : lateStarts by tman [q.booked <= 1 and not (wide in (WaitsOld, WaitsNew))]
+    WaitsOld --> Runs : lateStarts by tman [not (wide in (WaitsOld, WaitsNew)) and not (wide is Runs) and (job is Ended or held is Ended)]
+    WaitsNew --> Runs : lateStarts by tman [not (wide in (WaitsOld, WaitsNew)) and not (wide is Runs) and (job is Ended or held is Ended)]
     Runs --> Ended : lateEnds by work
     Absent --> [*]
     Ended --> [*]
@@ -166,7 +166,7 @@ machine Wide (instances wide)
       requires: path is New
     wideStarts (by tman)
       moves: WaitsOld -> Runs; WaitsNew -> Runs
-      requires: q.booked == 0
+      requires: job is Ended and held is Ended and not (late is Runs)
       data: add q.booked 2
       refusals: (not stated in the model)
       controls: (not stated in the model)
@@ -190,7 +190,7 @@ machine Late (instances late)
       requires: path is New and not (wide is Absent)
     lateStarts (by tman): a pass of either tman, which keeps the reservation the other wrote
       moves: WaitsOld -> Runs; WaitsNew -> Runs
-      requires: q.booked <= 1 and not (wide in (WaitsOld, WaitsNew))
+      requires: not (wide in (WaitsOld, WaitsNew)) and not (wide is Runs) and (job is Ended or held is Ended)
       data: add q.booked 1
       refusals: (not stated in the model)
       controls: (not stated in the model)

@@ -39,9 +39,9 @@ variant a-rewrite-drops-what-it-does-not-know a-newer-tmans-field-stays 'move fr
 # 0.29 has one last good config for every version
 variant one-kept-config-for-all an-older-waiter-keeps-a-config-it-reads 'move from="OldReads" to="Beside"' 'move from="OldReads" to="Replaced"'
 # a pass does not count what the other tman admitted
-variant a-pass-counts-its-own-only never-overbooked 'requires "q.booked <= 1 and not (wide in' 'requires "not (wide in'
+variant a-pass-counts-its-own-only never-overbooked ' and not (wide is Runs) and (job is Ended or held is Ended)' ''
 # a pass does not know the reservation the other wrote
-variant a-pass-reads-no-reservation a-reservation-keeps-its-place 'q.booked <= 1 and not (wide in (WaitsOld, WaitsNew))' 'q.booked <= 1'
+variant a-pass-reads-no-reservation a-reservation-keeps-its-place 'not (wide in (WaitsOld, WaitsNew)) and not (wide is Runs)' 'not (wide is Runs)'
 # the installer ends what runs
 variant the-swap-stops-runs a-swap-ends-no-run 'move from="Old" to="New"
         move from="Bad" to="New"
