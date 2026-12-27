@@ -97,7 +97,7 @@ internal sealed class LiveQueue
     /// <summary>
     /// The definition an arbiter (see <see cref="Arbiter"/>) judges <paramref name="queueName"/> by:
     /// the machine config as it is when it parses and declares the queue, else the last one that did,
-    /// as <see cref="RememberGood"/> kept it beside the run store. The rule is the one above — a bad
+    /// as <see cref="RememberGood"/> kept it beside the run store (<see cref="KeptCopies"/>). The rule is the one above — a bad
     /// edit is waited through on the last good reading, never acted on — but the arbiter is often a
     /// process that has read nothing before, so the last good reading has to outlive the process
     /// that made it. Null when neither declares the queue: nobody can be judged, and the waiters
@@ -105,7 +105,7 @@ internal sealed class LiveQueue
     /// </summary>
     public static LiveQueue? ForArbiter(string queueName)
     {
-        foreach (var bytes in new[] { ReadConfigQuietly(), ReadQuietly(LastGoodPath(queueName)) })
+        foreach (var bytes in KeptCopies(queueName).Select(ReadQuietly).Prepend(ReadConfigQuietly()))
         {
             if (bytes is null) continue;
             Config.MachineConfig machine;
@@ -144,9 +144,25 @@ internal sealed class LiveQueue
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>Where <paramref name="queueName"/>'s last good machine config is kept, beside its gate.</summary>
-    static string LastGoodPath(string queueName) =>
-        Store.MarkerPath(RunKey.LockStem(Admission.QueueKey(queueName)) + "-gate.kdl");
+    /// <summary>
+    /// Where this version keeps <paramref name="queueName"/>'s last good machine config, beside its gate. A copy per version: "good" is what
+    /// the tman that keeps it can read, and one file for all let a newer tman put a config there that an older one's waiters could not
+    /// fall back to. A few kB each, and a new one only when the version or the config changes.
+    /// </summary>
+    static string LastGoodPath(string queueName) => Store.MarkerPath($"{KeptStem(queueName)}-{Program.Version}.kdl");
+
+    static string KeptStem(string queueName) => RunKey.LockStem(Admission.QueueKey(queueName)) + "-gate";
+
+    /// <summary>This version's kept copy, then the others', the latest first: a tman just swapped in has kept none yet, and the config may be broken by then.</summary>
+    static IEnumerable<string> KeptCopies(string queueName)
+    {
+        var own = LastGoodPath(queueName);
+        yield return own;
+        FileInfo[] others;
+        try { others = new DirectoryInfo(Path.GetDirectoryName(own)!).GetFiles(KeptStem(queueName) + "*.kdl"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { yield break; }
+        foreach (var file in others.OrderByDescending(f => f.LastWriteTimeUtc)) if (file.FullName != own) yield return file.FullName;
+    }
 
     /// <summary>The machine config's bytes, drop-ins included (<see cref="Config.ReadMachineBytes"/>); null when it cannot be read.</summary>
     static byte[]? ReadConfigQuietly()
