@@ -37,12 +37,14 @@ public static class JsonReport
     /// <c>features</c>: a word for each part a caller may build on, so it need not compare versions; an older tman has no such list.
     /// <c>stop-grace</c>: `run --stop-grace`, `kill --now`, and a run's <c>stopGraceSeconds</c> and <c>stop</c>.
     /// <c>restart</c>: `run --service --restart`, `tman restart`, and a run's <c>supervised</c>.
+    /// <c>recycle</c>: `run --service --recycle-…` and `--health`, and in <c>supervised</c> <c>recycles</c>, <c>lastRecycle</c> and <c>leak</c>.
     /// </summary>
     internal static void Features(Utf8JsonWriter w)
     {
         w.WriteStartArray("features");
         w.WriteStringValue("stop-grace");
         w.WriteStringValue("restart");
+        w.WriteStringValue("recycle");
         w.WriteEndArray();
     }
 
@@ -208,7 +210,7 @@ public static class JsonReport
         w.WriteStartObject("supervised");
         String(w, "state", ServiceKeeper.StateOf(r));
         w.WriteString("restart", s.Restart);
-        w.WriteNumber("restarts", s.Restarts);
+        w.WriteNumber("restarts", s.Restarts - s.Recycles);
         Time(w, "restartAt", r.IsFinished ? null : s.RestartAtUtc);
         w.WriteNumber("crashes", ServiceKeeper.CrashesNow(s, DateTime.UtcNow));
         if (s.LastExit is not { } last) w.WriteNull("lastExit");
@@ -221,10 +223,26 @@ public static class JsonReport
             String(w, "output", last.Output);
             w.WriteEndObject();
         }
-        // named already for readers that build on them; nothing recycles a service yet
-        w.WriteNumber("recycles", 0);
-        w.WriteNull("lastRecycle");
-        w.WriteNull("leak");
+        w.WriteNumber("recycles", s.Recycles);
+        if (s.LastRecycle is not { } recycled) w.WriteNull("lastRecycle");
+        else
+        {
+            w.WriteStartObject("lastRecycle");
+            Time(w, "at", recycled.AtUtc);
+            w.WriteString("reason", recycled.Reason);
+            Number(w, "memBeforeMb", recycled.MemBeforeMb);
+            Number(w, "memAfterMb", recycled.MemAfterMb);
+            w.WriteEndObject();
+        }
+        if (s.Leak is not { } leak) w.WriteNull("leak");
+        else
+        {
+            w.WriteStartObject("leak");
+            Time(w, "at", leak.AtUtc);
+            w.WriteString("reason", leak.Reason);
+            Number(w, "mbPerHour", leak.MbPerHour);
+            w.WriteEndObject();
+        }
         w.WriteEndObject();
     }
 

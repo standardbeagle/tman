@@ -470,6 +470,9 @@ public static class Runner
         var servedBefore = TimeSpan.FromSeconds(record.Supervised?.RanBeforeSeconds ?? 0);
         // a person asked for the service to be started again: it is stopped as for a kill, and the run goes on
         var restartAsked = false;
+        // why tman recycles the service, once it does, and the judge of that
+        string? recycled = null;
+        using var recycle = service?.WatchStart(record);
         RunState killState = RunState.Killed;
         string? culledBy = null;
         var killRequested = false;
@@ -481,7 +484,7 @@ public static class Runner
 
         var lastOutput = record.LastOutputUtc;
         var lastProgress = startedAt;
-        var (maxTime, stall) = (caps.MaxTime * stretch, caps.Stall * stretch);
+        var (maxTime, stall) = (caps.MaxTime * stretch, (service?.RecycleStall ?? caps.Stall) * stretch);
         var longer = stretch > 1 ? $" ({stretch:0.#}x what it asked for: it was started on fewer cores)" : "";
         var activity = new TreeActivity(stall);
         var lastGrantLook = DateTime.MinValue;
@@ -701,7 +704,7 @@ public static class Runner
                 { killReason = $"exceeded max-time {mt}{longer}"; killState = RunState.TimedOut; }
                 else if (stall is { } st && clock.GetElapsedTime(lastProgress, now) > st &&
                          (sampleOk || sampleFailures >= SampleFailLimit))
-                { killReason = $"no output or activity for {st}{longer} (tree: {treeDiag})"; killState = RunState.Stalled; }
+                { killReason = $"no output or activity for {st}{longer} (tree: {treeDiag})"; killState = RunState.Stalled; if (service?.RecycleStall is not null) recycled = RecycleWatch.Stall; }
                 else if (caps.MaxMemMb is { } mm && treeMemory.Above(record.Pid, memMb, mm, sampleOk) is { } counted)
                 { killReason = $"tree memory {counted}MB > max-mem {mm}MB"; killState = RunState.Culled; culledBy = "max-mem"; }
                 // max-cpu is a limit the kernel holds, or none where it cannot: only `max-cpu-action kill` culls (CpuHold.Unheld)
@@ -714,6 +717,11 @@ public static class Runner
 
                 if (killReason is null && service is not null && ServiceKeeper.IsAsked(record.Id))
                 { killReason = ServiceKeeper.AskedReason; killState = RunState.Killed; restartAsked = true; }
+
+                if (killReason is null && recycle?.Look(clock.GetElapsedTime(startedAt, now), record.Pid, sampleOk ? memMb : null, clock.GetElapsedTime(lastProgress, now)) is { } due)
+                { killReason = $"recycled: {due.Words}"; killState = RunState.Killed; recycled = due.Reason; }
+                service?.SeeSettled(recycle?.SettledMb);
+                if (recycled is not null) service!.Recycles(recycled);
 
                 if (killReason is not null) break;
                 // last: whatever ends the run for good goes before it
@@ -768,6 +776,8 @@ public static class Runner
         }
         finally
         {
+            // it asks after a command that is about to go
+            recycle?.Dispose();
             // checked here and not only where the delay was cut short: the loop can also end because
             // the child exited on the same signal, and that exit is still not a finished run
             if (killReason is null && StopReason() is { } stopped)
@@ -871,7 +881,7 @@ public static class Runner
             if (service is not null && stopReason is null && unrecorded is null && !killRequested && !stoppedByOwner)
             {
                 restartAsked |= ServiceKeeper.IsAsked(record.Id);
-                startsAgain = service.Judge(restartAsked, failed: killReason is not null || TryReadExitCode(proc) is not 0, clock.GetElapsedTime(startedAt), Utc());
+                startsAgain = service.Judge(restartAsked, failed: killReason is not null || TryReadExitCode(proc) is not 0, clock.GetElapsedTime(startedAt), Utc(), recycled, recycle?.WasWell ?? true);
                 // the next start must not meet a process of this one: they would share a port, and one booking
                 if (startsAgain && !(await confinement.EndWhatIsLeft() ?? (treeEnded && drained)))
                 {
@@ -933,7 +943,7 @@ public static class Runner
                 record.KillReason = ExitStatusUnknownReason;
                 Say($"tman: exit status of pid {record.Pid} is unknown; reporting {ExitKilled}");
             }
-            if (service is not null && stopReason is null) service.Write(record, restartAsked, ranThisTime, record.HeartbeatUtc);
+            if (service is not null && stopReason is null) service.Write(record, restartAsked, ranThisTime, record.HeartbeatUtc, restartAsked ? null : recycled, recycle?.SettledMb);
 #if TMAN_STATEWALK_SEAMS
             // the outcome is decided and not yet on disk: a sweep that read the record before now holds a stale copy
             Seams.Pause("runner.final");
@@ -985,7 +995,7 @@ public static class Runner
             {
                 if (Store.ReadKillRequest(record.Id) is { } killed) record.EndOnKillRequest(killed);
                 else if (stopped is not null) (record.State, record.KillReason) = (RunState.Killed, stopped);
-                else again = service.Judge(asked: false, failed: true, TimeSpan.Zero, nowUtc);
+                else again = service.Judge(asked: false, failed: true, TimeSpan.Zero, nowUtc, startFailed: true);
             }
             record.Pid = 0;
             record.HeartbeatUtc = nowUtc;

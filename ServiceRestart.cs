@@ -14,6 +14,12 @@ public sealed class Supervised
     /// <summary>The ends nobody asked for that still counted at the last one. A reader leaves out those older than <see cref="ServiceKeeper.Times.Window"/>.</summary>
     public List<DateTime> CrashesUtc { get; set; } = [];
     public ServiceExit? LastExit { get; set; }
+    /// <summary>Those of <see cref="Restarts"/> that were recyclings (<see cref="RecycleWatch"/>).</summary>
+    public int Recycles { get; set; }
+    /// <summary>Why it is being recycled, from the decision until the next start is under way; else null.</summary>
+    public string? Recycling { get; set; }
+    public Recycled? LastRecycle { get; set; }
+    public Leak? Leak { get; set; }
     /// <summary>How long its earlier starts ran together, in seconds: <see cref="RunRecord.WallSeconds"/> is of all of them, as the CPU seconds are.</summary>
     public double RanBeforeSeconds { get; set; }
     /// <summary>What it was over with: <see cref="ServiceKeeper.Stopped"/>, <see cref="ServiceKeeper.CrashLooping"/> or <see cref="ServiceKeeper.Ended"/>. Null while it is not, and when its tman died.</summary>
@@ -35,7 +41,7 @@ public sealed class ServiceExit
 /// <see cref="RunState.Running"/> with pid 0 between two starts, and one booking, kept meanwhile, or the line would give the room away and the
 /// next start would come on top of it. Who stops it and who starts it again: tests/Statewalk/models/service-restart.kdl.
 /// </summary>
-internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
+internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null, RecycleRules? rules = null)
 {
     internal const string Always = "always", OnFailure = "on-failure", Never = "never";
     internal const string Stopped = "stopped", CrashLooping = "crash-looping", Ended = "ended";
@@ -70,6 +76,17 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
     readonly TimeProvider _clock = clock ?? TimeProvider.System;
     /// <summary>When the crashes that still count were, on the monotonic clock: a wall clock that is set must neither make a loop nor hide one.</summary>
     readonly List<long> _crashes = [];
+    /// <summary>When it was recycled for its memory, on the same clock: often within <see cref="LeakWindow"/> is a leak.</summary>
+    readonly List<long> _forMemory = [];
+    static readonly TimeSpan LeakWindow = TimeSpan.FromHours(24);
+    const int LeakAfter = 3;
+    /// <summary>The start under way, or up, came of a recycling; a start that failed in between does not change that.</summary>
+    bool _fromRecycling;
+    /// <summary>What <see cref="Supervised.LastRecycle"/> and <see cref="Supervised.Leak"/> said before, should a stop come between this recycling and its start.</summary>
+    Recycled? _recycledBefore;
+    Leak? _leakBefore;
+    /// <summary>Starts in a row whose health command did not pass once.</summary>
+    int _neverWell;
     int _inARow;
     long _endedAt;
     TimeSpan _wait;
@@ -126,16 +143,38 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
     /// <c>always</c>: a server that leaves at once with 0 loops as well. True when it is to be started again.
     /// </summary>
     /// <param name="asked">A person asked for the restart: no crash, and those before it are forgotten.</param>
-    internal bool Judge(bool asked, bool failed, TimeSpan ran, DateTime nowUtc)
+    /// <param name="recycled">
+    /// Why tman recycled it, whatever the rule. That is no crash, unless the start was no older than a stable one and it was for more than its age:
+    /// a memory limit below what the service needs would go round for ever. So would a health command that never passes, however slowly it is
+    /// asked: that one counts at any age, and as many such starts in a row as crashes make a loop are one.
+    /// </param>
+    /// <param name="wasWell">its health command passed at least once in this start, or it has none</param>
+    /// <param name="startFailed">
+    /// It did not come up at all. After a recycling that is tried again whatever the rule, and so is a failure in the first minute, which is how a
+    /// missing program ends where a wrapper starts it (<see cref="Confinement"/>): tman stopped a service that was up, and a program that is being
+    /// replaced just then must not leave it down.
+    /// </param>
+    internal bool Judge(bool asked, bool failed, TimeSpan ran, DateTime nowUtc, string? recycled = null, bool wasWell = true, bool startFailed = false)
     {
         _endedAt = _clock.GetTimestamp();
+        var owesStart = _fromRecycling && !asked && recycled is null && (startFailed || (failed && ran < RecycleWatch.Times.Default.Settled));
+        if (!owesStart) _fromRecycling = false;
+        var neverWell = recycled == RecycleWatch.Health && !wasWell;
+        if (neverWell) _neverWell++;
+        else if (!startFailed) _neverWell = 0;
         if (asked)
         {
             Forget();
             _wait = TimeSpan.Zero;
             return StartsAgain = true;
         }
-        if (kept.Restart == Never || (kept.Restart == OnFailure && !failed)) return StartsAgain = false;
+        if (recycled == RecycleWatch.Age || (recycled is not null && ran >= _times.Stable && !neverWell))
+        {
+            _inARow = 0;
+            _wait = TimeSpan.Zero;
+            return StartsAgain = true;
+        }
+        if (recycled is null && !owesStart && (kept.Restart == Never || (kept.Restart == OnFailure && !failed))) return StartsAgain = false;
         if (ran >= _times.Stable) _inARow = 0;
         _inARow++;
         _crashes.RemoveAll(at => _clock.GetElapsedTime(at, _endedAt) > _times.Window);
@@ -143,16 +182,55 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
         kept.CrashesUtc.Add(nowUtc);
         if (kept.CrashesUtc.Count > _crashes.Count) kept.CrashesUtc.RemoveRange(0, kept.CrashesUtc.Count - _crashes.Count);
         _wait = _times.WaitAfter(_inARow);
-        return StartsAgain = _crashes.Count < _times.Loop;
+        return StartsAgain = !Loops;
     }
 
-    bool Loops => _crashes.Count >= _times.Loop;
+    bool Loops => _crashes.Count >= _times.Loop || _neverWell >= _times.Loop;
 
+    /// <summary>What a person's restart starts over: the program may be another one now.</summary>
     void Forget()
     {
+        _forMemory.Clear();
+        _neverWell = 0;
+        kept.Leak = null;
+        kept.Recycling = null;
         _crashes.Clear();
         kept.CrashesUtc.Clear();
         _inARow = 0;
+    }
+
+    // ── recycling ───────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>How long it may be silent and idle, instead of the run's own <c>stall</c>.</summary>
+    internal TimeSpan? RecycleStall => rules?.Stall;
+
+    /// <summary>The judge of the start that has just been made; null when the service has no such rules.</summary>
+    internal RecycleWatch? WatchStart(RunRecord r) => rules is { Any: true } ? new RecycleWatch(rules, HealthCheck.For(rules, r), _clock) : null;
+
+    /// <summary>What the start after a recycling holds once it has settled.</summary>
+    internal void SeeSettled(long? mb)
+    {
+        if (_fromRecycling && kept.LastRecycle is { MemAfterMb: null } last) last.MemAfterMb = mb;
+    }
+
+    /// <summary>The service is about to be stopped for a recycling: from here its state says so.</summary>
+    internal void Recycles(string reason) => kept.Recycling = reason;
+
+    /// <summary>Notes the recycling that <see cref="Judge"/> let go on, and whether it is one too many for its memory.</summary>
+    void NoteRecycled(string reason, long? memMb, long? settledMb, TimeSpan ran, DateTime nowUtc)
+    {
+        (_recycledBefore, _leakBefore) = (kept.LastRecycle, kept.Leak);
+        kept.LastRecycle = new Recycled { AtUtc = nowUtc, Reason = reason, MemBeforeMb = memMb };
+        if (reason is not (RecycleWatch.Memory or RecycleWatch.Growth)) return;
+        _forMemory.RemoveAll(at => _clock.GetElapsedTime(at, _endedAt) > LeakWindow);
+        _forMemory.Add(_endedAt);
+        if (_forMemory.Count < LeakAfter) { kept.Leak = null; return; }
+        // one notice for each leak: it stays as it was first seen
+        kept.Leak ??= new Leak
+        {
+            AtUtc = nowUtc, Reason = reason,
+            MbPerHour = memMb - settledMb is { } grown and > 0 && ran > RecycleWatch.Times.Default.Settled ? Math.Round(grown / ran.TotalHours, 1) : null,
+        };
     }
 
     /// <summary>Nothing says yet that the run goes on: a start is under way, or what <see cref="Judge"/> let go on is over after all.</summary>
@@ -162,8 +240,10 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
     /// Writes one end of the command into the record, which already says how the command ended: as the wait for the next start, or as the
     /// end of the run.
     /// </summary>
-    internal void Write(RunRecord r, bool asked, TimeSpan ran, DateTime nowUtc)
+    internal void Write(RunRecord r, bool asked, TimeSpan ran, DateTime nowUtc, string? recycled = null, long? settledMb = null)
     {
+        if (StartsAgain && recycled is not null) NoteRecycled(recycled, r.CurrentMemMb, settledMb, ran, nowUtc);
+        kept.Recycling = StartsAgain ? recycled : null;
         var why = asked ? AskedReason : r.KillReason ?? (r.ExitCode is { } code ? $"exit {code}" : Runner.ExitStatusUnknownReason);
         kept.LastExit = new ServiceExit { AtUtc = nowUtc, ExitCode = r.ExitCode, Reason = why, Output = Tail.Take() };
         if (StartsAgain)
@@ -185,7 +265,9 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
             r.State = RunState.Killed;
             r.CulledBy = null;
             r.ExitCode = null;
-            r.KillReason = $"crash loop: it ended {_crashes.Count} times within {Canon.Duration(_times.Window)}, the last time with: {why}";
+            r.KillReason = _neverWell >= _times.Loop
+                ? $"crash loop: its health command did not pass once in {_neverWell} starts; {why}"
+                : $"crash loop: it ended {_crashes.Count} times within {Canon.Duration(_times.Window)}, the last time with: {why}";
             return;
         }
         kept.End = IsStop(r) ? Stopped : Ended;
@@ -212,6 +294,7 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
     {
         // containers it left up would share a name or a port with the next start's own
         Containers.AfterStop(r);
+        var recycling = kept.Recycling is not null;
         while (true)
         {
             if (Store.ReadKillRequest(r.Id) is { } requested) return Over(() => r.EndOnKillRequest(requested));
@@ -231,6 +314,9 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
             catch (OperationCanceledException) { }
         }
         kept.Restarts++;
+        if (recycling) kept.Recycles++;
+        _fromRecycling |= recycling;
+        kept.Recycling = null;
         kept.RestartAtUtc = null;
         return null;
 
@@ -239,6 +325,8 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
             StartsAgain = false;
             end();
             kept.RestartAtUtc = null;
+            if (recycling) (kept.LastRecycle, kept.Leak) = (_recycledBefore, _leakBefore);
+            kept.Recycling = null;
             kept.End = IsStop(r) ? Stopped : Ended;
             r.HeartbeatUtc = _clock.GetUtcNow().UtcDateTime;
             // an earlier stop, of a command that is long gone
@@ -261,6 +349,8 @@ internal sealed class ServiceKeeper(Supervised kept, TimeProvider? clock = null)
         { Supervised: null } => null,
         { State: RunState.Queued } => null,
         { IsFinished: true } => r.Supervised.End ?? (r.KillRequested || r.KillReason == Admission.CancelledReason ? Stopped : Ended),
+        // a stop given meanwhile is what it is ending for
+        { Supervised.Recycling: not null } when Store.ReadKillRequest(r.Id) is null => "recycling",
         { StopAskedUtc: not null, StopOutcome: null } => "stopping",
         { Pid: 0 } => "waiting-to-restart",
         _ => "running",

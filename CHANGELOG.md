@@ -21,6 +21,9 @@ below 1.0, behavior changes land in minor releases.
   still hold its output (README).
   `tman restart <id>` stops a service and starts it again, whatever its rule. `list --json` has `supervised`: its state, restarts, crashes and last exit
   with the last lines it said. An alias named `restart` is now run with `tman run --alias restart`.
+- **A service is recycled before it does harm.** `--recycle-after`, `--recycle-mem`, `--recycle-growth`, `--recycle-stall` and `--health`, each off by default and for
+  `--service` only: tman stops it with its grace and starts it anew in the same run. Age and growth wait for a quiet moment, and for `--recycle-window` if one is set. It
+  is no crash, except for memory, stall or health within 10 min of the start. `list --json` has `recycles`, `lastRecycle` and `leak` in `supervised`.
 - **`tman list --json` and `tman queue --json` say what this tman can do.** `features` has a word per part, so a caller need not compare versions.
 - **A run that keeps its room when it is asked can be stopped, and goes on later.** `take-back "stop"`, off by default, and only where `pressure` and `floor` are
   `on`: a run that was asked and gave no answer in 2 minutes, while jobs wait on memory, twice at most. `~/.tman/stops.jsonl` has a line before each stop and one after. Its own tman stops the command, removes the containers labelled with the run, takes the

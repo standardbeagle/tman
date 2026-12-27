@@ -16,7 +16,9 @@ public sealed record AliasDef(
     /// <summary>True when the alias never ends — a dev server or a watch — and books like a hold (see README).</summary>
     bool Service = false,
     /// <summary>When its tman starts a service again (<see cref="ServiceKeeper"/>): never, unless the block says so.</summary>
-    string Restart = ServiceKeeper.Never);
+    string Restart = ServiceKeeper.Never,
+    /// <summary>When its tman stops a service and starts it anew by itself; null for never.</summary>
+    RecycleRules? Recycle = null);
 
 /// <summary>
 /// A queue declared once for the whole machine, which any project's runs can join by name. It
@@ -193,7 +195,7 @@ public static class Config
         if (n.Args.Count != 1 || n.Arg(0) is not { Length: > 0 } name)
             throw new FormatException($"{path}: alias takes exactly one name, as in alias \"test\" {{ ... }}");
         var where = $"{path}, alias \"{name}\"";
-        var caps = ReadCaps(n, where, child => child.Name is "command" or "args" or "queue" or "exclusive" or "cores" or "mem" or "no-queue" or "service" or "restart");
+        var caps = ReadCaps(n, where, child => child.Name is "command" or "args" or "queue" or "exclusive" or "cores" or "mem" or "no-queue" or "service" or "restart" || RecycleRules.Keys.Contains(child.Name));
 
         var commandNode = n.Child("command")
             ?? throw new FormatException($"alias \"{name}\" in {path} is missing a command");
@@ -211,6 +213,12 @@ public static class Config
             if (restart != ServiceKeeper.Never && !service)
                 throw new FormatException($"{where}: restart needs `service true`; only a run that is meant to stay up is started again");
         }
+        var recycle = new RecycleRules();
+        foreach (var child in n.Children.Where(c => RecycleRules.Keys.Contains(c.Name)))
+        {
+            if (child.Args.Count != 1) throw new FormatException($"{where}: {child.Name} takes exactly one value");
+            recycle = RecycleRules.With(recycle, child.Name, child.Arg(0), $"{where}: {child.Name}");
+        }
         var queueName = ReadQueueName(n, where);
         if (noQueue && queueName is not null)
             throw new FormatException($"{where}: no-queue and queue name a queue and its absence; give only one");
@@ -222,7 +230,7 @@ public static class Config
             throw new FormatException($"{where}: service and exclusive cannot both be given; a run that never ends cannot hold the queue alone");
         return new AliasDef(
             name, command, args, caps, queueName, exclusive,
-            ReadExpectedCores(n, where), ReadExpectedMem(n, where), noQueue, service, restart);
+            ReadExpectedCores(n, where), ReadExpectedMem(n, where), noQueue, service, restart, recycle.Checked(service, $"{where}: "));
     }
 
     static bool ReadBool(KdlNode node, string where)
