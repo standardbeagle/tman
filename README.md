@@ -1715,6 +1715,21 @@ A recycling is no crash. But one for memory, stall or health within 10 minutes o
 fails, or ends with a failure in its first minute, it is tried again like a crash, whatever the rule. Three recyclings for memory or growth within 24 hours are reported as `leak`.
 `tman restart` starts all these counts over.
 
+### What the terminal is told
+
+Started by a person in a terminal, a run says there what tman itself is doing. A terminal that does not know the sequences ignores them, and nothing of it is in the
+run's output or log. A run whose stderr is not a terminal says nothing, nor does a nested one or one on Windows.
+
+- Its [status](https://superlogical.com/rex/docs/build/program-status) (OSC 7501): `working` while it is queued, with its place and the reason it waits; nothing once the
+  command starts, which may report for itself; `error` when it gave up waiting or a service ended in a crash loop. A command that fails is no error of tman.
+- For `--service`, [how to bring it back](https://superlogical.com/rex/docs/build/program-resume) (OSC 7577), where the terminal gives an `OSC7577_TOKEN`: tman's own
+  command line and directory, so the service comes back with its queue, its limits and its rules. Whether that is done is up to the terminal, which keeps the command line: put no
+  secret in it. The report is withdrawn when the service is stopped, interrupted or ends by itself, and stays after SIGTERM, SIGHUP or a lost terminal.
+  A command line over 64 arguments or 8 KB, or with a line break in it, is not reported.
+
+The command of a service never gets the token. When something else starts the service again, set `TMAN_NO_RESUME=1` for the tman run, or there would be two copies.
+Variables of the environment are in no report: what the service needs belongs into its command line or `.tman.kdl`.
+
 ## Reports for another program
 
 `tman list --json` prints the run store as one document a supervisor reads instead of tman's
@@ -1752,6 +1767,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   `stop-grace`: `--stop-grace`, `kill --now`, and the two fields below.
   `restart`: `--restart`, `tman restart`, and `supervised`.
   `recycle`: `--recycle-…`, `--health`, and in `supervised` `recycles`, `lastRecycle` and `leak`.
+  `terminal-messages`: [what the terminal is told](#what-the-terminal-is-told), and `TMAN_NO_RESUME`.
 - `stopGraceSeconds` is what the command gets before a kill. `stop` is `null` until it is asked to end, then `askedAt`, `killsAt`, `reason` and
   `outcome`: `null` while it has time, `ended` when it left by itself, `killed` when it had to be ended.
 - `supervised` is `null` unless the run was started with `--service`. `state`: `running`, `stopping`, `recycling` (from the stop until the next start), `waiting-to-restart` (the run's `state` stays `running`

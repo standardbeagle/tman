@@ -76,6 +76,8 @@ public static class Help
                               its age. Age and growth wait up to 1h (--recycle-wait T) for a minute
                               without work or output, inside --recycle-window 02:00-05:00 if given
                               (local time). The same words, without dashes, in an alias's block
+                              In a terminal that can resume programs, a service is reported with this
+                              command line; TMAN_NO_RESUME=1 when something else starts it again
           --cores N           the run's expected cores: a floor under what the queue has measured
                       for this command (an alias's `cores`), so a first run books its cost
           --mem M             the run's expected memory, a floor the same way (4096, 2g)
