@@ -19,4 +19,7 @@ puts something at tman's path that cannot pass, writes a config that neither can
 `xver.sh` checks what the older one does with a run that waits in several queues (`--also-queue`): it must neither admit it on its own queue
 alone, nor oversubscribe beside it once it is admitted, nor drop the slot it holds elsewhere when it sweeps or kills.
 
-Both read as `PASS`/`FAIL` lines. Exit 0: all passed; 1: one failed; 4: a precondition did not hold (`invalid: ...`), which is neither.
+`installer.sh` and `installer.ps1` run `install.sh` and `install.ps1` over an installed tman with a run under way, with nothing downloaded and in a
+throwaway folder: the run goes on, and a release that does not work leaves the installed one as it was.
+
+All read as `PASS`/`FAIL` lines. Exit 0: all passed; 1: one failed; 4: a precondition did not hold (`invalid: ...`), which is neither.

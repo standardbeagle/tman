@@ -101,7 +101,7 @@ tier "models-hold" {
 // carries. Three tiers (races-replace also runs the race-hold-* models and race-stop-goes-on, races-outcome race-start, which are short), run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the thirty-four models that are checked only (reservers-in-turn, take-back, take-back-ask, take-back-stop, measured-start, vm-hold, hold-outside-load, budget-evaluators, start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold, max-mem-cull, swap, capped-limits, polite-stop, service-restart, terminal-resume). Their builds are the models tiers', to the same paths.
+// checks the thirty-five models that are checked only (reservers-in-turn, take-back, take-back-ask, take-back-stop, measured-start, vm-hold, hold-outside-load, budget-evaluators, start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold, max-mem-cull, swap, swap-command, capped-limits, polite-stop, service-restart, terminal-resume). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
@@ -183,6 +183,8 @@ tier "races-outcome" {
   // swap.kdl is check-only, the same way; the real programs are swapped by tests/CrossVersion/swap.py (ci.yml, cross-version)
   statewalk "check" "tests/Statewalk/models/swap.kdl"
   build "sh" "tests/Statewalk/models/swap-unprotected.sh"
+  statewalk "check" "tests/Statewalk/models/swap-command.kdl"
+  build "sh" "tests/Statewalk/models/swap-command-unprotected.sh"
   statewalk "run" "tests/Statewalk/models/race-outcome.kdl" ".statewalk/features/race-outcome-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/race-start.kdl" ".statewalk/features/race-start-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
@@ -283,6 +285,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/race-stop-goes-on.kdl"
   statewalk "tlc" "tests/Statewalk/models/race-lock-claim.kdl"
   statewalk "tlc" "tests/Statewalk/models/swap.kdl"
+  statewalk "tlc" "tests/Statewalk/models/swap-command.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-idle.kdl"
   statewalk "tlc" "tests/Statewalk/models/hold-outside-load.kdl"
   statewalk "tlc" "tests/Statewalk/models/budget-evaluators.kdl"

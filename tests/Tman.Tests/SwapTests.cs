@@ -120,7 +120,7 @@ public sealed class SwapTests : IDisposable
     public async Task ARunThatIsUnderWay_EndsWithTheTmanItBeganWith()
     {
         var exe = OperatingSystem.IsWindows() ? "tman.exe" : "tman";
-        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "tman*")) File.Copy(file, At(Path.GetFileName(file)));
+        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "*tman*")) File.Copy(file, At(Path.GetFileName(file)));
         var psi = new ProcessStartInfo(At(exe)) { UseShellExecute = false, RedirectStandardInput = true, WorkingDirectory = _home.Path };
         var done = Path.Combine(_home.Path, "done");
         string[] child = OperatingSystem.IsWindows() ? ["cmd", "/c", $"ping -n 16 127.0.0.1 >nul & echo x>{done}"] : ["sh", "-c", $"sleep 15; echo x > '{done}'"];
