@@ -303,9 +303,15 @@ public static class Measured
     /// to take its age again, a waiter with no history <see cref="UnknownWaiterTakes"/>. Null when the room is closed or a hold, a service or an idle run
     /// the starvation rule starts it beside stands in its way for good; a CI job's hold ends as its job has (<see cref="Admission.Projected"/>).
     /// </summary>
-    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
+    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now) =>
+        ExpectedStart(room, run, ahead, admitted, queue, now, out _);
+
+    /// <summary>The same, and why there is no time when there is none (<paramref name="unknown"/>, null beside a time): what stands in its way for good.</summary>
+    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now,
+        out string? unknown)
     {
-        if (room.Closed is not null) return null;
+        unknown = room.Closed is { } closed ? $"nothing starts here now: {closed}" : null;
+        if (unknown is not null) return null;
         var need = CandidateCost(run, Admission.CostOf(run));
         var (cores, lasting, mem) = (room.FreeCores, room.LastingCores, room.FreeMemMb);
         var ends = new List<(DateTime At, double Cores, long MemMb, RunRecord Run)>();
@@ -339,7 +345,23 @@ public static class Measured
             if (Fits() && (Lasts() || at >= forgotten)) return at;
             if (Fits() && !room.Slowed) once ??= forgotten;
         }
+        if (once is null) unknown = Unknown();
         return once;
+
+        // asked once everything with an end has ended: standing holds what stays
+        string Unknown()
+        {
+            if (Fits()) return "the machine is slowed, and nobody knows for how long";
+            foreach (var r in standing)
+            {
+                var waits = !here.Contains(r);
+                var c = waits ? CandidateCost(r, Admission.CostOf(r)) : default;
+                (cores, mem) = (cores + (waits ? c.Cores : (r.CurrentCores ?? 0) + ToComeCores(r, now)), mem + (waits ? room.MemOf(c) : room.GivesBackMb(r, now)));
+            }
+            if (standing.Count == 0 || !Fits()) return "it does not fit beside the load that is no run of tman's";
+            var named = standing.Take(3).Select(r => $"{(here.Contains(r) ? "" : "waiting ")}{(r.Service ? "service" : r.Hold ? "hold" : "idle run")} {r.Id}");
+            return $"no known end: {string.Join(", ", named)}{(standing.Count > 3 ? $" and {standing.Count - 3} more" : "")}";
+        }
     }
 
     /// <summary>

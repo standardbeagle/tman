@@ -384,6 +384,8 @@ public static partial class Program
             // holding the name is the claim on it; a name held by a runner that died is free again
             // the moment the kernel drops its handle, so nothing here breaks a lock to take it
             lockFile = Store.TryAcquireNameLock(group);
+            // a terminal that comes back starts its services at once, while the ones it lost are still in their stop grace
+            if (lockFile is null && service && !replace) lockFile = await AwaitEndingHolder(group);
             if (lockFile is null)
             {
                 var holder = Reaper.FindLiveInGroup(group);
@@ -467,6 +469,10 @@ public static partial class Program
         record.ProvenWithin = provenWithin;
         record.NotNested = notNested;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
+        // before anything is started from here: a service's command must not inherit the terminal's token
+        var terminal = TerminalMessages.For(record, service, nested);
+        if (service) terminal?.Resumable(TerminalMessages.OwnCommandLine(Environment.GetCommandLineArgs(), Environment.ProcessPath), Environment.CurrentDirectory);
+        Action<int?, NamedQueue> waits = (position, judged) => terminal?.Waits(record, judged, position);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
@@ -491,7 +497,8 @@ public static partial class Program
             if (!booked && nesting.Kind != Nesting.Kind.UnboundedParent && caps.MaxParallel is { } maxPar && maxPar > 0
                 && !LightLane.SkipsBucket(record, queue))
             {
-                slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone());
+                slotFile = await Admission.ClaimBucketSlot(record, maxPar, queueTimeout, interrupt.Token, () => Caller.Gone(),
+                    waits: () => terminal?.Waits($"all {maxPar} '{group}' slots are busy"));
                 if (slotFile is null) return Runner.ExitCodeFor(record);
             }
             // A nested run, or the work of a hold, books nothing of its own: it is its parent's work, and takes the slots the parent holds. A slot the
@@ -521,7 +528,7 @@ public static partial class Program
                     var first = Config.MachineQueues().First(q => q.Name == missing[0].Name) with { Timeout = queue.Queue.Timeout };
                     Config.KeepLastGoodMachineConfig = true;
                     if (!await Admission.ClaimAdmission(record, first, new Admission.AdmissionCost(0, 0, missing[0].Slots), false, null, null,
-                            interrupt.Token, callerGone: () => Caller.Gone(), alsoQueues: missing.Skip(1).ToList()))
+                            interrupt.Token, waits, callerGone: () => Caller.Gone(), alsoQueues: missing.Skip(1).ToList()))
                         return Runner.ExitCodeFor(record);
                 }
             }
@@ -538,7 +545,7 @@ public static partial class Program
                 cost = Sizing.Apply(record, cost, projectMemMb);
                 // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
                 Config.KeepLastGoodMachineConfig = true;
-                if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
+                if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token, waits,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also)))
                     return Runner.ExitCodeFor(record);
                 backInLine = async () =>
@@ -547,7 +554,7 @@ public static partial class Program
                     Containers.AfterStop(record);
                     // it keeps its project's slot in line, as at first: taken after the room, it could wait for the slot of one that waits for that room
                     var again = cost with { Cores = record.AdmittedCores ?? cost.Cores, MemMb = record.AdmittedMemMb ?? cost.MemMb };   // cut to the budget as it is then
-                    return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
+                    return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token, waits,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also), again: true);
                 };
             }
@@ -557,6 +564,7 @@ public static partial class Program
             using var log = logDir is null || booked ? null : RunLog.Open(logDir, name, alias, command);
             while (true)
             {
+                terminal?.HandsOver();
                 var exit = await Runner.Supervise(record, interrupt.Token, log: log, mayGoOnLater: backInLine is not null, service: keeper);
                 // a service whose command ended: this run, its name and its booking stay while it waits for its next start
                 if (keeper is { StartsAgain: true })
@@ -576,12 +584,37 @@ public static partial class Program
         }
         finally
         {
+            terminal?.Ends(record, () => Interrupt.StopWords);
             Interrupt.Unlisten(onCancel, onStop);
             // the runner takes it back once the record is saved; a run that never got there (refused, timed out) does it here
             if (marked) Store.ClearStarting(record.Id);
             if (slotFile is not null) Store.ReleaseLock(slotFile);
             if (lockFile is not null) Store.ReleaseLock(lockFile);
         }
+    }
+
+    /// <summary>
+    /// The name of a service whose run is ending already, once that has let go of it. Null as soon as its holder is one that goes on, or when it takes
+    /// longer than its grace and what follows it. Nothing is killed for it.
+    /// </summary>
+    static async Task<FileStream?> AwaitEndingHolder(string group)
+    {
+        var since = Stopwatch.GetTimestamp();
+        var most = TimeSpan.FromSeconds(2);   // a holder without a live record has just ended, or has only just begun
+        var said = false;
+        while (Stopwatch.GetElapsedTime(since) < most)
+        {
+            if (Reaper.FindLiveInGroup(group) is { } holder)
+            {
+                if (!ServiceKeeper.IsEnding(holder)) return null;
+                most = TimeSpan.FromSeconds(holder.StopGraceSeconds ?? 0) + TimeSpan.FromSeconds(15);
+                if (!said) Console.Error.WriteLine($"tman: run '{holder.Name}' (id {holder.Id}) is ending; this one starts after it");
+                said = true;
+            }
+            await Task.Delay(50);
+            if (Store.TryAcquireNameLock(group) is { } claimed) return claimed;
+        }
+        return null;
     }
 
     /// <summary>

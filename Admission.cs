@@ -118,7 +118,7 @@ public static class Admission
     /// queued — its record is then final and says why, and it has no child.
     /// </summary>
     public static async Task<FileStream?> ClaimBucketSlot(
-        RunRecord record, int maxParallel, TimeSpan timeout, CancellationToken ct, Func<string?>? callerGone = null)
+        RunRecord record, int maxParallel, TimeSpan timeout, CancellationToken ct, Func<string?>? callerGone = null, Action? waits = null)
     {
         var group = record.Group!;
         // holding the slot file, rather than counting live runs, is what admits this run: every
@@ -141,6 +141,7 @@ public static class Admission
                 // own output once it started
                 if (said) return;
                 said = true;
+                waits?.Invoke();
                 Console.Error.WriteLine(
                     $"tman: all {maxParallel} '{group}' slots busy, waiting (queue-timeout {Canon.Duration(timeout)})...");
             });
