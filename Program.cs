@@ -467,6 +467,10 @@ public static partial class Program
         record.ProvenWithin = provenWithin;
         record.NotNested = notNested;
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
+        // before anything is started from here: a service's command must not inherit the terminal's token
+        var terminal = TerminalMessages.For(record, service, nested);
+        if (service) terminal?.Resumable(TerminalMessages.OwnCommandLine(Environment.GetCommandLineArgs(), Environment.ProcessPath), Environment.CurrentDirectory);
+        Action<int?, NamedQueue> waits = (position, judged) => terminal?.Waits(record, judged, position);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
         FileStream? slotFile = null;
@@ -521,7 +525,7 @@ public static partial class Program
                     var first = Config.MachineQueues().First(q => q.Name == missing[0].Name) with { Timeout = queue.Queue.Timeout };
                     Config.KeepLastGoodMachineConfig = true;
                     if (!await Admission.ClaimAdmission(record, first, new Admission.AdmissionCost(0, 0, missing[0].Slots), false, null, null,
-                            interrupt.Token, callerGone: () => Caller.Gone(), alsoQueues: missing.Skip(1).ToList()))
+                            interrupt.Token, waits, callerGone: () => Caller.Gone(), alsoQueues: missing.Skip(1).ToList()))
                         return Runner.ExitCodeFor(record);
                 }
             }
@@ -538,7 +542,7 @@ public static partial class Program
                 cost = Sizing.Apply(record, cost, projectMemMb);
                 // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
                 Config.KeepLastGoodMachineConfig = true;
-                if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
+                if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token, waits,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also)))
                     return Runner.ExitCodeFor(record);
                 backInLine = async () =>
@@ -547,7 +551,7 @@ public static partial class Program
                     Containers.AfterStop(record);
                     // it keeps its project's slot in line, as at first: taken after the room, it could wait for the slot of one that waits for that room
                     var again = cost with { Cores = record.AdmittedCores ?? cost.Cores, MemMb = record.AdmittedMemMb ?? cost.MemMb };   // cut to the budget as it is then
-                    return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token,
+                    return await Admission.ClaimAdmission(record, queue.Queue, again, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token, waits,
                         reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also), again: true);
                 };
             }
@@ -557,6 +561,7 @@ public static partial class Program
             using var log = logDir is null || booked ? null : RunLog.Open(logDir, name, alias, command);
             while (true)
             {
+                terminal?.HandsOver();
                 var exit = await Runner.Supervise(record, interrupt.Token, log: log, mayGoOnLater: backInLine is not null, service: keeper);
                 // a service whose command ended: this run, its name and its booking stay while it waits for its next start
                 if (keeper is { StartsAgain: true })
@@ -576,6 +581,7 @@ public static partial class Program
         }
         finally
         {
+            terminal?.Ends(record, Interrupt.StopWords);
             Interrupt.Unlisten(onCancel, onStop);
             // the runner takes it back once the record is saved; a run that never got there (refused, timed out) does it here
             if (marked) Store.ClearStarting(record.Id);
