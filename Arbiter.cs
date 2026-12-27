@@ -239,9 +239,20 @@ public static class Arbiter
 
     static string? s_saidFailure;
 
-    static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
+    internal static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
     {
-        if (PassHost() is not { } host) return InProcess(queue, () => Pass(queue, live: null, PassGateWait, also));
+        if (PassHost() is { } host)
+        {
+            var outcome = await StartPass(host, queue, also, ct);
+            // a pass that failed because the program was replaced between the look and the start is made here after all: it may be the
+            // waiter's last before its timeout
+            if (outcome != Outcome.Failed || ct.IsCancellationRequested || PassHost() is not null) return outcome;
+        }
+        return InProcess(queue, () => Pass(queue, live: null, PassGateWait, also));
+    }
+
+    static async Task<Outcome> StartPass(string[] host, string queue, IReadOnlyList<string>? also, CancellationToken ct)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = host[0],

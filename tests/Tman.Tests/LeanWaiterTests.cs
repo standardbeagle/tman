@@ -193,6 +193,23 @@ public sealed class LeanWaiterTests : IDisposable
         Clear(record.Id);
     }
 
+    [UnixFact("starts a shell script as the pass")]
+    public async Task APassWhoseProgramIsReplacedAsItStarts_IsMadeInTheWaitersOwnProcess()
+    {
+        var refuses = Path.Combine(_proj.Path, "refuses");
+        File.WriteAllText(refuses, "#!/bin/sh\nexit 64\n");
+        File.SetUnixFileMode(refuses, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        // still the program at its path: its failure is the pass's
+        Arbiter.PassHost = () => [refuses];
+        Assert.Equal(Arbiter.Outcome.Failed, await Arbiter.RunPass("q", null, default));
+
+        // there when it was looked at, another one by the time it had failed
+        var looks = 0;
+        Arbiter.PassHost = () => looks++ == 0 ? [refuses] : null;
+        Assert.Equal(Arbiter.Outcome.Done, await Arbiter.RunPass("q", null, default));
+    }
+
     [Fact]
     public void APassInTheWaitersOwnProcess_ThatFails_DoesNotEndTheWaiter()
     {
