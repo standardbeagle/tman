@@ -27,7 +27,25 @@ try {
     Expand-Archive -Path $ZipPath -DestinationPath $Tmp -Force
 
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-    Copy-Item (Join-Path $Tmp 'tman.exe') (Join-Path $Dest 'tman.exe') -Force
+    # runs go on through an install (tman help swap): the new tman puts itself in place and goes back when it cannot read this store.
+    # A release from before `tman swap` is put in place by the installed one, and where neither has it, by a rename: Windows does not
+    # overwrite a program that runs, but renames it
+    $New = Join-Path $Tmp 'tman.exe'
+    $At = Join-Path $Dest 'tman.exe'
+    $By = @($New, $At) | Where-Object {
+        if (-not (Test-Path $_)) { return $false }
+        $ErrorActionPreference = 'Continue'
+        & $_ swap --oldest-shared *> $null
+        $LASTEXITCODE -eq 0
+    } | Select-Object -First 1
+    if ($By) {
+        & $By swap $New --at $At
+        if ($LASTEXITCODE -ne 0) { throw "tman: not installed (exit $LASTEXITCODE)" }
+    } else {
+        if (Test-Path $At) { Move-Item $At (Join-Path $Dest "tman.aside-$([guid]::NewGuid().ToString('N')).exe") }
+        Copy-Item $New $At
+        Get-ChildItem $Dest -Filter 'tman.aside-*.exe' | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
     Write-Host "tman: installed $Version to $Dest\tman.exe"
 } finally {
     Remove-Item -Recurse -Force $Tmp

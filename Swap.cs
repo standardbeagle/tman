@@ -1,0 +1,252 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace Tman;
+
+/// <summary>
+/// `tman swap`: puts another tman at an installed one's path while runs go on, wait, are held and are reserved. Nothing is drained: a run ends with
+/// the tman that began it, the next one starts with the new, and both read one store meanwhile (docs/design/scheduling.md §22). It stages the new
+/// program beside the old, renames each side given, asks the new one for what the old one answered a moment before, and puts the old one back
+/// when it does not say the same.
+/// </summary>
+internal static class Swap
+{
+    /// <summary>
+    /// The oldest tman this one shares a store with, and so the oldest a swap needs no empty store for. A record change that an older one
+    /// cannot live with raises it (the rule: §22); nothing else does. CI runs this build beside the two newest releases (tests/CrossVersion).
+    /// </summary>
+    internal static readonly Version OldestShared = new(0, 28, 8);
+
+    internal const string OldestFlag = "--oldest-shared";
+
+    /// <summary>One program to put in place: the Linux one, or the Windows one on the same machine.</summary>
+    internal sealed record Side(string From, string At);
+
+    /// <summary>How long one question to a tman may take: a full store on a busy machine, or a Windows program started from WSL.</summary>
+    static readonly TimeSpan AskFor = TimeSpan.FromSeconds(60);
+
+    /// <summary>What a tman answers for the store it runs on.</summary>
+    sealed record Answers(string Version, HashSet<string>? Live, HashSet<string>? Queues, int ConfigErrors);
+
+    internal static int Cmd(string[] argv, string? ownPath)
+    {
+        string? from = null, at = null, windows = null, windowsAt = null;
+        for (var i = 0; i < argv.Length; i++)
+        {
+            var a = argv[i];
+            string Next() => i + 1 < argv.Length ? argv[++i] : throw new FormatException($"flag {a} requires a value");
+            switch (a)
+            {
+                case OldestFlag: Console.WriteLine(OldestShared); return 0;
+                case "--at": at = Next(); break;
+                case "--windows": windows = Next(); break;
+                case "--windows-at": windowsAt = Next(); break;
+                default:
+                    if (a.StartsWith('-')) throw new FormatException($"unknown flag {a} for 'swap' (see tman swap --help)");
+                    from = from is null ? a : throw new FormatException("swap takes one program; the Windows one goes with --windows");
+                    break;
+            }
+        }
+        if (from is null) throw new FormatException("swap requires the program to put in place: tman swap <file> [--at <path>]");
+        if (windows is null != windowsAt is null) throw new FormatException("--windows and --windows-at go together");
+        at ??= Hook.IsProvenTmanExecutable(ownPath) ? ownPath : throw new FormatException("swap needs --at <path>: this tman does not run from an installed file");
+        var sides = new List<Side> { new(Path.GetFullPath(from), Installed(at!)) };
+        if (windows is not null) sides.Add(new(Path.GetFullPath(windows), Installed(windowsAt!)));
+        foreach (var side in sides) if (!File.Exists(side.From)) throw new FormatException($"no such file: {side.From}");
+        return Run(sides);
+    }
+
+    /// <summary>The file at <paramref name="path"/>, not the link to it: a rename over a link would leave what it points to as it was.</summary>
+    static string Installed(string path) =>
+        File.Exists(path) && File.ResolveLinkTarget(path, returnFinalTarget: true) is { } target ? target.FullName : Path.GetFullPath(path);
+
+    internal static int Run(IReadOnlyList<Side> sides)
+    {
+        using var alone = Store.TryClaimLock(Store.MarkerPath("swap.lock"));
+        if (alone is null) { Console.Error.WriteLine("tman: another swap is under way"); return 1; }
+
+        var staged = new List<(Side Side, string Next, string Version, Answers? Before)>();
+        var done = new List<(Side Side, string? Previous)>();
+        try
+        {
+            // everything that can be refused is refused here, with nothing changed
+            foreach (var side in sides)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(side.At)!);
+                var next = Beside(side.At, "next-" + Environment.ProcessId);
+                File.Copy(side.From, next, overwrite: true);
+                staged.Add((side, next, "", null));
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(next, (UnixFileMode)0b111_101_101);
+                if (VersionOf(next) is not { } version) return Refuse($"{side.From} does not run here as a tman; nothing was changed");
+                var before = File.Exists(side.At) ? Answer(side.At) : null;
+                staged[^1] = (side, next, version, before);
+                if (before is { Live.Count: > 0 } && CannotMix(before.Version, side.At, version, next) is { } why)
+                {
+                    Refuse($"{why}, and {before.Live.Count} run(s) are under way. Nothing was changed. Let them end (`tman list`), then swap");
+                    return Runner.ExitStoppedByTman;
+                }
+            }
+            foreach (var (side, next, version, before) in staged)
+            {
+                string? previous = null;
+                if (File.Exists(side.At)) File.Copy(side.At, previous = Free(side.At, "previous", side.From), overwrite: true);
+                Put(next, side.At);
+                done.Add((side, previous));
+                if (Fault(side.At, version, before, previous) is { } fault) return GoBack(done, fault);
+            }
+            foreach (var ((side, previous), (_, _, version, before)) in done.Zip(staged))
+                Console.WriteLine($"tman: {side.At} is now {version}" + (before is null ? "" : $", was {before.Version}") +
+                    (before?.Live is { Count: > 0 } live ? $"; {live.Count} run(s) go on" : "") +
+                    (previous is null ? "" : $". The way back: tman swap {Canon.Quote(previous)} --at {Canon.Quote(side.At)}"));
+            return 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return GoBack(done, e.Message); }
+        finally
+        {
+            foreach (var (_, next, _, _) in staged) Delete(next);
+        }
+    }
+
+    static int Refuse(string why)
+    {
+        Console.Error.WriteLine($"tman: {why}");
+        return 1;
+    }
+
+    /// <summary>Puts back what was there on every side already changed: two sides of one machine are swapped together or not at all.</summary>
+    static int GoBack(List<(Side Side, string? Previous)> done, string fault)
+    {
+        var left = new List<string>();
+        foreach (var (side, previous) in done)
+            try
+            {
+                if (previous is null) File.Delete(side.At);
+                else Put(previous, side.At);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { left.Add($"{side.At} could not be put back ({e.Message}); the program that was there is {previous}"); }
+        return Refuse($"the swap was undone: {fault}" + string.Concat(left.Select(l => "\ntman: " + l)));
+    }
+
+    /// <summary>
+    /// Why a tman of <paramref name="installed"/> and one of <paramref name="incoming"/> cannot share a store, or null when they can. The newer
+    /// of the two knows: it says the oldest it shares with. One from before it could say so changed nothing this tman does not know of.
+    /// </summary>
+    static string? CannotMix(string installed, string installedPath, string incoming, string incomingPath)
+    {
+        if (Numbers(installed) is not { } a || Numbers(incoming) is not { } b) return null;
+        var (older, newer, newerPath) = a <= b ? (a, b, incomingPath) : (b, a, installedPath);
+        var said = Ask(newerPath, "swap", OldestFlag);
+        var oldest = said.Exit == 0 && Version.TryParse(said.Out.Trim(), out var v) ? v : OldestShared;
+        return older < oldest ? $"tman {newer} shares a store with {oldest} and later, not with {older}" : null;
+    }
+
+    /// <summary>The numbers of a version such as 0.30.0-test; null for a build without them.</summary>
+    static Version? Numbers(string version) => Version.TryParse(version.Split('-')[0], out var v) ? v : null;
+
+    /// <summary>
+    /// What is wrong with the tman now at <paramref name="at"/>, or null. It must answer as its version, know every live run and queue the one
+    /// before it knew, read the config as well, and carry one small run through the store from start to end.
+    /// </summary>
+    static string? Fault(string at, string version, Answers? before, string? previous)
+    {
+        if (Answer(at) is not { } now) return $"{at} does not answer";
+        if (now.Version != version) return $"{at} says it is {now.Version}, not {version}";
+        if (before?.Live is { } live)
+        {
+            if (now.Live is null) return $"{version} cannot list the runs on this store";
+            // a run that ended meanwhile is no fault: the one before says which are still there
+            var missing = live.Except(now.Live).ToList();
+            if (missing.Count > 0 && Answer(previous!)?.Live is { } still) missing = missing.Where(still.Contains).ToList();
+            if (missing.Count > 0) return $"{version} does not know {missing.Count} live run(s) that {before.Version} knows ({string.Join(", ", missing.Take(3))})";
+        }
+        if (before?.Queues is { } queues)
+        {
+            if (now.Queues is null) return $"{version} cannot read this machine's config";
+            if (queues.Except(now.Queues).ToList() is { Count: > 0 } gone) return $"{version} does not know queue '{gone[0]}' of this machine's config";
+            if (now.ConfigErrors > before.ConfigErrors) return $"{version} refuses a part of this machine's config that {before.Version} reads (see `tman queue`)";
+        }
+        var run = Ask(at, "run", "--no-queue", "--name", "tman-swap-check", "--", at, "--version");
+        return run.Exit == 0 ? null : $"{version} did not carry a small run through (exit {run.Exit}{(run.Err.Length > 0 ? ": " + run.Err.ReplaceLineEndings(" ") : "")})";
+    }
+
+    static string? VersionOf(string program) =>
+        Ask(program, "--version") is { Exit: 0 } said && said.Out.Trim() is var text && text.StartsWith("tman ", StringComparison.Ordinal) ? text[5..] : null;
+
+    static Answers? Answer(string program)
+    {
+        if (VersionOf(program) is not { } version) return null;
+        var live = Read(Ask(program, "list", "--json"), "runs", "id");
+        var queue = Ask(program, "queue", "--json");
+        return new(version, live, Read(queue, "queues", "name"), Read(queue, "configErrors", null)?.Count ?? 0);
+    }
+
+    /// <summary>The strings of the array <paramref name="array"/> of a report, or its objects' <paramref name="field"/>; null when it was not answered.</summary>
+    static HashSet<string>? Read((int Exit, string Out, string Err) said, string array, string? field)
+    {
+        if (said.Exit != 0) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(said.Out);
+            return doc.RootElement.TryGetProperty(array, out var items)
+                ? items.EnumerateArray().Select(i => (field is null ? i : i.GetProperty(field)).GetString()!).ToHashSet(StringComparer.Ordinal) : null;
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException) { return null; }
+    }
+
+    /// <summary>Runs <paramref name="program"/> from its own folder, which a Windows program started from WSL can be in too, and outside any run this one is in.</summary>
+    static (int Exit, string Out, string Err) Ask(string program, params string[] args)
+    {
+        var psi = new ProcessStartInfo(program)
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(program)!,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        psi.Environment.Remove(Runner.ParentIdEnvVar);
+        try
+        {
+            using var proc = Process.Start(psi)!;
+            proc.StandardInput.Close();
+            var output = proc.StandardOutput.ReadToEndAsync();
+            var errors = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(AskFor)) { proc.Kill(entireProcessTree: true); return (-1, "", $"no answer within {Canon.Duration(AskFor)}"); }
+            return (proc.ExitCode, output.GetAwaiter().GetResult(), errors.GetAwaiter().GetResult().Trim());
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException) { return (-1, "", e.Message); }
+    }
+
+    /// <summary>
+    /// Renames <paramref name="from"/> over <paramref name="at"/>: at no moment is there no program. Windows does not replace a file that runs, but
+    /// renames it, so there the running one is moved aside first, and for that moment a new `tman` is not found.
+    /// </summary>
+    static void Put(string from, string at)
+    {
+        try { File.Move(from, at, overwrite: true); return; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(at) && File.Exists(from)) { }
+        var aside = Free(at, "aside", from);
+        File.Move(at, aside);
+        try { File.Move(from, at); }
+        catch { File.Move(aside, at); throw; }
+    }
+
+    /// <summary><paramref name="at"/> with a word before its extension: a Windows program must keep its .exe to run.</summary>
+    static string Beside(string at, string word) =>
+        Path.Combine(Path.GetDirectoryName(at)!, $"{Path.GetFileNameWithoutExtension(at)}.{word}{Path.GetExtension(at)}");
+
+    /// <summary>A free name beside <paramref name="at"/>, the ones an earlier swap left removed where nothing runs from them; never <paramref name="keep"/>.</summary>
+    static string Free(string at, string word, string keep)
+    {
+        for (var n = 1; ; n++)
+        {
+            var path = Beside(at, n == 1 ? word : $"{word}-{n}");
+            if (path != keep && Delete(path)) return path;
+        }
+    }
+
+    static bool Delete(string path)
+    {
+        try { File.Delete(path); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+}

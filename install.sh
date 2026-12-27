@@ -30,7 +30,16 @@ curl -fsSL "$URL" -o "$TMP/$ASSET"
 tar -xzf "$TMP/$ASSET" -C "$TMP"
 
 mkdir -p "$DEST"
-install -m 755 "$TMP/tman" "$DEST/tman"
+# runs go on through an install (tman help swap): the new tman puts itself in place and goes back when it cannot read this store.
+# A release from before `tman swap` is put in place by the installed one, and where neither has it, by one rename
+if "$TMP/tman" swap --oldest-shared >/dev/null 2>&1; then
+  "$TMP/tman" swap "$TMP/tman" --at "$DEST/tman"
+elif [ -x "$DEST/tman" ] && "$DEST/tman" swap --oldest-shared >/dev/null 2>&1; then
+  "$DEST/tman" swap "$TMP/tman" --at "$DEST/tman"
+else
+  install -m 755 "$TMP/tman" "$DEST/.tman.next"
+  mv -f "$DEST/.tman.next" "$DEST/tman"
+fi
 echo "tman: installed $VERSION to $DEST/tman"
 
 case ":$PATH:" in
