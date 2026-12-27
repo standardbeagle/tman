@@ -27,12 +27,12 @@ try {
     Expand-Archive -Path $ZipPath -DestinationPath $Tmp -Force
 
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-    # runs go on through an install (tman help swap): the new tman puts itself in place and goes back when it cannot read this store.
-    # A release from before `tman swap` is put in place by the installed one, and where neither has it, by a rename: Windows does not
-    # overwrite a program that runs, but renames it
+    # runs go on through an install (tman help swap): the new tman is checked against the live store, and the old one put back when it fails.
+    # The installed tman does it where it can, since a download that does not work cannot be trusted to say so; else the new one; and where
+    # neither has `swap` yet, it is a rename: Windows does not overwrite a program that runs, but renames it
     $New = Join-Path $Tmp 'tman.exe'
     $At = Join-Path $Dest 'tman.exe'
-    $By = @($New, $At) | Where-Object {
+    $By = @($At, $New) | Where-Object {
         if (-not (Test-Path $_)) { return $false }
         $ErrorActionPreference = 'Continue'
         & $_ swap --oldest-shared *> $null
