@@ -57,7 +57,7 @@ signal counter in `native/`:
 git clone https://github.com/standardbeagle/tman
 cd tman
 dotnet publish -c Release -r linux-x64   # or win-x64, osx-arm64, linux-arm64
-cp bin/Release/net10.0/*/publish/tman ~/.local/bin/
+t=$(echo bin/Release/net10.0/*/publish/tman) && $t swap $t --at ~/.local/bin/tman   # a `cp` over a tman that runs is refused
 ```
 
 **Updating** needs no idle machine: run the installer again, or put a file in place yourself. Runs end with the tman they began with, the next
@@ -400,8 +400,8 @@ admission is released; a runner that died is reaped by the ordinary sweep.
 
 The slot-counting form (`max-parallel`) is **replaced, not kept**: a machine queue that still writes
 it is refused, naming the file, the queue, and the `cores`/`mem` form to write, because no single
-`~/.tman/tman.kdl` works on both this version and the last. Rewrite the machine config's queues
-before installing this build.
+`~/.tman/tman.kdl` works on both sides of that change (0.7.0). Coming from a tman older than that,
+rewrite the machine config's queues before you install; from 0.7.0 on there is nothing to rewrite.
 
 Any project then joins it by name, with `tman run --queue compile -- cargo build` or from an alias:
 
