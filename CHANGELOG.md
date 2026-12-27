@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **`tman queue --json` says why there is no expected start.** Where `expectedStartAt` is null, on `probe` and on each waiter, `expectedStartUnknown` names what
+  stands in the way: holds, services or idle runs without a known end, a closed or slowed machine, or load that is no run of tman's. The estimate is unchanged.
 - **A command that is stopped is asked first.** SIGTERM to its process tree, `--stop-grace` (10 s) to save and leave, then the kill as before: for `tman kill`,
   `--replace`, max-time, stall, and SIGTERM or SIGHUP to tman itself. `tman kill --now` and `--stop-grace 0` kill at once, and so does memory over its limit.
   A program that takes no notice of SIGTERM now ends up to 10 s later than it did, and whoever stops tman must give it longer than the grace. On

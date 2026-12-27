@@ -74,6 +74,46 @@ public class ExpectedStartTests
         Assert.Null(Minutes(closed, Run("r", 4, 4096), []));
     }
 
+    static string? Unknown(Measured.Room room, RunRecord[] ahead, params RunRecord[] admitted)
+    {
+        var at = Measured.ExpectedStart(room, Run("r", 4, 4096), ahead, admitted, new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now, out var unknown);
+        Assert.Equal(at is null, unknown is not null);
+        return unknown;
+    }
+
+    [Fact]
+    public void WithoutATimeItSaysWhatStandsInTheWay()
+    {
+        var hold = Run("h", 4, 4096, admittedMinutes: 4, hold: true);
+        var service = Run("s", 4, 4096);
+        service.Service = true;
+        // a run that ends is in nobody's way for good, so it is not named
+        Assert.Equal("no known end: hold h", Unknown(Room(0, 0), [], hold, Run("a", 1, 512, p90Minutes: 10, admittedMinutes: 4)));
+        Assert.Equal("no known end: waiting service s", Unknown(Room(4, 4096), [service]));
+        Assert.Contains("load that is no run of tman's", Unknown(Room(0, 0), [], Run("small", 1, 512, admittedMinutes: 4, hold: true)));
+        Assert.Contains("load that is no run of tman's", Unknown(Room(0, 0), []));
+        var closed = Room(8, 8192);
+        closed.Closed = "jobs here are waiting on memory";
+        Assert.Contains(closed.Closed, Unknown(closed, []));
+        Assert.Null(Unknown(Room(4, 4096), []));
+        Assert.Null(Unknown(Room(0, 0), [], Run("a", 4, 4096, p90Minutes: 10, admittedMinutes: 4)));
+    }
+
+    [Fact]
+    public void TheReportSaysItForTheProbeAndEachWaiter()
+    {
+        var queue = new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024);
+        var snap = QueueReport.Take(queue, [], null, null, Now) with
+        {
+            Room = Room(4, 4096), Waiting = [Run("hold", 4, 4096, hold: true), Run("second", 4, 4096)], ProbeStart = null, ProbeStartUnknown = "why",
+        };
+        using var json = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), Now));
+        var q = json.RootElement.GetProperty("queues")[0];
+        Assert.Equal("why", q.GetProperty("probe").GetProperty("expectedStartUnknown").GetString());
+        Assert.Equal([null, "no known end: waiting hold hold"],
+            q.GetProperty("waiting").EnumerateArray().Select(w => w.GetProperty("expectedStartUnknown").GetString()));
+    }
+
     [Fact]
     public void ACiJobsHoldEndsAsItsJobHasLasted()
     {
