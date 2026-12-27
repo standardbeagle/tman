@@ -197,7 +197,7 @@ public sealed class LeanWaiterTests : IDisposable
     public async Task AWaiter_WhoseProgramIsReplacedByOneThatCannotPass_IsStillAdmitted()
     {
         using var installed = new TempDir();
-        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "tman*")) File.Copy(file, Path.Combine(installed.Path, Path.GetFileName(file)));
+        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "*tman*")) File.Copy(file, Path.Combine(installed.Path, Path.GetFileName(file)));
         var program = Path.Combine(installed.Path, "tman");
         Occupy("occupy000001", cores: 1, memMb: 1024);
         var w = StartAt(program, ["run", "--name", "across", "--queue", "q", "--cores", "1", "--mem", "512m", "--", "touch", Path.Combine(_proj.Path, "across")]);

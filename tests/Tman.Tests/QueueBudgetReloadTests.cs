@@ -167,7 +167,9 @@ public class QueueBudgetReloadTests : IDisposable
     {
         const string readable = "queue \"agents\" {\n    slots 3\n}\n", newer = "queue \"agents\" {\n    slots \"as-a-newer-tman-says\"\n}\n";
         _home.WriteFile("tman.kdl", readable);
+        Store.EnsureDirs();
         LiveQueue.RememberGood("agents");
+        Assert.NotEmpty(Directory.GetFiles(_home.Path, "*-gate*.kdl", SearchOption.AllDirectories));   // it kept one
         // the newer tman reads its own setting, and keeps it as good: in its copy, and in the one file every version up to 0.29 shares
         Deploy(newer);
         var stem = RunKey.LockStem(Admission.QueueKey("agents")) + "-gate";
