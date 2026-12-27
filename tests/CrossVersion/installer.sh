@@ -23,6 +23,9 @@ version() { "$dir/bin/tman" --version; }
 
 install_ "$OLD" || { cat "$dir/said"; echo "invalid: the first install failed"; exit 4; }
 check "$(version)" "$("$OLD" --version)" "a first install"
+printf '#!/bin/sh\nexit 1\n' > "$dir/dead"
+install_ "$dir/dead"; [ $? -ne 0 ]; check $? 0 "a release that does not run is refused, whatever the installed one can do"
+check "$(version)" "$("$OLD" --version)" "the installed one is still there"
 "$dir/bin/tman" run --no-queue --name across -- sh -c "sleep 20; echo ran > '$dir/ran'" > "$dir/across" 2>&1 & across=$!
 for _ in $(seq 50); do "$dir/bin/tman" list | grep -q across && break; sleep 0.2; done
 "$dir/bin/tman" list | grep -q across || { echo "invalid: the run did not start"; exit 4; }

@@ -19,6 +19,13 @@ function Check($ok, $what) { if (-not $ok) { throw "FAIL: $what" }; Write-Host "
 $installer = Join-Path $PSScriptRoot '..\..\install.ps1'
 $at = Join-Path $env:TMAN_INSTALL_DIR 'tman.exe'
 
+# where.exe starts, and is no tman
+function Refused { try { . $installer | Out-Null; $false } catch { "$_" -like '*not installed*' } }
+$script:Release = Join-Path $env:SystemRoot 'System32\where.exe'
+Check (Refused) 'a release that does not work is refused where nothing is installed'
+Check (-not (Test-Path $at)) 'and leaves nothing there'
+
+$script:Release = $Build
 . $installer
 Check (Test-Path $at) 'a first install'
 $run = Start-Process $at -ArgumentList 'run', '--no-queue', '--name', 'across', '--', 'ping', '-n', '40', '127.0.0.1' -PassThru -WindowStyle Hidden
@@ -32,9 +39,9 @@ Check (Test-Path (Join-Path $env:TMAN_INSTALL_DIR 'tman.previous.exe')) 'the one
 $before = (Get-FileHash $at).Hash
 
 $script:Release = Join-Path $env:SystemRoot 'System32\where.exe'
-$refused = $false
-try { . $installer } catch { $refused = $true }
-Check $refused 'a release that does not work is refused'
+Check (Refused) 'a release that does not work is refused'
 Check ((Get-FileHash $at).Hash -eq $before) 'and nothing is changed'
 
 Check ($run.WaitForExit(90000) -and $run.ExitCode -eq 0) 'the run that was under way ended by itself'
+# a failed check has thrown; without this the refused install's exit code is the script's
+exit 0

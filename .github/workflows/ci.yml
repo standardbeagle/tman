@@ -145,6 +145,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: tests/CrossVersion/installer.ps1 bin/Release/net10.0/${{ matrix.rid }}/publish/tman.exe
+      - name: installed over a running tman.exe, by Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: tests/CrossVersion/installer.ps1 bin/Release/net10.0/${{ matrix.rid }}/publish/tman.exe
 
   # This build and each of the two newest releases on one store, swapped back and forth at one path while small runs sleep, wait, are held and
   # are reserved: red when a change breaks what docs/design/scheduling.md §22 promises to a machine that is updated under way.

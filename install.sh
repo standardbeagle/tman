@@ -29,6 +29,11 @@ trap 'rm -rf "$TMP"' EXIT
 curl -fsSL "$URL" -o "$TMP/$ASSET"
 tar -xzf "$TMP/$ASSET" -C "$TMP"
 
+case "$("$TMP/tman" --version 2>/dev/null || true)" in
+  "tman "*) ;;
+  *) echo "tman: not installed: the tman of $VERSION does not run here" >&2; exit 1 ;;
+esac
+
 mkdir -p "$DEST"
 # runs go on through an install (tman help swap): the new tman is checked against the live store, and the old one put back when it fails.
 # The installed tman does it where it can, since a download that does not work cannot be trusted to say so; else the new one; and where
