@@ -56,7 +56,7 @@ public class TerminalMessagesTests
 
     [Fact]
     public void UnderDotnetTheHostIsPartOfTheCommand() =>
-        Assert.Equal(["/usr/bin/dotnet", "/opt/tman.dll", "run"], TerminalMessages.OwnCommandLine(["/opt/tman.dll", "run"], "/usr/bin/dotnet"));
+        Assert.Equal(["/usr/bin/dotnet", Path.GetFullPath("/opt/tman.dll"), "run"], TerminalMessages.OwnCommandLine(["/opt/tman.dll", "run"], "/usr/bin/dotnet"));
 
     [Theory]
     [InlineData(false, null, null, null, false)]                               // ended by itself
