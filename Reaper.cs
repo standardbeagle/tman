@@ -200,6 +200,8 @@ public static class Reaper
         // its own tman asks the command, waits and kills it; only a tman that does not get there is overtaken here
         if (!now && r is { State: RunState.Running, StopGraceSeconds: > 0 and { } grace } && WaitForEnd(r, askedAt ?? Stopwatch.GetTimestamp(), grace)) return true;
         var lived = ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine;
+        // its tman died while it stood still: what left its tree is not reached by the kill, and would stay held
+        if (Pause.Since(r.Id) is not null) Pause.End(r);
         var rootKilled = ProcUtil.KillTree(r.Pid, r.ChildStartUtc, r.ChildStartTicks);
         // read now: whom its tman asked is written after r was read, and the root may have left them behind
         var asked = Store.TryLoad(r.Id, out var saved) && saved is not null ? saved : r;

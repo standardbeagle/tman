@@ -89,7 +89,7 @@ static class StopOrder
         // nothing of the stopped command: no process, and no room it holds
         (r.Pid, r.ChildStartUtc, r.ChildStartTicks) = (0, null, null);
         (r.CurrentMemMb, r.CurrentCores, r.MemNeedNowMb, r.MemGrowthNowMbPerMin) = (null, null, null, null);
-        (r.RoomHeldMb, r.RoomBackUtc, r.RoomWaitedSeconds, r.ActiveUtc) = (null, null, null, null);
+        (r.RoomHeldMb, r.RoomBackUtc, r.RoomWaitedSeconds, r.ActiveUtc, r.EndsAPause, r.PauseEndedUtc) = (null, null, null, null, null, null);
         (r.ThrottledNow, r.MemThrottledNow) = (false, false);
         r.Queue = null;
         r.State = RunState.Queued;
@@ -97,6 +97,7 @@ static class StopOrder
         // used up before the record says queued: left behind, it would stop the next start at once
         Forget(r.Id);
         RoomFile.Forget(r.Id);
+        Pause.Forget(r.Id);
         Store.Delete(Store.ExitHintPathFor(r.Id));
         Store.Save(r);
         // only the save of an ended run wakes the line, and this one gave its room back too

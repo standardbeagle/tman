@@ -12,14 +12,17 @@ public sealed class Shortage
     public List<string> Named { get; set; } = [];
     /// <summary>Those that were asked and gave nothing in <see cref="TakeBack.PieceTime"/>: they are not waited for any more.</summary>
     public List<string> Silent { get; set; } = [];
+    /// <summary>Those that could not be paused, and it was said.</summary>
+    public HashSet<string> NotPaused { get; set; } = [];
 }
 
 /// <summary>
 /// Whose room is taken back when this side is short of memory (docs/design/scheduling.md §20, T2). Observing, it only names the run, in
 /// <c>pressure.jsonl</c>: nothing is asked. The record is to show, before anything acts on it, how often that would happen, whom it
 /// would meet and what would be lost. With `take-back "ask"` a run that follows its <see cref="RoomFile"/> is asked for its room, and
-/// gets it again in the look that finds the shortage over, before anything new is let in. With `take-back "stop"` one that gave no answer
-/// is stopped and goes on later (<see cref="StopOrder"/>), but only while jobs here wait on memory: a closed floor is a forecast. Nothing is frozen.
+/// gets it again in the look that finds the shortage over, before anything new is let in. With `take-back "pause"` a run that still grows is
+/// held still first (<see cref="Pause"/>). With `take-back "stop"` one that gave no answer
+/// is stopped and goes on later (<see cref="StopOrder"/>), but only while jobs here wait on memory: a closed floor is a forecast.
 /// <para>
 /// Only a test run an agent started may be named: it can be run again. Never a hold, a service, a run its owner reserved room for or
 /// that the user started now, an exclusive run, one nested in another, or one whose kind of work is not known.
@@ -27,6 +30,8 @@ public sealed class Shortage
 /// </summary>
 static class TakeBack
 {
+    /// <summary>A run that grows by less is not what makes memory short: holding it still brings nothing.</summary>
+    internal const double GrowsMbPerMin = 50;
     /// <summary>The time a named run has to give its room before the next would be named.</summary>
     internal static readonly TimeSpan AnswerTime = TimeSpan.FromSeconds(30);
     /// <summary>The share of <see cref="PressureState.LimitMb"/> to come down to, below where the floor closes.</summary>
@@ -48,6 +53,8 @@ static class TakeBack
         var (on, over) = (switches.TakeBack, !s.Memory && s.Floor.State != Gate.Phase.Closed);
         // read from the files, not from what this watcher remembers: another one may have asked
         if (over || on != Config.Switch.On) GiveAllBack(all, s, over ? "memory is enough again" : "take-back no longer asks", now);
+        if (!over && switches.TakeBackPauses) PauseOne(s, all, switches, now);
+        s.Paused = [.. all.Where(r => r.State == RunState.Running && Pause.Since(r.Id) is not null).Select(r => r.Id)];
         if (on == Config.Switch.Off || over)
         {
             s.Shortage = null;
@@ -55,7 +62,8 @@ static class TakeBack
         }
         if (on == Config.Switch.On)
         {
-            Ask(s, all, switches, now);
+            // a paused run is this shortage's answer; it cannot end its pieces, and takes nothing more meanwhile
+            if (s.Paused.Count == 0) Ask(s, all, switches, now);
             return;
         }
         var shortage = s.Shortage ??= new Shortage { SinceUtc = now };
@@ -72,6 +80,42 @@ static class TakeBack
         Watcher.Log("take-back", c.Stop ? "would stop" : "would ask", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute",
             false, s, now, c.Run, l => Describe(l, c, left, now));
     }
+
+    /// <summary>
+    /// Holds one run still that takes more memory: an agent's own before one of a merge batch, and of those the one that has worked least. One
+    /// a look, so that the next look sees what it brought. Growth alone is ended by it, so a run that does not grow is asked instead.
+    /// </summary>
+    static void PauseOne(PressureState s, IReadOnlyCollection<RunRecord> all, Config.Switches switches, DateTime now)
+    {
+        foreach (var r in all.Where(r => MayEverBePaused(r, switches) && StandsStillUnharmed(r) && !KeepsASlot(r) && !OwnerWaits(r.OuterId, all) && !OwnerWaits(r.ProvenWithin, all)
+                     && r.MemGrowthNowMbPerMin >= GrowsMbPerMin && Pause.Since(r.Id) is null && StopOrder.Read(r.Id) is null && RoomFile.Read(r.Id) is not { AskedUtc: not null }
+                     && !(now - r.PauseEndedUtc < RoomFile.Rest))
+                     .OrderBy(r => Label(r, "kind") == "ci").ThenBy(r => r.CpuSeconds).ThenBy(r => r.Id, StringComparer.Ordinal))
+        {
+            if (Pause.Begin(r, now) is { } why)
+            {
+                // tried again at each look, said once
+                var shortage = s.Shortage ??= new Shortage { SinceUtc = now };
+                if (!shortage.NotPaused.Contains(r.Id)) Watcher.Log("take-back", "not paused", why, true, s, now, r);
+                shortage.NotPaused.Add(r.Id);
+                continue;
+            }
+            Watcher.Log("take-back", "paused", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute", true, s, now, r,
+                l => (l["heldMb"], l["growthMbPerMin"]) = (HeldMb(r), r.MemGrowthNowMbPerMin));
+            return;
+        }
+    }
+
+    /// <summary>Whether this machine may ever pause this run: it pauses, and the run is an agent's of a listed repository, as for the asking, also a build's or a lint's.</summary>
+    internal static bool MayEverBePaused(RunRecord r, Config.Switches on) =>
+        on is { TakeBack: Config.Switch.On, TakeBackPauses: true } && !r.IsNested && Label(r, "by") == "agent" && Label(r, "kind") is "test" or "ci" or "build" or "lint"
+        && Label(r, "repo") is { } repo && on.TakeBackRepos?.Contains(repo) == true;
+
+    /// <summary>
+    /// A compiler has no clock. A test has: what overlapped a pause may fail by its own time limit, so only a run whose runner follows the room
+    /// file, and so knows of pauses, is held. Its tman must be one that ends a pause.
+    /// </summary>
+    static bool StandsStillUnharmed(RunRecord r) => r.EndsAPause == true && MayBeTakenBack(r) && (Label(r, "kind") is "build" or "lint" || RoomFile.Follows(r));
 
     static void Describe(JsonObject l, Choice c, long shortMb, DateTime now)
     {
@@ -165,6 +209,8 @@ static class TakeBack
     {
         foreach (var r in all.Where(r => r.State == RunState.Running && !r.IsNested))
         {
+            if (Pause.Since(r.Id) is { } paused && Pause.End(r))
+                Watcher.Log("take-back", "goes on", why, true, s, now, r, l => l["pausedSeconds"] = Math.Round((now - paused).TotalSeconds, 1));
             // an order its tman has not taken up yet: the stop would be for nothing now
             if (StopOrder.Read(r.Id) is not null)
             {
@@ -220,11 +266,12 @@ static class TakeBack
             : first.OrderByDescending(c => c.HeldMb).ThenBy(c => c.Run.Id, StringComparer.Ordinal).First();
     }
 
-    internal static bool MayGiveWay(RunRecord r) =>
+    internal static bool MayGiveWay(RunRecord r) => MayBeTakenBack(r) && Label(r, "kind") is "test" or "ci";
+
+    static bool MayBeTakenBack(RunRecord r) =>
         r is { State: RunState.Running, AdmittedUtc: not null, Hold: false, Service: false, IsNested: false, Exclusive: false, Reserve: false, ReservedUtc: null,
             StartNowGranted: not true, KillRequested: false }
         && !Capacity.RunsOnPeer(r)
-        && Label(r, "kind") is "test" or "ci"
         && (r.AgentSession is not null || Label(r, "agent") is not null);
 
     static bool KeepsASlot(RunRecord r) => r.AdmittedSlots > 0 || r.AlsoQueues is { Count: > 0 };

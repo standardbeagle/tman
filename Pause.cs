@@ -13,6 +13,45 @@ namespace Tman;
 /// </summary>
 static class Pause
 {
+    /// <summary>The mark <c>runs/&lt;id&gt;.paused</c> with the time in it: there from just before the run is held until just after it goes on.</summary>
+    internal const string Extension = ".paused";
+    /// <summary>The longest a run stands still (INV-T2). Then its own tman stops it to go on later, or lets it go on.</summary>
+    internal static TimeSpan Longest = TimeSpan.FromMinutes(5);
+
+    static string MarkFor(string id) => Store.MarkerPath(id + Extension);
+
+    /// <summary>Since when the run is paused; null when it is not.</summary>
+    internal static DateTime? Since(string id)
+    {
+        try
+        {
+            return File.Exists(MarkFor(id)) && DateTime.TryParse(Store.ReadShared(MarkFor(id)), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Marks the run and pauses it. Null when it stands still; else why not, and then it runs on unmarked.</summary>
+    internal static string? Begin(RunRecord r, DateTime now)
+    {
+        // first: a run held without a mark would be held for good if this process ended here
+        try { Store.WriteMark(MarkFor(r.Id), now.ToString("o", CultureInfo.InvariantCulture)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
+        var why = Begin(r.Id, r.Pid);
+        if (why is not null) End(r);
+        return why;
+    }
+
+    /// <summary>Lets a paused run go on and takes its mark away; the mark stays when the run could not be told, so that somebody tries again.</summary>
+    internal static bool End(RunRecord r)
+    {
+        if (!End(r.Pid)) return false;
+        Store.Delete(MarkFor(r.Id));
+        return true;
+    }
+
+    /// <summary>The run is over.</summary>
+    internal static void Forget(string id) => Store.Delete(MarkFor(id));
+
     const string CgroupRoot = "/sys/fs/cgroup";
     /// <summary>How long the kernel gets to hold every process. One in an uninterruptible wait can take longer: then the run goes on.</summary>
     static readonly TimeSpan HoldTimeout = TimeSpan.FromSeconds(1);
@@ -26,6 +65,8 @@ static class Pause
         try
         {
             var groups = GroupsOf(pid);
+            // held itself, it could end nothing
+            if (groups.Values.Any(members => members.Contains(Environment.ProcessId))) return "this tman runs in it";
             if (NotItsOwn(runId, groups, Tree(pid)) is { } shared) return shared;
             string? why;
             try
@@ -36,6 +77,7 @@ static class Pause
                 why ??= GroupsOf(pid).Keys.Except(groups.Keys).Any() ? "it started work in another group meanwhile" : null;
                 // a nested tman held inside the store's lock would hold up every start on this machine
                 why ??= Tree(pid).Any(HoldsAStoreLock) ? "one of its processes holds a lock of tman's store" : null;
+                why ??= Tree(pid).Select(NameOf).FirstOrDefault(Elsewhere.Contains) is { } far ? $"{far} runs in it, and its other end would go on" : null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { why = e.Message; }
             if (why is not null) End(groups.Keys);
@@ -122,6 +164,15 @@ static class Pause
             if (tree.Add(p) && children.TryGetValue(p, out var below))
                 foreach (var c in below) next.Push(c);
         return tree;
+    }
+
+    /// <summary>Programs whose work, or whose other end, is not in the run: that would not stand still with it.</summary>
+    static readonly HashSet<string> Elsewhere = new(StringComparer.Ordinal) { "docker", "docker-compose", "podman", "kubectl", "ssh", "scp", "sftp", "rsync" };
+
+    static string NameOf(int pid)
+    {
+        try { return File.ReadAllText($"/proc/{pid}/comm").Trim(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return ""; }
     }
 
     static bool Await(IEnumerable<string> groups)

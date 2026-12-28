@@ -165,6 +165,10 @@ public sealed class RunRecord
     public DateTime? RoomBackUtc { get; set; }
     /// <summary>How long it has been without room, all times together, in seconds: no part of its age (<see cref="Measured.WorkedFor"/>).</summary>
     public double? RoomWaitedSeconds { get; set; }
+    /// <summary>Its tman ends a pause (<see cref="Pause"/>) when nobody else does. Null for a run of an older tman: it is never paused, for it would stand still for good.</summary>
+    public bool? EndsAPause { get; set; }
+    /// <summary>When it last went on after a pause: it is not paused again for <see cref="RoomFile.Rest"/>.</summary>
+    public DateTime? PauseEndedUtc { get; set; }
     /// <summary>The grace its tman gives its command before a kill (<see cref="PoliteStop"/>). Null for a run of an older tman, which kills at once and is not waited for.</summary>
     public double? StopGraceSeconds { get; set; }
     /// <summary>When its command was asked to end, why, and what came of it: <c>ended</c> in its grace, or <c>killed</c>; null while that is open.</summary>

@@ -160,7 +160,7 @@ public class TakeBackTests : IDisposable
         _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"off\"\n}\n");
         Assert.Equal(Config.Switch.Off, Config.MachineSwitches().TakeBack);
         _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"on\"\n}\n");
-        Assert.Contains("expected off, observe, ask or stop", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
+        Assert.Contains("expected off, observe, ask, stop or pause", Assert.Throws<FormatException>(() => Config.MachineSwitches()).Message);
         _home.WriteFile("tman.kdl", "");
         Assert.Equal(Config.Switch.Observe, Config.MachineSwitches().TakeBack);
     }
@@ -265,6 +265,97 @@ public class TakeBackTests : IDisposable
         TakeBack.See(s, [a, b], Asking, T0 + TakeBack.PieceTime);
         Assert.Equal(["asked", "no answer", "asked"], Events());
         Assert.NotNull(RoomFile.Read("b"));
+    }
+
+    // ── take-back "pause": who may be held still. That a run is, and goes on, PauseRunTests shows on real ones ──
+
+    static readonly Config.Switches Pausing = Asking with { TakeBackStops = true, TakeBackPauses = true, Pressure = Config.Switch.On, Floor = Config.Switch.On };
+
+    /// <summary>A run that grows and could be paused, but for its process: this one sits in a group with others, so the pause itself is refused.</summary>
+    static RunRecord Growing(string id, double cpu = 100, Action<RunRecord>? but = null) =>
+        Follower(id, 4000, cpu, r => { (r.MemGrowthNowMbPerMin, r.EndsAPause) = (500, true); but?.Invoke(r); });
+
+    /// <summary>The runs a pause was tried on, in that order.</summary>
+    string[] Tried(Config.Switches on, params RunRecord[] runs)
+    {
+        TakeBack.See(Short(), runs, on, T0);
+        return [.. Lines().Where(l => l.GetProperty("event").GetString() is "paused" or "not paused").Select(l => l.GetProperty("run").GetString()!)];
+    }
+
+    [Fact]
+    public void ThePauseTakesTheOneThatWorkedLeast_AndAMergeBatchLast()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Assert.Equal(["little", "much", "batch"], Tried(Pausing, Growing("batch", cpu: 1, r => r.Labels!["kind"] = "ci"), Growing("much", cpu: 900), Growing("little", cpu: 50)));
+        Assert.All(new[] { "little", "much", "batch" }, id => Assert.Null(Pause.Since(id)));
+    }
+
+    [Fact]
+    public void ABuildIsHeld_ThoughItFollowsNoFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var build = Growing("build", but: r => r.Labels!["kind"] = "build");
+        File.Delete(Store.MarkerPath("build" + RoomFile.FollowsExtension));
+        Assert.Equal(["build"], Tried(Pausing, build));
+    }
+
+    public static TheoryData<string, Action<RunRecord>> NotPausable => new()
+    {
+        { "it does not grow", r => r.MemGrowthNowMbPerMin = 0 },
+        { "nothing says how it grows", r => r.MemGrowthNowMbPerMin = null },
+        { "an older tman runs it, which ends no pause", r => r.EndsAPause = null },
+        { "the user's own", r => r.Labels!.Remove("by") },
+        { "of another repository", r => r.Labels!["repo"] = "other" },
+        { "an e2e run", r => r.Labels!["kind"] = "e2e" },
+        { "a service", r => r.Service = true },
+        { "a hold", r => r.Hold = true },
+        { "reserved for", r => r.ReservedUtc = T0 },
+        { "with a counted slot", r => r.AdmittedSlots = 1 },
+        { "its owner waits for it", r => r.OuterId = Nesting.PeerPrefix + "x" },
+        { "it went on a moment ago", r => r.PauseEndedUtc = T0.AddMinutes(-1) },
+        { "it is to stop", r => StopOrder.Give(r.Id, "x") },
+    };
+
+    [Theory]
+    [MemberData(nameof(NotPausable))]
+    public void NotPaused(string what, Action<RunRecord> but)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var r = Growing("r");
+        but(r);
+        Assert.True(Tried(Pausing, r) is [], what);
+    }
+
+    [Fact]
+    public void ATestWhoseRunnerKnowsOfNoPause_IsNotPaused()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var r = Growing("r");
+        File.Delete(Store.MarkerPath("r" + RoomFile.FollowsExtension));
+        Assert.Empty(Tried(Pausing, r));
+    }
+
+    [Fact]
+    public void WhereItOnlyStops_NothingIsPaused()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Assert.Empty(Tried(Stopping, Growing("r")));
+    }
+
+    [Fact]
+    public void WhileARunStandsStill_NobodyElseIsAsked_AndNothingStartsByMeasuredRoom()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var still = Growing("still");
+        File.WriteAllText(Store.MarkerPath("still" + Pause.Extension), T0.ToString("o"));
+        var s = Short();
+        TakeBack.See(s, [still, Follower("other", 3000)], Pausing, T0);
+        Assert.Equal(["still"], s.Paused);
+        Assert.Null(RoomFile.Read("other"));
+
+        s.Floor.State = Gate.Phase.Open;
+        var room = Measured.RoomOf(new NamedQueue("q", 8, 32_000, TimeSpan.FromHours(1), 1, 1024), [], s, new Host.Usage(1, 1000), 0.05, T0);
+        Assert.Contains("stands still", room.Closed);
     }
 
     // ── take-back "stop" ─────────────────────────────────────────────────────────────────────

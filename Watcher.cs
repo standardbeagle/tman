@@ -96,6 +96,8 @@ public sealed class PressureState
     public List<Span> Holds { get; set; } = [];
     /// <summary>What <see cref="TakeBack"/> has worked out for the shortage of memory going on now; null when there is none.</summary>
     public Shortage? Shortage { get; set; }
+    /// <summary>The runs that stand still now (<see cref="Pause"/>), read anew at each look. While there is one nothing starts by measured room (INV-T1).</summary>
+    public List<string> Paused { get; set; } = [];
 
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);

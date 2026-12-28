@@ -131,6 +131,34 @@ public sealed class PauseRunTests : IDisposable
         Assert.True(await Grows("one"));
     }
 
+    [LinuxFact("reads groups from /proc")]
+    public void ARunThatHoldsTheCallerItself_IsRefused()
+    {
+        Assert.Equal("this tman runs in it", Pause.Begin(_id, Environment.ProcessId));
+        Assert.False(Pause.IsOn(Environment.ProcessId));
+    }
+
+    [MemScopeFact]
+    public async Task ItsOwnTmanLetsItGoOn_WhenNobodyElseDoes()
+    {
+        var pid = await Start(Ticks, "one");
+        var r = new RunRecord { Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, EndsAPause = true };
+        var watch = new RoomWatch(RoomFile.PathFor(_id), r);
+        var t0 = DateTime.UtcNow;
+        Assert.Null(Pause.Begin(r, t0));
+        var said = new List<string>();
+
+        Assert.True(watch.See(TimeSpan.FromSeconds(1), t0.AddSeconds(1), said.Add));
+        Assert.True(Pause.IsOn(pid));
+        Assert.True(watch.See(TimeSpan.FromSeconds(1), t0 + Pause.Longest, said.Add));
+        Assert.False(Pause.IsOn(pid));
+        Assert.False(watch.See(TimeSpan.FromSeconds(1), t0 + Pause.Longest + TimeSpan.FromSeconds(1), said.Add));
+
+        Assert.True(await Grows("one"));
+        Assert.Equal((2, 2.0), (said.Count, r.RoomWaitedSeconds!.Value));
+        Assert.NotNull(r.PauseEndedUtc);
+    }
+
     [MemScopeFact]
     public async Task APausedRun_CanBeEnded()
     {

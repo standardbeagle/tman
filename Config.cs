@@ -734,7 +734,8 @@ public static class Config
     /// `"size"` (the default) at its full configured size.</param>
     /// <param name="TakeBack">`take-back "off"`: no longer records whose room would be taken back when memory is short (<see cref="Tman.TakeBack"/>).
     /// `take-back "ask"` (<see cref="Switch.On"/>): the run is asked for it, and gets it again (<see cref="RoomFile"/>); nothing is stopped.
-    /// `take-back "stop"`: that, and one that gives no answer is stopped, to go on later (<paramref name="TakeBackStops"/>, <see cref="StopOrder"/>). There is no <c>on</c>.</param>
+    /// `take-back "stop"`: that, and one that gives no answer is stopped, to go on later (<paramref name="TakeBackStops"/>, <see cref="StopOrder"/>).
+    /// `take-back "pause"`: both, and before them a run that still grows is held still (<paramref name="TakeBackPauses"/>, <see cref="Tman.Pause"/>). There is no <c>on</c>.</param>
     /// <param name="TakeBackRepos">`take-back-repos "mine" "other"`: the `repo` labels whose runs may be asked. Null (no line): none.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
@@ -742,7 +743,7 @@ public static class Config
         Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null,
         Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false, TimeSpan? SlipBudget = null,
         double? PromiseShare = null, Switch TakeBack = Switch.Observe, IReadOnlySet<string>? TakeBackRepos = null,
-        bool TakeBackStops = false, IReadOnlySet<string>? NeverCapped = null);
+        bool TakeBackStops = false, bool TakeBackPauses = false, IReadOnlySet<string>? NeverCapped = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -826,8 +827,8 @@ public static class Config
             };
             if (child.Name == "take-back")
             {
-                switches = switches with { TakeBack = value switch { "off" => Switch.Off, "observe" => Switch.Observe, "ask" or "stop" => Switch.On, _ => throw new FormatException($"{where}: bad take-back \"{value}\": expected off, observe, ask or stop") },
-                    TakeBackStops = value == "stop" };
+                switches = switches with { TakeBack = value switch { "off" => Switch.Off, "observe" => Switch.Observe, "ask" or "stop" or "pause" => Switch.On, _ => throw new FormatException($"{where}: bad take-back \"{value}\": expected off, observe, ask, stop or pause") },
+                    TakeBackStops = value is "stop" or "pause", TakeBackPauses = value == "pause" };
                 continue;
             }
             if (child.Name == "machine-memory-vm")
