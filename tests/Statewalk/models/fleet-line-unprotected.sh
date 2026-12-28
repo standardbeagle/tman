@@ -50,11 +50,9 @@ variant nothing-kept a-kept-machine-is-kept \
 variant every-machine-drained one-machine-is-kept-at-most \
   'requires "b is Overdue and not (keep is KeepsA)"' \
   'requires "b is Overdue"'
-# the kept machine is not given back when the large run starts: whatever needs it waits for ever
-variant kept-for-ever deadlock \
-  'move from="Overdue" to="Runs" {
-            effect machine="RoomA" from="Free" to="Large"
-            effect machine="Keep" from="KeepsA" to="Nothing"
-        }' \
-  'move from="Overdue" to="Overdue"'
+# the kept machine is not given back when the large run starts: small runs are kept off it for ever (a livelock, which check does not see as a deadlock)
+variant kept-for-ever kept-only-while-it-is-waited-for \
+  'effect machine="RoomA" from="Free" to="Large"
+            effect machine="Keep" from="KeepsA" to="Nothing"' \
+  'effect machine="RoomA" from="Free" to="Large"'
 exit $failed
