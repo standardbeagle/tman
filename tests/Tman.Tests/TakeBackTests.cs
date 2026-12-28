@@ -465,6 +465,106 @@ public class TakeBackTests : IDisposable
         Assert.Equal(["stopping r"], Stops());
     }
 
+    /// <summary>More memory is in use than the stop line allows, though nothing waits on it yet.</summary>
+    static PressureState AlmostFull()
+    {
+        var s = Short();
+        s.OverStopLineMb = 500;
+        return s;
+    }
+
+    static RunRecord Stoppable(string id, double cpu = 100) => Follower(id, 4000, cpu: cpu, but: x => x.CanGoOnLater = true);
+
+    [Theory]
+    [InlineData(9_600, null)]
+    [InlineData(9_601, 1)]
+    [InlineData(null, null)]
+    public void TheStopLine(int? used, int? over) => Assert.Equal(over, TakeBack.OverStopLine(used, 10_000));
+
+    [Fact]
+    public void WhereMemoryIsAlmostFull_OneIsStoppedAtOnce_AndTheNextOnlyAfterItsTime()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        RunRecord[] runs = [Stoppable("much", 900), Stoppable("little", 50)];
+        var s = AlmostFull();
+        TakeBack.See(s, runs, Stopping, T0);
+        Assert.Equal(["stopping little"], Stops());
+        TakeBack.See(s, runs, Stopping, T0 + TakeBack.AnswerTime - TimeSpan.FromSeconds(1));
+        Assert.Null(StopOrder.Read("much"));
+        TakeBack.See(s, runs, Stopping, T0 + TakeBack.AnswerTime);
+        Assert.Equal(["stopping little", "stopping much"], Stops());
+    }
+
+    [Fact]
+    public void AfterAStop_NobodyIsStoppedOrAsked_BeforeItsRoomCanHaveShown()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        RunRecord[] runs = [Stoppable("a", 1), Stoppable("b", 2), Stoppable("c", 3)];
+        var s = Short();
+        TakeBack.See(s, runs, Stopping, T0);
+        TakeBack.See(s, runs, Stopping, T0.AddSeconds(30));
+        TakeBack.See(s, runs, Stopping, T0.AddMinutes(4)); // a gave no answer, and with a shut floor alone nobody is stopped
+        Assert.Equal(["a"], s.Shortage!.Silent);
+        Assert.Empty(Stops());
+        var asked = Events().Count(e => e == "asked");
+
+        s.OverStopLineMb = 500;
+        TakeBack.See(s, runs, Stopping, T0.AddMinutes(6));
+        Assert.Single(Stops());
+        s.Memory = true;
+        TakeBack.See(s, runs, Stopping, T0.AddMinutes(6).AddSeconds(29));
+        s.OverStopLineMb = null;
+        TakeBack.See(s, runs, Stopping, T0.AddMinutes(6).AddSeconds(29));
+        Assert.Single(Stops());
+        Assert.Equal(asked, Events().Count(e => e == "asked"));
+    }
+
+    [Fact]
+    public void WhereMemoryIsAlmostFull_ByLittle_ARunThatFreesEnoughIsStopped_NotASmallOne()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var s = AlmostFull();
+        s.OverStopLineMb = 10;
+        var small = Stoppable("small", 1);
+        small.MemNeedNowMb = 150;
+        TakeBack.See(s, [small, Stoppable("large", 900)], Stopping, T0);
+        Assert.Equal(["stopping large"], Stops());
+    }
+
+    [Fact]
+    public void WhereMemoryIsAlmostFull_OneThatStandsStill_IsStoppedFirst()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        File.WriteAllText(Store.MarkerPath("still" + Pause.Extension), T0.ToString("o"));
+        TakeBack.See(AlmostFull(), [Stoppable("still", 900), Stoppable("little", 50)], Pausing, T0);
+        Assert.Equal(["stopping still"], Stops());
+    }
+
+    [Theory]
+    [MemberData(nameof(NotStoppable))]
+    public void WhereMemoryIsAlmostFull_NobodyIsStoppedWhoCouldNotGoOn(string what, Action<RunRecord> but)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        // these two only take back what was asked: nobody was
+        if (what is "it gave its room" or "it has its room again") return;
+        var r = Stoppable("r");
+        but(r);
+        TakeBack.See(AlmostFull(), [r], Stopping, T0);
+        Assert.True(StopOrder.Read("r") is null, what);
+    }
+
+    [Fact]
+    public void WhereMemoryIsAlmostFull_NothingIsStopped_WhereTheMachineOnlyAsks_OrItsLineStaysOpen()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        foreach (var on in new[] { Asking, Stopping with { Floor = Config.Switch.Observe }, Stopping with { Pressure = Config.Switch.Observe } })
+        {
+            TakeBack.See(AlmostFull(), [Stoppable("r")], on, T0);
+            RoomFile.Forget("r");
+        }
+        Assert.Empty(Stops());
+    }
+
     [Fact]
     public void AStopThatCannotBeWrittenDown_IsNotOrdered()
     {

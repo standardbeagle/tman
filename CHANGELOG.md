@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **With almost no memory left, a run is stopped at once to go on later,** without 2 minutes to give its room first. Over 96% in use, only with `take-back "stop"` or `"pause"`, and only a run that
+  could be stopped before.
 - **A machine that holds runs still can keep less memory free for growth.** `growth-reserve 0.05`, off by default: one reserve for all running work instead of the sum of what each
   run may still take, for a start now; expected starts keep the whole. Only with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples.
 - **When memory is short, a run that still grows can be held still.** `take-back "pause"`, off by default, Linux only, for the repositories `take-back-repos` lists: it goes on when memory

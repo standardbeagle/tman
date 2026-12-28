@@ -91,6 +91,8 @@ public sealed class PressureState
     /// <summary>Memory in use with a minute of every run's growth added, and what it may reach; MB.</summary>
     public long? ExpectedMb { get; set; }
     public long? LimitMb { get; set; }
+    /// <summary>How far the memory in use now is over <see cref="TakeBack.StopLine"/>, MB; null where it is not.</summary>
+    public long? OverStopLineMb { get; set; }
     /// <summary>What every admission books, beside <see cref="LimitMb"/>. A reading only: bookings above the limit close nothing.</summary>
     public long? BookedMb { get; set; }
     public List<Span> Holds { get; set; } = [];
@@ -346,8 +348,9 @@ public sealed class Watcher : IDisposable
                     {
                         var now = Clock.UtcNow;
                         var live = Store.LoadLive();
-                        var (expected, limit, booked) = MemoryAhead(live, now);
+                        var (used, expected, limit, booked) = MemoryAhead(live, now);
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
                         HostLoad.PublishPressure(state);
@@ -430,11 +433,12 @@ public sealed class Watcher : IDisposable
     static List<PressureState.Span> Close(List<PressureState.Span> holds, DateTime now) =>
         [.. holds.Select(h => h.ToUtc is null ? h with { ToUtc = now } : h)];
 
-    static (long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
+    static (long? Used, long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
     {
         var reserve = Config.MachineUserReserve()?.MemMb ?? 0;
         var limit = LimitOf(Host.MemMb, reserve);
-        return (Host.MemoryInUseMb() is { } used ? Expected(used, all, now) : null, limit,
+        var used = Host.MemoryInUseMb();
+        return (used, used is { } u ? Expected(u, all, now) : null, limit,
             all.Where(r => r.AdmittedUtc is not null && !r.IsFinished && !Capacity.RunsOnPeer(r)).Sum(r => r.AdmittedMemMb ?? 0));
     }
 

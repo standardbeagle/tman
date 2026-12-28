@@ -863,7 +863,8 @@ toward `max-time`. A runner says that it follows the file in `<id>.follows` besi
 
 `take-back "stop"` asks in the same way, and a run that still holds most of its room after 2 minutes is stopped, if `pressure` and `floor` are `on` and jobs here are waiting on memory; a floor that has closed only asks. The run does not end: its tman removes the containers
 labelled with it, takes its old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set, so that a runner that kept its results goes on from
-them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it. A run is stopped twice at most, and never while nothing in it follows the file.
+them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it.
+Once more than 96% of the memory is in use nobody is asked first: one such run is stopped at once, and another after 30 seconds if that was not enough. A run is stopped twice at most, and never while nothing in it follows the file.
 `~/.tman/stops.jsonl` has a line before each stop (`stopping`) and one with what came of it (`back in line`, `ended first`, `not stopped`).
 
 `take-back "pause"` does both, and before them it holds a run still (Linux, the kernel's `cgroup.freeze`): while memory is short, the run that still grows and has worked least, one at a look, a merge batch last. That ends its

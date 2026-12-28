@@ -9,7 +9,7 @@
 // The rules, each needed (take-back-unprotected.sh takes one away at a time, and the check must then fail):
 //   while a run is frozen, nobody else starts by measured room: the room it left is the room it comes back to   (INV-T1)
 //   a frozen run can always be stopped; it never waits for a thaw that cannot come                                (INV-T2)
-//   a run is stopped or frozen only while jobs wait on memory: a floor that closed is a forecast, enough to ask and to start nothing
+//   a run is stopped or frozen only while jobs wait on memory or it is almost full: a floor that closed is a forecast, enough to ask and to start nothing
 //   a stop leaves the notes alone                                                                                (INV-T3)
 //   of two runs that would go on from the same notes one does, also when the lost machine comes back             (INV-T5)
 //   a run that holds a counted slot (a database) is stopped, never frozen or left waiting: it would keep it from others
@@ -26,7 +26,7 @@ actor "work" role="work"
 machine "Memory" {
     state "Enough" initial=#true terminal=#true
     state "Near" terminal=#true observe="the floor is shut: a minute of growth would not fit"
-    state "Short" terminal=#true observe="§7 A3's trigger: jobs wait on memory"
+    state "Short" terminal=#true observe="§7 A3's trigger: jobs wait on memory; or it is almost full"
     instance "mem"
     action "floorShuts" environment=#true {
         requires "r is Runs"
@@ -109,6 +109,15 @@ machine "Run" {
         move from="Asked" to="Back" {
             effect machine="Memory" from="Short" to="Enough"
             effect machine="Slot" from="Held" to="Free"
+            effect machine="Booking" from="Raised" to="RaisedTwice"
+            effect machine="Booking" from="Predicted" to="Raised"
+        }
+        roles "pass"
+    }
+    action "stoppedAtOnce" description="memory is almost full: nobody is asked first (TakeBack.StopOne)" {
+        requires "not (slot is Held) and mem is Short and not (size is Promised) and not (size is PromisedAndAsked) and not (book is RaisedTwice)"
+        move from="Runs" to="Back" {
+            effect machine="Memory" from="Short" to="Enough"
             effect machine="Booking" from="Raised" to="RaisedTwice"
             effect machine="Booking" from="Predicted" to="Raised"
         }

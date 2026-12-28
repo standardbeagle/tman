@@ -405,6 +405,26 @@ public sealed class PauseRunTests : IDisposable
     }
 
     [MemScopeFact]
+    public async Task WhereMemoryIsAlmostFull_TheLookThatPausesARun_StopsNobody_AndTheNextOneDoes()
+    {
+        var pid = await Start(Ticks, "one");
+        var r = Recorded(r =>
+        {
+            (r.AdmittedUtc, r.MemNeedNowMb, r.MemGrowthNowMbPerMin, r.AgentSession, r.CanGoOnLater) = (DateTime.UtcNow.AddMinutes(-5), 4000, 500, "s", true);
+            r.Labels = new(StringComparer.Ordinal) { ["by"] = "agent", ["repo"] = "mine", ["kind"] = "test" };
+        });
+        File.WriteAllText(Store.MarkerPath(_id + RoomFile.FollowsExtension), $"{{\"pid\":{pid},\"startTicks\":{r.ChildStartTicks}}}");
+        var on = new Config.Switches(TakeBack: Config.Switch.On, TakeBackRepos: new HashSet<string> { "mine" }, TakeBackStops: true, TakeBackPauses: true, Pressure: Config.Switch.On, Floor: Config.Switch.On);
+        var s = new PressureState { ExpectedMb = 10_000, LimitMb = 10_000, Memory = true, OverStopLineMb = 500 };
+
+        TakeBack.See(s, [r], on, DateTime.UtcNow);
+        Assert.Equal((true, null), (Pause.IsOn(pid), StopOrder.Read(_id)));
+
+        TakeBack.See(s, [r], on, DateTime.UtcNow);
+        Assert.NotNull(StopOrder.Read(_id));
+    }
+
+    [MemScopeFact]
     public async Task APausedRun_CanBeEnded()
     {
         var pid = await Start(Ticks, "one");
