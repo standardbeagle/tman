@@ -497,7 +497,7 @@ public static class Admission
             var here = new RunRecord
             {
                 Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc, Labels = run.Labels,
-                AdmittedSlots = a.Slots, Hold = run.Hold, HeldRunning = run.HeldRunning, WithinRun = run.WithinRun,
+                AdmittedSlots = a.Slots, Hold = run.Hold, Service = run.Service, HeldRunning = run.HeldRunning, WithinRun = run.WithinRun,
             };
             var admittedHere = AdmittedRuns(a.Name, records).Where(r => r.Id != run.Id).ToList();
             if (!Admits(here, queue, new AdmissionCost(0, 0, a.Slots), false, records, admittedHere, null)) return a.Name;
@@ -1016,7 +1016,14 @@ public static class Admission
                     // unless both histories say the newcomer would still be running when it could start
                     // A start by the measured room takes what nobody booked, so it leaves a waiting CI job its place from the first minute, as
                     // it would one that drains (§7, A10): the job's hold has a limit after which the job ends without having run
+                    // A service stays, so it passes the first waiter only where that one, at fewer cores too, starts no later than is projected
+                    // for it, and can still start at all if nothing is: by the starvation rule, once it has waited long enough
+                    bool StandsInTheWayOf(RunRecord? w) => w is not null
+                        && (StartsOf(candidate, w, admitted, outside, queue, now, measuredStart) is { Alone: not null, Kept: false }
+                            || StartReachable(w) && !Admission.StartReachable(w, queue, [.. admitted, candidate], outside, before: candidate));
                     var drainers = earlier.Where(o => Drains(o) || measured is not null && !ownWork && IsJobHold(o)).ToList();
+                    // whoever drains behind it: the loop below asks only for those
+                    if (candidate.Service && !drainers.Contains(first) && (StandsInTheWayOf(first) || StandsInTheWayOf(AtFewestCores(first, queue)))) return false;
                     if (drainers.Count > 0)
                     {
                         PassNote? note = null;
@@ -1686,7 +1693,8 @@ public static class Admission
     internal static bool? BackfillEndsFirst(RunRecord candidate, RunRecord blocker, List<RunRecord> admitted,
         AdmissionCost? outside, NamedQueue queue, DateTime now, bool onlyWhenItFits = false)
     {
-        if (candidate.Prediction is not { WallSeconds: > 0 } p) return null;
+        // a service stays, whatever its earlier runs took: nothing predicts its end
+        if (candidate.Service || candidate.Prediction is not { WallSeconds: > 0 } p) return null;
         if (StartEta(CostOf(blocker), admitted, outside, queue, now, out _, out var fits, waiter: blocker) is not { } eta) return null;
         if (onlyWhenItFits && !fits) return null;
         // a run admitted at fewer cores than predicted takes longer by as much (Stretch)

@@ -28,4 +28,8 @@ variant lapsed-drains-nothing no-passer-keeps-the-head-out \
 variant unprojected-passed nobody-passes-a-head-without-a-projected-start \
   'requires "h is Waits and a is Runs and start is Known and (len' \
   'requires "h is Waits and a is Runs and (len'
+# a service passed on the length of its earlier runs, and stayed
+variant service-ends-first no-passer-keeps-the-head-out \
+  'len1 is Short or (not' \
+  'len1 is Short or len1 is Never or (not'
 exit $failed

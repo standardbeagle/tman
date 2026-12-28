@@ -895,11 +895,15 @@ pass an earlier waiter:
 
 | Earlier waiter | A later run may pass if … | Code |
 |---|---|---|
-| plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start | `BackfillEndsFirst(onlyWhenItFits)` |
-| drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start, **or** the drainer's projected start (booked and measured) is no later with the passer running for ever; where runs are capped, for both the start at the cores it asked for and the one at its fewest | `BackfillEndsFirst`, `KeepsTheHeadsStart`, `AtFewestCores` |
+| plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start; a service always would, so it passes the first waiter only where that one's projected start is no later with it running, and where one with no projected start can still start | `BackfillEndsFirst(onlyWhenItFits)`, `StartsOf`, `StartReachable` |
+| drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start (never true of a service: it stays, whatever its earlier runs took), **or** the drainer's projected start (booked and measured) is no later with the passer running for ever; where runs are capped, for both the start at the cores it asked for and the one at its fewest | `BackfillEndsFirst`, `KeepsTheHeadsStart`, `AtFewestCores` |
 | exclusive, before `S0` | any finite run that fits | `Admits`, exclusive branch |
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
 | held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work a member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
+
+A service can still keep an earlier waiter out for good in three cases, as before that rule: the waiter's only projected start is by the measured
+room and both take slots (`StartsOf` gives none there); the waiter drains the queue and the service, let in by the measured room, books what the
+starvation rule would need for it (the loop over drainers does not ask `StartReachable`); the waiter is exclusive and younger than `S0`.
 
 Earlier passers count as staying for ever (`PassedIt`), so two passers cannot each spend the same gap.
 This is the strongest guarantee tman gives, and statewalk checks it: `backfill.kdl`
@@ -2648,6 +2652,21 @@ start first projected for it, `pastCutoffSeconds` against its cutoff). After thr
 code is removed. There is no alert of its own; one long delay shows in the fleet's waiting-run alert.
 A run started with its cores capped is not judged by these limits and leaves no `pass-would-wait`, so where measured admission is on the count is too
 low: a decision to remove the code may not rest on that machine's count alone.
+
+**An end for a CI job's hold whose job has no recorded duration.** Such a hold is projected to stay (`Projected`), so a waiting hold that needs its
+room has no projected start and keeps no place, and the starvation rule may start a later run past the budget there. The rule would count it as
+ending for two hours, or three times its job's p90 where that is longer. Four runners' records from 20 to 24 December, replayed with the rule off
+and on, as recorded and in six shuffled orders. The change over the shuffled orders, with its standard error:
+
+| | 22 Dec 23:30 to 24 Dec 19:30 | 20 Dec 00:30 to 22 Dec 23:30 |
+|---|---|---|
+| Holds passed that way without the rule, mean of an order | 0.2 | 0 |
+| ... with it | 0 | 0 |
+| Hours waited by all holds | -2.6 ± 3.7 | +8.8 ± 9.5 |
+| Holds that waited over 60 min | -1.0 ± 1.3 | +12.8 ± 8.7 |
+| Hours waited by all runs | +6.0 ± 8.3 | -1.3 ± 1.4 |
+
+What it prevents came up in one of the fourteen plays, once, and nobody waited measurably less. Not built.
 
 **Past a drainer that is itself kept out (issue #127).** A drainer that fits, but is kept out by an earlier waiter, is projected to start
 "now", so no later run can end before it and the line stands still: on the largest runner on 22 Dec, 18:00:25 to 18:06:04 UTC, nothing started

@@ -10,7 +10,8 @@
 //
 // Checked: one admitted run, whose end the head waits for; beside the head there is then room for one more unit of memory, one of
 // cores and one slot. Two passers, each taking one unit of one of them (Mem, Cores, Slot), or more than there is (Wide), and each
-// Short (predicted to end before the admitted run) or Long. A passer that ends is followed by the next one: they come without end.
+// Short (predicted to end before the admitted run), Long, or Never (a service: it stays, whatever its earlier runs took, and is judged as
+// Long is). A passer that ends is followed by the next one: they come without end.
 // An earlier passer counts as staying whatever its history says (Admission.PassedIt). A measured and a booked projection are one here:
 // the passer may move neither.
 // Not modelled: the projection's arithmetic and the measured room (BackfillTests.cs), and a run that uses more than it booked:
@@ -69,7 +70,7 @@ machine "Head" {
 
 machine "Passer1" {
     state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
-    state "Passed" observe="admitted ahead of the head"
+    state "Passed" terminal=#true observe="admitted ahead of the head"
     instance "p1"
     action "passes1" {
         requires "h is Waits and a is Runs and start is Known and (len1 is Short or (not (take1 is Wide) and not (p2 is Passed and ((take1 is Mem and take2 is Mem) or (take1 is Cores and take2 is Cores) or (take1 is Slot and take2 is Slot)))))"
@@ -77,6 +78,7 @@ machine "Passer1" {
         roles "pass"
     }
     action "ends1" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        requires "not (len1 is Never)"
         move from="Passed" to="Behind"
         roles "work"
     }
@@ -121,6 +123,7 @@ machine "Takes1" {
 machine "Length1" {
     state "Long" initial=#true terminal=#true observe="may outlive the admitted run, or nothing predicts it"
     state "Short" terminal=#true observe="predicted to end before the admitted run"
+    state "Never" terminal=#true observe="a service: it stays, whatever its earlier runs took"
     instance "len1"
     action "isShort1" environment=#true {
         requires "p1 is Behind"
@@ -130,13 +133,20 @@ machine "Length1" {
     action "isLong1" environment=#true {
         requires "p1 is Behind"
         move from="Short" to="Long"
+        move from="Never" to="Long"
+        roles "work"
+    }
+    action "stays1" environment=#true {
+        requires "p1 is Behind"
+        move from="Long" to="Never"
+        move from="Short" to="Never"
         roles "work"
     }
 }
 
 machine "Passer2" {
     state "Behind" initial=#true terminal=#true observe="waits behind the head and would fit now"
-    state "Passed" observe="admitted ahead of the head"
+    state "Passed" terminal=#true observe="admitted ahead of the head"
     instance "p2"
     action "passes2" {
         requires "h is Waits and a is Runs and start is Known and (len2 is Short or (not (take2 is Wide) and not (p1 is Passed and ((take1 is Mem and take2 is Mem) or (take1 is Cores and take2 is Cores) or (take1 is Slot and take2 is Slot)))))"
@@ -144,6 +154,7 @@ machine "Passer2" {
         roles "pass"
     }
     action "ends2" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        requires "not (len2 is Never)"
         move from="Passed" to="Behind"
         roles "work"
     }
@@ -188,6 +199,7 @@ machine "Takes2" {
 machine "Length2" {
     state "Long" initial=#true terminal=#true observe="may outlive the admitted run, or nothing predicts it"
     state "Short" terminal=#true observe="predicted to end before the admitted run"
+    state "Never" terminal=#true observe="a service: it stays, whatever its earlier runs took"
     instance "len2"
     action "isShort2" environment=#true {
         requires "p2 is Behind"
@@ -197,6 +209,13 @@ machine "Length2" {
     action "isLong2" environment=#true {
         requires "p2 is Behind"
         move from="Short" to="Long"
+        move from="Never" to="Long"
+        roles "work"
+    }
+    action "stays2" environment=#true {
+        requires "p2 is Behind"
+        move from="Long" to="Never"
+        move from="Short" to="Never"
         roles "work"
     }
 }
