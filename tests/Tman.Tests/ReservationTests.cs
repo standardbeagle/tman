@@ -752,10 +752,9 @@ public class ReservationTests : IDisposable
         Store.Save(moved);
         moved.QueuedUtc = Place(TimeSpan.FromMinutes(40));
         Store.Save(moved);
-        Assert.True(moved.QueuedUtc > kept.QueuedUtc);
+        // right behind it, before anyone younger
+        Assert.Equal(kept.QueuedUtc!.Value.AddMilliseconds(1), moved.QueuedUtc);
         Assert.False(AdmitsNow("moved0000001"));
-        // its age is kept but for the few minutes between them: it is next, before anyone younger
-        Assert.InRange(DateTime.UtcNow - moved.QueuedUtc!.Value, TimeSpan.FromMinutes(19), TimeSpan.FromMinutes(20));
     }
 
     [UnixFact("writes records this process's runner owns")]
