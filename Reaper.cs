@@ -104,6 +104,8 @@ public static class Reaper
             var rootAlive = started && ProcUtil.Identify(childPid, childStartUtc, childStartTicks) == ProcessIdentity.Mine;
             // a runner that died while it stopped its command: the root may have left, and others not
             var childAlive = rootAlive || PoliteStop.AnyLives(r);
+            // its tman died while it stood still: what left its tree is not reached by the kill, and would stay held
+            if (Pause.Since(r.Id) is not null) Pause.End(r);
             if (childAlive)
             {
                 if (!quiet)

@@ -58,6 +58,9 @@ public sealed class PauseRunTests : IDisposable
             _run.WaitForExit(10_000);
         }
         _run?.Dispose();
+        // what left the tree is in the run's own group still, held or not
+        using (var rest = Process.Start(new ProcessStartInfo("systemctl", ["--user", "kill", "--signal=KILL", $"tman-{_id}.scope"]) { RedirectStandardError = true }))
+            rest?.WaitForExit(10_000);
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _work.Dispose();
         _home.Dispose();
@@ -168,6 +171,81 @@ public sealed class PauseRunTests : IDisposable
         Assert.True(await Grows("one"));
         Assert.Equal((2, 2.0), (said.Count, r.RoomWaitedSeconds!.Value));
         Assert.NotNull(r.PauseEndedUtc);
+    }
+
+    /// <summary>A run with a second process that left its tree (setsid, and its parent ended), held still. A kill of the tree does not reach that one.</summary>
+    async Task<RunRecord> HeldWithOneThatLeft()
+    {
+        var pid = await Start("(setsid sh -c 'while echo x >> two; do sleep 0.02; done' &); " + Ticks, "one", "two");
+        // its tman is gone: a pid no kernel gives out
+        var r = new RunRecord { Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, RunnerPid = 2_000_000_000, EndsAPause = true };
+        Store.Save(r);
+        Assert.Null(Pause.Begin(r, DateTime.UtcNow));
+        Assert.False(await Grows("two"));
+        return r;
+    }
+
+    [MemScopeFact]
+    public async Task WhenItsProcessIsKilled_WhatLeftItsTreeGoesOn()
+    {
+        var r = await HeldWithOneThatLeft();
+        _run!.Kill();
+        Assert.True(_run.WaitForExit(10_000));
+
+        Assert.True(Pause.Forget(r.Id));
+
+        Assert.True(await Grows("two"));
+        Assert.Null(Pause.Since(r.Id));
+    }
+
+    [MemScopeFact]
+    public async Task TheSweepOfARunWhoseTmanDied_LeavesNothingHeld()
+    {
+        var r = await HeldWithOneThatLeft();
+
+        Assert.Single(Reaper.ReapOrphans([r], quiet: true));
+
+        Assert.True(_run!.WaitForExit(10_000));
+        Assert.True(await Grows("two"));
+        Assert.Null(Pause.Since(r.Id));
+    }
+
+    [MemScopeFact]
+    public async Task AKillOfARunWhoseTmanDied_LeavesNothingHeld()
+    {
+        var r = await HeldWithOneThatLeft();
+
+        Assert.True(Reaper.KillRun(r, "test", now: true));
+
+        Assert.True(_run!.WaitForExit(10_000));
+        Assert.True(await Grows("two"));
+        Assert.Null(Pause.Since(r.Id));
+    }
+
+    [MemScopeFact]
+    public async Task WhenMemoryIsEnoughAgain_ItGoesOn()
+    {
+        var pid = await Start(Ticks, "one");
+        var r = new RunRecord { Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, EndsAPause = true };
+        Assert.Null(Pause.Begin(r, DateTime.UtcNow));
+
+        TakeBack.GiveAllBack([r], new PressureState(), "memory is enough again", DateTime.UtcNow);
+
+        Assert.True(await Grows("one"));
+        Assert.Null(Pause.Since(r.Id));
+    }
+
+    [MemScopeFact]
+    public async Task ARunWithItsOtherEndElsewhere_IsLeftRunning()
+    {
+        // the kernel names a script's process after its file
+        File.WriteAllText(File_("ssh"), "#!/bin/sh\nwhile echo x >> two; do sleep 0.02; done\n");
+        File.SetUnixFileMode(File_("ssh"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var pid = await Start("./ssh & " + Ticks, "one", "two");
+
+        Assert.Contains("ssh", Pause.Begin(_id, pid));
+        Assert.False(Pause.IsOn(pid));
+        Assert.True(await Grows("two"));
     }
 
     [MemScopeFact]

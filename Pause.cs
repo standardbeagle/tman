@@ -13,7 +13,11 @@ namespace Tman;
 /// </summary>
 static class Pause
 {
-    /// <summary>The mark <c>runs/&lt;id&gt;.paused</c> with the time in it: there from just before the run is held until just after it goes on.</summary>
+    /// <summary>
+    /// The mark <c>runs/&lt;id&gt;.paused</c>: the time, then each group held, a line each. There from just before the first group is held until
+    /// after the last one goes on, so no group is held that no mark names. The run's process cannot stand in for it: when that is killed, what
+    /// left its tree is still held and is found through nothing else.
+    /// </summary>
     internal const string Extension = ".paused";
     /// <summary>The longest a run stands still (INV-T2). Then its own tman stops it to go on later, or lets it go on.</summary>
     internal static TimeSpan Longest = TimeSpan.FromMinutes(5);
@@ -25,7 +29,7 @@ static class Pause
     {
         try
         {
-            return File.Exists(MarkFor(id)) && DateTime.TryParse(Store.ReadShared(MarkFor(id)), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null;
+            return File.Exists(MarkFor(id)) && DateTime.TryParse(Store.ReadShared(MarkFor(id)).Split('\n')[0], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -33,10 +37,8 @@ static class Pause
     /// <summary>Marks the run and pauses it. Null when it stands still; else why not, and then it runs on unmarked.</summary>
     internal static string? Begin(RunRecord r, DateTime now)
     {
-        // first: a run held without a mark would be held for good if this process ended here
-        try { Store.WriteMark(MarkFor(r.Id), now.ToString("o", CultureInfo.InvariantCulture)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
-        var why = Begin(r.Id, r.Pid);
+        // before the first is held: a run held without a mark would be held for good if this process ended here
+        var why = Begin(r.Id, r.Pid, groups => Store.WriteMark(MarkFor(r.Id), string.Join('\n', [now.ToString("o", CultureInfo.InvariantCulture), .. groups])));
         if (why is not null) End(r);
         return why;
     }
@@ -45,12 +47,26 @@ static class Pause
     internal static bool End(RunRecord r)
     {
         if (!End(r.Pid)) return false;
-        Store.Delete(MarkFor(r.Id));
-        return true;
+        return Forget(r.Id);
     }
 
-    /// <summary>The run is over.</summary>
-    internal static void Forget(string id) => Store.Delete(MarkFor(id));
+    /// <summary>
+    /// The run's process is over: lets go whatever of the run is still held and takes the mark away. False, and the mark stays, when a group
+    /// could not be told.
+    /// </summary>
+    internal static bool Forget(string id)
+    {
+        if (!File.Exists(MarkFor(id))) return true;
+        try
+        {
+            if (!End(Store.ReadShared(MarkFor(id)).Split('\n').Skip(1).Where(g => g.Length > 0))) return false;
+        }
+        // somebody else ended it meanwhile
+        catch (FileNotFoundException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        Store.Delete(MarkFor(id));
+        return true;
+    }
 
     const string CgroupRoot = "/sys/fs/cgroup";
     /// <summary>How long the kernel gets to hold every process. One in an uninterruptible wait can take longer: then the run goes on.</summary>
@@ -59,7 +75,8 @@ static class Pause
     /// <summary>
     /// Pauses the run whose command is <paramref name="pid"/>. Null when all of it stands still; else why it was left running, as it was.
     /// </summary>
-    internal static string? Begin(string runId, int pid)
+    /// <param name="before">Told the groups before the first of them is held.</param>
+    internal static string? Begin(string runId, int pid, Action<IEnumerable<string>>? before = null)
     {
         if (!OperatingSystem.IsLinux()) return "only Linux can hold a run still";
         try
@@ -68,6 +85,7 @@ static class Pause
             // held itself, it could end nothing
             if (groups.Values.Any(members => members.Contains(Environment.ProcessId))) return "this tman runs in it";
             if (NotItsOwn(runId, groups, p => IsOf(p, pid)) is { } shared) return shared;
+            before?.Invoke(groups.Keys);
             string? why;
             try
             {
