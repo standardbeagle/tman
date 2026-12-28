@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **When memory is short, a run that still grows can be held still.** `take-back "pause"`, off by default, Linux only, for the repositories `take-back-repos` lists: it goes on when memory
+  is enough again, after 5 minutes at the latest, and is not ended for it. An older tman's runs are never held. README has who is held and who is not.
 - **`tman run --line-since <time>` keeps a run's place when it moves to another machine.** Its age counts in the new line as well. It stands behind the run the machine is
   kept free for already, so no promised start moves back, and at most a day counts.
 - **`tman swap <file> [--at <path>]` replaces tman while runs go on.** It puts the new program in place by a rename, with `--windows` the one on the Windows side of the same machine too,

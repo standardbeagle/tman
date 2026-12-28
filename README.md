@@ -866,6 +866,11 @@ labelled with it, takes its old place in line again with 1.25 times the memory i
 them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it. A run is stopped twice at most, and never while nothing in it follows the file.
 `~/.tman/stops.jsonl` has a line before each stop (`stopping`) and one with what came of it (`back in line`, `ended first`, `not stopped`).
 
+`take-back "pause"` does both, and before them it holds a run still (Linux, the kernel's `cgroup.freeze`): while memory is short, the run that still grows and has worked least, one at a look, a merge batch last. That ends its
+growth and gives nothing back. It goes on when memory is enough again, after 5 minutes at the latest; one that can be stopped is stopped then instead. While a run stands still this machine starts nothing by measured room and asks nobody.
+Only runs labelled `by=agent` of the listed repositories are held: builds and lints, and test runs whose runner follows the room file, since a pause can make a test fail by its own time limit. Never one that shares
+a cgroup with anything else, has `docker` or `ssh` in it, holds a lock of tman's store, a counted slot, or is waited for by its owner. `pressure.jsonl` has `paused`, `not paused` with the reason, and `goes on`.
+
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.
 

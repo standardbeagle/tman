@@ -203,7 +203,7 @@ Every policy below applies one of these.
   line simulation (50 to 200 draws for every admission). Its purpose, tolerating projection error, is
   served by a cutoff after which no new run may delay a drainer, with the budget set from the measured
   projection error (§13 E4). The gate
-  between sides and freezing stay out of scope until their open problems close (§10).
+  between sides stays out of scope until its open problems close (§10); freezing is built (§23, rule 2).
 - The replay notes of the 0.28 work (FleetSim, tman PR #78) list six sim scenarios. All six are in §18.
 
 ---
@@ -1716,7 +1716,7 @@ runner for maintenance. The user, for everything else.
 - fleet-run has no runner drain command. A runner leaves the fleet by being switched off or made
   unreachable. The CI runner watch pages when one is offline for 120 s.
 - The earlier proposal designed freezing (cgroup freeze) for a thrashing machine. It was left out:
-  a frozen job's own timers keep running, and a crash must not thaw it into a shortage.
+  a frozen job's own timers keep running, and a crash must not thaw it into a shortage. §23 answers both.
 
 **Falls short.**
 1. No victim policy for a memory emergency (§7). The kernel picks the victim, usually the largest
@@ -1738,8 +1738,8 @@ runner for maintenance. The user, for everything else.
   may hold a slot. A machine whose guard closes twice within 10 min reopens at one admission per
   reopen, and each further close in that window doubles the wait before reopening (30 s, 60 s, 120 s, 240 s,
   480 s, 960 s, then 20 min), until it stays clean for 10 min. Against a guard that re-closes at once,
-  that is at most 8 closes in the first hour and 3 an hour after. Freezing stays out
-  until its two open problems are solved.
+  that is at most 8 closes in the first hour and 3 an hour after. Freezing was left out
+  here until its two open problems were solved; §23 has it.
 - **R4. `drain` for maintenance.** `tman drain [--until T]` stops admissions on the machine and
   publishes `draining: maintenance` in `tman queue --json`. fleet-run then places nothing there and
   moves its waiters away. Running runs finish. The machine reports `drained` when nothing finite is
@@ -2520,7 +2520,8 @@ whatever its rank (§17 explains where the order of work departs from the rankin
 | **testwalk Phase 2** (shared batch queue) | yes, if it follows G1 | **Write it down first**, with `bounded-partial-gang` and `voided-work-moves` as its model invariants |
 | **Idle machines take waiting runs** (N10) | yes: each machine keeps its line and its last check, and INV-S2 is the taker's own | **Not built, and no reason to yet:** the replay shows no gain over the moves fleet-run makes today (§17.1). First find out why fewer runs move than its rule allows. If N10 is taken up again it needs the intent ledger (N3) and age on a move (N4) |
 | One line for the whole fleet; a head start or an early booking for merge batches; a waiting CI booking that keeps its room; passing a drainer that is itself kept out (#127); a guessed duration for runs without a history | no, or no gain | **Not built.** §17.1 has the numbers and what they do not cover |
-| Freezing, the cross-side gate (earlier proposal) | not yet | **Wait.** Their open problems stand (§2) |
+| Freezing (earlier proposal) | yes | **Built,** off by default: `take-back "pause"` (§23, rule 2) |
+| The cross-side gate (earlier proposal) | not yet | **Wait.** Its open problems stand (§2) |
 
 **Order of work.** Each step ships with its model and sim scenario from §18, and states its rollback.
 
@@ -2711,7 +2712,8 @@ the 5 to 11 commands per machine seen on both).
   for a small one. **Not built.** The rule (§11) and its model stay as the design to use if a later measurement gives a reason.
 - *No limit of today's rule costs anything that can be measured.* The limit of 3 moves was reached by 2 runs in six plays, and lifting it changes nothing. Asking every 5 s: −12 ± 23 h. Age kept to the second instead of in steps of 5 min: +15 ± 19 h. **None
   of them is changed.**
-- *One line for the fleet* is **rejected**. It gains nothing over today's rule, and it needs a coordinator every admission depends on (P2 rules it
+- *One line for the fleet* is **rejected** in this form. §23 has another: the order is shared, the admission stays each machine's own.
+  The reasons against this one: it gains nothing over today's rule, and it needs a coordinator every admission depends on (P2 rules it
   out), a new answer for a hub that is away, and a second place where a big run's reservation could be broken.
 - *If one is ever built: N10, not "only when it finishes earlier".* The two are within each other's error in every column of waiting. "Finishes
   earlier" needs three more things to be right: the run's duration, each machine's speed for that work, and the projected start at home (medians
