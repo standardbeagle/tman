@@ -723,7 +723,13 @@ public class ReservationTests : IDisposable
 
     // ---- --line-since: a run that waited in another machine's line first ----
 
-    DateTime Place(TimeSpan waited) => Admission.PlaceSince(DateTime.UtcNow - waited, _q, Store.LoadLive(), DateTime.UtcNow);
+    DateTime Place(TimeSpan waited, string? prio = null, IReadOnlyList<DateTime>? keptElsewhere = null)
+    {
+        var r = Small("moved");
+        r.QueuedUtc = DateTime.UtcNow;
+        if (prio is not null) r.Labels = new(StringComparer.Ordinal) { ["prio"] = prio };
+        return Admission.PlaceSince(r, DateTime.UtcNow - waited, _q, Store.LoadLive(), keptElsewhere ?? [], DateTime.UtcNow);
+    }
 
     [UnixFact("writes records this process's runner owns")]
     public async Task ARunThatWaitedElsewhere_IsAheadOfThoseThatJoinedAfterIt()
@@ -769,8 +775,32 @@ public class ReservationTests : IDisposable
     public void ATimeAheadOrFarBack_IsCut()
     {
         var now = DateTime.UtcNow;
-        Assert.Equal(now, Admission.PlaceSince(now.AddMinutes(5), _q, [], now));
-        Assert.Equal(now - Admission.MaxLineSince, Admission.PlaceSince(now.AddYears(-1), _q, [], now));
+        var r = Small("moved");
+        r.QueuedUtc = now;
+        Assert.Equal(now, Admission.PlaceSince(r, now.AddMinutes(5), _q, [], [], now));
+        Assert.Equal(now - Admission.MaxLineSince, Admission.PlaceSince(r, now.AddYears(-1), _q, [], [], now));
+        // and with nobody able to say whom this machine is kept for, it comes last
+        Assert.Equal(now, Admission.PlaceSince(r, now.AddMinutes(-40), _q, [], null, now));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void APriorityBroughtAlong_DoesNotPassTheRunThisMachineIsKeptFor()
+    {
+        Occupy("admitted0001", cores: 6, memMb: 1000, median: TimeSpan.FromMinutes(10));
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(20));
+        var moved = Wait("moved0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.Zero);
+        moved.Labels = new(StringComparer.Ordinal) { ["prio"] = "2" };
+        moved.QueuedUtc = Place(TimeSpan.FromMinutes(40), prio: "2");
+        Store.Save(moved);
+        Assert.Equal(TimeSpan.FromMilliseconds(1), Admission.LineTime(moved) - Admission.LineTime(kept));
+        Assert.False(AdmitsNow("moved0000001"));
+    }
+
+    [Fact]
+    public void TheRoomKeptByAnotherQueue_OrTheOtherSide_IsRespectedToo()
+    {
+        var line = DateTime.UtcNow.AddMinutes(-18);
+        Assert.Equal(line.AddMilliseconds(1), Place(TimeSpan.FromMinutes(40), keptElsewhere: [line]));
     }
 
     [Fact]
@@ -790,7 +820,8 @@ public class ReservationTests : IDisposable
         Assert.Equal(since, Store.LoadAll().Single(r => r.Name == "moved").QueuedUtc);
         using var json = JsonDocument.Parse(JsonReport.Runs([], []));
         Assert.Contains("line-since", json.RootElement.GetProperty("features").EnumerateArray().Select(f => f.GetString()));
-        Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--line-since", since.ToString("o"), "--no-queue", "--", "true"]));
+        foreach (var not in new[] { new[] { "--no-queue" }, ["--queue", "q", "--exclusive"], [] })   // the last: this machine has no default queue
+            Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--line-since", since.ToString("o"), .. not, "--", "true"]));
     }
 
     [Fact]

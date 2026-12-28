@@ -258,8 +258,14 @@ public static partial class Program
             if (reserve)
                 throw new FormatException(
                     "--reserve needs a queue to drain: name one with --queue, or declare the machine's \"default\" queue in " + Config.MachineConfigPath);
+            if (lineSince is not null)
+                throw new FormatException(
+                    "--line-since needs a queue to stand in: name one with --queue, or declare the machine's \"default\" queue in " + Config.MachineConfigPath);
             return null;
         }
+        // after 5 minutes an exclusive run stops waiting for the queue to empty, because this machine did not manage it: time spent elsewhere says nothing of that
+        if (exclusive && lineSince is not null)
+            throw new FormatException("an exclusive run waits for this queue to empty, whatever it waited for elsewhere; --line-since and --exclusive cannot both be given");
         var queue = Config.Queue(resolved);
         if (cliQueueTimeout is { } timeout) queue = queue with { Timeout = timeout };
         return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots, reserve, AlsoQueues(queue.Name, alsoRaw), lineSince);
