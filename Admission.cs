@@ -1016,6 +1016,9 @@ public static class Admission
                     // unless both histories say the newcomer would still be running when it could start
                     // A start by the measured room takes what nobody booked, so it leaves a waiting CI job its place from the first minute, as
                     // it would one that drains (§7, A10): the job's hold has a limit after which the job ends without having run
+                    // One that stays (a service) passes a plain waiter only by leaving it its start, at fewer cores too
+                    bool StaysBeside(RunRecord w) => !Projected(candidate) && KeepsTheHeadsStart(candidate, w, admitted, outside, queue, now, measuredStart)
+                        && (AtFewestCores(w, queue) is not { } atFewest || KeepsTheHeadsStart(candidate, atFewest, admitted, outside, queue, now, measuredStart));
                     var drainers = earlier.Where(o => Drains(o) || measured is not null && !ownWork && IsJobHold(o)).ToList();
                     if (drainers.Count > 0)
                     {
@@ -1044,7 +1047,7 @@ public static class Admission
                         t_passNote = note;
                         t_passWhy = note!.Rule == "ends-first" ? "it ends before the first of them can start" : "the first of them starts no later with it running";
                     }
-                    else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
+                    else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false && !StaysBeside(first))
                         return false;
                 }
             }
@@ -1679,7 +1682,8 @@ public static class Admission
     /// Whether <paramref name="candidate"/>, started now, is predicted to end before <paramref name="blocker"/>
     /// could start anyway: true or false when both are predictable, null when either is not. Conservative
     /// on both sides: the candidate's long end (its p90 duration) against the admitted runs' typical end
-    /// (each one's median duration from its admission), so the projection errs toward the blocker.
+    /// (each one's median duration from its admission), so the projection errs toward the blocker. Work that never ends
+    /// (<see cref="Projected"/>) does not end first, whatever its earlier runs took.
     /// With <paramref name="onlyWhenItFits"/>, a blocker the projection never sees fit (it waits on holds
     /// or outside load after every finite run ends) gives null: the newcomer is no delay to it then.
     /// </summary>
@@ -1689,6 +1693,7 @@ public static class Admission
         if (candidate.Prediction is not { WallSeconds: > 0 } p) return null;
         if (StartEta(CostOf(blocker), admitted, outside, queue, now, out _, out var fits, waiter: blocker) is not { } eta) return null;
         if (onlyWhenItFits && !fits) return null;
+        if (!Projected(candidate)) return false;   // a service carries the lengths of its earlier runs, and stays all the same
         // a run admitted at fewer cores than predicted takes longer by as much (Stretch)
         return now + TimeSpan.FromSeconds(p.WallSeconds * Stretch(candidate)) <= eta;
     }

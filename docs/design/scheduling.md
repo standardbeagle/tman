@@ -894,8 +894,8 @@ pass an earlier waiter:
 
 | Earlier waiter | A later run may pass if … | Code |
 |---|---|---|
-| plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start | `BackfillEndsFirst(onlyWhenItFits)` |
-| drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start, **or** the drainer's projected start (booked and measured) is no later with the passer running for ever; where runs are capped, for both the start at the cores it asked for and the one at its fewest | `BackfillEndsFirst`, `KeepsTheHeadsStart`, `AtFewestCores` |
+| plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start; a service always would, so it passes only where that start is no later with it running | `BackfillEndsFirst(onlyWhenItFits)`, `StaysBeside` |
+| drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start (never true of a service: it stays, whatever its earlier runs took), **or** the drainer's projected start (booked and measured) is no later with the passer running for ever; where runs are capped, for both the start at the cores it asked for and the one at its fewest | `BackfillEndsFirst`, `KeepsTheHeadsStart`, `AtFewestCores` |
 | exclusive, before `S0` | any finite run that fits | `Admits`, exclusive branch |
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
 | held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work a member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
