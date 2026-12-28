@@ -1,0 +1,220 @@
+// One line for all machines, and what is left of it when the hub that keeps it is gone (docs/design/scheduling.md §23).
+// The hub keeps the order and nothing else. A machine's own tman decides whether a run starts there, as it does for its own line.
+//
+// One run r that may run anywhere, a large run b that needs a machine emptied for it, small runs that keep coming, two machines, the hub.
+// The owner of r (fleet-run's client) is one process: it asks the hub, is given a machine for a short time, and starts r there. Where the
+// hub does not answer it joins the line of one machine, and it is then in that line only.
+//
+// The rules, each needed (fleet-line-unprotected.sh takes one away at a time, and the check must then fail):
+//   r is given to one machine at a time, and to the next only when the first has said no or its owner has withdrawn it there
+//   a machine starts r only while the gift is its own; a gift that ran out is no gift
+//   the owner leaves the hub's line before it joins a machine's own, and comes back to the hub's only when it has left that one
+//   a line that survives the hub's restart still knows what it gave
+//   a large run past its time has ONE machine kept for it, and small runs start there only if they end before it can start
+//   only one machine is kept at a time, so the small ones always have another to run on
+// Not modelled: which of several free machines is taken, how long a gift lasts, the room itself, and the owner's own death (tman ends the
+// waiter whose owner is gone, run.kdl).
+model "fleet-line"
+fixture "one-line-for-two-machines"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Hub" {
+    state "Up" initial=#true terminal=#true
+    state "Away" terminal=#true observe="it does not answer"
+    instance "hub"
+    action "hubGoes" environment=#true {
+        requires "r is Waits or r is GivenA or r is GivenB"
+        move from="Up" to="Away"
+        roles "work"
+    }
+    action "hubComesBack" environment=#true {
+        move from="Away" to="Up"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="in the fleet's line"
+    state "GivenA" observe="machine A may start it for a short time"
+    state "GivenB"
+    state "LocalA" observe="in machine A's own line: the hub did not answer"
+    state "RunsA"
+    state "RunsB"
+    state "Done" terminal=#true
+    state "InTwoLines" terminal=#true observe="witness: in the hub's line and in a machine's"
+    instance "r"
+    action "givenToA" {
+        requires "hub is Up and a is Free and ticket is None and not (keep is KeepsA)"
+        move from="Waits" to="GivenA" {
+            effect machine="Ticket" from="None" to="ForA"
+        }
+        roles "pass"
+    }
+    action "givenToB" {
+        requires "hub is Up and bRoom is Free and ticket is None"
+        move from="Waits" to="GivenB" {
+            effect machine="Ticket" from="None" to="ForB"
+        }
+        roles "pass"
+    }
+    action "startsOnA" description="A's own tman admits it" {
+        requires "a is Free and ticket is ForA and not (keep is KeepsA)"
+        move from="GivenA" to="RunsA" {
+            effect machine="RoomA" from="Free" to="Taken"
+        }
+        roles "pass"
+    }
+    action "startsOnB" {
+        requires "bRoom is Free and ticket is ForB"
+        move from="GivenB" to="RunsB" {
+            effect machine="RoomB" from="Free" to="Taken"
+        }
+        roles "pass"
+    }
+    action "refusedByA" description="its room went in the meantime, or the time ran out: the owner withdraws it there, then it keeps its place" {
+        move from="GivenA" to="Waits" {
+            effect machine="Ticket" from="ForA" to="None"
+        }
+        roles "pass"
+    }
+    action "refusedByB" {
+        move from="GivenB" to="Waits" {
+            effect machine="Ticket" from="ForB" to="None"
+        }
+        roles "pass"
+    }
+    action "joinsALocalLine" description="the hub does not answer: one machine's own line, at its first place in time" {
+        requires "hub is Away and ticket is None"
+        move from="Waits" to="LocalA" {
+            effect machine="Ticket" from="None" to="ForA"
+        }
+        roles "pass"
+    }
+    action "joinsWithoutLeaving" description="witness: only an owner that does not leave the hub's line enables this" {
+        requires "hub is Away and not (hub is Away) and ticket is None"
+        move from="Waits" to="InTwoLines"
+        roles "pass"
+    }
+    action "startsFromTheLocalLine" {
+        requires "a is Free and not (keep is KeepsA)"
+        move from="LocalA" to="RunsA" {
+            effect machine="RoomA" from="Free" to="Taken"
+        }
+        roles "pass"
+    }
+    action "goesBackToTheHub" {
+        requires "hub is Up"
+        move from="LocalA" to="Waits" {
+            effect machine="Ticket" from="ForA" to="None"
+        }
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="RunsA" to="Done" {
+            effect machine="Ticket" from="ForA" to="None"
+            effect machine="RoomA" from="Taken" to="Free"
+        }
+        move from="RunsB" to="Done" {
+            effect machine="Ticket" from="ForB" to="None"
+            effect machine="RoomB" from="Taken" to="Free"
+        }
+        roles "work"
+    }
+}
+
+machine "Ticket" {
+    state "None" initial=#true terminal=#true observe="no machine may start r"
+    state "ForA" terminal=#true
+    state "ForB" terminal=#true
+    state "Twice" terminal=#true observe="witness: a second machine was given a run that has one"
+    instance "ticket"
+    action "hubForgets" description="witness: only a hub that gives again what it had given before its restart enables this" {
+        requires "hub is Up and (r is GivenA or r is RunsA) and not (ticket is ForA)"
+        move from="ForA" to="Twice"
+        roles "pass"
+    }
+}
+
+machine "RoomA" {
+    state "Free" initial=#true terminal=#true
+    state "Taken" terminal=#true
+    state "Small" terminal=#true observe="small runs have it"
+    state "Large" terminal=#true observe="b runs"
+    instance "a"
+    action "smallStartsOnA" environment=#true description="one that would still run when b could start waits for the other machine" {
+        requires "not (keep is KeepsA) and not (b is Overdue)"
+        move from="Free" to="Small"
+        roles "work"
+    }
+    action "smallEndsOnA" environment=#true {
+        move from="Small" to="Free"
+        roles "work"
+    }
+}
+
+machine "RoomB" {
+    state "Free" initial=#true terminal=#true
+    state "Taken" terminal=#true
+    state "Small" terminal=#true
+    instance "bRoom"
+    action "smallStartsOnB" environment=#true {
+        requires "not (keep is KeepsBoth)"
+        move from="Free" to="Small"
+        roles "work"
+    }
+    action "smallEndsOnB" environment=#true {
+        move from="Small" to="Free"
+        roles "work"
+    }
+}
+
+machine "Large" {
+    state "Waits" initial=#true
+    state "Overdue" observe="past its time: a machine is kept for it"
+    state "Runs"
+    state "Done" terminal=#true
+    instance "b"
+    action "waitsTooLong" environment=#true {
+        move from="Waits" to="Overdue" {
+            effect machine="Keep" from="Nothing" to="KeepsA"
+        }
+        roles "work"
+    }
+    action "largeStarts" {
+        requires "a is Free and not (r is GivenA)"
+        move from="Waits" to="Runs" {
+            effect machine="RoomA" from="Free" to="Large"
+        }
+        move from="Overdue" to="Runs" {
+            effect machine="RoomA" from="Free" to="Large"
+            effect machine="Keep" from="KeepsA" to="Nothing"
+        }
+        roles "pass"
+    }
+    action "largeEnds" environment=#true {
+        move from="Runs" to="Done" {
+            effect machine="RoomA" from="Large" to="Free"
+        }
+        roles "work"
+    }
+}
+
+machine "Keep" {
+    state "Nothing" initial=#true terminal=#true
+    state "KeepsA" terminal=#true
+    state "KeepsBoth" terminal=#true observe="witness: every machine is drained at once"
+    instance "keep"
+    action "keepsAnother" description="witness: only a rule that keeps a machine for each large run enables this" {
+        requires "b is Overdue and not (keep is KeepsA)"
+        move from="KeepsA" to="KeepsBoth"
+        roles "pass"
+    }
+}
+
+invariant "one-machine-has-it" "not (ticket is Twice)"
+invariant "runs-only-where-it-was-given" "(r is RunsA => ticket is ForA) and (r is RunsB => ticket is ForB)"
+invariant "in-one-line" "not (r is InTwoLines) and (r is Waits => ticket is None)"
+invariant "a-kept-machine-is-kept" "b is Overdue => keep is KeepsA"
+invariant "one-machine-is-kept-at-most" "not (keep is KeepsBoth)"
+invariant "no-start-on-a-gift-that-is-gone" "(r is GivenA => ticket is ForA) and (r is GivenB => ticket is ForB)"
