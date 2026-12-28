@@ -3338,6 +3338,9 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 run brings its joining time along, so that its age counts everywhere, and that offers are made in one order. If the hub does not answer, a run joins the line of one machine and waits there as it did before: worse placed, never
 stuck. The hub keeps no room, and forgets nothing that matters: what it had offered is read from the machines. That is the answer to §17.1, which rejected a line that every admission depended on, under bookings that left nothing to gain.
 
+**What a pause acts on.** The groups the run's processes really sit in, not only the one tman made for it. Every booked run has a group of its own already, from the machine's `limits`. fleet-run puts its command in a second one beside it, and a nested run
+with limits of its own has one too. A pause freezes them all or none: half a run frozen would wait on the other half. A run with a process in a group it shares with anything else is not paused but stopped. An unbooked run is never taken back.
+
 ### 23.3 What must hold
 
 | Concern | Why it holds | Model |
