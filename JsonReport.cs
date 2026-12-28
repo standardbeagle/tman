@@ -39,6 +39,7 @@ public static class JsonReport
     /// <c>restart</c>: `run --service --restart`, `tman restart`, and a run's <c>supervised</c>.
     /// <c>recycle</c>: `run --service --recycle-…` and `--health`, and in <c>supervised</c> <c>recycles</c>, <c>lastRecycle</c> and <c>leak</c>.
     /// <c>terminal-messages</c>: <see cref="TerminalMessages"/>, and <c>TMAN_NO_RESUME</c> for a caller that starts the service again itself.
+    /// <c>line-since</c>: `run --line-since`; an older tman refuses the flag, so whoever moves a run between machines asks first.
     /// </summary>
     internal static void Features(Utf8JsonWriter w)
     {
@@ -47,6 +48,7 @@ public static class JsonReport
         w.WriteStringValue("restart");
         w.WriteStringValue("recycle");
         w.WriteStringValue("terminal-messages");
+        w.WriteStringValue("line-since");
         w.WriteEndArray();
     }
 

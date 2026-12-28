@@ -788,6 +788,8 @@ public class ReservationTests : IDisposable
         var since = DateTime.UtcNow - TimeSpan.FromMinutes(7);
         Assert.Equal(0, await Program.Main(["run", "--queue", "q", "--name", "moved", "--line-since", since.ToString("o"), "--", "true"]));
         Assert.Equal(since, Store.LoadAll().Single(r => r.Name == "moved").QueuedUtc);
+        using var json = JsonDocument.Parse(JsonReport.Runs([], []));
+        Assert.Contains("line-since", json.RootElement.GetProperty("features").EnumerateArray().Select(f => f.GetString()));
         Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--line-since", since.ToString("o"), "--no-queue", "--", "true"]));
     }
 
