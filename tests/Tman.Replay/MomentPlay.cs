@@ -94,20 +94,19 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 queue = queue with { HoldsInFreeMemory = h => Capacity.RunsOnPeer(h) ? PeerFits : sample.Closed is null && Admission.CostOf(h).MemMb <= room.FreeMemMb };
                 var reserving = Admission.ReservationHolder(queue.Name, here, now)?.Id;
                 foreach (var w in Admission.StampCutoffs(line, reserving, admitted, null, queue, now)) cutoffs[w.Id] = w.CutoffSeconds!.Value;
+                var view = new LineView(queue, here, admitted)
+                {
+                    Room = room, RoomAdmits = true, StartInRoom = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now),
+                };
                 foreach (var w in line)
                 {
                     if (GateHolds && sample.Closed is not null && !w.HeldRunning) continue;
                     var cost = Admission.CostOf(w);
-                    var real = Measured.CandidateCost(w, cost);
-                    DateTime? StartOf(RunRecord head, RunRecord? beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
-                    if (!Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, measuredStart: StartOf)
-                        && !Admission.Admits(w, queue, cost, w.Exclusive, here, admitted, null, (c, past) => room.Fits(c == cost ? real : c, past), StartOf))
-                    {
-                        if (BookingsOnly || Admission.CoreCapped(w, queue, cost, here, admitted, null, room.LastingCores, (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past), StartOf) is not { } cap) continue;
-                        (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cost.Cores);
-                        real = Measured.CandidateCost(cap.Candidate, cap.Cost);
-                    }
-                    room.Take(real);
+                    var decision = view.Decide(w, cost, fewerCores: !BookingsOnly);
+                    if (decision.Door == Door.None) continue;
+                    if (decision.Door == Door.FewerCores)
+                        (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (decision.Cost.Cores, decision.Cost.Cores, cost.Cores);
+                    room.Take(decision.Takes);
                     admittedAt[w.Id] = now;
                     var was = recorded[w.Id];
                     ends[w.Id] = ended[w.Id] == DateTime.MaxValue && was.AdmittedUtc is not null ? DateTime.MaxValue : was.AdmittedUtc is { } a ? now + (ended[w.Id] - a) * Admission.Stretch(w)

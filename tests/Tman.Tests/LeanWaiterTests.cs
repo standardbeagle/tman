@@ -234,7 +234,14 @@ public sealed class LeanWaiterTests : IDisposable
         var w = StartAt(program, ["run", "--name", "across", "--queue", "q", "--cores", "1", "--mem", "512m", "--", "touch", Path.Combine(_proj.Path, "across")]);
         await InLine(w);
         // a pass it starts from its path: before the first of them it has not read that path, and passes in process whatever is there
-        var mark = Directory.GetFiles(_home.Path, "*-gate.arb", SearchOption.AllDirectories).Single();
+        // (the pass marks the queue after it has written the waiter's note, so the note alone does not say that the mark is there)
+        string[] marks = [];
+        for (var i = 0; i < 200 && marks.Length == 0; i++)
+        {
+            marks = Directory.GetFiles(_home.Path, "*-gate.arb", SearchOption.AllDirectories);
+            if (marks.Length == 0) await Task.Delay(50);
+        }
+        var mark = Assert.Single(marks);
         var joined = File.GetLastWriteTimeUtc(mark);
         Store.TouchQueue(Admission.QueueKey("q"));
         for (var i = 0; i < 200 && File.GetLastWriteTimeUtc(mark) == joined; i++) await Task.Delay(50);
