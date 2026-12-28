@@ -85,7 +85,7 @@ tier "models-hold" {
   build "sh" "tests/Statewalk/models/class-ceiling-unprotected.sh"
   // class-ceiling-passes/children/config.kdl: the code's rules as guards, bad states reached by other actions; the script refuses an
   // unreachable action, then puts back each rule the reviews of #113 found broken, which must fail
-  statewalk "check" "tests/Statewalk/models/class-ceiling-passes.kdl"
+  statewalk "check" "tests/Statewalk/models/class-ceiling-passes.kdl" "--variants"
   statewalk "check" "tests/Statewalk/models/class-ceiling-children.kdl"
   statewalk "check" "tests/Statewalk/models/class-ceiling-config.kdl"
   statewalk "check" "tests/Statewalk/models/class-ceiling-charge.kdl"
