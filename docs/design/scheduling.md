@@ -3301,6 +3301,60 @@ runs, waiters, a hold and a reservation under way, and counts from times that th
 
 ---
 
+## 23. One design: real use decides, runs can be taken back, one line for all machines (28 December 2026)
+
+Sections 3 to 22 grew one rule at a time, each judged against the rules of its day. This section says what they add up to. Where it differs from them it is the one that counts;
+what it does not name stays. It is judged as a whole, against a scheduler that knows every size and length and may move and stop work for nothing.
+
+### 23.1 The rules
+
+1. **Room is what is free now, less a reserve.** The reserve is the growth that can come before anything can be taken back: one look of the watcher where runs can be paused, 2 minutes where they can only be stopped, the
+   whole growth where neither works. A run that has just started counts at what it is expected to need until it has shown what it takes. A booking is that expectation and the ceiling of a run, no longer a claim on room.
+   (Replaces the sum of growth still to come in §7; T1.)
+2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after
+   5 minutes paused, it is stopped, keeps what it proved, and is back at its old place with a larger booking; over the stop line with nobody paused or growing, one run is stopped all the same. The last clause is new:
+   without it a machine full of runs that no longer grow stays over its memory. While a run is paused the machine takes nothing new (INV-T1).
+3. **After a stop the machine is careful for a while.** It judges newcomers at their whole expected need and keeps the larger reserve. Sizes were wrong a moment ago, and the same sizes are about to start again.
+4. **One line for the fleet.** A run has a place by the time it joined, and keeps it wherever it goes. The line gives the order and nothing else: whether a run starts on a machine is decided by that machine's own tman, from
+   its own state. Of the machines with room it gets the one where it ends first.
+5. **One machine at a time is kept free for a large run.** A run that has waited past its time has the machine on which it can start first kept for it: what is expected to end before that may still start there. Everything
+   else runs on the others. A machine is kept only if the run fits there once all that ends has ended.
+6. **A run that has outgrown every machine ends with that reason.** It is not put back in line, where it would wait for ever and keep a machine free for nothing.
+7. **Public work may go to GitHub's machines** when it has waited longer than a start there takes (§21.3 has the limits; they stay).
+8. **Who only waits holds nothing.** An agent whose run is in line or running holds no agent slot; its run has room of its own.
+
+### 23.2 Who does what
+
+| Part | Where | What changes |
+|---|---|---|
+| Room, pause, stop, the careful spell | tman, on each machine | rules 1 to 3 and 6; `LineView.Decide` is the one place that decides |
+| The line of the fleet | fleet-run, on the hub | rules 4, 5 and 7: order, and to which machine a run is offered |
+| Results that survive a stop | testwalk, and the pytest runner of dev-setup | a run started again goes on from its notes (T3) |
+| Agent slots | BeagleTerm | rule 8 |
+| Why is there idle room? | fleet-run, asked by the automatic review | 23.4 |
+
+**The line needs no new service that a start depends on.** An offer is what fleet-run does today when it moves a run: it joins one machine's line, is admitted there or not, and leaves it before it joins the next. New is that the
+run brings its joining time along, so that its age counts everywhere, and that offers are made in one order. If the hub does not answer, a run joins the line of one machine and waits there as it did before: worse placed, never
+stuck. The hub keeps no room, and forgets nothing that matters: what it had offered is read from the machines. That is the answer to §17.1, which rejected a line that every admission depended on, under bookings that left nothing to gain.
+
+### 23.3 What must hold
+
+| Concern | Why it holds | Model |
+|---|---|---|
+| Starvation | Places go by age and are kept over a move and a stop; past its time a run has a machine kept; a run no machine can hold ends (rule 6) | `fleet-line.kdl`, `take-back.kdl` |
+| Fairness between projects and agents | Shares and head starts (§4) act on the place in line, which is now one line | those of §4 |
+| Inversion | A run that others wait for inside a booking is not paused or stopped (`OuterId`); one that holds a counted slot is stopped, never paused | `take-back.kdl` |
+| Backfill | Judged on the kept machine only, by expected ends (§6) | `backfill.kdl` |
+| Deadlock | One offer at a time, so nobody waits in two lines; a pause ends within 5 min whatever happens | `fleet-line.kdl` |
+| Promised start | A promise names a machine and is kept there; INV-R1 stays: nothing is stopped to give another its place | `promise` models of §15, `fleet-line.kdl` |
+| One run on one machine | A machine starts a run only from its own line, and the owner has left it before it joins another | `fleet-line.kdl` |
+
+### 23.4 One check from idle room to its cause
+
+`fleet-run why` answers one question: something waits that could run and a machine has idle room, so what stands between them? It follows the chain and stops at the first link that holds: a machine (memory in use, cores in use,
+disk, closed under pressure, kept for a large run), then the line (no offer made, pinned, no machine has the tools), then the backlog (no plan, a limit on agents, slots held by agents that wait), then the accounts (signed out,
+limit reached). Each answer names its owner and what removes it. What it may remove by itself is listed there; the rest becomes a notice. The automatic review asks this instead of a question per part.
+
 ## Appendix A. Evidence index
 
 | Claim | Source |
