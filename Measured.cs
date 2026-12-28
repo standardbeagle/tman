@@ -64,7 +64,9 @@ public static class Measured
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
         var growth = n + (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
-        var peak = RestPeak(r, age) ?? ShownCharge(r, age, n) ?? booked;
+        // never past its booking, as FreshClaim: a booking sized from what the work needs lies below the predicted peak, which counts shared
+        // memory once per process. Of 408 such runs on one runner (to 2026-12-25) 11 outgrew the booking, no more often than any other run
+        var peak = RestPeak(r, age) is { } ahead ? Math.Min(ahead, booked > 0 ? booked : ahead) : ShownCharge(r, age, n) ?? booked;
         return Math.Max(0, Math.Max(Math.Max(growth, peak), KeptMb(r, now)) - n);
     }
 

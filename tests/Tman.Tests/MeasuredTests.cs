@@ -359,6 +359,18 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal([2, 4, 6, 8, 10, 12, 14, 16, 18, 20], t);
     }
 
+    /// <summary>A booking sized below the predicted peak bounds the charge; a run that has outgrown it is charged its growth alone.</summary>
+    [Fact]
+    public void WhatARunMayStillAdd_IsNeverPastItsBooking()
+    {
+        var p = new History.Prediction { MemMb = 5800, MedianWallSeconds = 600 };
+        var r = Admitted("a", 2, 2816, TimeSpan.FromMinutes(2), need: 2293);
+        r.Prediction = p;
+        Assert.Equal(2816 - 2293, Measured.ToComeMb(r, T0));
+        r.MemNeedNowMb = 3000;
+        Assert.Equal(0, Measured.ToComeMb(r, T0));
+    }
+
     /// <summary>Each new bin started from the one before it, so of 4,971 filed curves none ever fell, and nothing past its peak was charged less.</summary>
     [Fact]
     public void TheCurve_FallsWithTheNeed_AndBridgesOnlyWhatNobodyRead()

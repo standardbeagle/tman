@@ -77,6 +77,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run past its memory peak is no longer charged that peak to its end.** The filed curve of what a run needs could only rise: each new stretch
+  started from the one before it. It falls now when the need does, so other runs may use the room. Curves filed before stay as they are.
+- **What a run may still add to its memory ends at its booking.** The measured room kept the predicted peak for it, which lies above a booking
+  sized from what the work needs, because it counts shared memory once per process.
 - **A run in line outlasts an update of tman.** A waiting run started its admission passes from whatever lay at tman's path; a broken or refusing file there kept it
   waiting until its queue-timeout. It now passes by itself once its own program is no longer there.
 - **An older and a newer tman no longer spoil each other's files.** Fields a tman does not know at the top of a waiting run's or a hold's record are written back as they were read, and
