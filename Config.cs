@@ -736,6 +736,8 @@ public static class Config
     /// `take-back "ask"` (<see cref="Switch.On"/>): the run is asked for it, and gets it again (<see cref="RoomFile"/>); nothing is stopped.
     /// `take-back "stop"`: that, and one that gives no answer is stopped, to go on later (<paramref name="TakeBackStops"/>, <see cref="StopOrder"/>).
     /// `take-back "pause"`: both, and before them a run that still grows is held still (<paramref name="TakeBackPauses"/>, <see cref="Tman.Pause"/>). There is no <c>on</c>.</param>
+    /// <param name="GrowthReserve">`growth-reserve 0.05`: where runs are paused when memory is short, measured admission keeps this share of the budget for
+    /// what all running work may still take, not the whole of what each may (<see cref="PressureState.GrowthReserve"/>). Null (`off`, or no line): the whole.</param>
     /// <param name="TakeBackRepos">`take-back-repos "mine" "other"`: the `repo` labels whose runs may be asked. Null (no line): none.</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
@@ -743,7 +745,7 @@ public static class Config
         Switch YoungCharge = Switch.On, TimeSpan? YoungChargeAfter = null, double? YoungChargeK = null,
         Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false, TimeSpan? SlipBudget = null,
         double? PromiseShare = null, Switch TakeBack = Switch.Observe, IReadOnlySet<string>? TakeBackRepos = null,
-        bool TakeBackStops = false, bool TakeBackPauses = false, IReadOnlySet<string>? NeverCapped = null);
+        bool TakeBackStops = false, bool TakeBackPauses = false, IReadOnlySet<string>? NeverCapped = null, double? GrowthReserve = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -766,9 +768,9 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "promise-share" or "measured" or "measured-margin" or "light"
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "promise-share" or "measured" or "measured-margin" or "growth-reserve" or "light"
                     or "cpu-capped" or "cpu-capped-not" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos"))
-            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back and take-back-repos"); continue; }
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, growth-reserve, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back and take-back-repos"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -842,6 +844,16 @@ public static class Config
                 {
                     MeasuredMargin = double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var m) && m >= Tman.Measured.MinMargin && m <= Tman.Measured.MaxMargin ? m
                         : throw new FormatException($"{where}: bad measured-margin \"{value}\": expected a share of the budget from {Tman.Measured.MinMargin} to {Tman.Measured.MaxMargin}, such as 0.1"),
+                };
+                continue;
+            }
+            if (child.Name == "growth-reserve")
+            {
+                switches = switches with
+                {
+                    GrowthReserve = value == "off" ? null
+                        : double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var g) && g >= Tman.Measured.MinMargin && g <= Tman.Measured.MaxMargin ? g
+                        : throw new FormatException($"{where}: bad growth-reserve \"{value}\": expected off, or a share of the budget from {Tman.Measured.MinMargin.ToString(System.Globalization.CultureInfo.InvariantCulture)} to {Tman.Measured.MaxMargin.ToString(System.Globalization.CultureInfo.InvariantCulture)}, such as 0.05"),
                 };
                 continue;
             }

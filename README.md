@@ -884,11 +884,17 @@ use, and ten runs waited on an idle machine. `measured` judges a waiter by the r
 scheduler {
     measured "observe"     // off (the default) | observe | on
     measured-margin 0.1    // the share of the budget kept free beyond the prediction (0.02 to 0.5)
+    growth-reserve "off"   // off (the default), or a share of the budget (0.05) for the growth of all running work together, below
     young-charge "on"      // on (the default) | observe | off: what a run nothing predicts may still add, below
     young-charge-after 5m  // how long it runs before what it has shown counts (at least 1m)
     young-charge-k 2.5     // how many times the most it has needed so far it may still reach (1 to 10)
 }
 ```
+
+`growth-reserve 0.05` works only on Linux, with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples. Without it the room is what is free less all that every running job may still take, though they
+seldom take it at once. A machine that holds a job still when memory gets short needs less for a start now: one reserve for all of them, and a margin of 15% at least, so that nothing is started only to be held. Jobs in their
+first minute still count in full. It only ever adds room: where the whole growth is less, that is kept. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
+watcher says in `pressure.json` that this machine holds jobs; where no watcher says so, the whole growth is kept, whatever the file has.
 
 ```
 free memory = budget − memory in use − Σ what admitted work may still add − margin × budget

@@ -3332,7 +3332,8 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 
 1. **Room is what is free now, less a reserve.** The reserve is the growth that can come before anything can be taken back: one look of the watcher where runs can be paused, 2 minutes where they can only be stopped, the
    whole growth where neither works. A run that has just started counts at what it is expected to need until it has shown what it takes. A booking is that expectation and the ceiling of a run, no longer a claim on room.
-   (Replaces the sum of growth still to come in §7; T1.)
+   (Replaces the sum of growth still to come in §7; T1.) *Where* means the machine, not the run: CI jobs and the user's own runs are never taken back, and are covered by the same reserve, for something else is. (`growth-reserve`,
+   beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
 2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after
    5 minutes paused, it is stopped, keeps what it proved, and is back at its old place with a larger booking; over the stop line with nobody paused or growing, one run is stopped all the same. The last clause is new:
    without it a machine full of runs that no longer grow stays over its memory. While a run is paused the machine takes nothing new (INV-T1).
@@ -3345,6 +3346,14 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 7. **Who only waits holds nothing.** An agent whose run is in line or running holds no agent slot; its run has room of its own.
 
 *Tried and left out.* After a stop, keeping the larger reserve and judging newcomers at their whole need: for 15 minutes it changes nothing that can be told from chance, for 60 it nearly doubles the waiting.
+
+*Tried and left out: the whole growth of what is never taken back.* Keeping it for CI jobs and holds beside the reserve is no safer (0 to 5 looks over a machine's memory, with it and without) and costs most of the gain: 67 h of waiting against 29 as
+recorded, 114 to 169 against 43 to 44 with sizes wrong, about 5,000 against 466 to 587 at twice the work.
+
+*Tried and left out: two lower limits of the reserve.* The largest single growth (a limit of T1, §21, which this replaces): 4 to 12% more waiting, 44 to 77% more at twice the work. A CI job whole for its first 10 minutes: 1.8 to 6 times
+the waiting. Neither is safer: a machine is over its memory in 0 to 2 looks without them, and in 0 to 33 with them.
+
+*Not built yet: judging a newcomer at 0.6 of its expected peak,* as the replay does. tman judges it at the whole. Replayed: 35 h against 29 as recorded, 53 to 59 against 43 to 44 with sizes wrong, about 1,000 against 466 to 587 at twice the work.
 
 *Tried and left out: turns between agents.* Each further waiting run of one agent stands as if it had joined 30 to 180 s after that agent's last, and a machine is kept only for the first of them. The case: 28 December, one agent joins 25 runs of
 4 cores and 4 GB within 20 minutes. Replayed with four such floods, turns change nothing that can be told from chance, also at twice the load. What helps is the rest of the design: of the runs that join in the two hours after a flood began, one in ten waits

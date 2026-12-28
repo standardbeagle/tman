@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A machine that holds runs still can keep less memory free for growth.** `growth-reserve 0.05`, off by default: one reserve for all running work instead of the sum of what each
+  run may still take, for a start now; expected starts keep the whole. Only with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples.
 - **When memory is short, a run that still grows can be held still.** `take-back "pause"`, off by default, Linux only, for the repositories `take-back-repos` lists: it goes on when memory
   is enough again, after 5 minutes at the latest, and is not ended for it. An older tman's runs are never held. README has who is held and who is not.
 - **`tman run --line-since <time>` keeps a run's place when it moves to another machine.** Its age counts in the new line as well. It stands behind the run the machine is

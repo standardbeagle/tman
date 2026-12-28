@@ -126,6 +126,14 @@ static class TakeBack
         }
     }
 
+    /// <summary>
+    /// Whether this machine holds runs still when memory gets short: set to, with the gates that keep new work out meanwhile, a repository whose
+    /// runs it may hold, and samples to see which of them grows. Whether a single run can be held shows only when it is tried.
+    /// </summary>
+    internal static bool HoldsRuns(Config.Switches on) =>
+        OperatingSystem.IsLinux() && on is { TakeBack: Config.Switch.On, TakeBackPauses: true, Pressure: Config.Switch.On, Floor: Config.Switch.On, TakeBackRepos.Count: > 0 }
+        && on.Samples != Config.Switch.Off;
+
     /// <summary>Whether this machine may ever pause this run: it pauses, and the run is an agent's of a listed repository, as for the asking, also a build's or a lint's.</summary>
     internal static bool MayEverBePaused(RunRecord r, Config.Switches on) =>
         on is { TakeBack: Config.Switch.On, TakeBackPauses: true } && !r.IsNested && Label(r, "by") == "agent" && Label(r, "kind") is "test" or "ci" or "build" or "lint"

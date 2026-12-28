@@ -99,6 +99,13 @@ public sealed class PressureState
     /// <summary>The runs that stand still now (<see cref="Pause"/>), read anew at each look. While there is one nothing starts by measured room (INV-T1).</summary>
     public List<string> Paused { get; set; } = [];
 
+    /// <summary>
+    /// The share of the budget that is enough for the growth of all running work, because this watcher holds a run still when memory gets short
+    /// (`growth-reserve`); null where it does not. Said by whoever would do it: an older watcher, or none, leaves it out, and then the whole
+    /// growth is kept.
+    /// </summary>
+    public double? GrowthReserve { get; set; }
+
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
 
@@ -387,6 +394,7 @@ public sealed class Watcher : IDisposable
         if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
+        s.GrowthReserve = TakeBack.HoldsRuns(switches) ? switches.GrowthReserve : null;
 
         var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
         var cpu = s.Cpu ? "this machine is switching between threads more than it works" : peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
