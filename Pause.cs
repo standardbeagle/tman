@@ -136,16 +136,19 @@ static class Pause
         return true;
     }
 
-    /// <summary>Whether <paramref name="pid"/> has a file of tman's store open under a lock.</summary>
+    /// <summary>
+    /// Whether <paramref name="pid"/> has a file of tman's store open under a lock. Asked of the open file (<c>fdinfo</c>), not of
+    /// <c>/proc/locks</c>: that names who took the lock, which may have ended and left it to a child.
+    /// </summary>
     static bool HoldsAStoreLock(int pid)
     {
-        var mark = pid.ToString(CultureInfo.InvariantCulture);
-        // "1: FLOCK ADVISORY WRITE 1234 fd:01:5678 0 EOF"; one that waits for a lock has "->" as its second field and holds nothing
-        if (!File.ReadLines("/proc/locks").Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Any(f => f.Length > 4 && f[1] != "->" && f[4] == mark))
-            return false;
         var root = Path.GetFullPath(Store.Root) + "/";
         foreach (var fd in Directory.EnumerateFileSystemEntries($"/proc/{pid}/fd"))
-            try { if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith(root, StringComparison.Ordinal)) return true; }
+            try
+            {
+                if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith(root, StringComparison.Ordinal)
+                    && File.ReadLines($"/proc/{pid}/fdinfo/{Path.GetFileName(fd)}").Any(l => l.StartsWith("lock:", StringComparison.Ordinal))) return true;
+            }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return false;
     }
