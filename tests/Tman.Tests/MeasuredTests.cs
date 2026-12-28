@@ -69,6 +69,32 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
+    public void WhatTheHostDoesNotShowYetOfAStartingRun_IsNotFree_BesideASettledRunEither()
+    {
+        // four of the nine cores in use are the settled run's; the host's sample is from before the build used its five
+        var settled = Admitted("s", 4, 1000, TimeSpan.FromMinutes(10), curCores: 4);
+        var build = Admitted("b", 6, 1000, TimeSpan.FromSeconds(50), curCores: 5);
+        var hold = Admitted("h", 0, 0, TimeSpan.FromSeconds(50), curCores: 3);
+        hold.Hold = true;   // never sampled for its cores: whatever stands there counts as nobody's
+        var queue = new NamedQueue("q", Cores: 12, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
+        Measured.Room RoomAt(double busy) => Measured.RoomOf(queue, [settled, build, hold], Calm(), new Host.Usage(busy, 2000), 0.1, T0);
+        Assert.Equal((6d, 6d, 2d), (RoomAt(4).ToComeCores, RoomAt(4).StartingCores, RoomAt(4).FreeCores));
+        Assert.Equal((1d, 2d), (RoomAt(9).ToComeCores, RoomAt(9).FreeCores));
+        // a settled run that uses more than the host shows is not charged for it: only what is starting is
+        Assert.Equal(6, RoomAt(0).ToComeCores);
+    }
+
+    [Fact]
+    public void AServiceStartedAgain_IsChargedItsCoresLikeANewRun()
+    {
+        var service = Admitted("s", 4, 1000, TimeSpan.FromHours(1), curCores: 0.5);
+        service.Service = true;
+        Assert.Equal(0, Measured.ToComeCores(service, T0));
+        (service.StartedUtc, service.Supervised) = (T0.AddSeconds(-20), new Supervised { Restart = ServiceKeeper.Always, Restarts = 1 });
+        Assert.Equal(3.5, Measured.ToComeCores(service, T0));
+    }
+
+    [Fact]
     public void AFreshRunWithAPrediction_MayTakeItsPredictedPeak_NotAFloorBookedOverIt()
     {
         var r = Admitted("a", 4, 6144, TimeSpan.FromSeconds(10), need: 150, p: new History.Prediction { MemMb = 1280 });
@@ -389,6 +415,25 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(2816 - 2293, Measured.ToComeMb(r, T0));
         r.MemNeedNowMb = 3000;
         Assert.Equal(0, Measured.ToComeMb(r, T0));
+        // one that booked nothing has no booking to end at
+        r.AdmittedMemMb = 0;
+        Assert.Equal(5800 - 3000, Measured.ToComeMb(r, T0));
+    }
+
+    [Fact]
+    public void TheCurve_KeepsTheMostOfEachStretch()
+    {
+        long need = 0;
+        var s = new RunSampler(_ => new RunSampler.Look(need, From: "cgroup"));
+        var r = Admitted("a", 4, 5000, TimeSpan.Zero);
+        for (var t = 0; t < 1000; t++)
+        {
+            need = t is >= 320 and < 380 && t % 2 == 0 ? 4000 : 400;   // the last sample of every stretch is a low one
+            s.Tick(r, t);
+        }
+        r.WallSeconds = 1000;
+        s.Finish(r);
+        Assert.Equal([400, 400, 400, 4000, 400, 400, 400, 400, 400, 400], r.MemNeedCurve!);
     }
 
     /// <summary>Each new bin started from the one before it, so of 4,971 filed curves none ever fell, and nothing past its peak was charged less.</summary>

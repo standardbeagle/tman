@@ -194,9 +194,9 @@ public static class Measured
         return Starting(r, now) ? booked - CountedCores(r, now) : 0;
     }
 
-    /// <summary>True while a run is too new, or not yet sampled, for the host's busy cores to show what it takes.</summary>
+    /// <summary>True while a run, or a service since it was last started again, is too new, or not yet sampled, for the host's busy cores to show what it takes.</summary>
     static bool Starting(RunRecord r, DateTime now) =>
-        !r.Hold && (r.CurrentCores is null || (r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero) < Warmup);
+        !r.Hold && (r.CurrentCores is null || WorkedFor(r, now) < Warmup);
 
     /// <summary>The part of a starting run's booking its own samples already show in use.</summary>
     static double CountedCores(RunRecord r, DateTime now) =>
@@ -234,8 +234,10 @@ public static class Measured
         {
             (room.ReserveMb, room.ReserveCores) = (reserve?.MemMb ?? 0, Math.Round(reserve?.Cores ?? 0, 2));
             (room.InUseMb, room.BusyCores) = (Math.Max(0, h.MemMb - room.ReserveMb), Math.Round(Math.Max(0, h.Cores - room.ReserveCores), 2));
-            // the host's sample may be older than the runs' own: what they use and it does not show yet is still to come, not free
-            var unseen = Math.Round(Math.Max(0, mine.Sum(r => CountedCores(r, now)) - room.BusyCores), 2);
+            // the host's sample may be older than the runs' own: what starting runs use and it does not show yet is still to come, not free. The
+            // settled runs' use is in it already, so theirs is taken off first; load that is not ours can still hide some of the gap
+            var (starting, settled) = (mine.Sum(r => CountedCores(r, now)), mine.Where(r => !r.Hold && !Starting(r, now)).Sum(r => r.CurrentCores ?? 0));
+            var unseen = Math.Round(Math.Clamp(starting + settled - room.BusyCores, 0, starting), 2);
             (room.ToComeCores, room.StartingCores) = (Math.Round(room.ToComeCores + unseen, 2), Math.Round(room.StartingCores + unseen, 2));
             room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
