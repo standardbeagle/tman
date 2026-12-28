@@ -133,6 +133,43 @@ public class BackfillTests
     }
 
     [Fact]
+    public void AServiceTakesNoSlotOfAYoungWaiterThatStartsByTheMeasuredRoomAlone()
+    {
+        var slots = Box with { Slots = 2 };
+        var hold = Run("a", 4, 14 * 1024, admittedMinutes: 8);
+        hold.Hold = true;
+        var head = Run("h", 4, 16 * 1024, waitedMinutes: 3);
+        head.AdmittedSlots = 2;
+        var service = Run("svc", 2, 4 * 1024);
+        service.Service = true;
+        var soon = Now.AddMinutes(1);
+        bool Judge(int taken)
+        {
+            service.AdmittedSlots = taken;
+            return Admission.Admits(service, slots, Admission.CostOf(service), false, [hold, head, service], [hold], null, null, (_, _) => soon);
+        }
+        Assert.False(Judge(1));
+        Assert.True(Judge(0));
+    }
+
+    [Fact]
+    public void AServiceDelaysNoYoungWaiter_WhoeverDrainsTheQueueBehindIt()
+    {
+        var running = Run("a", 4, 14 * 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 900);
+        var first = Run("h", 4, 16 * 1024, waitedMinutes: 3);
+        var reserves = Run("r", 2, 11 * 1024, waitedMinutes: 2);
+        reserves.Reserve = true;
+        bool Judge(RunRecord who) => Admission.Admits(who, Box, Admission.CostOf(who), false, [running, first, reserves, who], [running], null);
+        var wide = Run("wide", 2, 9 * 1024, medianSeconds: 40, wallSeconds: 48);
+        Assert.True(Judge(wide), "a short run ends before either could start");
+        wide.Service = true;
+        Assert.False(Judge(wide), "it fits beside the reservation, not beside the first in line");
+        var small = Run("small", 2, 8 * 1024);
+        small.Service = true;
+        Assert.True(Judge(small));
+    }
+
+    [Fact]
     public void AServicePassesAYoungWaiterThatHasNoProjectedStart()
     {
         var hold = Run("a", 4, 14 * 1024, admittedMinutes: 8);   // it stays, so nothing says when the head starts, and nothing can delay that

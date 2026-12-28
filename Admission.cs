@@ -497,7 +497,7 @@ public static class Admission
             var here = new RunRecord
             {
                 Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc, Labels = run.Labels,
-                AdmittedSlots = a.Slots, Hold = run.Hold, HeldRunning = run.HeldRunning, WithinRun = run.WithinRun,
+                AdmittedSlots = a.Slots, Hold = run.Hold, Service = run.Service, HeldRunning = run.HeldRunning, WithinRun = run.WithinRun,
             };
             var admittedHere = AdmittedRuns(a.Name, records).Where(r => r.Id != run.Id).ToList();
             if (!Admits(here, queue, new AdmissionCost(0, 0, a.Slots), false, records, admittedHere, null)) return a.Name;
@@ -1020,6 +1020,8 @@ public static class Admission
                     bool MovesTheStartOf(RunRecord? w) =>
                         w is not null && StartsOf(candidate, w, admitted, outside, queue, now, measuredStart) is { Alone: not null, Kept: false };
                     var drainers = earlier.Where(o => Drains(o) || measured is not null && !ownWork && IsJobHold(o)).ToList();
+                    // whoever drains behind it: the loop below asks only for those
+                    if (candidate.Service && !drainers.Contains(first) && (MovesTheStartOf(first) || MovesTheStartOf(AtFewestCores(first, queue)))) return false;
                     if (drainers.Count > 0)
                     {
                         PassNote? note = null;
@@ -1047,8 +1049,7 @@ public static class Admission
                         t_passNote = note;
                         t_passWhy = note!.Rule == "ends-first" ? "it ends before the first of them can start" : "the first of them starts no later with it running";
                     }
-                    else if (candidate.Service ? MovesTheStartOf(first) || MovesTheStartOf(AtFewestCores(first, queue))
-                        : BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
+                    else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
                         return false;
                 }
             }
@@ -1874,7 +1875,7 @@ public static class Admission
         var booked = Booked(admitted);
         var measured = measuredStart?.Invoke(head, null);
         // slots are never measured: a newcomer that takes one the head may need is judged by the bookings
-        if (booked is null && (measured is null || CompetesForSlots(head, CostOf(candidate), queue))) return (null, null, false);
+        if (booked is null && (measured is null || CompetesForSlots(head, CostOf(candidate), queue))) return (measured, null, false);
         // a hold is projected never to end; its labels say on which surface it takes its memory
         var stays = new RunRecord
         {
