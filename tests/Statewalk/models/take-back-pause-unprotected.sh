@@ -34,13 +34,19 @@ variant not-looked-at-again no-lock-is-left-held \
 variant older-tman-held somebody-can-end-it \
   'time is Within and knows is New' \
   'time is Within'
-# the watcher alone ends a pause, and it died
-variant nobody-else-ends-it deadlock \
-  'requires "own is Up and knows is New and mark is Set and time is Over"' \
-  'requires "own is Up and own is Gone"'
 # the sweep kills the tree and looks no further
 variant swept-while-held an-ended-run-is-not-held \
   'move from="Runs" to="Ended" {
             effect machine="Kernel" from="Held" to="Free"' \
   'move from="Runs" to="Ended" {'
+# the watcher alone ends a pause, and it died. The run's own tman lives on in this one, or its death would be the way out
+whole=$model
+model=$tmp/lives-on.kdl
+python3 -c 'import sys; s=open(sys.argv[1]).read(); t="action \"ownTmanDies\" environment=#true {\n        requires \"run is Runs\""; assert s.count(t)==1; open(sys.argv[2],"w").write(s.replace(t,t.replace("is Runs","is Ended")))' "$whole" "$model"
+if ! statewalk check "$model" --out "$tmp/out-lives-on" >/dev/null 2>&1; then
+  echo "take-back-pause-unprotected: lives-on: must pass with every rule in place" >&2; failed=1
+fi
+variant nobody-else-ends-it deadlock \
+  'requires "own is Up and knows is New and mark is Set and time is Over"' \
+  'requires "own is Up and own is Gone"'
 exit $failed
