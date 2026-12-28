@@ -141,3 +141,49 @@ jobs:
           if [ "${{ runner.os }}" = "Linux" ] && grep -q 'TMAN_SEAMS_DIR' < <(LC_ALL=C strings -a -el "$BIN"); then
             echo "::error::the published tman carries the statewalk seams (TMAN_SEAMS_DIR)"; exit 1
           fi
+      - name: installed over a running tman.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tests/CrossVersion/installer.ps1 bin/Release/net10.0/${{ matrix.rid }}/publish/tman.exe
+      - name: installed over a running tman.exe, by Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: tests/CrossVersion/installer.ps1 bin/Release/net10.0/${{ matrix.rid }}/publish/tman.exe
+
+  # This build and each of the two newest releases on one store, swapped back and forth at one path while small runs sleep, wait, are held and
+  # are reserved: red when a change breaks what docs/design/scheduling.md §22 promises to a machine that is updated under way.
+  cross-version:
+    needs: landed
+    if: ${{ !cancelled() && !inputs.mac_only && needs.landed.outputs.checked != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: install linux AOT prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - name: this build, and the two newest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dotnet publish tman.csproj -c Release -r linux-x64 --self-contained --nologo -v q -p:Version=99.0.0-ci -o .statewalk/xver/new
+          tests/CrossVersion/published.sh .statewalk/xver > .statewalk/xver/releases
+          cat .statewalk/xver/releases
+          [ "$(wc -l < .statewalk/xver/releases)" = 2 ]
+      - name: swapped while work runs
+        run: |
+          rc=0
+          while read -r old; do tests/CrossVersion/swap.py --old "$old" --new .statewalk/xver/new/tman || rc=1; done < .statewalk/xver/releases
+          exit $rc
+      - name: runs that wait in two queues
+        run: |
+          rc=0
+          while read -r old; do OLD=$old NEW=.statewalk/xver/new/tman bash tests/CrossVersion/xver.sh || rc=1; done < .statewalk/xver/releases
+          exit $rc
+      - name: installed over a running tman
+        run: |
+          rc=0
+          while read -r old; do OLD=$old NEW=.statewalk/xver/new/tman tests/CrossVersion/installer.sh || rc=1; done < .statewalk/xver/releases
+          exit $rc

@@ -5,7 +5,7 @@ namespace Tman;
 
 public static partial class Program
 {
-    static string Version
+    internal static string Version
     {
         get
         {
@@ -25,6 +25,7 @@ public static partial class Program
             // before the store is touched: help must neither create ~/.tman nor need it writable
             if (Help.Requested(argv) is { } topic) return PrintHelp(topic);
             Store.EnsureDirs();
+            Arbiter.NoteOwnProgram();
 
             var cmd = argv[0];
             var rest = argv[1..];
@@ -47,6 +48,7 @@ public static partial class Program
                 case "start-now": return CmdStartNow(rest);
                 case "release": return CmdRelease(rest);
                 case "watch": return await CmdWatch(rest);
+                case "swap": return Swap.Cmd(rest, Environment.ProcessPath);
                 // started by a waiting run, never by a person: one admission pass for a queue's line
                 case Arbiter.Command: return Arbiter.Cmd(rest);
                 case "--version" or "-v": Console.WriteLine($"tman {Version}"); return 0;

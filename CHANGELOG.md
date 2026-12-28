@@ -11,6 +11,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **`tman swap <file> [--at <path>]` replaces tman while runs go on.** It puts the new program in place by a rename, with `--windows` the one on the Windows side of the same machine too,
+  checks it against the live store, and puts the old one back when it does not know the runs or queues the old one knew. Only versions that cannot share a store need the runs to end,
+  and that is said with nothing changed (exit 75). `install.sh` and `install.ps1` install through it, so an update needs no idle moment; on Windows a running `tman.exe` no longer stops an install.
 - **`tman queue --json` says why there is no expected start.** Where `expectedStartAt` is null, on `probe` and on each waiter, `expectedStartUnknown` names what
   stands in the way: holds, services or idle runs without a known end, a closed or slowed machine, or load that is no run of tman's. The estimate is unchanged.
 - **A command that is stopped is asked first.** SIGTERM to its process tree, `--stop-grace` (10 s) to save and leave, then the kill as before: for `tman kill`,
@@ -74,6 +77,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run in line outlasts an update of tman.** A waiting run started its admission passes from whatever lay at tman's path; a broken or refusing file there kept it
+  waiting until its queue-timeout. It now passes by itself once its own program is no longer there.
+- **An older and a newer tman no longer spoil each other's files.** Fields a tman does not know at the top of a waiting run's or a hold's record are written back as they were read, and
+  the last readable machine config is kept per version, so a config only the newer one reads no longer leaves the older one's waiting runs without a queue definition.
 - **The expected start of a waiting run no longer counts the runs behind it.** `expectedStartAt` in `tman queue --json` took every other waiter to start first, and
   one without a history never to end, so it was often much too late or missing. It now counts the waiters ahead, one without a history for 5 minutes.
   Who starts when is unchanged.

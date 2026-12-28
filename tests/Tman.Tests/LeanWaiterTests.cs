@@ -49,9 +49,11 @@ public sealed class LeanWaiterTests : IDisposable
     /// <summary>A tman apphost run, its stderr collected as fleet-run collects it.</summary>
     sealed record Waiter(Process Proc, System.Text.StringBuilder Err);
 
-    Waiter Start(params string[] args)
+    Waiter Start(params string[] args) => StartAt(Apphost, args);
+
+    Waiter StartAt(string program, string[] args)
     {
-        var psi = new ProcessStartInfo(Apphost)
+        var psi = new ProcessStartInfo(program)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -189,6 +191,71 @@ public sealed class LeanWaiterTests : IDisposable
         // the waiter itself read the store for one pass only: the one it made as it joined
         Assert.Equal(1, Interlocked.Read(ref Admission.AttemptsForTest));
         Clear(record.Id);
+    }
+
+    [UnixFact("starts a shell script as the pass")]
+    public async Task APassWhoseProgramIsReplacedAsItStarts_IsMadeInTheWaitersOwnProcess()
+    {
+        var refuses = Path.Combine(_proj.Path, "refuses");
+        File.WriteAllText(refuses, "#!/bin/sh\nexit 64\n");
+        File.SetUnixFileMode(refuses, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        // still the program at its path: its failure is the pass's
+        Arbiter.PassHost = () => [refuses];
+        Assert.Equal(Arbiter.Outcome.Failed, await Arbiter.RunPass("q", null, default));
+
+        // there when it was looked at, another one by the time it had failed
+        var looks = 0;
+        Arbiter.PassHost = () => looks++ == 0 ? [refuses] : null;
+        Assert.Equal(Arbiter.Outcome.Done, await Arbiter.RunPass("q", null, default));
+    }
+
+    [Fact]
+    public void APassInTheWaitersOwnProcess_ThatFails_DoesNotEndTheWaiter()
+    {
+        Assert.Equal(Arbiter.Outcome.Failed, Arbiter.InProcess("q", () => throw new KnownError("another run's record cannot be written", [], Runner.ExitStoreUnwritable)));
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.InProcess("q", () => Arbiter.Outcome.Done));
+    }
+
+    /// <summary>
+    /// The file a waiter was started from is known by its length and its time. One that differs in either is another program, and the waiter passes by
+    /// itself. One that differs in neither is taken for its own: that it is then started, and refuses, shows that a waiter does pass through its file.
+    /// </summary>
+    [UnixTheory("runs a real tman apphost and replaces it while its run waits")]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AWaiter_WhoseProgramIsReplacedByOneThatCannotPass_IsStillAdmitted(bool sameLength, bool sameTime)
+    {
+        using var installed = new TempDir();
+        foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "*tman*")) File.Copy(file, Path.Combine(installed.Path, Path.GetFileName(file)));
+        var program = Path.Combine(installed.Path, "tman");
+        Occupy("occupy000001", cores: 1, memMb: 1024);
+        var w = StartAt(program, ["run", "--name", "across", "--queue", "q", "--cores", "1", "--mem", "512m", "--", "touch", Path.Combine(_proj.Path, "across")]);
+        await InLine(w);
+        // a pass it starts from its path: before the first of them it has not read that path, and passes in process whatever is there
+        var mark = Directory.GetFiles(_home.Path, "*-gate.arb", SearchOption.AllDirectories).Single();
+        var joined = File.GetLastWriteTimeUtc(mark);
+        Store.TouchQueue(Admission.QueueKey("q"));
+        for (var i = 0; i < 200 && File.GetLastWriteTimeUtc(mark) == joined; i++) await Task.Delay(50);
+        Assert.NotEqual(joined, File.GetLastWriteTimeUtc(mark));
+
+        var own = new FileInfo(program);
+        const string refuses = "#!/bin/sh\nexit 64\n";
+        File.WriteAllText(program + ".next", sameLength ? refuses.PadRight((int)own.Length, '\n') : refuses);
+        File.SetLastWriteTimeUtc(program + ".next", sameTime ? own.LastWriteTimeUtc : own.LastWriteTimeUtc.AddMinutes(1));
+        File.SetUnixFileMode(program + ".next", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.Move(program + ".next", program, overwrite: true);
+        Clear("occupy000001");
+
+        if (sameLength && sameTime)
+        {
+            for (var i = 0; i < 600 && !Text(w).Contains("failed (exit 64)"); i++) await Task.Delay(50);
+            Assert.Contains("the admission pass for queue 'q' failed (exit 64)", Text(w));
+            return;
+        }
+        Assert.Equal(0, await Exit(w, TimeSpan.FromSeconds(30)));
+        Assert.True(File.Exists(Path.Combine(_proj.Path, "across")));
     }
 
     [UnixFact("runs real tman apphosts")]

@@ -190,6 +190,7 @@ Every policy below applies one of these.
 | 13 | Prediction | E1–E6 | INV-E1 | `sizes.kdl` | `tman-replay predict`, capped-stretch | 19 |
 | 14 | Observability, control | O1–O5 | INV-O1, O2 | admission models | recorded (reason breakdown), alert-replay | 3, 9, 13 |
 | 15 | Promises | PM1–PM8, PM3a | INV-P1..P5 | `promise.kdl` | promises, promise-behind-hold, two-promises | 2 |
+| 22 | Two versions on one machine | V1–V5 | INV-V1..V6 | `swap.kdl` | — (`tests/CrossVersion/swap.py`, real programs) | — |
 
 ---
 ## 2. Prior work this replaces or keeps
@@ -3230,6 +3231,73 @@ age it had, and a later run passes it as it would any waiter of that age (INV-S2
 
 The 32-core machine already compresses what it swaps (zswap with zstd): on 25 December 907 MB of pages lay in 192 MB of RAM. A zram device would compress the same pages a second time, so it is not added.
 What limits a freeze is the 8 GB swap file itself, because every compressed page also needs a place there. If the net shows that it runs full, a second swap file is added and removed at run time. Until then a run that would not fit is stopped, with its results kept.
+
+---
+
+## 22. Two versions on one machine
+
+**Rule.** An update or a changed setting needs no drain, no idle moment, no paused queue, and ends no run. What is under way ends with the tman and the settings it
+began with, what starts afterwards has the new ones, and both live with each other until the last of the old is gone.
+
+**Now.** A tman is one process per run. Nothing central is replaced: at a swap the file at tman's path changes, and every process already started keeps the program it was
+started from. So for as long as the longest run of the old tman, two versions read and write one store.
+
+### 22.1 What they share, and what becomes of it at a swap
+
+| Shared | Who writes it | At a swap |
+|---|---|---|
+| **A running run's record** | its own tman, whole, at every heartbeat | stays its own tman's. The other counts its cores, memory and slots as booked, and may ask it to end |
+| **A waiting run's record, its place in line** | its own tman and whichever tman passes for the line, under the queue's gate | the place is `queuedAt` with the head starts, and is in the record. The run keeps its place whoever passes |
+| **A reservation** | the pass, on the record of the run that has it | in the record (`reservedAt`): either version's pass keeps later runs behind it |
+| **A hold** | any tman that hands over, releases or sweeps it; no process need be there | stays booked. Whoever releases it does so by the record |
+| **The gate, the election, bucket and record locks** | the operating system, by file | names and meaning are the same in both; one pass at a time, of either version |
+| **What a waiter starts its pass from** | the installer | its own program while that is at its path, else itself in process (`Arbiter.DefaultPassHost`): never what was put there since |
+| **`tman.kdl` and `tman.d`** | the user | read again at each decision. A setting a tman does not know is ignored with a warning; a value it cannot read leaves its waiters on the last config that it could |
+| **That last good config** | each pass, a file per queue **and version** (`LiveQueue.LastGoodPath`) | a waiter falls back to the latest copy that its own tman can read, whoever kept it |
+| **Side files of a run** (`kill`, `starting`, `releasing`, hold use, room, stop and restart requests) | either | small texts; a word the reader does not know is skipped |
+| **Host load, the machine's gate, the other surface's store** | the Linux and the Windows tman of one machine | the same rule: each reads the other's records as an other version's. The two sides may be swapped apart |
+
+### 22.2 The compatibility rule
+
+- **V1. How far back.** A tman shares a store with the two newest published releases, in both directions. CI runs every change beside them (`cross-version` in `ci.yml`) and is
+  red before the merge when they do not get on.
+- **V2. What a record change needs.** A new field may be added at any time if a tman that does not know it books, orders and ends the run as well as before, and if the run
+  survives that the field is lost. From 0.30 a tman writes the fields it does not know back as it read them (`RunRecord.Unknown`); 0.28 and 0.29 drop them, and every version drops what is new
+  inside a field it knows (`Waiting`, `Caps`). So what must not get lost is a field of the record itself, and only once those two are out of V1's reach. A **running** run's record is
+  saved by its own tman from memory, at every heartbeat and in every version: what another tman has to tell it always goes into a side file.
+- **V3. What must not be read by an older tman** gets a schema of its own, only for as long as it must not (`JointWaitingSchema`): an older one leaves such a record alone. It must be one that both releases of V1 leave
+  alone or know, and a run may only be in it while it books nothing.
+- **V4. A field, a file name or a lock is never given another meaning.** The new meaning gets a new name.
+- **V5. A waiter's pass is made by the program the waiter is.** Nothing says that another one at its path can.
+
+**Invariants.** **INV-V1** (never-overbooked): what is admitted stays within the budget whichever version made the passes. **INV-V2** (a-reservation-keeps-its-place). **INV-V3** (a-swap-ends-no-run).
+**INV-V4** (a-waiter-can-always-pass): no waiter depends on what is at tman's path. **INV-V5** (a-newer-tmans-field-stays). **INV-V6** (an-older-waiter-keeps-a-config-it-reads).
+
+**Verified by.** `swap.kdl`, with six variants that must fail; three of them are what 0.29 did (V5, V2 and the kept config). `tests/CrossVersion/swap.py` swaps this build and a release at one path, 20 times, with
+runs, waiters, a hold and a reservation under way, and counts from times that the jobs write themselves.
+
+**Falls short.**
+- *A rule only the newer tman has* does not hold while an older tman's waiter passes: 0.29 does not know `promise-share`, so a run that reserves by its size may be passed in such a
+  pass. It is the older rule, not a broken one; it ends with the last old waiter.
+- *A waiter of 0.28 or 0.29* still starts its passes from its path. A new tman there makes them; a broken file there keeps it waiting until a tman is back.
+
+### 22.3 The swap itself
+
+`tman swap <file> --at <path>` (`Swap.cs`), which the installers use, asks nobody to be idle:
+
+1. The new program is copied beside the old one and must say its version. Until here nothing has changed.
+2. The old one is copied aside, and the new one renamed over it, so at no moment is there no tman. The Windows side of the machine is replaced in the same swap when it is given.
+3. The new one is asked for what the old one answered a moment before: the live runs, the queues, the config's errors. Then it carries one small run through the store, unless the old one cannot either.
+4. When it does not know what the old one knew, every side is put back, and the exit is 1. When it does, the copy becomes `tman.previous`, the way back.
+
+**INV-V7** (what-stays-was-checked, undone-on-every-side). **Verified by** `swap-command.kdl` and `SwapTests`.
+
+### 22.4 When a stop cannot be avoided
+
+- *A change that breaks V2 to V4 on purpose.* The release raises `Swap.OldestShared`. `tman swap` asks the newer of the two programs for it, and only when the other is older **and** runs are
+  under way does it refuse (exit 75, nothing changed) and ask for them to end. No release has needed it.
+- *Windows does not replace a program that runs.* It is renamed aside and the new one renamed in, so for the moment between the two a new `tman` is not found. Runs under way do not notice.
+- *The npm, PyPI and PowerShell Gallery packages* are put in place by their package managers, not by `tman swap`: nothing is checked or put back there. The rules above hold for them all the same.
 
 ---
 

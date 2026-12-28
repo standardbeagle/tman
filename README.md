@@ -57,8 +57,16 @@ signal counter in `native/`:
 git clone https://github.com/standardbeagle/tman
 cd tman
 dotnet publish -c Release -r linux-x64   # or win-x64, osx-arm64, linux-arm64
-cp bin/Release/net10.0/*/publish/tman ~/.local/bin/
+t=$(echo bin/Release/net10.0/*/publish/tman) && $t swap $t --at ~/.local/bin/tman   # a `cp` over a tman that runs is refused
 ```
+
+**Updating** needs no idle machine: run the installer again, or put a file in place yourself. Runs end with the tman they began with, the next
+one has the new one, and both share one store meanwhile. Once in place the new tman is checked against the live store, and the old one put back when it fails:
+```sh
+tman swap ./tman-new                     # over this tman; --at <path> names another
+tman swap ~/.local/bin/tman.previous     # the way back
+```
+A tman before 0.30 has no `swap`. Let the new one do it: `./tman-new swap ./tman-new --at ~/.local/bin/tman`.
 
 Prebuilt binaries are attached to every [GitHub release](https://github.com/standardbeagle/tman/releases) for linux-x64, linux-arm64, win-x64, osx-arm64, and osx-x64.
 
@@ -88,6 +96,7 @@ tman init --shims --gitignore
 | `tman init [--shims] [--gitignore]` | scaffold `.tman.kdl` + shims (aliases it cannot detect are left commented out, so `./test` fails loudly instead of faking a pass); shims are named after the aliases in the config on disk, so re-running it in a project that already has one shims that file's aliases; `--gitignore` ignores `.tman/` and the shims, and skips an alias whose name is already a directory, so `/test` never hides a `test/` tree |
 | `tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--label K=V]... [--wait [--queue-timeout T] [--json]]` | book the cost of work another program started into a machine queue, for as long as it lives, so a client such as an agent runner reserves admission without tman knowing what the work is. Without `--pid`, the hold lasts until it is killed (Ctrl+C). With `--wait` it returns once admitted, printing the hold's id, and the hold lives on with no tman process until its owner (`--pid`, else the calling process) exits or it is released — see [Holds](#holds). The queue defaults to the machine's `default`. Labels work as on `tman run` |
 | `tman hold transfer <hold-id>... --to <pid> [--from <pid>]` | hand an admitted `--wait` hold to another owner process without giving its booking back, so no waiter can take it in between; `--from <pid> --to <pid>` moves every hold that pid owns — see [Holds](#holds) |
+| `tman swap <file> [--at <path>] [--windows <file.exe> --windows-at <path.exe>]` | put another tman in place while runs go on, on the Windows side of the same machine too; it is checked against the live store, and the old one is put back when the check fails (exit 1). See [Install](#install) |
 | `tman release <hold-id>... [--force] [--reason <text>]` | give a hold's booking back: it ends `released` (exit status 0), not killed. Refuses a run (`tman kill` ends those), and a hold that still pays for work: runs nested under it or that are its work, running, starting, or on the physical-host peer, or a peer whose store does not answer. `--force` releases it anyway and names the work left running unbooked |
 | `tman watch --json [--queue <name>] [--label K=V]...` | the run store as an NDJSON stream of changes — admissions, waits, exits, holds, budget — until Ctrl+C; see [Reports for another program](#reports-for-another-program) |
 | `tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N]` | each machine queue as admission sees it: budget, admitted runs and what they book, unattributed host load, what is free, the line in order, and whether a run costing `--cores`/`--mem` (default: the queue's `cores-default`/`mem-default`) arriving now would be admitted at once — the queue's own rule, not a copy. `--label` narrows the entries, never the totals. `--json`: see [Reports for another program](#reports-for-another-program). An alias named `queue` is reached with `tman run --alias queue` |
@@ -392,8 +401,8 @@ admission is released; a runner that died is reaped by the ordinary sweep.
 
 The slot-counting form (`max-parallel`) is **replaced, not kept**: a machine queue that still writes
 it is refused, naming the file, the queue, and the `cores`/`mem` form to write, because no single
-`~/.tman/tman.kdl` works on both this version and the last. Rewrite the machine config's queues
-before installing this build.
+`~/.tman/tman.kdl` works on both sides of that change (0.7.0). Coming from a tman older than that,
+rewrite the machine config's queues before you install; from 0.7.0 on there is nothing to rewrite.
 
 Any project then joins it by name, with `tman run --queue compile -- cargo build` or from an alias:
 

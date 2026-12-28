@@ -310,6 +310,25 @@ public static class Help
             exit: 0; 1 when a run was not restarted (not a service, still queued, being stopped, or it did
             not come up); 3 when no live run matches.
             """),
+        new("swap",
+            ["tman swap <file> [--at <path>] [--windows <file.exe> --windows-at <path.exe>]", "tman swap --oldest-shared"],
+            "put another tman in place while runs go on",
+            """
+            Puts the tman in <file> at <path> (this tman's own when left out), and the Windows one of the
+            same machine beside it, without a drain: runs end with the tman they began with, and what
+            starts next has the new one. The new program is copied beside the old and renamed over it,
+            then asked for this store's live runs, its queues and one small run. When it does not know
+            what the old one knew, every side is put back and the exit is 1.
+
+              --at <path>            the installed program to replace
+              --windows <file.exe>   the Windows program for the same machine, from WSL
+              --windows-at <path>    where the Windows one is installed
+              --oldest-shared        print the oldest tman this one shares a store with, and do nothing
+
+            Going back is the same command with the old file, which is kept beside the new one as
+            tman.previous. Only versions that cannot share a store need the runs to end first: that is
+            said, with nothing changed, and the exit is 75.
+            """),
         new("release",
             ["tman release <hold-id>... [--force] [--reason <text>]",
              "tman release <hold-id> [--cpu-seconds S] [--peak-mem M] [--reason <text>]"],

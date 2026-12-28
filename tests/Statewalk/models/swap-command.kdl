@@ -1,0 +1,122 @@
+// `tman swap` (Swap.cs): another tman is put in place on both sides of one machine, the Linux and the Windows one, and stays only when it
+// answers for the store what the one before it answered. Runs go on all the while (swap.kdl says what two versions do on one store).
+//
+// Checked: the program on each side, "linux" and "windows"; the new program of each side, "newLinux" and "newWindows", which may fail its
+// check; whether the two versions can share a store, "versions"; one run, "work"; and the swap, "swap". It refuses with nothing changed
+// when the versions cannot be mixed while a run is under way, and puts both sides back when either fails its check.
+//
+// Not modelled: a swap that is killed between two renames (one side is then new and one old, which swap.kdl allows; the old program lies
+// beside the new); an old program that cannot be put back (the command says so and names it); a run that starts between the question what is under way
+// and the rename, where versions cannot be mixed.
+// Each protection was checked taken out, and fails (tests/Statewalk/models/swap-command-unprotected.sh). The command itself is SwapTests'.
+model "swap-command"
+fixture "two-sides-one-swap"
+actor "installer" role="installer"
+actor "work" role="work"
+
+machine "Versions" {
+    state "Unknown" initial=#true observe="nobody has asked yet"
+    state "Mix" terminal=#true observe="the newer one's --oldest-shared is the older one or before it"
+    state "Clash" terminal=#true observe="it is later than the older one"
+    instance "versions"
+    action "canMix" environment=#true {
+        move from="Unknown" to="Mix"
+        roles "work"
+    }
+    action "cannotMix" environment=#true {
+        move from="Unknown" to="Clash"
+        roles "work"
+    }
+}
+
+machine "Candidate" {
+    state "Unknown" initial=#true observe="not asked yet"
+    state "Good" terminal=#true observe="it knows the live runs and queues, and carries a small run"
+    state "Faulty" terminal=#true observe="it does not"
+    instance "newLinux"
+    instance "newWindows"
+    action "isGood" environment=#true {
+        move from="Unknown" to="Good"
+        roles "work"
+    }
+    action "isFaulty" environment=#true {
+        move from="Unknown" to="Faulty"
+        roles "work"
+    }
+}
+
+machine "Work" {
+    state "Runs" initial=#true terminal=#true observe="a run is under way"
+    state "Ended" terminal=#true observe="it ended by itself"
+    instance "work"
+    action "ends" environment=#true {
+        move from="Runs" to="Ended"
+        roles "work"
+    }
+}
+
+machine "Program" {
+    state "Old" initial=#true terminal=#true observe="the program that was there"
+    state "New" terminal=#true observe="the new one"
+    instance "linux"
+    instance "windows"
+}
+
+machine "Swap" {
+    state "Asked" initial=#true observe="both new programs are staged beside the old ones"
+    state "Mixes" observe="nothing stands in the way"
+    state "LinuxIn" observe="the Linux program is replaced and not yet checked"
+    state "LinuxGood" observe="it answered as the old one did"
+    state "BothIn" observe="the Windows program is replaced and not yet checked"
+    state "Done" terminal=#true observe="exit 0"
+    state "Undone" terminal=#true observe="exit 1, every side as it was"
+    state "Refused" terminal=#true observe="exit 75, nothing changed"
+    instance "swap"
+    action "goesAhead" {
+        requires "versions is Mix or (versions is Clash and work is Ended)"
+        move from="Asked" to="Mixes"
+        roles "installer"
+    }
+    action "refuses" {
+        requires "versions is Clash and work is Runs"
+        move from="Asked" to="Refused"
+        roles "installer"
+    }
+    action "putsLinux" {
+        move from="Mixes" to="LinuxIn"
+        roles "installer"
+        effect instance="linux" from="Old" to="New"
+    }
+    action "linuxAnswers" {
+        requires "newLinux is Good"
+        move from="LinuxIn" to="LinuxGood"
+        roles "installer"
+    }
+    action "linuxFails" {
+        requires "newLinux is Faulty"
+        move from="LinuxIn" to="Undone"
+        roles "installer"
+        effect instance="linux" from="New" to="Old"
+    }
+    action "putsWindows" {
+        move from="LinuxGood" to="BothIn"
+        roles "installer"
+        effect instance="windows" from="Old" to="New"
+    }
+    action "windowsAnswers" {
+        requires "newWindows is Good"
+        move from="BothIn" to="Done"
+        roles "installer"
+    }
+    action "windowsFails" {
+        requires "newWindows is Faulty"
+        move from="BothIn" to="Undone"
+        roles "installer"
+        effect instance="linux" from="New" to="Old"
+        effect instance="windows" from="New" to="Old"
+    }
+}
+
+invariant "what-stays-was-checked" "not (swap is Done and (newLinux is Faulty or newWindows is Faulty))"
+invariant "undone-on-every-side" "not (swap in (Undone, Refused) and (linux is New or windows is New))"
+invariant "versions-that-clash-never-meet" "not (versions is Clash and work is Runs and (linux is New or windows is New))"
