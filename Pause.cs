@@ -35,12 +35,40 @@ static class Pause
     }
 
     /// <summary>Marks the run and pauses it. Null when it stands still; else why not, and then it runs on unmarked.</summary>
-    internal static string? Begin(RunRecord r, DateTime now)
+    /// <param name="held">For tests: called when it stands still, before it is looked at again.</param>
+    internal static string? Begin(RunRecord r, DateTime now, Action? held = null)
     {
+        if (NotNow(r.Id) is { } not) return not;
         // before the first is held: a run held without a mark would be held for good if this process ended here
         var why = Begin(r.Id, r.Pid, groups => Store.WriteMark(MarkFor(r.Id), string.Join('\n', [now.ToString("o", CultureInfo.InvariantCulture), .. groups])));
+        // asked again now that it stands still: one that ended while it was being held may have looked for its mark before that was there. (A
+        // watcher that dies between the two leaves held what had left such a run's tree: milliseconds wide, and not closed.)
+        if (why is null) held?.Invoke();
+        why ??= NotNow(r.Id);
         if (why is not null) End(r);
         return why;
+    }
+
+    /// <summary>
+    /// Why this is no run to hold, as its record on disk and its process are now, or null. The caller's copy may be a look old: the run may have
+    /// ended and its pid be another's; whoever is to save its work before it is killed cannot do that held; and its own tman ends the pause.
+    /// </summary>
+    static string? NotNow(string id)
+    {
+        if (!Store.TryLoad(id, out var r) || r is not { State: RunState.Running }) return "it runs no more";
+        if (r is { StopAskedUtc: not null, StopOutcome: null } || Store.ReadKillRequest(id) is not null || StopOrder.Read(id) is not null) return "it is being ended";
+        if (!Reaper.RunnerAlive(r)) return "its tman is gone";
+        return ProcUtil.Identify(r.Pid, r.ChildStartUtc, r.ChildStartTicks) == ProcessIdentity.Mine ? null : "its process is gone";
+    }
+
+    /// <summary>
+    /// Lets go what the marks of runs that are over still hold: their own tman was killed, or an older one ended them, which knows no marks.
+    /// </summary>
+    /// <param name="live">The runs that are not over.</param>
+    internal static void LetLooseGo(IReadOnlyCollection<RunRecord> live)
+    {
+        foreach (var f in Directory.EnumerateFiles(Retention.RunsDir, "*" + Extension))
+            if (Path.GetFileNameWithoutExtension(f) is var id && !live.Any(r => r.Id == id && !r.IsFinished)) Forget(id);
     }
 
     /// <summary>Lets a paused run go on and takes its mark away; the mark stays when the run could not be told, so that somebody tries again.</summary>
@@ -85,6 +113,8 @@ static class Pause
             // held itself, it could end nothing
             if (groups.Values.Any(members => members.Contains(Environment.ProcessId))) return "this tman runs in it";
             if (NotItsOwn(runId, groups, p => IsOf(p, pid)) is { } shared) return shared;
+            // first, so that a run this holds for is not stopped and started at every look
+            if (KeepsOthersWaiting(pid, groups) is { } others) return others;
             before?.Invoke(groups.Keys);
             string? why;
             try
@@ -92,16 +122,25 @@ static class Pause
                 foreach (var g in groups.Keys) File.WriteAllText(Path.Combine(CgroupRoot + g, "cgroup.freeze"), "1");
                 why = Await(groups.Keys) ? null : $"the kernel did not hold all of it within {HoldTimeout.TotalSeconds:0} s";
                 // looked at again now that it cannot change: a process may have gone to a new group before its old one was held
-                why ??= GroupsOf(pid).Keys.Except(groups.Keys).Any() ? "it started work in another group meanwhile" : null;
-                // a nested tman held inside the store's lock would hold up every start on this machine
-                why ??= Tree(pid).Any(HoldsAStoreLock) ? "one of its processes holds a lock of tman's store" : null;
-                why ??= Tree(pid).Select(NameOf).FirstOrDefault(Elsewhere.Contains) is { } far ? $"{far} runs in it, and its other end would go on" : null;
+                var now = GroupsOf(pid);
+                why ??= now.Keys.Except(groups.Keys).Any() ? "it started work in another group meanwhile" : null;
+                why ??= KeepsOthersWaiting(pid, now);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { why = e.Message; }
             if (why is not null) End(groups.Keys);
             return why;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
+    }
+
+    /// <summary>Why somebody outside would wait for the held run, or null. All that would be held is asked, what left the run's tree too.</summary>
+    static string? KeepsOthersWaiting(int pid, Dictionary<string, List<int>> groups)
+    {
+        var held = Tree(pid);
+        foreach (var members in groups.Values) held.UnionWith(members);
+        // a nested tman held inside the store's lock would hold up every start on this machine
+        if (held.Any(HoldsAStoreLock)) return "one of its processes holds a lock of tman's store";
+        return held.Select(NameOf).FirstOrDefault(Elsewhere.Contains) is { } far ? $"{far} runs in it, and its other end would go on" : null;
     }
 
     /// <summary>Lets the run go on. False when a group of it could not be told; the caller tries again.</summary>
@@ -223,7 +262,8 @@ static class Pause
 
     /// <summary>
     /// Whether <paramref name="pid"/> has a file of tman's store open under a lock. Asked of the open file (<c>fdinfo</c>), not of
-    /// <c>/proc/locks</c>: that names who took the lock, which may have ended and left it to a child.
+    /// <c>/proc/locks</c>: that names who took the lock, which may have ended and left it to a child. Not a run's name or slot
+    /// (<see cref="Store.IsForARunsLife"/>): a nested run has those until it ends, held or not.
     /// </summary>
     static bool HoldsAStoreLock(int pid)
     {
@@ -240,7 +280,7 @@ static class Pause
         foreach (var fd in open)
             try
             {
-                if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith(root, StringComparison.Ordinal)
+                if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith(root, StringComparison.Ordinal) && !Store.IsForARunsLife(to)
                     && File.ReadLines($"/proc/{pid}/fdinfo/{Path.GetFileName(fd)}").Any(l => l.StartsWith("lock:", StringComparison.Ordinal))) return true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

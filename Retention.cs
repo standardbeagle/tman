@@ -331,6 +331,8 @@ public static class Retention
             if (at - f.LastWriteTimeUtc <= p.TempAge) continue;
             var id = Path.GetFileNameWithoutExtension(f.Name);
             if (File.Exists(Path.Combine(RunsDir, id + ".json"))) continue;
+            // the only list of what it holds: let go first, and kept when that fails
+            if (f.Extension == Pause.Extension && !Pause.Forget(id)) continue;
             Remove(f.FullName, PruneReport.KillRequests, report);
         }
     }

@@ -16,6 +16,17 @@ public sealed class PauseGroupsTests
         Assert.Contains("99", why);
     }
 
+    [Theory]
+    [InlineData("77 (true) X 0 -1 -1", null)]        // being collected
+    [InlineData("77 (true) Z 0 -1 -1", null)]
+    [InlineData("77 (true) Z 10 10 10", 10)]         // ended, and its parent has not looked yet
+    [InlineData("1 (systemd) S 0 1 1", 0)]
+    public void AProcessThatIsJustBeingCollected_HasNoParent_RatherThanNobodysChild(string start, int? parent)
+    {
+        Assert.True(TreeStats.TryParseStat(start + " 0 -1 4194304 1 0 0 0 1 2 0 0 20 0 1 0 12345 1000 10" + string.Concat(Enumerable.Repeat(" 0", 28)), out var stat));
+        Assert.Equal(parent, ProcUtil.ParentIn(stat));
+    }
+
     [Fact]
     public void ASecondGroupWithItsOwnProcessesOnly_IsHeld() =>
         Assert.Null(Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10]), ("/a/fleet-1.scope", [11, 12])), new HashSet<int> { 10, 11, 12 }.Contains));
@@ -58,12 +69,21 @@ public sealed class PauseRunTests : IDisposable
             _run.WaitForExit(10_000);
         }
         _run?.Dispose();
-        // what left the tree is in the run's own group still, held or not
-        using (var rest = Process.Start(new ProcessStartInfo("systemctl", ["--user", "kill", "--signal=KILL", $"tman-{_id}.scope"]) { RedirectStandardError = true }))
-            rest?.WaitForExit(10_000);
+        KillTheScope();
         Environment.SetEnvironmentVariable("TMAN_HOME", _prevHome);
         _work.Dispose();
         _home.Dispose();
+    }
+
+    /// <summary>What left the tree is in the run's own group still, held or not.</summary>
+    void KillTheScope()
+    {
+        using var rest = Process.Start(new ProcessStartInfo("systemctl", ["--user", "kill", "--signal=KILL", $"tman-{_id}.scope"]) { RedirectStandardError = true });
+        rest?.WaitForExit(10_000);
+        // the name is free again once the group is gone
+        for (var i = 0; i < 100 && Directory.EnumerateDirectories("/sys/fs/cgroup/user.slice", $"tman-{_id}.scope", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).Any(); i++)
+            Thread.Sleep(50);
+        foreach (var f in new[] { "one", "two" }) File.Delete(File_(f));
     }
 
     string File_(string name) => Path.Combine(_work.Path, name);
@@ -90,6 +110,20 @@ public sealed class PauseRunTests : IDisposable
             if (Size(name) > before) return true;
         }
         return false;
+    }
+
+    /// <summary>The record of the run started last, on disk, with this process as its tman.</summary>
+    RunRecord Recorded(Action<RunRecord>? but = null)
+    {
+        var (start, me) = (ProcUtil.StartStamp(_run!), ProcUtil.OwnStart());
+        var r = new RunRecord
+        {
+            Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = _run!.Id, ChildStartUtc = start.Utc, ChildStartTicks = start.Ticks, EndsAPause = true,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks,
+        };
+        but?.Invoke(r);
+        Store.Save(r);
+        return r;
     }
 
     const string Ticks = "while :; do echo x >> one; sleep 0.02; done";
@@ -129,7 +163,8 @@ public sealed class PauseRunTests : IDisposable
         var pid = await Start("systemd-run --user --scope --quiet --collect --unit=$UNIT sh -c 'while :; do echo x >> two; true | true | /bin/true; done' & " + Ticks, "one", "two");
         for (var i = 0; i < 60; i++)
         {
-            Assert.Null(Pause.Begin(_id, pid));
+            var why = Pause.Begin(_id, pid);
+            Assert.True(why is null, $"round {i}: {why}");
             Assert.True(Pause.End(pid));
         }
     }
@@ -156,7 +191,7 @@ public sealed class PauseRunTests : IDisposable
     public async Task ItsOwnTmanLetsItGoOn_WhenNobodyElseDoes()
     {
         var pid = await Start(Ticks, "one");
-        var r = new RunRecord { Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, EndsAPause = true };
+        var r = Recorded();
         var watch = new RoomWatch(RoomFile.PathFor(_id), r);
         var t0 = DateTime.UtcNow;
         Assert.Null(Pause.Begin(r, t0));
@@ -176,18 +211,11 @@ public sealed class PauseRunTests : IDisposable
     /// <summary>A run with a second process that left its tree (setsid, and its parent ended), held still. A kill of the tree does not reach that one.</summary>
     async Task<RunRecord> HeldWithOneThatLeft()
     {
-        var pid = await Start("(setsid sh -c 'while echo x >> two; do sleep 0.02; done' &); " + Ticks, "one", "two");
-        var (startUtc, startTicks) = ProcUtil.StartStamp(_run!);
-        var r = new RunRecord
-        {
-            Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, ChildStartUtc = startUtc, ChildStartTicks = startTicks, EndsAPause = true,
-            // its tman is gone: a pid no kernel gives out
-            RunnerPid = 2_000_000_000, RunnerStartUtc = startUtc, RunnerStartTicks = startTicks,
-        };
-        Store.Save(r);
-        Assert.Null(Pause.Begin(r, DateTime.UtcNow));
+        await Start("(setsid sh -c 'while echo x >> two; do sleep 0.02; done' &); " + Ticks, "one", "two");
+        Assert.Null(Pause.Begin(Recorded(), DateTime.UtcNow));
         Assert.False(await Grows("two"));
-        return r;
+        // its tman is gone since: a pid no kernel gives out
+        return Recorded(r => r.RunnerPid = 2_000_000_000);
     }
 
     [MemScopeFact]
@@ -230,8 +258,8 @@ public sealed class PauseRunTests : IDisposable
     [MemScopeFact]
     public async Task WhenMemoryIsEnoughAgain_ItGoesOn()
     {
-        var pid = await Start(Ticks, "one");
-        var r = new RunRecord { Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, EndsAPause = true };
+        await Start(Ticks, "one");
+        var r = Recorded();
         Assert.Null(Pause.Begin(r, DateTime.UtcNow));
 
         TakeBack.GiveAllBack([r], new PressureState(), "memory is enough again", DateTime.UtcNow);
@@ -251,6 +279,129 @@ public sealed class PauseRunTests : IDisposable
         Assert.Contains("ssh", Pause.Begin(_id, pid));
         Assert.False(Pause.IsOn(pid));
         Assert.True(await Grows("two"));
+    }
+
+    public static TheoryData<string, Action<RunRecord>> NotToBeHeldNow => new()
+    {
+        { "runs no more", r => (r.State, r.ExitCode) = (RunState.Exited, 0) },
+        { "being ended", r => r.StopAskedUtc = DateTime.UtcNow },
+        { "being ended", r => Store.RequestKill(r.Id, "test") },
+        { "being ended", r => StopOrder.Give(r.Id, "test") },
+        { "its tman is gone", r => r.RunnerPid = 2_000_000_000 },
+        { "its process is gone", r => r.ChildStartTicks -= 1000 },
+    };
+
+    [MemScopeTheory]
+    [MemberData(nameof(NotToBeHeldNow))]
+    public async Task WhatTheRecordOnDiskSays_Decides_NotTheCopyTheWatcherRead(string why, Action<RunRecord> since)
+    {
+        var pid = await Start(Ticks, "one");
+        var copy = Recorded();
+        Recorded(since);
+
+        var stoodStill = false;
+        Assert.Contains(why, Pause.Begin(copy, DateTime.UtcNow, () => stoodStill = true));
+
+        Assert.False(stoodStill);
+        Assert.False(Pause.IsOn(pid));
+        Assert.Null(Pause.Since(_id));
+    }
+
+    [MemScopeFact]
+    public async Task ARunThatIsAskedToEnd_AsItIsBeingHeld_IsLetGoAtOnce()
+    {
+        var pid = await Start(Ticks, "one");
+        var stoodStill = false;
+        Assert.Contains("being ended", Pause.Begin(Recorded(), DateTime.UtcNow, () =>
+        {
+            stoodStill = Pause.IsOn(pid);
+            Recorded(r => r.StopAskedUtc = DateTime.UtcNow);
+        }));
+        Assert.True(stoodStill);
+        Assert.False(Pause.IsOn(pid));
+        Assert.Null(Pause.Since(_id));
+    }
+
+    [MemScopeFact]
+    public async Task ANestedRunsName_DoesNotKeepTheRunFromBeingHeld_AQueuesGateDoes()
+    {
+        var pid = await Start($"exec 8> '{Store.LockPathFor("unit@/x")}'; flock 8; exec 7> '{Store.SlotPathFor("unit@/x", 0)}'; flock 7; {Ticks}", "one");
+        Assert.Null(Pause.Begin(_id, pid));
+        Assert.True(Pause.End(pid));
+        Assert.False(Store.IsForARunsLife(Store.GatePathFor("queue@q")));
+        Assert.False(Store.IsForARunsLife(Store.RecordLockPath));
+    }
+
+    [MemScopeFact]
+    public async Task ALockHeldByWhatLeftTheTree_CountsToo()
+    {
+        var pid = await Start($"(setsid sh -c 'exec 9> \"{Path.Combine(_home.Path, "some.lock")}\"; flock 9; while echo x >> two; do sleep 0.02; done' &); {Ticks}", "one", "two");
+        Assert.Contains("lock", Pause.Begin(_id, pid));
+        Assert.False(Pause.IsOn(pid));
+    }
+
+    [MemScopeFact]
+    public async Task ARunThatEnded_WithoutAnyoneReadingItsMark_IsLetGoByTheNextLook_AndByRetention()
+    {
+        foreach (var how in new Action[]
+                 {
+                     () => TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [], new Config.Switches(TakeBack: Config.Switch.On, TakeBackPauses: true), DateTime.UtcNow),
+                     () => Retention.ReapKillRequests(new RetentionPolicy(), DateTime.UtcNow.AddHours(2), new PruneReport()),
+                 })
+        {
+            await HeldWithOneThatLeft();
+            _run!.Kill();
+            Assert.True(_run.WaitForExit(10_000));
+            // an older tman filed it, and knew nothing of the mark
+            File.Delete(Path.Combine(Retention.RunsDir, _id + ".json"));
+
+            how();
+
+            Assert.True(await Grows("two"));
+            Assert.False(File.Exists(Store.MarkerPath(_id + Pause.Extension)));
+            KillTheScope();
+        }
+    }
+
+    [MemScopeTheory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]   // the floor alone foresees it: no work is undone for that
+    [InlineData(true, false, false)]   // nobody could read of the stop afterwards
+    public async Task AfterFiveMinutes_ItIsStopped_OrGoesOn_ButStandsStillNoLonger(bool waitsOnMemory, bool canSay, bool stopped)
+    {
+        _home.WriteFile("tman.kdl", "scheduler {\n    pressure \"on\"\n    floor \"on\"\n    take-back \"pause\"\n    take-back-repos \"mine\"\n}\n");
+        if (!canSay) Directory.CreateDirectory(Path.Combine(_home.Path, StopOrder.LogName));
+        var pid = await Start(Ticks, "one");
+        var r = Recorded(r => r.CanGoOnLater = true);
+        File.WriteAllText(Store.MarkerPath(_id + RoomFile.FollowsExtension), $"{{\"pid\":{pid},\"startTicks\":{r.ChildStartTicks}}}");
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Memory = waitsOnMemory });
+        var t0 = DateTime.UtcNow;
+        Assert.Null(Pause.Begin(r, t0));
+
+        new RoomWatch(RoomFile.PathFor(_id), r).See(TimeSpan.FromSeconds(1), t0 + Pause.Longest, _ => { });
+
+        Assert.Equal((stopped, stopped), (StopOrder.Read(_id) is not null, Pause.IsOn(pid)));
+    }
+
+    [MemScopeFact]
+    public async Task TheWatchersLook_HoldsOneRun_AndLetsItGoWhenThereIsMemory()
+    {
+        var pid = await Start(Ticks, "one");
+        var r = Recorded(r =>
+        {
+            (r.AdmittedUtc, r.MemNeedNowMb, r.MemGrowthNowMbPerMin, r.AgentSession) = (DateTime.UtcNow.AddMinutes(-5), 4000, 500, "s");
+            r.Labels = new(StringComparer.Ordinal) { ["by"] = "agent", ["repo"] = "mine", ["kind"] = "build" };
+        });
+        var on = new Config.Switches(TakeBack: Config.Switch.On, TakeBackRepos: new HashSet<string> { "mine" }, TakeBackStops: true, TakeBackPauses: true, Pressure: Config.Switch.On, Floor: Config.Switch.On);
+        var s = new PressureState { ExpectedMb = 10_000, LimitMb = 10_000, Memory = true };
+
+        TakeBack.See(s, [r], on, DateTime.UtcNow);
+        Assert.True(Pause.IsOn(pid));
+        Assert.Equal([_id], s.Paused);
+
+        TakeBack.See(new PressureState { ExpectedMb = 100, LimitMb = 10_000 }, [r], on, DateTime.UtcNow);
+        Assert.False(Pause.IsOn(pid));
+        Assert.True(await Grows("one"));
     }
 
     [MemScopeFact]

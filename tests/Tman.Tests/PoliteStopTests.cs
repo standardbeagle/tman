@@ -162,6 +162,33 @@ public class PoliteStopTests : IDisposable
         finally { if (!tman.HasExited) tman.Kill(entireProcessTree: true); }
     }
 
+    [MemScopeFact]
+    public async Task ARunThatIsHeldStillAsItIsAskedToEnd_GoesOnAndSaves()
+    {
+        _home.WriteFile("tman.kdl", "scheduler {\n    take-back \"pause\"\n    take-back-repos \"mine\"\n}\n");
+        var slow = Saves.Replace("sleep 0.3", "sleep 2");
+        Assert.NotEqual(Saves, slow);
+        using var tman = Tman("run", "--limit-mem", "256m", "--stop-grace", "20s", "--label", "by=agent", "--label", "repo=mine", "--label", "kind=build", "--", "sh", "-c", slow);
+        _ = tman.StandardOutput.ReadToEndAsync();
+        _ = tman.StandardError.ReadToEndAsync();
+        try
+        {
+            var run = await Up();
+            Assert.True(run.EndsAPause);
+            var kill = Task.Run(() => Program.Main(["kill", run.Id]));
+            for (var i = 0; i < 100 && Store.Load(run.Id)!.StopAskedUtc is null; i++) await Task.Delay(20);
+            // as a watcher does that read the record just before
+            Assert.Null(Pause.Begin(run.Id, run.Pid, groups => Store.WriteMark(Store.MarkerPath(run.Id + Pause.Extension), string.Join('\n', [DateTime.UtcNow.ToString("o"), .. groups]))));
+            Assert.False(File.Exists(Saved));
+
+            Assert.Equal(0, await kill);
+
+            Assert.True(File.Exists(Saved), "it was killed before it had saved");
+            Assert.Equal("ended", Store.Load(run.Id)!.StopOutcome);
+        }
+        finally { if (!tman.HasExited) tman.Kill(entireProcessTree: true); }
+    }
+
     [UnixFact("ignores SIGTERM in a shell")]
     public async Task ATmanThatDiesInTheGrace_DoesNotLeaveTheCommand()
     {

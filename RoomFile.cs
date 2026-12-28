@@ -175,14 +175,23 @@ sealed class RoomWatch(string path, RunRecord? own)
         }
         _paused = since is not null;
         if (since is not { } at || now - at < Pause.Longest || StopOrder.Read(run.Id) is not null) return _paused;
-        if (run.CanGoOnLater == true && (run.Stops ?? 0) < StopOrder.Most && RoomFile.Follows(run))
+        // whatever keeps it from being stopped, it does not stand still any longer
+        if (!StoppedInstead(run, now)) Pause.End(run);
+        return true;
+    }
+
+    static bool StoppedInstead(RunRecord run, DateTime now)
+    {
+        if (run.CanGoOnLater != true || (run.Stops ?? 0) >= StopOrder.Most || !RoomFile.Follows(run)
+            || PressureState.Read() is not { } s || !TakeBack.StopsNow(s, MachineSwitches())) return false;
+        const string why = "memory was still short after it had stood still as long as a run may";
+        if (!StopOrder.Note(run, "stopping", why, now)) return false;
+        try { StopOrder.Give(run.Id, why); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            const string why = "memory was still short after it had stood still as long as a run may";
-            try { if (StopOrder.Note(run, "stopping", why, now)) StopOrder.Give(run.Id, why); }
-            // the next look tries again
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            StopOrder.Note(run, "not stopped", e.Message, now);
+            return false;
         }
-        else Pause.End(run);
         return true;
     }
 

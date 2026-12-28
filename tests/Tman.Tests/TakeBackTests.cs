@@ -275,6 +275,9 @@ public class TakeBackTests : IDisposable
     static RunRecord Growing(string id, double cpu = 100, Action<RunRecord>? but = null) =>
         Follower(id, 4000, cpu, r => { (r.MemGrowthNowMbPerMin, r.EndsAPause) = (500, true); but?.Invoke(r); });
 
+    /// <summary>The same as a build, which is never asked for its room: a run that was asked is not paused as well.</summary>
+    static RunRecord Building(string id) => Growing(id, but: r => r.Labels!["kind"] = "build");
+
     /// <summary>The runs a pause was tried on, in that order.</summary>
     string[] Tried(Config.Switches on, params RunRecord[] runs)
     {
@@ -315,6 +318,28 @@ public class TakeBackTests : IDisposable
         { "it went on a moment ago", r => r.PauseEndedUtc = T0.AddMinutes(-1) },
         { "it is to stop", r => StopOrder.Give(r.Id, "x") },
     };
+
+    [Fact]
+    public void ARunWithACountedSlotSomewhereInsideIt_IsNotPaused()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (step, inner) = (Run("step", 10, but: r => r.ParentId = "outer"), Run("inner", 10, but: r => (r.ParentId, r.AdmittedSlots) = ("step", 1)));
+        Assert.Empty(Tried(Pausing, Building("outer"), step, inner));
+        inner.AdmittedSlots = null;
+        Assert.Equal(["outer"], Tried(Pausing, Building("outer"), step, inner));
+    }
+
+    [Fact]
+    public void ARunThatCouldNotBeHeld_IsLeftAloneForAMinute()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var s = Short();
+        TakeBack.See(s, [Building("r")], Pausing, T0);
+        TakeBack.See(s, [Building("r")], Pausing, T0.AddSeconds(59));
+        Assert.Equal(T0, s.Shortage!.NotPaused["r"]);
+        TakeBack.See(s, [Building("r")], Pausing, T0.AddSeconds(61));
+        Assert.Equal(T0.AddSeconds(61), s.Shortage.NotPaused["r"]);
+    }
 
     [Theory]
     [MemberData(nameof(NotPausable))]

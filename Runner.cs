@@ -533,6 +533,8 @@ public static class Runner
                     nextTick = waited + TimeSpan.FromSeconds(1);
                     cut = Store.KillsNow(record.Id) ? "it is to end now" : confinement.Breach() ?? OverMaxMem(asking);
                     if (cut is not null) break;
+                    // held by a watcher that had read the record before it said so: it could not save its work, nor end
+                    if (record.EndsAPause == true && Pause.Since(record.Id) is not null) Pause.End(record);
                     record.HeartbeatUtc = Utc();
                     Save();
                 }

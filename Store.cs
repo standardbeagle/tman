@@ -578,7 +578,8 @@ public sealed class RunRecord
 
     /// <summary>
     /// How long the run waited in its queue before admission, or before its queue-timeout ended it;
-    /// null when it never queued.
+    /// null when it never queued. An admitted run that was moved here (`--line-since`) counts its wait elsewhere too; a queue-timeout is of
+    /// this queue, and counts here alone.
     /// </summary>
     public double? QueuedSeconds { get; set; }
 
@@ -791,6 +792,13 @@ public static class Store
 
     /// <summary>A housekeeping stamp file in the store, named <paramref name="name"/>.</summary>
     internal static string MarkerPath(string name) => Path.Combine(RunsDir, name);
+
+    /// <summary>
+    /// Whether the lock file at <paramref name="path"/> is one a run keeps until it ends: its name (<see cref="LockPathFor"/>) or a slot of its
+    /// bucket. Every other lock of the store is held for a moment, and somebody may be waiting for it.
+    /// </summary>
+    internal static bool IsForARunsLife(string path) =>
+        System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path), @"-[0-9a-f]{8}(-slot\d+)?\.lock$");
 
     public static string LockPathFor(string runKey) =>
         Path.Combine(RunsDir, RunKey.LockStem(runKey) + ".lock");
