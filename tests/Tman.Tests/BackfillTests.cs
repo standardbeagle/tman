@@ -133,23 +133,30 @@ public class BackfillTests
     }
 
     [Fact]
-    public void AServiceTakesNoSlotOfAYoungWaiterThatStartsByTheMeasuredRoomAlone()
+    public void AServiceTakesNoSlotAYoungWaiterCannotEverStartWithout()
     {
         var slots = Box with { Slots = 2 };
         var hold = Run("a", 4, 14 * 1024, admittedMinutes: 8);
         hold.Hold = true;
         var head = Run("h", 4, 16 * 1024, waitedMinutes: 3);
-        head.AdmittedSlots = 2;
         var service = Run("svc", 2, 4 * 1024);
         service.Service = true;
         var soon = Now.AddMinutes(1);
-        bool Judge(int taken)
+        // with no projected start it starts past the budget once it has waited long enough, but only with both slots free
+        foreach (var start in new DateTime?[] { null, soon })
         {
-            service.AdmittedSlots = taken;
-            return Admission.Admits(service, slots, Admission.CostOf(service), false, [hold, head, service], [hold], null, null, (_, _) => soon);
+            bool Judge(int taken, int needs)
+            {
+                (service.AdmittedSlots, head.AdmittedSlots) = (taken, needs);
+                return Admission.Admits(service, slots, Admission.CostOf(service), false, [hold, head, service], [hold], null, null, (_, _) => start);
+            }
+            Assert.False(Judge(1, 2));
+            Assert.True(Judge(0, 2));
+            Assert.True(Judge(1, 1), "a slot for each of them");
+            hold.AdmittedSlots = 1;
+            Assert.True(Judge(1, 2), "the hold keeps it out for good already");
+            hold.AdmittedSlots = 0;
         }
-        Assert.False(Judge(1));
-        Assert.True(Judge(0));
     }
 
     [Fact]

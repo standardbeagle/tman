@@ -894,7 +894,7 @@ pass an earlier waiter:
 
 | Earlier waiter | A later run may pass if … | Code |
 |---|---|---|
-| plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start; a service always would, so it passes the first waiter only where that one's start is no later with it running | `BackfillEndsFirst(onlyWhenItFits)`, `StartsOf` |
+| plain, before `B` | it fits now, and not both histories say it would still run when the earlier one could start; a service always would, so it passes the first waiter only where that one's projected start is no later with it running, and where one with no projected start can still start | `BackfillEndsFirst(onlyWhenItFits)`, `StartsOf`, `StartReachable` |
 | drainer (past `B`, or a reservation) | its p90 ends before the drainer's projected start (never true of a service: it stays, whatever its earlier runs took), **or** the drainer's projected start (booked and measured) is no later with the passer running for ever; where runs are capped, for both the start at the cores it asked for and the one at its fewest | `BackfillEndsFirst`, `KeepsTheHeadsStart`, `AtFewestCores` |
 | exclusive, before `S0` | any finite run that fits | `Admits`, exclusive branch |
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
