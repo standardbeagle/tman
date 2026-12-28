@@ -43,6 +43,18 @@ public sealed class HistoryTests : IDisposable
     };
 
     [Fact]
+    public void TheTimeARunStoodStill_IsNotLearnedAsItsLength()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var r = Finished(Work(), 1000, 100, 160);
+            r.RoomWaitedSeconds = 60;
+            History.Record(r);
+        }
+        Assert.Equal(100, History.Predict(Work(), "g")!.WallSeconds);
+    }
+
+    [Fact]
     public void ARunIsRecordedUnderTheKeyItsLabelsName_AndOnlyTheLast32AreKept()
     {
         for (var i = 0; i < 40; i++) History.Record(Finished(Work(), 1000 + i, 100, 50));
