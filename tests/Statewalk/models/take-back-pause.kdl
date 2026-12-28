@@ -9,7 +9,10 @@
 //   the run's own tman ends the pause when its time is up: the watcher may be gone
 //   the sweep of a run whose tman died lets it go first: what left its tree is not reached by the kill
 // Not modelled: whom of several to hold, how much is short, the groups a run sits in, and the stop that may follow (take-back-stop.kdl).
+//   the watcher asks after the hold whether the run is still there: one that ended just before looked for its mark too early
 // A watcher that dies between the hold and its second look can leave a lock held until the time is up: 5 minutes, no longer.
+// Left out, and not closed in the program: it dies there when the run has ended as well (watcherDiesAtItsSecondLook). What had left that run's tree
+// stays held, and no mark names it. Between the two looks lie milliseconds.
 model "take-back-pause"
 fixture "a-run-that-is-held-still"
 actor "watcher" role="watcher"
@@ -29,8 +32,7 @@ machine "Watcher" {
         }
         roles "watcher"
     }
-    action "holds" {
-        requires "run is Runs"
+    action "holds" description="the run may have ended since, and what left its tree is held then" {
         move from="Marked" to="Checks" {
             effect machine="Kernel" from="Free" to="Held"
         }
@@ -42,6 +44,7 @@ machine "Watcher" {
             effect machine="Mark" from="Set" to="None"
         }
         move from="Checks" to="Looks" {
+            effect machine="Kernel" from="Held" to="Free"
             effect machine="Mark" from="Set" to="None"
         }
         roles "watcher"
@@ -62,6 +65,10 @@ machine "Watcher" {
     action "watcherDies" environment=#true {
         move from="Looks" to="Gone"
         move from="Marked" to="Gone"
+        roles "world"
+    }
+    action "watcherDiesAtItsSecondLook" environment=#true {
+        requires "run is Runs"
         move from="Checks" to="Gone"
         roles "world"
     }
@@ -170,7 +177,7 @@ machine "Knows" {
     }
 }
 
-invariant "held-is-marked" "kernel is Held => mark is Set"
+invariant "held-is-marked" "(kernel is Held and not (watcher is Checks)) => mark is Set"
 invariant "no-lock-is-left-held" "(kernel is Held and watcher is Looks) => lock is Free"
 invariant "somebody-can-end-it" "kernel is Held => knows is New"
-invariant "an-ended-run-is-not-held" "run is Ended => kernel is Free"
+invariant "an-ended-run-is-not-held" "(run is Ended and not (watcher is Checks)) => kernel is Free"

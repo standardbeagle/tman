@@ -30,6 +30,19 @@ variant held-first held-is-marked \
 variant not-looked-at-again no-lock-is-left-held \
   'requires "run is Runs and lock is Free"' \
   'requires "run is Runs"'
+# nor whether the run is still there
+variant ended-meanwhile an-ended-run-is-not-held \
+  'move from="Checks" to="Looks" {
+            effect machine="Kernel" from="Held" to="Free"
+            effect machine="Mark" from="Set" to="None"
+        }
+        roles "watcher"
+    }
+    action "leavesItHeld"' \
+  'move from="Checks" to="Looks"
+        roles "watcher"
+    }
+    action "leavesItHeld"'
 # whoever runs it, it is held
 variant older-tman-held somebody-can-end-it \
   'time is Within and knows is New' \
