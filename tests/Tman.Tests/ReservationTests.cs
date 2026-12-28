@@ -721,6 +721,77 @@ public class ReservationTests : IDisposable
         Assert.True(Of("reserver0001").GetProperty("holdsIt").GetBoolean());
     }
 
+    // ---- --line-since: a run that waited in another machine's line first ----
+
+    DateTime Place(TimeSpan waited) => Admission.PlaceSince(DateTime.UtcNow - waited, _q, Store.LoadLive(), DateTime.UtcNow);
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatWaitedElsewhere_IsAheadOfThoseThatJoinedAfterIt()
+    {
+        Occupy("admitted0001", cores: 8, memMb: 1000);
+        Wait("early0000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(12));
+        Wait("late00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+        var moved = Small("moved");
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(8);
+
+        Assert.False(await Admission.ClaimAdmission(moved, _q, new Admission.AdmissionCost(8, 500), false, null, null, default, lineSince: since));
+
+        Assert.Equal(since, moved.QueuedUtc);
+        Assert.Equal(2, moved.Waiting!.Position);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void TheRunThisMachineIsKeptFor_IsNotOvertakenByOneThatWaitedLongerElsewhere()
+    {
+        Occupy("admitted0001", cores: 6, memMb: 1000, median: TimeSpan.FromMinutes(10));
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(20));
+        var moved = Wait("moved0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(40));
+        Assert.True(AdmitsNow("moved0000001"));   // with its own time it would start, and hold the kept one up for as long as it runs
+
+        moved.QueuedUtc = null;
+        Store.Save(moved);
+        moved.QueuedUtc = Place(TimeSpan.FromMinutes(40));
+        Store.Save(moved);
+        Assert.True(moved.QueuedUtc > kept.QueuedUtc);
+        Assert.False(AdmitsNow("moved0000001"));
+        // its age is kept but for the few minutes between them: it is next, before anyone younger
+        Assert.InRange(DateTime.UtcNow - moved.QueuedUtc!.Value, TimeSpan.FromMinutes(19), TimeSpan.FromMinutes(20));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void AReservation_IsNotOvertakenEither_HoweverYoung()
+    {
+        Occupy("admitted0001", cores: 6, memMb: 1000, median: TimeSpan.FromMinutes(10));
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(1), reserve: true);
+        Assert.True(Place(TimeSpan.FromMinutes(40)) > kept.QueuedUtc);
+    }
+
+    [Fact]
+    public void ATimeAheadOrFarBack_IsCut()
+    {
+        var now = DateTime.UtcNow;
+        Assert.Equal(now, Admission.PlaceSince(now.AddMinutes(5), _q, [], now));
+        Assert.Equal(now - Admission.MaxLineSince, Admission.PlaceSince(now.AddYears(-1), _q, [], now));
+    }
+
+    [Fact]
+    public void LineSince_TakesATimeWithItsZone()
+    {
+        var at = new DateTime(2026, 12, 28, 19, 5, 0, DateTimeKind.Utc);
+        Assert.Equal(at, Program.ParseLineSince("2026-12-28T19:05:00Z"));
+        Assert.Equal(at, Program.ParseLineSince("2026-12-28T13:05:00-06:00"));
+        foreach (var bad in new[] { "2026-12-28T19:05:00", "19:05", "soon", "" }) Assert.Throws<FormatException>(() => Program.ParseLineSince(bad));
+    }
+
+    [UnixFact("runs a command")]
+    public async Task TheFlag_ReachesTheRecord()
+    {
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(7);
+        Assert.Equal(0, await Program.Main(["run", "--queue", "q", "--name", "moved", "--line-since", since.ToString("o"), "--", "true"]));
+        Assert.Equal(since, Store.LoadAll().Single(r => r.Name == "moved").QueuedUtc);
+        Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--line-since", since.ToString("o"), "--no-queue", "--", "true"]));
+    }
+
     [Fact]
     public async Task ReserveWithNoQueue_IsRefused()
     {

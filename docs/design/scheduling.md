@@ -3339,7 +3339,8 @@ over 3.1 min under today's rules and over 0.1 min under these; at twice the load
 | Why is there idle room? | fleet-run, asked by the automatic review | 23.4 |
 
 **The line needs no new service that a start depends on.** An offer is what fleet-run does today when it moves a run: it joins one machine's line, is admitted there or not, and leaves it before it joins the next. New is that the
-run brings its joining time along, so that its age counts everywhere, and that offers are made in one order. If the hub does not answer, a run joins the line of one machine and waits there as it did before: worse placed, never
+run brings its joining time along, so that its age counts everywhere, and that offers are made in one order. (`tman run --line-since`. It
+takes the place of that time, but behind the run this machine is kept for already: that one was told when it starts, by a line the newcomer was not in.) If the hub does not answer, a run joins the line of one machine and waits there as it did before: worse placed, never
 stuck. The hub keeps no room, and forgets nothing that matters: what it had offered is read from the machines. That is the answer to §17.1, which rejected a line that every admission depended on, under bookings that left nothing to gain.
 
 **What a pause acts on.** The groups the run's processes really sit in, not only the one tman made for it. Every booked run has a group of its own already, from the machine's `limits`. fleet-run puts its command in a second one beside it, and a nested run

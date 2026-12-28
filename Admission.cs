@@ -570,10 +570,12 @@ public static class Admission
     /// The run was stopped to give its room back (<see cref="StopOrder"/>): it takes its old place in line, and no queue-timeout ends it,
     /// or it would lose its place for having made room.
     /// </param>
+    /// <param name="lineSince">`--line-since`: when it began to wait, on another machine (<see cref="PlaceSince"/>); null when that is now.</param>
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
         double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?, NamedQueue>? waiting = null,
-        bool reserve = false, Func<string?>? callerGone = null, IReadOnlyList<AlsoQueue>? alsoQueues = null, bool again = false)
+        bool reserve = false, Func<string?>? callerGone = null, IReadOnlyList<AlsoQueue>? alsoQueues = null, bool again = false,
+        DateTime? lineSince = null)
     {
         // read before the record is saved: a config that changed between the caller's read and here
         // is one the caller judged by, and the follower picks up only what changes after it. The
@@ -588,7 +590,8 @@ public static class Admission
             cost = WithinBudget(cost, queue);
         }
         record.Queue = queue.Name;
-        if (!again || record.QueuedUtc is null) record.QueuedUtc = Clock.UtcNow;
+        if (!again || record.QueuedUtc is null)
+            record.QueuedUtc = lineSince is { } since0 ? PlaceSince(since0, queue, Store.LoadLive(), Clock.UtcNow) : Clock.UtcNow;
         record.AdmittedCores = cost.Cores;
         record.AdmittedMemMb = cost.MemMb;
         record.AdmittedSlots = cost.Slots > 0 ? cost.Slots : null;
@@ -1333,6 +1336,25 @@ public static class Admission
     /// </summary>
     static bool CompetesForSlots(RunRecord waiter, AdmissionCost cost, NamedQueue queue) =>
         queue.Slots is not null && cost.Slots > 0 && (waiter.AdmittedSlots ?? 0) > 0;
+
+    /// <summary>The longest wait elsewhere that counts here: a wrong clock or a wrong time puts nobody ahead of a line for ever.</summary>
+    internal static readonly TimeSpan MaxLineSince = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// The place in line of a run that began to wait at <paramref name="since"/> on another machine and joins here now (docs/design/scheduling.md
+    /// §23, rule 3): that time, so its age counts here too, but behind the waiter this machine is kept for already. That one was told when it
+    /// starts, by a line this run was not in. Never after now. Decided once, when it joins; from then on it is a waiter as any other.
+    /// </summary>
+    internal static DateTime PlaceSince(DateTime since, NamedQueue queue, IReadOnlyCollection<RunRecord> all, DateTime now)
+    {
+        var at = since < now - MaxLineSince ? now - MaxLineSince : since;
+        var drains = all.Where(o => o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && o.Queue == queue.Name
+                                    && PastBackfill(o, queue, now) && Reaper.RunnerAlive(o))
+            .OrderBy(LineTime).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault();
+        foreach (var kept in (RunRecord?[])[ReservationHolder(queue.Name, all, now), drains])
+            if (kept?.QueuedUtc is { } before && at <= before) at = before + TimeSpan.FromMilliseconds(1);
+        return at < now ? at : now;
+    }
 
     /// <summary>True when <paramref name="run"/> has waited in line past <see cref="StarvationBound"/>.</summary>
     internal static bool Starving(RunRecord run) =>

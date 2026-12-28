@@ -45,6 +45,9 @@ public static class Help
                               and declared in ~/.tman/tman.kdl; admitted by measured cost (cores
                               and memory) rather than slot count. Without it, the alias's queue,
                               else the .tman.kdl defaults' queue, else the machine's "default"
+          --line-since TIME   the run began to wait then, in another machine's line
+                              (2026-12-28T19:05:00Z): it takes that place in this one, behind
+                              the run this machine is kept free for already; a day at most
           --no-queue          join no queue, whatever .tman.kdl says (a dev server, a watch);
                               an alias whose block sets `no-queue true` does the same without a flag
           --exclusive         run alone in the queue: wait for admitted work, then hold the queue
