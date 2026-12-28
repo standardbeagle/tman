@@ -3314,23 +3314,24 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after
    5 minutes paused, it is stopped, keeps what it proved, and is back at its old place with a larger booking; over the stop line with nobody paused or growing, one run is stopped all the same. The last clause is new:
    without it a machine full of runs that no longer grow stays over its memory. While a run is paused the machine takes nothing new (INV-T1).
-3. **After a stop the machine is careful for a while.** It judges newcomers at their whole expected need and keeps the larger reserve. Sizes were wrong a moment ago, and the same sizes are about to start again.
-4. **One line for the fleet.** A run has a place by the time it joined, and keeps it wherever it goes. The line gives the order and nothing else: whether a run starts on a machine is decided by that machine's own tman, from
+3. **One line for the fleet.** A run has a place by the time it joined, and keeps it wherever it goes. The line gives the order and nothing else: whether a run starts on a machine is decided by that machine's own tman, from
    its own state. Of the machines with room it gets the one where it ends first.
-5. **One machine at a time is kept free for a large run.** A run that has waited past its time has the machine on which it can start first kept for it: what is expected to end before that may still start there. Everything
+4. **One machine at a time is kept free for a large run.** A run that has waited past its time has the machine on which it can start first kept for it: what is expected to end before that may still start there. Everything
    else runs on the others. A machine is kept only if the run fits there once all that ends has ended.
-6. **A run that has outgrown every machine ends with that reason.** It is not put back in line, where it would wait for ever and keep a machine free for nothing.
-7. **Public work may go to GitHub's machines** when it has waited longer than a start there takes (§21.3 has the limits; they stay).
-8. **Who only waits holds nothing.** An agent whose run is in line or running holds no agent slot; its run has room of its own.
+5. **A run that has outgrown every machine ends with that reason.** It is not put back in line, where it would wait for ever and keep a machine free for nothing.
+6. **Public work may go to GitHub's machines** when it has waited longer than a start there takes (§21.3 has the limits; they stay).
+7. **Who only waits holds nothing.** An agent whose run is in line or running holds no agent slot; its run has room of its own.
+
+*Tried and left out.* After a stop, keeping the larger reserve and judging newcomers at their whole need: for 15 minutes it changes nothing that can be told from chance, for 60 it nearly doubles the waiting.
 
 ### 23.2 Who does what
 
 | Part | Where | What changes |
 |---|---|---|
-| Room, pause, stop, the careful spell | tman, on each machine | rules 1 to 3 and 6; `LineView.Decide` is the one place that decides |
-| The line of the fleet | fleet-run, on the hub | rules 4, 5 and 7: order, and to which machine a run is offered |
+| Room, pause, stop | tman, on each machine | rules 1, 2 and 5; `LineView.Decide` is the one place that decides |
+| The line of the fleet | fleet-run, on the hub | rules 3, 4 and 6: order, and to which machine a run is offered |
 | Results that survive a stop | testwalk, and the pytest runner of dev-setup | a run started again goes on from its notes (T3) |
-| Agent slots | BeagleTerm | rule 8 |
+| Agent slots | BeagleTerm | rule 7 |
 | Why is there idle room? | fleet-run, asked by the automatic review | 23.4 |
 
 **The line needs no new service that a start depends on.** An offer is what fleet-run does today when it moves a run: it joins one machine's line, is admitted there or not, and leaves it before it joins the next. New is that the
@@ -3341,7 +3342,7 @@ stuck. The hub keeps no room, and forgets nothing that matters: what it had offe
 
 | Concern | Why it holds | Model |
 |---|---|---|
-| Starvation | Places go by age and are kept over a move and a stop; past its time a run has a machine kept; a run no machine can hold ends (rule 6) | `fleet-line.kdl`, `take-back.kdl` |
+| Starvation | Places go by age and are kept over a move and a stop; past its time a run has a machine kept; a run no machine can hold ends (rule 5) | `fleet-line.kdl`, `take-back.kdl` |
 | Fairness between projects and agents | Shares and head starts (§4) act on the place in line, which is now one line | those of §4 |
 | Inversion | A run that others wait for inside a booking is not paused or stopped (`OuterId`); one that holds a counted slot is stopped, never paused | `take-back.kdl` |
 | Backfill | Judged on the kept machine only, by expected ends (§6) | `backfill.kdl` |
