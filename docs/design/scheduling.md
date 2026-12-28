@@ -3343,11 +3343,17 @@ over 3.1 min under today's rules and over 0.1 min under these; at twice the load
 
 **The line needs no new service that a start depends on.** An offer is what fleet-run does today when it moves a run: it joins one machine's line, is admitted there or not, and leaves it before it joins the next. New is that the
 run brings its joining time along, so that its age counts everywhere, and that offers are made in one order. (`tman run --line-since`. It
-takes the place of that time, but behind the run this machine is kept for already: that one was told when it starts, by a line the newcomer was not in.) If the hub does not answer, a run joins the line of one machine and waits there as it did before: worse placed, never
+takes the place of that time, but behind the run this machine is kept for already: that one was told when it starts, by a line the newcomer was not in. Behind it in the line's own order, priority included, and
+also when another queue or the machine's other side keeps the room; where that cannot be read it comes last. Not for `--exclusive`: its patience is with this queue, which did not empty for it.) If the hub does not answer, a run joins the line of one machine and waits there as it did before: worse placed, never
 stuck. The hub keeps no room, and forgets nothing that matters: what it had offered is read from the machines. That is the answer to §17.1, which rejected a line that every admission depended on, under bookings that left nothing to gain.
 
 **What a pause acts on.** The groups the run's processes really sit in, not only the one tman made for it. Every booked run has a group of its own already, from the machine's `limits`. fleet-run puts its command in a second one beside it, and a nested run
 with limits of its own has one too. A pause freezes them all or none: half a run frozen would wait on the other half. A run with a process in a group it shares with anything else is not paused but stopped. An unbooked run is never taken back.
+
+**What a pause may not leave behind.** Whatever is frozen is named in the run's mark before it is frozen, and that mark is the only list of it. So nobody deletes a mark without letting go first: not the run's own tman, not a sweep, not the
+clean-up, and the watcher does the same at each look for the marks of runs that are over (an older tman ended them and knows no marks). Whether a run is one to hold is asked of its record on disk and its process twice: before the freeze, and
+again after it, since it may have ended or been asked to end in between. A run that is asked to end while it is frozen goes on, to save its work. After 5 minutes it is stopped only where a stop would be allowed anyway, else it goes on.
+*Not closed:* the watcher dies in the milliseconds between the freeze and its second look, and the run has ended just then. What had left that run's tree stays frozen, and no mark names it.
 
 ### 23.3 What must hold
 
