@@ -900,6 +900,10 @@ pass an earlier waiter:
 | any | a light run (4 seats), a hold of running work, a `start-now` | `LightLane`, `HeldRunning`, `Arbiter.Pass` |
 | held by its class's memory ceiling (§6.1) | anyone outside the class, always; a member of the class, unless the held one is past `B` and the member would take the room it needs (any queue); never work a member books (`RunClass.BookedBy`) | `RunClass.Blocker`, `RunClass.HeldWaiters`, `Arbiter.Pass` |
 
+A service can still keep an earlier waiter out for good in three cases, as before that rule: the waiter's only projected start is by the measured
+room and both take slots (`StartsOf` gives none there); the waiter drains the queue and the service, let in by the measured room, books what the
+starvation rule would need for it (the loop over drainers does not ask `StartReachable`); the waiter is exclusive and younger than `S0`.
+
 Earlier passers count as staying for ever (`PassedIt`), so two passers cannot each spend the same gap.
 This is the strongest guarantee tman gives, and statewalk checks it: `backfill.kdl`
 `no-passer-keeps-the-head-out`, `nor-do-several-together`,
