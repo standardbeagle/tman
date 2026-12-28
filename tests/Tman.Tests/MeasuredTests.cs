@@ -83,6 +83,9 @@ public sealed class MeasuredTests : IDisposable
         // the busiest moment lately had the build's five in it, so nothing is hidden there: 12 - 9 busy - 1 to come
         var lately = new PressureState { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 9), new(T0, 9)] };
         Assert.Equal(2, Measured.RoomOf(queue, [settled, build, hold], lately, new Host.Usage(4, 2000), 0.1, T0).LastingCores);
+        // nor does a starting run that uses more than it booked hide another's: 12 - 5 busy - 1 to come - 3 not shown
+        var (wide, late) = (Admitted("w", 2, 1000, TimeSpan.FromSeconds(40), curCores: 5), Admitted("l", 4, 1000, TimeSpan.FromSeconds(15), curCores: 3));
+        Assert.Equal(3, Measured.RoomOf(queue, [wide, late], Calm(), new Host.Usage(5, 2000), 0.1, T0).FreeCores);
         // a settled run that uses more than the host shows is not charged for it: only what is starting is
         Assert.Equal(6, RoomAt(0).ToComeCores);
     }
@@ -452,6 +455,15 @@ public sealed class MeasuredTests : IDisposable
     [Fact]
     public void TheCurve_FallsWithTheNeed() =>
         Assert.Equal([4000, 4000, 4000, 400, 400, 400, 400, 400, 400, 400], CurveOf(100, t => t < 30 ? 4000 : 400));
+
+    [Fact]
+    public void TheCurve_FallsToNothing_AndATenthNoSampleReachedTakesTheOneBefore()
+    {
+        Assert.Equal([4000, 4000, 4000, 0, 0, 0, 0, 0, 0, 0], CurveOf(100, t => t < 30 ? 4000 : 0));
+        Assert.Equal([4000, 4000, 4000, 4000, 4000, 400, 400, 400, 400, 400], RunSampler.Tenths([4000, 400], 50, 100));
+        Assert.Equal([4000, 4000, 4000, 4000, 4000, 400, 400, 400, 400, 400], RunSampler.Tenths([4000, 400], 10, 20));
+        Assert.Equal([4000, 400, 400, 400, 400, 400, 400, 400, 400, 400], RunSampler.Tenths([4000, 400], 10, 100));
+    }
 
     [Fact]
     public void TheRestPeak_IsTheP90OfWhatRunsStillNeededFromEachTenth()

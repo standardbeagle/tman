@@ -234,10 +234,10 @@ public static class Measured
         {
             (room.ReserveMb, room.ReserveCores) = (reserve?.MemMb ?? 0, Math.Round(reserve?.Cores ?? 0, 2));
             (room.InUseMb, room.BusyCores) = (Math.Max(0, h.MemMb - room.ReserveMb), Math.Round(Math.Max(0, h.Cores - room.ReserveCores), 2));
-            // the host's sample may be older than the runs' own: what starting runs use and it does not show yet is still to come, not free. The
-            // settled runs' use is in it already, so theirs is taken off first; load that is not ours can still hide some of the gap
-            var (starting, settled) = (mine.Sum(r => CountedCores(r, now)), mine.Where(r => !r.Hold && !Starting(r, now)).Sum(r => r.CurrentCores ?? 0));
-            double Unseen(double busy) => Math.Round(Math.Clamp(starting + settled - busy, 0, starting), 2);
+            // the host's sample may be older than the runs' own: what starting runs use and it does not show yet is still to come, not free. All
+            // our runs' use is held against it, what a run takes over its booking too, or that hides another's; load that is not ours still can
+            var (counted, used) = (mine.Sum(r => CountedCores(r, now)), mine.Where(r => !r.Hold).Sum(r => r.CurrentCores ?? 0));
+            double Unseen(double busy) => Math.Round(Math.Clamp(used - busy, 0, counted), 2);
             var (shown, unseen) = (room.ToComeCores, Unseen(room.BusyCores));
             (room.ToComeCores, room.StartingCores) = (Math.Round(room.ToComeCores + unseen, 2), Math.Round(room.StartingCores + unseen, 2));
             room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;

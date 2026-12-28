@@ -208,16 +208,16 @@ internal sealed class RunSampler
     /// <summary>The bins as <see cref="CurveTenths"/> points over <paramref name="wall"/> seconds: the most in each tenth.</summary>
     internal static long[] Tenths(IReadOnlyList<long> bins, double binSeconds, double wall)
     {
-        var tenths = new long[CurveTenths];
+        var (tenths, reached) = (new long[CurveTenths], new bool[CurveTenths]);
         var span = Math.Max(wall, bins.Count * binSeconds) / CurveTenths;
         for (var i = 0; i < bins.Count; i++)
         {
             var from = (int)Math.Min(CurveTenths - 1, i * binSeconds / span);
             var to = (int)Math.Min(CurveTenths - 1, ((i + 1) * binSeconds - 1e-9) / span);
-            for (var d = from; d <= to; d++) tenths[d] = Math.Max(tenths[d], bins[i]);
+            for (var d = from; d <= to; d++) (tenths[d], reached[d]) = (Math.Max(tenths[d], bins[i]), true);
         }
         // a tenth no bin reached (the run ended between samples) holds what the last one did
-        for (var d = 1; d < CurveTenths; d++) if (tenths[d] == 0) tenths[d] = tenths[d - 1];
+        for (var d = 1; d < CurveTenths; d++) if (!reached[d]) tenths[d] = tenths[d - 1];
         return tenths;
     }
 
