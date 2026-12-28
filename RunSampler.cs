@@ -143,6 +143,7 @@ internal sealed class RunSampler
     /// <summary>The curve is kept in at most this many bins while a run goes on; past it, pairs merge and a bin covers twice the time.</summary>
     const int MaxBins = 128;
     readonly List<long> _bins = [];
+    long _lastNeed;
     double _binSeconds = 1;
 
     /// <summary>The most needed in each bin of time: bounded memory for a run of any length, a bin widening as the run grows.</summary>
@@ -159,11 +160,12 @@ internal sealed class RunSampler
             _binSeconds *= 2;
             bin = (int)(at / _binSeconds);
         }
-        // a bin with no sample (a gap in reading) takes the one before it: memory does not vanish for a tick nobody read. The bin of this
+        // a bin with no sample (a gap in reading) takes the last need read: memory does not vanish for a tick nobody read. The bin of this
         // sample does not: it started from the one before it too, so no curve ever fell, and a run past its peak was charged it to its end
-        while (_bins.Count < bin) _bins.Add(_bins.Count > 0 ? _bins[^1] : 0);
+        while (_bins.Count < bin) _bins.Add(_lastNeed);
         if (_bins.Count == bin) _bins.Add(need);
         else _bins[bin] = Math.Max(_bins[bin], need);
+        _lastNeed = need;
     }
 
     // the CPU-seconds the tree used in each bin of time; bins merge by adding, as the memory curve's merge by the most

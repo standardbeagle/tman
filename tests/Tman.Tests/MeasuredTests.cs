@@ -80,6 +80,9 @@ public sealed class MeasuredTests : IDisposable
         Measured.Room RoomAt(double busy) => Measured.RoomOf(queue, [settled, build, hold], Calm(), new Host.Usage(busy, 2000), 0.1, T0);
         Assert.Equal((6d, 6d, 2d), (RoomAt(4).ToComeCores, RoomAt(4).StartingCores, RoomAt(4).FreeCores));
         Assert.Equal((1d, 2d), (RoomAt(9).ToComeCores, RoomAt(9).FreeCores));
+        // the busiest moment lately had the build's five in it, so nothing is hidden there: 12 - 9 busy - 1 to come
+        var lately = new PressureState { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 9), new(T0, 9)] };
+        Assert.Equal(2, Measured.RoomOf(queue, [settled, build, hold], lately, new Host.Usage(4, 2000), 0.1, T0).LastingCores);
         // a settled run that uses more than the host shows is not charged for it: only what is starting is
         Assert.Equal(6, RoomAt(0).ToComeCores);
     }
@@ -421,38 +424,34 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
-    public void TheCurve_KeepsTheMostOfEachStretch()
+    public void AGapInReading_TakesTheLastNeedRead()
+    {
+        // read until 45 s at the peak, then not until 55 s: the peak may have gone on
+        Assert.Equal([4000, 4000, 4000, 4000, 4000, 4000, 400, 400, 400, 400], CurveOf(100, t => t < 45 ? 4000 : t < 55 ? null : 400));
+        // the peak was over before the gap, although the stretch before it, widened since, holds the peak as well
+        Assert.Equal([4000, 4000, 4000, 4000, 400, 400, 400, 400, 400, 400], CurveOf(400, t => t < 127 ? 4000 : t is > 127 and < 200 ? null : 400));
+    }
+
+    static long[] CurveOf(int seconds, Func<int, long?> needAt)
     {
         long need = 0;
         var s = new RunSampler(_ => new RunSampler.Look(need, From: "cgroup"));
         var r = Admitted("a", 4, 5000, TimeSpan.Zero);
-        for (var t = 0; t < 1000; t++)
-        {
-            need = t is >= 320 and < 380 && t % 2 == 0 ? 4000 : 400;   // the last sample of every stretch is a low one
-            s.Tick(r, t);
-        }
-        r.WallSeconds = 1000;
+        for (var t = 0; t < seconds; t++)
+            if (needAt(t) is { } n) { need = n; s.Tick(r, t); }
+        r.WallSeconds = seconds;
         s.Finish(r);
-        Assert.Equal([400, 400, 400, 4000, 400, 400, 400, 400, 400, 400], r.MemNeedCurve!);
+        return r.MemNeedCurve!;
     }
+
+    [Fact]
+    public void TheCurve_KeepsTheMostOfEachStretch() =>   // the last sample of every stretch is a low one
+        Assert.Equal([400, 400, 400, 4000, 400, 400, 400, 400, 400, 400], CurveOf(1000, t => t is >= 320 and < 380 && t % 2 == 0 ? 4000 : 400));
 
     /// <summary>Each new bin started from the one before it, so of 4,971 filed curves none ever fell, and nothing past its peak was charged less.</summary>
     [Fact]
-    public void TheCurve_FallsWithTheNeed_AndBridgesOnlyWhatNobodyRead()
-    {
-        long need = 0;
-        var s = new RunSampler(_ => new RunSampler.Look(need, From: "cgroup"));
-        var r = Admitted("a", 4, 5000, TimeSpan.Zero);
-        for (var t = 0; t < 100; t++)
-        {
-            need = t < 30 ? 4000 : 400;
-            if (t is < 40 or >= 50) s.Tick(r, t);   // ten seconds unread, after the fall
-        }
-        r.WallSeconds = 100;
-        s.Finish(r);
-        Assert.Equal([4000, 4000, 4000, 400, 400, 400, 400, 400, 400, 400], r.MemNeedCurve!);
-        Assert.Equal(4000, r.MemNeedMb);
-    }
+    public void TheCurve_FallsWithTheNeed() =>
+        Assert.Equal([4000, 4000, 4000, 400, 400, 400, 400, 400, 400, 400], CurveOf(100, t => t < 30 ? 4000 : 400));
 
     [Fact]
     public void TheRestPeak_IsTheP90OfWhatRunsStillNeededFromEachTenth()

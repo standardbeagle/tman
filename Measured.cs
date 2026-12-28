@@ -237,7 +237,8 @@ public static class Measured
             // the host's sample may be older than the runs' own: what starting runs use and it does not show yet is still to come, not free. The
             // settled runs' use is in it already, so theirs is taken off first; load that is not ours can still hide some of the gap
             var (starting, settled) = (mine.Sum(r => CountedCores(r, now)), mine.Where(r => !r.Hold && !Starting(r, now)).Sum(r => r.CurrentCores ?? 0));
-            var unseen = Math.Round(Math.Clamp(starting + settled - room.BusyCores, 0, starting), 2);
+            double Unseen(double busy) => Math.Round(Math.Clamp(starting + settled - busy, 0, starting), 2);
+            var (shown, unseen) = (room.ToComeCores, Unseen(room.BusyCores));
             (room.ToComeCores, room.StartingCores) = (Math.Round(room.ToComeCores + unseen, 2), Math.Round(room.StartingCores + unseen, 2));
             room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
@@ -247,7 +248,7 @@ public static class Measured
             else
             {
                 room.BusiestCores = Math.Round(Math.Max(0, Math.Max(h.Cores, busiest) - room.ReserveCores), 2);
-                room.LastingCores = Math.Round(budget.Cores - room.BusiestCores.Value - room.ToComeCores, 2);
+                room.LastingCores = Math.Round(budget.Cores - room.BusiestCores.Value - shown - Unseen(room.BusiestCores.Value), 2);
             }
         }
         room.Closed = host is null ? "this host's use is not measured here"
