@@ -81,6 +81,50 @@ public class BackfillTests
     }
 
     [Fact]
+    public void AServiceNeverPassesADrainerOnTheLengthOfItsEarlierRuns()
+    {
+        var running = Run("a", 4, 14 * 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 900);
+        var head = Run("h", 4, 16 * 1024, waitedMinutes: 20);
+        var wide = Run("wide", 2, 9 * 1024, medianSeconds: 40, wallSeconds: 48);
+        Assert.True(Starts(wide, head, running), "a run of 48 seconds is over before the head can start");
+        wide.Service = true;
+        Assert.False(Starts(wide, head, running), "a service whose earlier runs took 48 seconds stays, and the head does not fit beside it");
+        var small = Run("small", 2, 8 * 1024, medianSeconds: 40, wallSeconds: 48);
+        small.Service = true;
+        Assert.True(Starts(small, head, running), "beside this one it does");
+    }
+
+    // a waiter younger than backfill-until is passed unless the newcomer is projected to be in its way when it could start
+    [Fact]
+    public void AServicePassesNoYoungWaiterItWouldDelay()
+    {
+        var running = Run("a", 4, 14 * 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 900);
+        var head = Run("h", 4, 16 * 1024, waitedMinutes: 3);
+        var wide = Run("wide", 2, 9 * 1024, medianSeconds: 40, wallSeconds: 48);
+        Assert.True(Starts(wide, head, running));
+        wide.Service = true;
+        Assert.False(Starts(wide, head, running), "9 GB for good would keep the head out when the running one has ended");
+        var small = Run("small", 2, 8 * 1024, medianSeconds: 40, wallSeconds: 48);
+        small.Service = true;
+        Assert.True(Starts(small, head, running), "beside this one it starts as soon");
+    }
+
+    [Fact]
+    public void AServicePassesNoYoungWaiterThatCouldStartAtFewerCoresWithoutIt()
+    {
+        // at its 12 cores the head starts once both have ended, the service beside it or not; at 6 it starts in two minutes, but not beside 4 more
+        var capping = Box with { CapsCpu = true };
+        var soon = Run("a", 5, 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 900);
+        var later = Run("b", 7, 1024, admittedMinutes: 8, medianSeconds: 1800, wallSeconds: 2400);
+        var head = Run("h", 12, 4 * 1024, waitedMinutes: 3);
+        var service = Run("svc", 4, 1024, medianSeconds: 40, wallSeconds: 48);
+        service.Service = true;
+        bool StartsOn(NamedQueue queue) => Admission.Admits(service, queue, Admission.CostOf(service), false, [soon, later, head, service], [soon, later], null);
+        Assert.True(StartsOn(Box));
+        Assert.False(StartsOn(capping));
+    }
+
+    [Fact]
     public void ARunPastItsP90IsExpectedToTakeItsAgeAgain() =>
         Near(Now.AddMinutes(20), Admission.PredictedEnd(Run("late", 4, 1024, admittedMinutes: 20, medianSeconds: 300, wallSeconds: 600), Now));
 
