@@ -174,7 +174,8 @@ public static class Measured
     }
 
     /// <summary>
-    /// Cores an admitted run may still add. A run too new to have a sample: its booking. A hold, which is never sampled for its current
+    /// Cores an admitted run may still add. A run in its first minute: its booking, less what it is seen to use, for the host's busy cores hold
+    /// that already (a runner, 2026-12-25: a 6-core build using 5 read as 11 of 6 cores taken for its first minute). A hold, which is never sampled for its current
     /// cores: what it booked over the most it was seen to use, in full while new, a quarter once its work has run ten minutes — a quiet hold
     /// whose job has not started computing yet is not idle cores (beagle-ab, 2026-12-20: five holds booked 15 cores, counted none, and
     /// measured admission started work into a load of 32 on 12 cores). Otherwise none: the host's busy cores show it.
@@ -190,8 +191,16 @@ public static class Measured
         }
         // one that was asked for its room comes back to its cores too
         if (KeptMb(r, now) > 0) return Math.Max(0, booked - (r.CurrentCores ?? 0));
-        return r.CurrentCores is not null && age >= Warmup ? 0 : booked;
+        return Starting(r, now) ? booked - CountedCores(r, now) : 0;
     }
+
+    /// <summary>True while a run is too new, or not yet sampled, for the host's busy cores to show what it takes.</summary>
+    static bool Starting(RunRecord r, DateTime now) =>
+        !r.Hold && (r.CurrentCores is null || (r.AdmittedUtc is { } a ? now - a : TimeSpan.Zero) < Warmup);
+
+    /// <summary>The part of a starting run's booking its own samples already show in use.</summary>
+    static double CountedCores(RunRecord r, DateTime now) =>
+        Starting(r, now) ? Math.Clamp(r.CurrentCores ?? 0, 0, r.AdmittedCores ?? 0) : 0;
 
     /// <summary>
     /// What a waiter is judged at: its booking, cut to its history's prediction where it has one — a flag or floor booked over
@@ -219,11 +228,15 @@ public static class Measured
         room.PeerMemApart = budget.Machine is not null;
         room.ToComeMb = mine.Sum(r => ToComeMb(r, now)) + (room.PeerMemApart ? 0 : peers.Sum(r => r.AdmittedMemMb ?? 0));
         room.ToComeCores = Math.Round(mine.Sum(r => ToComeCores(r, now)) + peers.Sum(r => r.AdmittedCores ?? 0), 2);
+        room.StartingCores = Math.Round(mine.Where(r => Starting(r, now)).Sum(r => ToComeCores(r, now)), 2);
         room.MarginMb = (long)(margin * budget.MemMb);
         if (host is { } h)
         {
             (room.ReserveMb, room.ReserveCores) = (reserve?.MemMb ?? 0, Math.Round(reserve?.Cores ?? 0, 2));
             (room.InUseMb, room.BusyCores) = (Math.Max(0, h.MemMb - room.ReserveMb), Math.Round(Math.Max(0, h.Cores - room.ReserveCores), 2));
+            // the host's sample may be older than the runs' own: what they use and it does not show yet is still to come, not free
+            var unseen = Math.Round(Math.Max(0, mine.Sum(r => CountedCores(r, now)) - room.BusyCores), 2);
+            (room.ToComeCores, room.StartingCores) = (Math.Round(room.ToComeCores + unseen, 2), Math.Round(room.StartingCores + unseen, 2));
             room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
@@ -393,6 +406,8 @@ public static class Measured
         public double ReserveCores { get; set; }
         public long ToComeMb { get; set; }
         public double ToComeCores { get; set; }
+        /// <summary>The part of <see cref="ToComeCores"/> kept for runs in their first minute, whose use the host does not show yet.</summary>
+        public double StartingCores { get; set; }
         public long MarginMb { get; set; }
         public double Margin { get; set; }
         public long FreeMemMb { get; set; }
@@ -438,7 +453,8 @@ public static class Measured
             : $"free {FreeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores, {Canon.Mem(FreeMemMb)} " +
               $"(in use {Canon.Mem(InUseMb)}, {BusyCores.ToString("0.#", CultureInfo.InvariantCulture)} cores busy" +
               (ReserveMb > 0 || ReserveCores > 0 ? $", beyond the user's {Canon.Mem(ReserveMb)}, {ReserveCores.ToString("0.#", CultureInfo.InvariantCulture)} cores in their reserve" : "") + "; " +
-              $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores; margin {Canon.Mem(MarginMb)})" +
+              $"still to come {Canon.Mem(ToComeMb)}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores" +
+              (StartingCores > 0 ? $" ({StartingCores.ToString("0.#", CultureInfo.InvariantCulture)} for runs in their first minute)" : "") + $"; margin {Canon.Mem(MarginMb)})" +
               (NotLasting is { } not ? $"; none past the booked cores: {not}"
                   : LastingCores is { } lasting ? $"; past the booked cores {Math.Max(0, lasting).ToString("0.#", CultureInfo.InvariantCulture)}, for up to {(BusiestCores ?? 0).ToString("0.#", CultureInfo.InvariantCulture)} were busy lately" : "");
 
@@ -454,6 +470,7 @@ public static class Measured
             w.WriteNumber("reserveCores", ReserveCores);
             w.WriteNumber("toComeMb", ToComeMb);
             w.WriteNumber("toComeCores", ToComeCores);
+            w.WriteNumber("startingCores", StartingCores);
             w.WriteNumber("marginMb", MarginMb);
             w.WriteNumber("margin", Margin);
             if (Closed is null) w.WriteNull("closed"); else w.WriteString("closed", Closed);
@@ -480,7 +497,7 @@ public static class Measured
     {
         (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
             (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
-        (line["busyCores"], line["toComeCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.BudgetCores);
+        (line["busyCores"], line["toComeCores"], line["startingCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.StartingCores, room.BudgetCores);
         (line["busiestCores"], line["lastingCores"]) = (room.BusiestCores, room.LastingCores);
         (line["reserveMb"], line["reserveCores"]) = (room.ReserveMb, room.ReserveCores);
     }

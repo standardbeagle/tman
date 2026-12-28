@@ -81,6 +81,9 @@ below 1.0, behavior changes land in minor releases.
   started from the one before it. It falls now when the need does, so other runs may use the room. Curves filed before stay as they are.
 - **What a run may still add to its memory ends at its booking.** The measured room kept the predicted peak for it, which lies above a booking
   sized from what the work needs, because it counts shared memory once per process.
+- **A run in its first minute no longer has its cores counted twice in the measured room.** Its whole booking was added to the host's busy
+  cores, which hold its use already: a build booked 6 cores and using 5 read as 11 taken. Now the rest of its booking is added, and
+  `tman queue` and `measured.jsonl` say how much of the cores still to come is kept for such runs (`startingCores`).
 - **A run in line outlasts an update of tman.** A waiting run started its admission passes from whatever lay at tman's path; a broken or refusing file there kept it
   waiting until its queue-timeout. It now passes by itself once its own program is no longer there.
 - **An older and a newer tman no longer spoil each other's files.** Fields a tman does not know at the top of a waiting run's or a hold's record are written back as they were read, and

@@ -49,6 +49,26 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
+    public void AStartingRunsCores_AreCountedOnce_WhatItUsesAndTheRestOfItsBooking()
+    {
+        // a runner, 2026-12-25: a build booked 6 of 6 cores and using 5 read as -4.86 cores free
+        var build = Admitted("a", 6, 5632, TimeSpan.FromSeconds(50), curCores: 5);
+        var queue = new NamedQueue("q", Cores: 6, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
+        var room = Measured.RoomOf(queue, [build], Calm(), new Host.Usage(5, 2000), 0.1, T0);
+        Assert.Equal((1d, 1d, 0d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        Assert.Contains("1 cores (1 for runs in their first minute)", room.Describe());
+        // the host's sample is older than the run's: what it does not show yet is not free
+        room = Measured.RoomOf(queue, [build], Calm(), new Host.Usage(2, 2000), 0.1, T0);
+        Assert.Equal((4d, 4d, 0d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        // more than it booked is in the busy cores, and takes nothing off another run's booking
+        var wide = Admitted("b", 2, 1000, TimeSpan.FromSeconds(50), curCores: 5);
+        Assert.Equal(0, Measured.ToComeCores(wide, T0));
+        // past its first minute the host's busy cores say it all
+        var old = Admitted("c", 6, 5632, TimeSpan.FromSeconds(61), curCores: 1);
+        Assert.Equal((0d, 0d), (Measured.ToComeCores(old, T0), Measured.RoomOf(queue, [old], Calm(), new Host.Usage(1, 2000), 0.1, T0).StartingCores));
+    }
+
+    [Fact]
     public void AFreshRunWithAPrediction_MayTakeItsPredictedPeak_NotAFloorBookedOverIt()
     {
         var r = Admitted("a", 4, 6144, TimeSpan.FromSeconds(10), need: 150, p: new History.Prediction { MemMb = 1280 });
