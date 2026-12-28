@@ -78,7 +78,8 @@ below 1.0, behavior changes land in minor releases.
 ### Fixed
 
 - **A service no longer passes a waiting run on the length of its earlier runs.** One whose earlier runs were short counted as over before the
-  waiter could start, took the room and kept it. It now passes only where the waiter starts no later with the service running beside it.
+  waiter could start, took the room and kept it. It now passes the first waiter in line only where that one starts
+  no later with the service beside it, and no longer enters the light lane by its history; a program named in `light` still does.
 - **A run in line outlasts an update of tman.** A waiting run started its admission passes from whatever lay at tman's path; a broken or refusing file there kept it
   waiting until its queue-timeout. It now passes by itself once its own program is no longer there.
 - **An older and a newer tman no longer spoil each other's files.** Fields a tman does not know at the top of a waiting run's or a hold's record are written back as they were read, and
