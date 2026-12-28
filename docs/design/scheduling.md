@@ -3356,6 +3356,42 @@ stuck. The hub keeps no room, and forgets nothing that matters: what it had offe
 disk, closed under pressure, kept for a large run), then the line (no offer made, pinned, no machine has the tools), then the backlog (no plan, a limit on agents, slots held by agents that wait), then the accounts (signed out,
 limit reached). Each answer names its owner and what removes it. What it may remove by itself is listed there; the rest becomes a notice. The automatic review asks this instead of a question per part.
 
+### 23.5 What the replay says
+
+25 December 9:00 AM to 28 December 12:00 PM Central, 4,400 runs on four Linux machines, the largest with 29 GB. Machines give the cores they really had to give, and are closed when they were. "Sizes wrong" makes two runs in five need 1.5 or
+2.5 times what is known of them; "twice the work" adds every run once more within half an hour. Three plays each, the range given.
+
+| | Waiting, h | p90, min | Runs under 3 min: start within 1 min | Large runs: longest wait, min |
+|---|---|---|---|---|
+| Recorded | 290 | 10.6 | 68% | |
+| Today's rules, replayed | 139 | 4.3 | 71% | 53 |
+| **This design** | **29** | **0.1** | **95%** | **10** |
+| the same, runs stay on their machine | 73 | 1.7 | 89% | 44 |
+| the same, nothing is taken back | 37 | 0.3 | 92% | 19 |
+| Ideal | 3 | 0.1 | 100% | 0.1 |
+| *Sizes wrong:* today's rules | 142 to 163 | 5.0 to 5.4 | 69 to 70% | 39 to 60 |
+| *Sizes wrong:* this design | 43 to 45 | 0.8 to 1.1 | 89 to 91% | 15 to 16 |
+| *Twice the work:* today's rules | 9,390 to 9,730 | 194 to 203 | 25 to 27% | 461 to 519 |
+| *Twice the work:* this design | 430 to 590 | 10 to 14 | 65 to 69% | 49 to 81 |
+| *Twice the work:* with GitHub's machines | 210 to 260 | 3.6 to 5.0 | 73 to 76% | 27 to 57 |
+
+**With 61 GB in the largest machine** (ordered; the design does not wait for it):
+
+| | Today's rules | This design |
+|---|---|---|
+| As recorded | 53 h, p90 1.8 min | 19 h, p90 0.1 min |
+| Sizes wrong | 50 to 54 h | 19 h |
+| Twice the work | 380 to 410 h, p90 6 to 7 min | 54 to 66 h, p90 0.1 min |
+
+**The ceiling.** The work of these three days took 11% of the cores. At 29 GB for 32 cores the largest machine runs out of memory long before cores: at twice the work it is memory that makes runs wait, and no order of the line changes that.
+With 61 GB the cores become the limit, at about twice the work of today.
+
+**What each part brings.** One line for all machines most, then the reserve, then the net, which also is what keeps the machine within its memory: without it 227 looks of 5 s found a machine over its memory, with it none.
+Keeping the results of a stopped run halves the work lost (3.6 to 1.9 CPU-hours at most) and hardly changes the waiting. GitHub's machines bring nothing at the present load. With sizes wrong a machine was over its memory in 2 to 5 looks, each time because work from outside the line started at that moment.
+
+*What it does not show.* Today's rules replay to half of the recorded waiting, so only effects of a factor of two or more count, and none of these hours is a promise. A run's cores are its mean, its memory comes in over the first fifth,
+bringing a checkout to another machine takes 8 s, and the closings are those that happened under today's rules. What the machines' other sides do is taken from tman's samples. The figures in service decide.
+
 ## Appendix A. Evidence index
 
 | Claim | Source |
