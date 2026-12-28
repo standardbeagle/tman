@@ -3324,6 +3324,10 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 
 *Tried and left out.* After a stop, keeping the larger reserve and judging newcomers at their whole need: for 15 minutes it changes nothing that can be told from chance, for 60 it nearly doubles the waiting.
 
+*Tried and left out: turns between agents.* Each further waiting run of one agent stands as if it had joined 30 to 180 s after that agent's last, and a machine is kept only for the first of them. The case: 28 December, one agent joins 25 runs of
+4 cores and 4 GB within 20 minutes. Replayed with four such floods, turns change nothing that can be told from chance, also at twice the load. What helps is the rest of the design: of the runs that join in the two hours after a flood began, one in ten waits
+over 3.1 min under today's rules and over 0.1 min under these; at twice the load 180 to 196 and 3.3 to 3.5.
+
 ### 23.2 Who does what
 
 | Part | Where | What changes |
