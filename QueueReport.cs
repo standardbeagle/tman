@@ -99,13 +99,13 @@ public static class QueueReport
         var account = Arbiter.MachineAccount(queue, declared, surface);
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
-        var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);
-        // a start by the room also fits the machine itself (A10), asked as the pass asks it
-        bool FreeOnTheMachine(Admission.AdmissionCost c, Admission.AdmissionCost? beside = null) => MachineMemory.HoldsUnbooked(c, account, known: true, 0, beside);
-        Func<RunRecord, RunRecord?, DateTime?> startOnTheMachine = (head, beside) =>
-            FreeOnTheMachine(Admission.CostOf(head), beside is null ? null : Admission.CostOf(beside)) ? startOf(head, beside) : null;
-        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, (c, past) => room.Fits(c, past) && FreeOnTheMachine(c),
-            startOnTheMachine);
+        var view = new LineView(queue, all, admitted, outside)
+        {
+            Room = room, RoomAdmits = mode == Config.Switch.On, StartInRoom = startOf,
+            // a start by the room also fits the machine itself (A10), asked as the pass asks it
+            FreeOnTheMachine = (c, beside) => MachineMemory.HoldsUnbooked(c, account, known: true, 0, beside),
+        };
+        var (booked0, byRoom) = (view.ByBookings(arrival, probe), view.ByRoom(arrival, probe));
         // either door lets it in, as in the pass
         var admits = booked0 || mode == Config.Switch.On && byRoom;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
@@ -115,12 +115,8 @@ public static class QueueReport
         admits &= !refused;
         // not admitted at what it asks for: the cores a pass would admit it at, held to them (Admission.CoreCapped), as the arbiter judges it
         double? capped = null;
-        if (!admits && !refused && capsCpu
-            && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
-                mode == Config.Switch.On ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores : null,
-                    (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) && FreeOnTheMachine(c), startOnTheMachine) : null,
-                mode == Config.Switch.On ? startOf : null) is { } cap)
-            capped = cap.Cost.Cores;
+        if (!admits && !refused && capsCpu && view.Decide(arrival, probe, fewerCores: true) is { Door: Door.FewerCores } fewer)
+            capped = fewer.Cost.Cores;
         var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now), admitted, queue, now, out var startUnknown);
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
