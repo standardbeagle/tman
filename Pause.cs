@@ -228,7 +228,16 @@ static class Pause
     static bool HoldsAStoreLock(int pid)
     {
         var root = Path.GetFullPath(Store.Root) + "/";
-        foreach (var fd in Directory.EnumerateFileSystemEntries($"/proc/{pid}/fd"))
+        string[] open;
+        try { open = Directory.GetFileSystemEntries($"/proc/{pid}/fd"); }
+        // it ended just before its group was held, and its parent is held too and cannot collect it: the kernel shows its files to root only,
+        // and it has none. One that still ends gets a moment; a live one that may not be read stays an answer nobody has, and is thrown
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (SpinWait.SpinUntil(() => ProcUtil.HasEnded(pid), TimeSpan.FromMilliseconds(100))) return false;
+            throw;
+        }
+        foreach (var fd in open)
             try
             {
                 if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith(root, StringComparison.Ordinal)

@@ -290,6 +290,13 @@ public static class ProcUtil
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
 
+    /// <summary>Linux: whether <paramref name="pid"/> is gone, or has ended and only waits for its parent to collect it.</summary>
+    internal static bool HasEnded(int pid)
+    {
+        try { return ReadStat(pid).State is 'Z' or 'X'; }
+        catch (Exception e) when (VerdictFor(e) is ProcessIdentity.Gone) { return true; }
+    }
+
     static ProcStat ReadStat(int pid) =>
         TreeStats.TryParseStat(File.ReadAllText($"/proc/{pid}/stat"), out var stat)
             ? stat

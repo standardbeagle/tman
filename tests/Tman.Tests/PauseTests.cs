@@ -177,8 +177,13 @@ public sealed class PauseRunTests : IDisposable
     async Task<RunRecord> HeldWithOneThatLeft()
     {
         var pid = await Start("(setsid sh -c 'while echo x >> two; do sleep 0.02; done' &); " + Ticks, "one", "two");
-        // its tman is gone: a pid no kernel gives out
-        var r = new RunRecord { Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, RunnerPid = 2_000_000_000, EndsAPause = true };
+        var (startUtc, startTicks) = ProcUtil.StartStamp(_run!);
+        var r = new RunRecord
+        {
+            Id = _id, Command = "sh", Args = [], State = RunState.Running, Pid = pid, ChildStartUtc = startUtc, ChildStartTicks = startTicks, EndsAPause = true,
+            // its tman is gone: a pid no kernel gives out
+            RunnerPid = 2_000_000_000, RunnerStartUtc = startUtc, RunnerStartTicks = startTicks,
+        };
         Store.Save(r);
         Assert.Null(Pause.Begin(r, DateTime.UtcNow));
         Assert.False(await Grows("two"));
