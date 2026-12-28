@@ -104,9 +104,44 @@ public class BackfillTests
         Assert.True(Starts(wide, head, running));
         wide.Service = true;
         Assert.False(Starts(wide, head, running), "9 GB for good would keep the head out when the running one has ended");
+        wide.Prediction = null;
+        Assert.False(Starts(wide, head, running), "nor on its first start, with no history");
         var small = Run("small", 2, 8 * 1024, medianSeconds: 40, wallSeconds: 48);
         small.Service = true;
         Assert.True(Starts(small, head, running), "beside this one it starts as soon");
+        small.Service = false;
+        small.Prediction!.WallSeconds = 3600;
+        Assert.False(Starts(small, head, running), "a run whose history says it is still running then is refused as before");
+    }
+
+    [Fact]
+    public void AServiceDelaysNoYoungWaiterByTheMeasuredRoomEither()
+    {
+        var running = Run("a", 4, 14 * 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 900);
+        var head = Run("h", 4, 16 * 1024, waitedMinutes: 3);
+        var service = Run("svc", 2, 8 * 1024);
+        service.Service = true;
+        bool Judge(Func<RunRecord, RunRecord?, DateTime?> start) =>
+            Admission.Admits(service, Box, Admission.CostOf(service), false, [running, head, service], [running], null, null, start);
+        var soon = Now.AddMinutes(1);
+        Assert.True(Judge((_, _) => soon));
+        Assert.False(Judge((_, beside) => beside is null ? soon : null), "by the measured room the head would start in a minute, but not beside it");
+        running.Hold = true;   // it stays, so by the bookings the head has no start
+        running.Prediction = null;
+        Assert.False(Judge((_, beside) => beside is null ? soon : null), "a start by the measured room alone is kept as well");
+        Assert.True(Judge((_, _) => null));
+    }
+
+    [Fact]
+    public void AServicePassesAYoungWaiterThatHasNoProjectedStart()
+    {
+        var hold = Run("a", 4, 14 * 1024, admittedMinutes: 8);   // it stays, so nothing says when the head starts, and nothing can delay that
+        hold.Hold = true;
+        var head = Run("h", 4, 16 * 1024, waitedMinutes: 3);
+        var service = Run("svc", 1, 512, medianSeconds: 40, wallSeconds: 48);
+        service.Service = true;
+        Assert.True(Starts(service, head, hold));
+        Assert.True(Starts(service, head, hold, Run("c", 1, 1024, admittedMinutes: 8, medianSeconds: 600, wallSeconds: 900)), "nor does a run that ends make room for it");
     }
 
     [Fact]
@@ -122,6 +157,16 @@ public class BackfillTests
         bool StartsOn(NamedQueue queue) => Admission.Admits(service, queue, Admission.CostOf(service), false, [soon, later, head, service], [soon, later], null);
         Assert.True(StartsOn(Box));
         Assert.False(StartsOn(capping));
+        // beside a hold that stays it starts at 6 cores or not at all: that start is kept as well
+        var hold = Run("hold", 6, 2 * 1024, admittedMinutes: 8);
+        hold.Hold = true;
+        bool StartsBesideTheHold(double cores)
+        {
+            service.AdmittedCores = cores;
+            return Admission.Admits(service, capping, Admission.CostOf(service), false, [hold, soon, head, service], [hold, soon], null);
+        }
+        Assert.False(StartsBesideTheHold(5));
+        Assert.True(StartsBesideTheHold(4));
     }
 
     [Fact]
