@@ -1,0 +1,152 @@
+using System.Diagnostics;
+using System.Globalization;
+
+namespace Tman;
+
+/// <summary>
+/// Holds a run still without ending it (docs/design/scheduling.md §23, rule 2): the kernel's freezer, <c>cgroup.freeze</c>, on every group the
+/// run's processes sit in. All of them or none, for half a run would wait on the other half. The kernel keeps the state, so a tman that dies
+/// changes nothing and the next one reads it there.
+/// <para>
+/// Its memory stays where it is: a pause ends growth, it gives nothing back. SIGKILL ends a paused process; SIGTERM waits until it goes on.
+/// </para>
+/// </summary>
+static class Pause
+{
+    const string CgroupRoot = "/sys/fs/cgroup";
+    /// <summary>How long the kernel gets to hold every process. One in an uninterruptible wait can take longer: then the run goes on.</summary>
+    static readonly TimeSpan HoldTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Pauses the run whose command is <paramref name="pid"/>. Null when all of it stands still; else why it was left running, as it was.
+    /// </summary>
+    internal static string? Begin(string runId, int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return "only Linux can hold a run still";
+        try
+        {
+            var groups = GroupsOf(pid);
+            if (NotItsOwn(runId, groups, Tree(pid)) is { } shared) return shared;
+            string? why;
+            try
+            {
+                foreach (var g in groups.Keys) File.WriteAllText(Path.Combine(CgroupRoot + g, "cgroup.freeze"), "1");
+                why = Await(groups.Keys) ? null : $"the kernel did not hold all of it within {HoldTimeout.TotalSeconds:0} s";
+                // looked at again now that it cannot change: a process may have gone to a new group before its old one was held
+                why ??= GroupsOf(pid).Keys.Except(groups.Keys).Any() ? "it started work in another group meanwhile" : null;
+                // a nested tman held inside the store's lock would hold up every start on this machine
+                why ??= Tree(pid).Any(HoldsAStoreLock) ? "one of its processes holds a lock of tman's store" : null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { why = e.Message; }
+            if (why is not null) End(groups.Keys);
+            return why;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
+    }
+
+    /// <summary>Lets the run go on. False when a group of it could not be told; the caller tries again.</summary>
+    internal static bool End(int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return true;
+        try { return End(GroupsOf(pid).Keys); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Whether any of the run is held now, as the kernel says.</summary>
+    internal static bool IsOn(int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        try { return GroupsOf(pid).Keys.Any(g => File.ReadAllText(Path.Combine(CgroupRoot + g, "cgroup.freeze")).Trim() == "1"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    static bool End(IEnumerable<string> groups)
+    {
+        var all = true;
+        foreach (var g in groups)
+            try { File.WriteAllText(Path.Combine(CgroupRoot + g, "cgroup.freeze"), "0"); }
+            // a group that is gone holds nobody
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { all = false; }
+        return all;
+    }
+
+    /// <summary>
+    /// Why these groups may not be held for the run, or null: each must be the one tman made for it, or hold nobody but its processes.
+    /// </summary>
+    /// <param name="groups">Each group with every process in it and below it.</param>
+    /// <param name="tree">The run's command and all that descends from it.</param>
+    internal static string? NotItsOwn(string runId, IReadOnlyDictionary<string, List<int>> groups, IReadOnlySet<int> tree)
+    {
+        if (groups.Count == 0) return "it has no process left";
+        foreach (var (group, members) in groups)
+        {
+            var name = group[(group.LastIndexOf('/') + 1)..];
+            // what left the tree (setsid) is still the run's in here
+            if (name == $"tman-{runId}.scope" || name == $"tman-{runId}") continue;
+            if (members.FirstOrDefault(p => !tree.Contains(p)) is var other and > 0) return $"its group {name} also holds process {other}, which is not its own";
+        }
+        return null;
+    }
+
+    /// <summary>The groups the run's processes sit in, each with every process in it and below it.</summary>
+    static Dictionary<string, List<int>> GroupsOf(int pid)
+    {
+        var groups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        foreach (var p in Tree(pid))
+            if (GroupOf(p) is { } g && !groups.ContainsKey(g)) groups[g] = Members(CgroupRoot + g);
+        return groups;
+    }
+
+    static string? GroupOf(int pid)
+    {
+        try { return File.ReadLines($"/proc/{pid}/cgroup").FirstOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal))?[3..].TrimEnd('/'); }
+        // it ended meanwhile
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    static List<int> Members(string dir) =>
+        [.. Directory.EnumerateFiles(dir, "cgroup.procs", SearchOption.AllDirectories).SelectMany(File.ReadLines)
+            .Select(l => int.Parse(l, CultureInfo.InvariantCulture))];
+
+    /// <summary><paramref name="pid"/> and all that descends from it.</summary>
+    static HashSet<int> Tree(int pid)
+    {
+        var children = new Dictionary<int, List<int>>();
+        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            if (int.TryParse(Path.GetFileName(dir), NumberStyles.None, CultureInfo.InvariantCulture, out var p) && ProcUtil.ParentOf(p) is { } parent)
+                (children.TryGetValue(parent, out var list) ? list : children[parent] = []).Add(p);
+        var tree = new HashSet<int>();
+        var next = new Stack<int>([pid]);
+        while (next.TryPop(out var p))
+            if (tree.Add(p) && children.TryGetValue(p, out var below))
+                foreach (var c in below) next.Push(c);
+        return tree;
+    }
+
+    static bool Await(IEnumerable<string> groups)
+    {
+        var since = Stopwatch.GetTimestamp();
+        foreach (var g in groups)
+            while (!File.ReadLines(Path.Combine(CgroupRoot + g, "cgroup.events")).Contains("frozen 1"))
+            {
+                if (Stopwatch.GetElapsedTime(since) >= HoldTimeout) return false;
+                Thread.Sleep(2);
+            }
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="pid"/> has a file of tman's store open under a lock.</summary>
+    static bool HoldsAStoreLock(int pid)
+    {
+        var mark = pid.ToString(CultureInfo.InvariantCulture);
+        // "1: FLOCK ADVISORY WRITE 1234 fd:01:5678 0 EOF"; one that waits for a lock has "->" as its second field and holds nothing
+        if (!File.ReadLines("/proc/locks").Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Any(f => f.Length > 4 && f[1] != "->" && f[4] == mark))
+            return false;
+        var root = Path.GetFullPath(Store.Root) + "/";
+        foreach (var fd in Directory.EnumerateFileSystemEntries($"/proc/{pid}/fd"))
+            try { if (new FileInfo(fd).LinkTarget is { } to && to.StartsWith(root, StringComparison.Ordinal)) return true; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+}
