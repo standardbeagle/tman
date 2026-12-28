@@ -67,7 +67,7 @@ static class Pause
             var groups = GroupsOf(pid);
             // held itself, it could end nothing
             if (groups.Values.Any(members => members.Contains(Environment.ProcessId))) return "this tman runs in it";
-            if (NotItsOwn(runId, groups, Tree(pid)) is { } shared) return shared;
+            if (NotItsOwn(runId, groups, p => IsOf(p, pid)) is { } shared) return shared;
             string? why;
             try
             {
@@ -117,8 +117,8 @@ static class Pause
     /// Why these groups may not be held for the run, or null: each must be the one tman made for it, or hold nobody but its processes.
     /// </summary>
     /// <param name="groups">Each group with every process in it and below it.</param>
-    /// <param name="tree">The run's command and all that descends from it.</param>
-    internal static string? NotItsOwn(string runId, IReadOnlyDictionary<string, List<int>> groups, IReadOnlySet<int> tree)
+    /// <param name="isOf">Whether a process is the run's command or descends from it, asked now.</param>
+    internal static string? NotItsOwn(string runId, IReadOnlyDictionary<string, List<int>> groups, Func<int, bool> isOf)
     {
         if (groups.Count == 0) return "it has no process left";
         foreach (var (group, members) in groups)
@@ -126,7 +126,7 @@ static class Pause
             var name = group[(group.LastIndexOf('/') + 1)..];
             // what left the tree (setsid) is still the run's in here
             if (name == $"tman-{runId}.scope" || name == $"tman-{runId}") continue;
-            if (members.FirstOrDefault(p => !tree.Contains(p)) is var other and > 0) return $"its group {name} also holds process {other}, which is not its own";
+            if (members.FirstOrDefault(p => !isOf(p)) is var other and > 0) return $"its group {name} also holds process {other}, which is not its own";
         }
         return null;
     }
@@ -150,6 +150,22 @@ static class Pause
     static List<int> Members(string dir) =>
         [.. Directory.EnumerateFiles(dir, "cgroup.procs", SearchOption.AllDirectories).SelectMany(File.ReadLines)
             .Select(l => int.Parse(l, CultureInfo.InvariantCulture))];
+
+    /// <summary>
+    /// Whether <paramref name="p"/> descends from <paramref name="pid"/>, or is gone. Asked of the process itself and not of a list read before
+    /// or after: a shell starts and ends processes all the time, and one that is in one list and not in the other is nobody else's for that.
+    /// </summary>
+    static bool IsOf(int p, int pid)
+    {
+        for (int? at = p, steps = 0; at > 1 && steps < 256; steps++)
+        {
+            if (at == pid) return true;
+            at = ProcUtil.ParentOf(at.Value);
+            // one above it ended while this walked: asked again from the start, it has another parent now or is gone itself
+            if (at is null) at = ProcUtil.ParentOf(p) is { } parent ? parent : pid;
+        }
+        return false;
+    }
 
     /// <summary><paramref name="pid"/> and all that descends from it.</summary>
     static HashSet<int> Tree(int pid)

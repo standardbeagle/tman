@@ -12,24 +12,24 @@ public sealed class PauseGroupsTests
     [Fact]
     public void AGroupThatHoldsSomebodyElse_IsNotHeld()
     {
-        var why = Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10]), ("/a/shared.scope", [11, 99])), new HashSet<int> { 10, 11 });
+        var why = Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10]), ("/a/shared.scope", [11, 99])), new HashSet<int> { 10, 11 }.Contains);
         Assert.Contains("99", why);
     }
 
     [Fact]
     public void ASecondGroupWithItsOwnProcessesOnly_IsHeld() =>
-        Assert.Null(Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10]), ("/a/fleet-1.scope", [11, 12])), new HashSet<int> { 10, 11, 12 }));
+        Assert.Null(Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10]), ("/a/fleet-1.scope", [11, 12])), new HashSet<int> { 10, 11, 12 }.Contains));
 
     [Fact]
     public void WhatLeftTheTreeInsideTheRunsOwnGroup_IsStillTheRuns() =>
-        Assert.Null(Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10, 77])), new HashSet<int> { 10 }));
+        Assert.Null(Pause.NotItsOwn("abc", Groups(("/a/tman-abc.scope", [10, 77])), new HashSet<int> { 10 }.Contains));
 
     [Fact]
     public void AnotherRunsGroup_IsNotTakenForItsOwn() =>
-        Assert.NotNull(Pause.NotItsOwn("abc", Groups(("/a/tman-abcd.scope", [10, 77])), new HashSet<int> { 10 }));
+        Assert.NotNull(Pause.NotItsOwn("abc", Groups(("/a/tman-abcd.scope", [10, 77])), new HashSet<int> { 10 }.Contains));
 
     [Fact]
-    public void ARunWithNoProcess_CannotBeHeld() => Assert.NotNull(Pause.NotItsOwn("abc", Groups(), new HashSet<int> { 10 }));
+    public void ARunWithNoProcess_CannotBeHeld() => Assert.NotNull(Pause.NotItsOwn("abc", Groups(), new HashSet<int> { 10 }.Contains));
 }
 
 /// <summary>The kernel's freezer on real groups, each started here with systemd-run.</summary>
@@ -118,6 +118,17 @@ public sealed class PauseRunTests : IDisposable
         Assert.True(Pause.End(pid));
         Assert.True(await Grows("one"));
         Assert.True(await Grows("two"));
+    }
+
+    [MemScopeFact]
+    public async Task ARunThatStartsAndEndsProcessesAllTheTime_IsNeverTakenForSomebodyElses()
+    {
+        var pid = await Start("systemd-run --user --scope --quiet --collect --unit=$UNIT sh -c 'while :; do echo x >> two; true | true | /bin/true; done' & " + Ticks, "one", "two");
+        for (var i = 0; i < 60; i++)
+        {
+            Assert.Null(Pause.Begin(_id, pid));
+            Assert.True(Pause.End(pid));
+        }
     }
 
     [MemScopeFact]
