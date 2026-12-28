@@ -921,7 +921,7 @@ same bookings as before.
 (`admitted`, `soonerSeconds`). `on` admits it (`started`). Every line carries the room it was judged by, busy and still-to-come
 cores included, and while runs wait each queue also logs a `sample` line once a minute (`waiting`, the room), so the stretches in
 which nothing is admitted leave a record too. `tman queue` adds a `measured` line; `tman queue --json` carries
-`measured` per queue (`mode`, `freeCores`, `freeMemMb`, `inUseMb`, `busyCores`, `toComeMb`, `toComeCores`, `marginMb`, `margin`,
+`measured` per queue (`mode`, `freeCores`, `freeMemMb`, `inUseMb`, `busyCores`, `toComeMb`, `toComeCores`, `startingCores`, `marginMb`, `margin`,
 `closed`), `probe.bookedAdmitsNow` and `probe.measuredAdmitsNow` beside `admitsNow` (which follows the mode), `measuredSince` on
 each waiter, and `predictedEndAt`, `toComeMb` and `restPeakMb` on each admitted run.
 

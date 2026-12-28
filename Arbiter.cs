@@ -600,9 +600,6 @@ public static class Arbiter
             // and start-now pass the draining waiters of their own queue, and this one as well
             var kept = working ? [] : machineGate.KeptFrom(w, queueName, all, now);
             var beyond = MachineGate.Less(effective, kept);
-            bool Enters(NamedQueue q, Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
-                Admission.Admits(w, q, cost, w.Exclusive, seen, admitted, outside, fits, start);
-            bool LeavesKeptRoom(Admission.AdmissionCost c) => kept.Count == 0 || MachineMemory.Block(c, beyond.Machine, machineTaken) is null;
             // an admitted exclusive run holds the queue until it exits: neither way past the line (the light lane, start-now) starts
             // a run beside it; a hold may start, as the line lets it
             var behindExclusive = !w.Hold && Admission.ExclusiveHeld(queueName, all);
@@ -622,14 +619,8 @@ public static class Arbiter
             }
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
-            Func<Admission.AdmissionCost, bool, bool>? fitsRoom = judged is null ? null : (c, past) => judged.Fits(c == cost ? real : c, past) && FreeOnTheMachine(c);
             // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
             Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
-            // the same for a start by that room: when the machine's own memory comes back nothing says, so a head it does not hold now has no start
-            // by the room (null). Only there (A10): a start the bookings allow and start-now go by the projection above, as they always did
-            Func<RunRecord, RunRecord?, DateTime?>? startOnTheMachine = startOf is null ? null : (head, beside) =>
-                FreeOnTheMachine(Admission.CostOf(head), beside is null ? null : Admission.CostOf(beside)) ? startOf(head, beside) : null;
-            var starts = measuredMode == Config.Switch.On ? startOf : null;
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
             // trouble (shut, a closed room), another queue's slot and an exclusive run still hold it
@@ -652,7 +643,7 @@ public static class Arbiter
                     // the user asked, so nothing is refused and the delay is recorded only. A waiter its class holds could not start now
                     // anyway, so it is not asked for. A fault in judging it refuses nothing: the request is the one thing known
                     Admission.StartNowDelay? asked = null;
-                    try { asked = Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts); }
+                    try { asked = Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, measuredMode == Config.Switch.On ? startOf : null); }
                     catch (Exception e) { Measured.Fault("start-now-limit", e, now); }
                     if (asked is { } delay)
                     {
@@ -686,64 +677,54 @@ public static class Arbiter
             bool MachineWouldStart(NamedQueue machine, Measured.Room? open)
             {
                 if (MachineMemory.Block(cost, machine.Machine, machineTaken) is not null) return false;
-                Func<RunRecord, RunRecord?, DateTime?>? start = open is null ? null
-                    : (head, beside) => Measured.StartEta(open, head, beside, admitted, machine, now);
-                var on = measuredMode == Config.Switch.On;
-                return Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside, measuredStart: on ? start : null)
-                       || on && open is not null && Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside,
-                           (c, past) => open.Fits(c == cost ? real : c, past), start);
+                return new LineView(machine, seen, admitted, outside)
+                {
+                    Room = open, RoomAdmits = measuredMode == Config.Switch.On,
+                    StartInRoom = open is null ? null : (head, beside) => Measured.StartEta(open, head, beside, admitted, machine, now),
+                }.Decide(w, cost).Door != Door.None;
             }
-            var keptCores = kept.Sum(k => k.Cores);
-            // in the measured room only the kept cores are taken off here: its memory is the machine's, which Less has reduced
-            Func<Admission.AdmissionCost, bool, bool>? fitsBeyond = judged is null || kept.Count == 0 ? fitsRoom
-                : (c, past) => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores }, past) && FreeOnTheMachine(c);
             // A waiter ahead that only another line's kept room holds would start in every other respect, so judged without that room it would
             // hold everyone behind it, however small. It is left out there; judged with the kept room taken off it has its place as any
             // waiter that does not fit. One that drains the queue keeps its place in both: nothing says when the kept room comes back
             var ahead = kept.Count == 0 || keptOut.Count == 0 ? seen : seen.Where(o => o.Id == w.Id || !keptOut.Contains(o.Id)).ToList();
-            bool EntersHere(Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
-                Admission.Admits(w, effective, cost, w.Exclusive, ahead, admitted, outside, fits, start);
-            bool ByBookings() => EntersHere(start: starts) && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, start: starts));
-            bool ByRoom() => fitsRoom is not null && EntersHere(fitsRoom, startOnTheMachine)
-                && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, fitsBeyond, startOnTheMachine));
-            if (!forced && !light && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !ByBookings() && ByRoom())
+            var view = new LineView(effective, seen, admitted, outside)
             {
-                // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
-                if (measuredMode == Config.Switch.On) byMeasure = true;
-                else
+                Room = judged, RoomAdmits = measuredMode == Config.Switch.On, StartInRoom = startOf, FreeOnTheMachine = FreeOnTheMachine,
+                Kept = kept.Count == 0 ? null : new(beyond, kept.Sum(k => k.Cores), c => MachineMemory.Block(c, beyond.Machine, machineTaken) is null, ahead),
+            };
+            // past the line, or kept out before any room is asked for: nothing is left to decide
+            var open = shut is null && alsoBlock is null && classBlock is null && memBlock is null;
+            var decision = !open || light || forced ? default : view.Decide(w, cost, fewerCores: !behindExclusive && capping != Config.Switch.Off);
+            // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
+            byMeasure = decision.Door == Door.Room;
+            if (decision.RoomWould)
+            {
+                shadow!.Take(real);
+                if (w.MeasuredSinceUtc is null)
                 {
-                    shadow!.Take(real);
-                    if (w.MeasuredSinceUtc is null)
-                    {
-                        w.MeasuredSinceUtc = now;
-                        changed.Add(w);
-                        Measured.Log("would-start", w, measuredMode, shadow, now);
-                    }
+                    w.MeasuredSinceUtc = now;
+                    changed.Add(w);
+                    Measured.Log("would-start", w, measuredMode, shadow, now);
                 }
             }
-            var admit = shut is null && alsoBlock is null && classBlock is null && memBlock is null && (light || forced || byMeasure || ByBookings());
+            var admit = open && (light || forced || decision.Door is Door.Bookings or Door.Room);
             // the bookings keep it waiting, its memory fits and only cores are short: on, it starts at the cores that are free, held to
             // them; observing, it is logged once. The rule judges it at those cores, so the line and every reservation hold it as before
             string? wouldCap = null;
             double? cappedFrom = null;
-            if (!admit && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && capping != Config.Switch.Off
-                && Admission.CoreCapped(w, beyond, cost, seen, admitted, outside,
-                    measuredMode == Config.Switch.On && room is not null ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores - keptCores : null,
-                        (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c),
-                        startOnTheMachine) : null,
-                    starts) is { } cap && LeavesKeptRoom(cap.Cost))
+            if (decision.Door == Door.FewerCores)
             {
                 if (capping == Config.Switch.On)
                 {
-                    (cappedFrom, cost, real, admit) = (cost.Cores, cap.Cost, Measured.CandidateCost(cap.Candidate, cap.Cost), true);
-                    (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cappedFrom);
-                    w.LimitStretch = Admission.LimitStretch(cap.Cost.Cores, cappedFrom!.Value, w.LimitStretch);
+                    (cappedFrom, cost, real, admit) = (cost.Cores, decision.Cost, decision.Takes, true);
+                    (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cost.Cores, cost.Cores, cappedFrom);
+                    w.LimitStretch = Admission.LimitStretch(cost.Cores, cappedFrom!.Value, w.LimitStretch);
                 }
                 else
                 {
-                    wouldCap = $"would start at {cap.Cost.Cores:0.#} of its {cost.Cores:0.#} cores, held to them (cpu-capped \"observe\")";
+                    wouldCap = $"would start at {decision.Cost.Cores:0.#} of its {cost.Cores:0.#} cores, held to them (cpu-capped \"observe\")";
                     if (w.Waiting?.WouldCap is null)
-                        Measured.Log("would-cap", w, measuredMode, room, now, l => (l["grantedCores"], l["predictedCores"]) = (cap.Cost.Cores, cost.Cores));
+                        Measured.Log("would-cap", w, measuredMode, room, now, l => (l["grantedCores"], l["predictedCores"]) = (decision.Cost.Cores, cost.Cores));
                 }
             }
             var passWhy = forced ? "start-now" : light ? "a light run" : Admission.PassWhy;
@@ -779,7 +760,7 @@ public static class Arbiter
                 if (!working && !forced && !light)
                     try
                     {
-                        if (Admission.HeldByLimits(() => ByBookings() || byMeasure && ByRoom()) is { } limited)
+                        if (Admission.HeldByLimits(() => view.ByBookings(w, cost) || byMeasure && view.ByRoom(w, cost)) is { } limited)
                             Measured.Log("pass-would-wait", w, measuredMode, room, now, l =>
                             {
                                 (l["limits"], l["behind"], l["behindName"]) = (limited.Limits, limited.Waiter.Id, limited.Waiter.Name);
@@ -891,8 +872,7 @@ public static class Arbiter
             var reservation = Admission.ReservationOf(effective, classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList(),
                 admitted, outside, now);
             if (reservation is not null && !Admission.Concerns(reservation, w)) reservation = null;
-            var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
-                && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOnTheMachine));
+            var keptHere = open && memBlock is null && view.OnlyKeptRoomHolds(w, cost);   // memBlock: the announcement may have failed since
             if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
             // an exclusive run starts whatever the budget and the other surface book, except past the memory of the machine's one account. The runs
             // here it waits for anyway, so it is judged beside what does not end

@@ -150,31 +150,27 @@ public static class Simulator
         var started = new List<RunRecord>();
         var admitted = Admission.AdmittedRuns(queue.Name, live);
         if (Admission.ReservationHolder(queue.Name, live, now) is { ReservedUtc: null } holder) holder.ReservedUtc = now;
-        double freeCores = 0;
-        long freeMem = 0;
+        Measured.Room? room = null;
         if (margin is { } m)
         {
-            freeMem = queue.MemMb - MeasuredBaselineMb - (long)(m * queue.MemMb);
-            freeCores = queue.Cores;
+            room = new() { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = queue.Cores, FreeMemMb = queue.MemMb - MeasuredBaselineMb - (long)(m * queue.MemMb) };
             foreach (var a in admitted)
             {
                 var (c, mem) = MeasuredCharge(byId[a.Id].Recorded, a, now);
-                (freeCores, freeMem) = (freeCores - c, freeMem - mem);
+                (room.FreeCores, room.FreeMemMb) = (room.FreeCores - c, room.FreeMemMb - mem);
             }
+            // a run's cores are constant here, so the busiest of the last 75 seconds is what is busy now (A9)
+            room.LastingCores = room.FreeCores;
         }
         Admission.StampCutoffs(live.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal), null, admitted, null, queue, now);
-        foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
+        var view = new LineView(queue, live, admitted)
         {
-            var cost = Admission.CostOf(w);
-            var real = Measured.CandidateCost(w, cost);
-            // a run's cores are constant here, so the busiest of the last 75 seconds is what is busy now (A9)
-            Func<Admission.AdmissionCost, bool, bool>? fits = margin is null ? null
-                : (c, _) => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
-            Func<RunRecord, RunRecord?, DateTime?>? starts = margin is null ? null : (head, beside) =>
+            Room = room, RoomAdmits = room is not null,
+            StartInRoom = room is null ? null : (head, beside) =>
             {
                 var need = Measured.CandidateCost(head, Admission.CostOf(head));
                 var taken = beside is null ? default : Measured.CandidateCost(beside, Admission.CostOf(beside));
-                var (c0, m0, at) = (freeCores - taken.Cores, freeMem - taken.MemMb, now);
+                var (c0, m0, at) = (room.FreeCores - taken.Cores, room.FreeMemMb - taken.MemMb, now);
                 foreach (var (run, end) in admitted.Where(r => !Admission.Undrainable(r) && !Admission.PassedIt(r, head, queue, now)).Select(r => (r, Admission.PredictedEnd(r, now))).OrderBy(e => e.Item2 ?? DateTime.MaxValue))
                 {
                     if (need.MemMb <= m0 && need.Cores <= c0 + 1e-9) return at;
@@ -183,18 +179,19 @@ public static class Simulator
                     (c0, m0, at) = (c0 + c, m0 + mem, e);
                 }
                 return need.MemMb <= m0 && need.Cores <= c0 + 1e-9 ? at : null;
-            };
-            if (!Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts))
+            },
+        };
+        foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
+        {
+            var cost = Admission.CostOf(w);
+            var decision = view.Decide(w, cost, fewerCores: CpuCapped);
+            if (decision.Door == Door.None) continue;
+            if (decision.Door == Door.FewerCores)
             {
-                // CPU-capped admission, as the arbiter makes it (Admission.CoreCapped)
-                if (!CpuCapped || Admission.CoreCapped(w, queue, cost, live, admitted, null, margin is null ? null : freeCores,
-                        margin is null ? null : (cand, c, _) => Measured.CandidateCost(cand, c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9,
-                        starts) is not { } cap) continue;
-                (w.AdmittedCores, w.CappedFromCores) = (cap.Cost.Cores, cost.Cores);
-                real = Measured.CandidateCost(w, cap.Cost);
+                (w.AdmittedCores, w.CappedFromCores) = (decision.Cost.Cores, cost.Cores);
                 Capped++;
             }
-            (freeCores, freeMem) = (freeCores - real.Cores, freeMem - real.MemMb);
+            room?.Take(decision.Takes);
             w.AdmittedUtc = now;
             w.State = RunState.Running;
             admitted.Add(w);
