@@ -81,6 +81,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A service no longer passes a waiting run on the length of its earlier runs.** One whose earlier runs were short counted as over before the
+  waiter could start, took the room and kept it. It now passes the first waiter in line only where that one starts
+  no later with the service beside it, and no longer enters the light lane by its history; a program named in `light` still does.
 - **A run past its memory peak is no longer charged that peak to its end.** The filed curve of what a run needs could only rise: each new stretch
   started from the one before it. It falls now when the need does, so other runs may use the room. Curves filed before stay as they are.
 - **What a run may still add to its memory ends at its booking.** The measured room kept the predicted peak for it, which lies above a booking

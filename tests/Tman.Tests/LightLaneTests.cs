@@ -180,6 +180,16 @@ public sealed class LightLaneTests : IDisposable
     }
 
     [Fact]
+    public void AServiceTakesTheLaneOnlyByName_NotByTheLengthOfItsEarlierRuns()
+    {
+        var run = new RunRecord { Id = "a", Command = "beaglectl", Args = [], Prediction = Tiny() };
+        Assert.Equal("history", LightLane.Why(run, null));
+        run.Service = true;
+        Assert.Null(LightLane.Why(run, null));
+        Assert.Equal("config", LightLane.Why(run, new HashSet<string> { "beaglectl" }));
+    }
+
+    [Fact]
     public void AHoldOrAnExclusiveRun_NeverTakesTheLane()
     {
         var progs = new HashSet<string> { "beaglectl" };
