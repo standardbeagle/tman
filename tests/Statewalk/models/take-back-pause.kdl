@@ -1,0 +1,176 @@
+// A run is held still while memory is short, by one process, and let go by whichever of three is there (docs/design/scheduling.md §23, rule 2):
+// the watcher, the run's own tman, or the sweep that finds that one gone. Each may die between any two steps.
+// Built and off: Pause.cs, TakeBack.PauseOne, RoomWatch, `take-back "pause"`; driven against the real kernel by PauseTests.cs.
+//
+// The rules, each needed (take-back-pause-unprotected.sh takes one away at a time, and the check must then fail):
+//   the mark is written before the run is held and taken away after it goes on: a run held without a mark is known to nobody
+//   after the hold the watcher looks again, and lets go of a run that holds a lock of the store: every start here would wait for it
+//   a run of an older tman is not held: that tman ends no pause
+//   the run's own tman ends the pause when its time is up: the watcher may be gone
+//   the sweep of a run whose tman died lets it go first: what left its tree is not reached by the kill
+// Not modelled: whom of several to hold, how much is short, the groups a run sits in, and the stop that may follow (take-back-stop.kdl).
+// A watcher that dies between the hold and its second look can leave a lock held until the time is up: 5 minutes, no longer.
+model "take-back-pause"
+fixture "a-run-that-is-held-still"
+actor "watcher" role="watcher"
+actor "tman" role="tman"
+actor "world" role="world"
+
+machine "Watcher" {
+    state "Looks" initial=#true terminal=#true
+    state "Marked" observe="the mark is on disk, the run not held yet"
+    state "Checks" observe="the run is held; it looks at it again"
+    state "Gone" terminal=#true observe="no other comes: the worst case"
+    instance "watcher"
+    action "marks" {
+        requires "run is Runs and mark is None and time is Within and knows is New"
+        move from="Looks" to="Marked" {
+            effect machine="Mark" from="None" to="Set"
+        }
+        roles "watcher"
+    }
+    action "holds" {
+        requires "run is Runs"
+        move from="Marked" to="Checks" {
+            effect machine="Kernel" from="Free" to="Held"
+        }
+        roles "watcher"
+    }
+    action "findsItEnded" {
+        requires "run is Ended"
+        move from="Marked" to="Looks" {
+            effect machine="Mark" from="Set" to="None"
+        }
+        move from="Checks" to="Looks" {
+            effect machine="Mark" from="Set" to="None"
+        }
+        roles "watcher"
+    }
+    action "leavesItHeld" {
+        requires "run is Runs and lock is Free"
+        move from="Checks" to="Looks"
+        roles "watcher"
+    }
+    action "letsGoAtOnce" {
+        requires "run is Runs and lock is Taken"
+        move from="Checks" to="Looks" {
+            effect machine="Kernel" from="Held" to="Free"
+            effect machine="Mark" from="Set" to="None"
+        }
+        roles "watcher"
+    }
+    action "watcherDies" environment=#true {
+        move from="Looks" to="Gone"
+        move from="Marked" to="Gone"
+        move from="Checks" to="Gone"
+        roles "world"
+    }
+}
+
+machine "Kernel" {
+    state "Free" initial=#true terminal=#true
+    state "Held" observe="cgroup.freeze is 1 for every group of the run"
+    instance "kernel"
+    action "goesOn" description="memory is enough again" {
+        requires "watcher is Looks"
+        move from="Held" to="Free" {
+            effect machine="Mark" from="Set" to="None"
+        }
+        roles "watcher"
+    }
+    action "ownTmanLetsGo" {
+        requires "own is Up and knows is New and mark is Set and time is Over"
+        move from="Held" to="Free" {
+            effect machine="Mark" from="Set" to="None"
+        }
+        roles "tman"
+    }
+}
+
+machine "Mark" {
+    state "None" initial=#true terminal=#true
+    state "Set" observe="runs/<id>.paused, with the time"
+    instance "mark"
+    action "ownTmanTakesItAway" description="left by a watcher that died before the hold" {
+        requires "own is Up and knows is New and time is Over and kernel is Free and not (watcher is Marked)"
+        move from="Set" to="None"
+        roles "tman"
+    }
+}
+
+machine "Time" {
+    state "Within" initial=#true terminal=#true
+    state "Over" terminal=#true observe="5 minutes since the mark"
+    instance "time"
+    action "timePasses" {
+        requires "mark is Set and not (watcher is Marked) and not (watcher is Checks)"
+        move from="Within" to="Over"
+        roles "tman"
+    }
+}
+
+machine "Run" {
+    state "Runs" initial=#true terminal=#true
+    state "Ended" terminal=#true
+    instance "run"
+    action "endsItself" environment=#true {
+        requires "own is Up and kernel is Free"
+        move from="Runs" to="Ended" {
+            effect machine="Mark" from="Set" to="None"
+            effect machine="Lock" from="Taken" to="Free"
+        }
+        roles "world"
+    }
+    action "swept" description="the next tman command finds its tman gone" {
+        requires "own is Gone"
+        move from="Runs" to="Ended" {
+            effect machine="Kernel" from="Held" to="Free"
+            effect machine="Mark" from="Set" to="None"
+            effect machine="Lock" from="Taken" to="Free"
+        }
+        roles "tman"
+    }
+}
+
+machine "Lock" {
+    state "Free" initial=#true terminal=#true
+    state "Taken" terminal=#true observe="a nested tman holds a lock of the store"
+    instance "lock"
+    action "takesIt" environment=#true {
+        requires "run is Runs and kernel is Free"
+        move from="Free" to="Taken"
+        roles "world"
+    }
+    action "givesItBack" environment=#true {
+        requires "run is Runs and kernel is Free"
+        move from="Taken" to="Free"
+        roles "world"
+    }
+}
+
+machine "Own" {
+    state "Up" initial=#true terminal=#true
+    state "Gone" terminal=#true
+    instance "own"
+    action "ownTmanDies" environment=#true {
+        requires "run is Runs"
+        move from="Up" to="Gone"
+        roles "world"
+    }
+}
+
+machine "Knows" {
+    state "New" initial=#true terminal=#true observe="its record says that its tman ends a pause"
+    state "Old" terminal=#true
+    instance "knows"
+    action "isOlder" environment=#true {
+        requires "watcher is Looks and mark is None and kernel is Free and run is Runs"
+        move from="New" to="Old"
+        roles "world"
+    }
+}
+
+invariant "held-is-marked" "kernel is Held => mark is Set"
+invariant "no-lock-is-left-held" "(kernel is Held and watcher is Looks) => lock is Free"
+invariant "somebody-can-end-it" "kernel is Held => knows is New"
+invariant "an-ended-run-is-not-held" "run is Ended => kernel is Free"
