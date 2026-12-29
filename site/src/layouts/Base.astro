@@ -21,7 +21,7 @@ interface Props {
 
 const {
   title,
-  description = "tman supervises every process it launches — wall-clock and stall kills, memory and CPU culling, orphan reaping, and dedup locks for runaway test runs.",
+  description = "tman makes AI agents' test and build runs take turns on one machine: no duplicate runs, one queue, a record of every run, and limits for the run that hangs or leaks.",
   path,
   crumbs = [],
   jsonLd = [],
@@ -95,7 +95,7 @@ const graph: Record<string, unknown>[] = [
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="tman — runaway tests, meet the reaper" />
+    <meta property="og:image:alt" content="tman — your agents share one machine, tman makes them take turns" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
