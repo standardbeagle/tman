@@ -136,18 +136,25 @@ public sealed class AlsoQueueTests : IDisposable
     [InlineData(1, 1, false)]   // a slot is left: it starts first, and the answer is that of a line with a waiter that fits
     public void WhatARunArrivingNowIsTold_IsWhatThePassDoes_BehindOneThatWaitsForAnotherQueuesSlot(int slotsHeld, double waiterCores, bool admits)
     {
-        for (var i = 0; i < slotsHeld; i++) Holder($"holder{i}00001", "default", ["pg"], cores: 0.5);
-        var ahead = Waiter("joint0000001", "default", ["pg"], waiterCores, joinedAgo: TimeSpan.FromMinutes(20));
+        var measure = Admission.MeasureHost;
+        Admission.MeasureHost = () => new Host.Usage(0, 0);   // the tests know no load (AssumeAnIdleHost), and without one no start is expected
+        try
+        {
+            for (var i = 0; i < slotsHeld; i++) Holder($"holder{i}00001", "default", ["pg"], cores: 0.5);
+            var ahead = Waiter("joint0000001", "default", ["pg"], waiterCores, joinedAgo: TimeSpan.FromMinutes(20));
+            var now = DateTime.UtcNow;
 
-        var told = QueueReport.Take(Config.Queue("default"), Store.LoadLive(), 1, 256, DateTime.UtcNow);
+            var told = QueueReport.Take(Config.Queue("default"), Store.LoadLive(), 1, 256, now);
 
-        Assert.Equal(admits, told.AdmitsProbe);
-        if (!admits) return;
-        Assert.InRange(told.ProbeStart!.Value, DateTime.UtcNow.AddSeconds(-5), DateTime.UtcNow.AddSeconds(5));
-        var arrival = Waiter("later0000001", "default", []);
-        Arbiter.Pass("default", null, Gate, ["pg"]);
-        Assert.NotNull(Reload(arrival).AdmittedUtc);
-        Assert.Null(Reload(ahead).AdmittedUtc);
+            Assert.Equal(admits, told.AdmitsProbe);
+            if (!admits) return;
+            Assert.Equal(now, told.ProbeStart);
+            var arrival = Waiter("later0000001", "default", []);
+            Arbiter.Pass("default", null, Gate, ["pg"]);
+            Assert.NotNull(Reload(arrival).AdmittedUtc);
+            Assert.Null(Reload(ahead).AdmittedUtc);
+        }
+        finally { Admission.MeasureHost = measure; }
     }
 
     [Fact]
