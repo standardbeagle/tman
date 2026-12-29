@@ -210,6 +210,42 @@ public static class History
         return since is null || same.Count(e => e.ExitCode == 0) >= SinceRuns ? same : entries;
     }
 
+    /// <summary>
+    /// The prediction of an unlabelled run from the runs since its <see cref="SinceLabel"/>'s change in every checkout of its repository, under its own
+    /// name and of its own focus. A project that gives each task a checkout gives each a key, and none has <see cref="SinceRuns"/> soon: on one runner
+    /// (2026-12-29) they all kept booking the 8.5 GB of before for runs that peak at 4.9. By name and not by argument shape: a script that names
+    /// what it runs has another shape each time. Null where that does not serve: no word, no name (its key is its program's, which runs unlike work), a
+    /// labelled run (its key names no checkout), enough such runs under its own key,
+    /// or too few that ended well in all. One name can cover small and large work: what the runs with the word needed in this checkout, and those of this
+    /// very command anywhere, stay floors (<see cref="PeakOf"/>), or twenty small selections would size a full suite.
+    /// </summary>
+    static Prediction? SinceInEveryCheckout(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run)
+    {
+        var key = KeyFor(labels, group);
+        if (SinceOf(labels) is not { } word || run?.Name is not { } name || !IsNamed(key, name)) return null;
+        var focus = FocusOf(labels, run);
+        var here = Alike(KeyRuns(key), focus).Where(e => e.Since == word).ToList();
+        if (here.Count(e => e.ExitCode == 0) >= SinceRuns) return null;
+        if (!Directory.Exists(Dir) || WorkIdentity.RepoOf(WorkIdentity.ScopeOf(run)) is not { } repo) return null;
+        var runs = Alike(ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.Since == word && IsNamed(e.Key, name)), focus);
+        if (runs.Count(e => e.ExitCode == 0) < SinceRuns) return null;
+        var shape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(run.Command, run.Args, WorkIdentity.ScopeOf(run)));
+        var floor = Math.Max(PeakOf(here), PeakOf(runs.Where(e => shape is not null && e.ArgShape == shape).ToList()));
+        return From(key, "work", runs, IntLabel(labels, ChangeTests), labels!.TryGetValue(ChangeDocs, out var d) && d == "1",
+            floorMb: floor, these: $"{runs.Count} runs named {name} in this repository in any checkout");
+    }
+
+    /// <summary>The peak runs of one work say the next will reach: their p90, or the latest one's when that is higher; 0 for none.</summary>
+    static long PeakOf(IReadOnlyList<Entry> runs) =>
+        runs.Count == 0 ? 0 : Math.Max((long)P90(runs.Select(e => (double)e.PeakMemMb)), runs.MaxBy(e => e.EndedUtc)!.PeakMemMb);
+
+    /// <summary>Whether a key is the bucket (<see cref="RunKey.For"/>) of runs named <paramref name="name"/>, in any checkout.</summary>
+    static bool IsNamed(string key, string name)
+    {
+        var bucket = $"bucket|{name}@";
+        return key.StartsWith(bucket, StringComparison.Ordinal) && Path.IsPathFullyQualified(key[bucket.Length..]);
+    }
+
     static string? SinceOf(IReadOnlyDictionary<string, string>? labels) =>
         labels is not null && labels.TryGetValue(SinceLabel, out var s) && s.Length > 0 ? s : null;
 
@@ -219,7 +255,7 @@ public static class History
         public string Key { get; set; } = "";
         /// <summary>
         /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
-        /// argument shape in the same repository, under any run name or clone), "stem" (the repository's runs of the same program and first
+        /// argument shape in the same repository, under any run name or clone; or a named run's name there, see <see cref="SinceInEveryCheckout"/>), "stem" (the repository's runs of the same program and first
         /// word, for a command of more words: "go vet" for "go vet ./internal/mocks"), "pooled" (the repository's runs of the same program on
         /// this machine class), "few" (this command's own two runs, with no pool: memory and duration only, <see cref="Cores"/> is 0), "job" (a CI job's hold, from that
         /// job's past holds: memory only).
@@ -584,6 +620,7 @@ public static class History
     /// </param>
     public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run = null)
     {
+        if (SinceInEveryCheckout(labels, group, run) is { } since) return since;
         var (passedOver, needed) = (false, 0L);
         var p = PredictFrom(labels, group, run, runs =>
         {
@@ -694,8 +731,10 @@ public static class History
     /// is 5G).
     /// </param>
     /// <param name="program">The program a pooled prediction pooled; the key's when null.</param>
+    /// <param name="floorMb">What runs closer to this one than all <paramref name="entries"/> needed; the prediction is not under it.</param>
+    /// <param name="these">What <paramref name="entries"/> are, where <paramref name="source"/> does not say it.</param>
     internal static Prediction From(string key, string source, IReadOnlyList<Entry> entries, int? tests, bool docs,
-        IReadOnlyList<Entry>? own = null, string? program = null)
+        IReadOnlyList<Entry>? own = null, string? program = null, long floorMb = 0, string? these = null)
     {
         // the stem's runs are other commands too: like a pool's, their change factor and rest of peak say nothing of this one
         var pooled = source is "pooled" or "stem";
@@ -713,7 +752,7 @@ public static class History
         var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
         var p90Peak = (long)P90(entries.Select(e => (double)e.PeakMemMb));
         var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
-        var peak = Math.Max(p90Peak, pooled ? ownPeak : latestPeak);
+        var peak = Math.Max(floorMb, Math.Max(p90Peak, pooled ? ownPeak : latestPeak));
         var memMb = (long)Math.Ceiling(peak * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);
         // the change factor never scales cores: more test projects make a run longer, not wider (FactorOnCores); a run held
@@ -732,7 +771,7 @@ public static class History
             : tests is { } tt && median is > 0
                 ? FactorOnTime || FactorOnCores ? $"change × {factor:0.0#} ({tt} test projects vs median {median:0.#})" : $"{tt} test projects vs median {median:0.#}, which scales nothing"
             : "change × 1.0";
-        var from = source switch
+        var from = these ?? source switch
         {
             "key" => $"{entries.Count} runs of this work",
             "shape" => $"{entries.Count} runs of this command under any run name",
@@ -742,6 +781,7 @@ public static class History
         };
         if (!pooled && entries[0].Since is { } word && entries.All(e => e.Since == word)) from += $" since \"{word}\"";
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
+            : floorMb > Math.Max(p90Peak, latestPeak) ? $"peak {g(peak)} of runs in this checkout or of this very command (over the p90 peak {g(p90Peak)} of {from})"
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"p90 peak {g(peak)} of {from}";
         var why = $"{g(memMb)}: {peakIs} × {MemHeadroom}; " +
