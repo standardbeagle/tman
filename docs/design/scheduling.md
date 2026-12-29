@@ -3434,11 +3434,15 @@ of 33. The last of them was no better than the old rules. Replayed afterwards on
 | | 14 h, night and morning | 7 h, evening | Memory over 95% full, min |
 |---|---|---|---|
 | Every run's whole growth kept, 33 GB | 4.9 | 12.8 | 1.6 and 1.1 |
-| One reserve, 33 GB | 1.2 | 2.8 | 5.4 and 4.8 |
+| One reserve, 33 GB (more than tman allows, see below) | 1.2 | 2.8 | 5.4 and 4.8 |
+| One reserve, 28.2 GB, the most tman allows there | 3.2 | 9.4 | 4.2 and 5.3 |
+| One reserve, 27.5 GB | 4.1 | 12.2 | 1.7 and 5.3 |
 | One reserve, 27 GB | 4.4 | 12.5 | 1.0 and 5.8 |
+| One reserve, 26 GB | 5.5 | 15.9 | 1.0 and 5.3 |
 
 So the smaller budget ate the gain, which probably explains that try. Change one of the two at a time. This replay plays no pause, and it leaves out CI's place in the line, counted slots and the booking limit: the evening really waited 30 h
 where it says 12.8. The comparison counts, not the hours. A budget above the memory limit of the pressure judge (95% of the machine) changes nothing for starts by real use: `Measured.RoomOf` takes the smaller of the two, which this replay does not.
+A smaller budget does not make the evening safer: from 25 to 28.2 GB its memory is over 95% full for 4.9 to 5.8 min. Mostly two or three runs of 7 to 9 GB peak together there, whose growth one reserve does not cover.
 
 *Tried and left out: lending a short run the room a large one needs only later.* For runs of up to 1.5 GB and 3 minutes, known from three earlier ones and back before the peaks: none of the 835 could borrow. Up to 3 GB and 5 minutes: 5, and
 the waiting stayed the same.
