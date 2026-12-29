@@ -92,6 +92,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **Work that grows fast as it starts no longer shuts the memory floor with half the memory free.** A run's growth was carried on for a whole minute. It now goes no further than the largest of its
+  booking, its predicted peak and what it has needed already, until the run needs nine tenths of that. Real-use starts (`measured`) charge it the same way.
 - **On a computer that WSL and Windows share, a short dip in the other side's load is no longer room for a start past the booked cores.** Such a start has to fit what the busiest moment of the last 75 seconds left;
   only this side's moments were remembered, and the other side's load counted as it was now.
 - **A run started inside an admitted one that books nothing no longer waits behind a large run that lacks memory** (where `take-back-repos` keeps some runs out for memory). The large run waited for the memory of the outer run, and that one for its own work, so neither went on.

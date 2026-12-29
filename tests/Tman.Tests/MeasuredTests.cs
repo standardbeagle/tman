@@ -230,6 +230,17 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(0, Measured.ToComeCores(predicted, T0));
     }
 
+    [Theory]
+    [InlineData(0, 500, 6000, 2500)]      // no further than its booking
+    [InlineData(4500, 500, 6000, 4000)]   // or than its predicted peak, where that is higher
+    [InlineData(0, 2800, 6000, 6000)]     // near it, its whole growth
+    public void AWarmRunsGrowth_IsChargedNoFurtherThanItIsExpectedToReach_UntilItIsNearThat(long predicted, long need, double growth, long toCome)
+    {
+        var r = Admitted("a", 4, 3000, TimeSpan.FromMinutes(4), need: need, curCores: 1, p: predicted > 0 ? new History.Prediction { MemMb = predicted } : null);
+        r.MemGrowthNowMbPerMin = growth;
+        Assert.Equal(toCome, Measured.ToComeMb(r, T0));
+    }
+
     [Fact]
     public void ARunPastItsPeak_ByItsCurve_IsChargedOnlyWhatIsLeft()
     {

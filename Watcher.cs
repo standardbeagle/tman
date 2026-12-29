@@ -278,7 +278,7 @@ internal partial class PressureJson : JsonSerializerContext;
 /// </para>
 /// <para>
 /// THE FLOOR needs no stall to have happened: it closes when the memory in use, with a minute of every run's present
-/// growth added, would pass what the side may reach. A run admitted less than a minute ago counts at its booking if
+/// growth added (<see cref="Measured.GrowthMb"/>), would pass what the side may reach. A run admitted less than a minute ago counts at its booking if
 /// that is more, as it has not had time to take it. Everything else counts at what it uses, bookings included: a hold
 /// that books 12 GB for a job using 2 is 2.
 /// </para>
@@ -482,7 +482,7 @@ public sealed class Watcher : IDisposable
         return Capacity.HoldsReserve(hostMb, reserveMb) ? Math.Min(share, hostMb - reserveMb) : share;
     }
 
-    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth, or at their booking when they have just begun.</summary>
+    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth (<see cref="Measured.GrowthMb"/>), or at their booking when they have just begun.</summary>
     /// <param name="sharedGrowth">
     /// One reserve is kept for the growth of all (`growth-reserve`): admission has kept the room of those that have just begun, and a growth is ended when
     /// it shows, so only growth that shows counts. Counted at their booking as well they shut the floor with half the memory free (build3, 2026-12-28).
@@ -493,7 +493,7 @@ public sealed class Watcher : IDisposable
         foreach (var r in all)
         {
             if (ServiceKeeper.AtWorkSince(r) is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
-            var growth = Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Ahead.TotalMinutes;
+            var growth = Measured.GrowthMb(r);
             // a new run may take what it is predicted to need (Measured.FreshClaim), not a floor booked over it
             var toCome = !sharedGrowth && now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
             ahead += Math.Max(growth, toCome);

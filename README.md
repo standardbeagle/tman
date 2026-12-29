@@ -858,7 +858,7 @@ would have waited. `on` holds admission.
 | --- | --- | --- |
 | `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
 | `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second | the same |
-| `floor` | memory in use, plus a minute of every run's growth, passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory) | 30 s under 95% of that limit |
+| `floor` | memory in use, plus a minute of every run's growth (no further than the largest of its booking, its predicted peak and what it has needed already, until it is near that), passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory) | 30 s under 95% of that limit |
 
 What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
 nothing. High CPU use, full swap and large bookings are never reasons. A job stalled at its own limit is its own affair.
@@ -927,7 +927,7 @@ Memory in use and busy cores are the host's, less the user's own load inside the
 already, so load within it is not the queue's (`reserveMb`, `reserveCores`). Load past the reserve is charged, as the bookings charge it.
 
 What an admitted run **may still add**: a run younger than a minute, or with no sample yet, its whole booking; a warm run, a
-minute of its present growth, or the rest of its predicted peak if that is more. The rest of the peak comes from the run's
+minute of its present growth (carried no further than the floor carries it), or the rest of its predicted peak if that is more. The rest of the peak comes from the run's
 history: every run now records the most memory it needed in each tenth of its life (`memNeedCurve`), and a prediction carries,
 for each tenth, the p90 of what runs of the same work still needed from there to the end (`restPeakMb`), so a build whose peak is
 behind it is not charged for it again. Without a curve it is the whole predicted peak until the run has gone 1.5 × its median

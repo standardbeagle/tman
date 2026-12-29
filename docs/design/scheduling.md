@@ -1186,7 +1186,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   do not starts at the free cores, held there by a CPU quota, never under half its prediction or under
   1 core. Memory and slots are booked in full.
 - *The guard:* the pressure watcher closes admission on memory stall or CPU thrash. The floor closes
-  it when memory in use plus a minute of growth passes 95%. Reopening is gradual (1, 2, 4).
+  it when memory in use plus a minute of growth passes 95%. A run's growth is carried no further than the
+  largest of its booking, its predicted peak and what it has needed already, until it needs nine tenths of that. Reopening is gradual (1, 2, 4).
 - *Kernel limits:* `limits` (record mode on two runners) and `run-ceiling` (the hub) hold a run to a
   multiple of its booking. A run that outgrows it is ended, recorded, and booked higher next time.
 - *Overcommit is expected* (the user, 2026-12-19). Booked over budget, or a run over its booking,
@@ -2125,7 +2126,7 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   over past runs of its key, of *each run's own* growth from that tenth to its peak (peak − use at that
   tenth, computed per run before taking the quantile, since quantiles do not subtract). That growth
   *is* the to-come figure (current use is already counted as in use), never below the run's growth
-  over the last minute. Each run's charge then reflects
+  over the last minute, as far as the floor carries it (`Measured.GrowthMb`). Each run's charge then reflects
   how far through its curve it is. Logged with E4 (predicted to-come against what came), and gated on
   the peaks-together scenario.
 - **E5a. A run with no prediction is charged what it has shown.** E5 needs a curve, and a run that joined
@@ -2134,7 +2135,7 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   runner (2026-12-21 01:46Z) two of them, booked 3 GB each and using about 200 MB, held 5 GB of the
   queue's room, and 22 runs waited with measured free at −4.0 GB. The rule must not depend on callers
   booking well, so: once such a run has run `young-charge-after` (N), its memory to come is
-  `min(booking, k × the most it has needed so far) − use`, never below its growth over the last minute;
+  `min(booking, k × the most it has needed so far) − use`, never below its growth over the last minute (`Measured.GrowthMb`);
   before N, its booking less its use, as now. A run with a prediction keeps E5's charge.
 
   *N and k, from recorded need curves* (each history entry's need per tenth of its life, `memNeedCurve`,
