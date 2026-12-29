@@ -196,7 +196,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
 
     bool IsWorkOf(IReadOnlyDictionary<string, string> labels, IReadOnlyDictionary<string, string> held)
     {
-        var own = held.Where(kv => kv.Key != RunRecord.AlsoLabel && kv.Key != History.SizeLearnedLabel).ToList();
+        var own = held.Where(kv => kv.Key is not (RunRecord.AlsoLabel or History.SizeLearnedLabel or History.SinceLabel)).ToList();
         return own.Any(kv => !MatchLabels.ContainsKey(kv.Key))
                && own.All(kv => labels.TryGetValue(kv.Key, out var v) && v == kv.Value);
     }

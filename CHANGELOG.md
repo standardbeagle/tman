@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A project can say from which change on its work needs less memory.** Label `size.since=<word>` on the runs, set in the same commit as the change: once five runs with that word have ended well,
+  only those with it size the next one. Before, the older peaks did until newer runs had pushed them out. A checkout without the change learns from runs without the word while there are enough, and a run name with older runs needs five of its own.
 - **Agents take turns in the line.** `scheduler { fair-turns "on" }`, off by default: each run an agent already has in the queue places its next one 2 minutes further back, 10 at most, so ten runs
   started at once no longer keep another agent's first behind all ten. An order, not a wait. Never for holds, CI or runs without `by=agent` and an `agent` label.
 - **With almost no memory left, a run is stopped at once to go on later,** without 2 minutes to give its room first. Over 96% in use, only with `take-back "stop"` or `"pause"`, and only a run that

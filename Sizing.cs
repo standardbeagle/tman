@@ -43,7 +43,7 @@ public static class Sizing
         if (mode == Config.Switch.Off || cost.MemMb <= 0) return cost;
         var key = History.KeyFor(record.Labels, record.Group);
         var (runs, path) = History.SizedBy(key);
-        if (Need(runs) is not { } need) return cost;
+        if (Need(History.SinceTheChange(runs, record.Labels)) is not { } need) return cost;
         var size = (long)Math.Ceiling((Load(path).Back > 0 ? cost.MemMb : need) / 64.0) * 64;
         size = Math.Min(cost.MemMb, Math.Max(size, projectMemMb ?? 0));
         record.AskedMemMb = cost.MemMb;

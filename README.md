@@ -1484,6 +1484,20 @@ unknown focus, which there are most likely the same command filtered: beagle-ter
 peaks at 3.3 GB with ~5.6 cores busy, and booked fleet-run's 1 core and 1G while they were left out. The stem and the pool
 stay strict, so a one-file pytest is not sized by the repository's other python3 work.
 
+A change that makes work need less memory is seen late: the peaks from before it size the work until newer runs have pushed
+them out. A project can say so with a label on those runs, `size.since=<a word of its own>`, set in the same commit as the
+change, for instance `tman run --label size.since=smaller-pages -- ./test`. Once 5 runs with that word have ended well, only
+runs with it size the next one; until then all count, as without it. A run that then needs more raises the figure for the next.
+A checkout from before the change has no word, and learns from runs without one while there are 3 of them. The runs counted are those of the key, and for
+a new name or clone those of the same command, as above: a name that has older runs needs five of its own.
+
+- Set it on the command that changed, not in `TMAN_LABELS` for everything, and not on a command that does very different
+  work from run to run: five small ones would say little about the next.
+- It changes what is predicted. A figure asked for by a flag or in `.tman.kdl` still stands where the prediction is lower; only
+  `sizes "on"` can book less than a flag asks.
+- Older versions of tman take the label and ignore it. They file their runs without it, so on a machine that has both, those
+  count as runs from before the change.
+
 A run without labels, keyed by its bucket, falls back the same way on what it runs rather than on what it is
 called: the runs of its repository on this host class with the same command and argument shape (`work`), then the
 repository's runs of the same program (`pooled`, floored by this command's own few peaks). The repository is read
