@@ -730,7 +730,7 @@ public class PressureTests : IDisposable
     [InlineData(500L, 1700, false)]    // that one takes its room first, and with it the arrival misses by more than half
     public void ARunThatArrives_IsToldWhatThePassWouldLendIt(long? waitingMb, long probeMb, bool admits) => WithThreeGbFree(() =>
     {
-        Working(3000, nowMb: 100);
+        Working(12_000, nowMb: 100);     // the bookings are full, so only the memory that is there decides
         if (waitingMb is { } mb) Labelled("longest00001", 60, "agent", "mine", memMb: mb);
         QueueReport.Snapshot Asked(SortedDictionary<string, string>? labels) =>
             QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow, probeLabels: labels);
