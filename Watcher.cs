@@ -114,8 +114,11 @@ public sealed class PressureState
     /// </summary>
     public List<string>? KeepsOut { get; set; }
 
-    /// <summary>Whether the gates may keep <paramref name="r"/> waiting (<see cref="KeepsOut"/>).</summary>
-    internal bool Reaches(RunRecord r) => KeepsOut is null || TakeBack.IsAgentsOf(r, KeepsOut);
+    /// <summary>
+    /// Whether the gates may keep <paramref name="r"/> waiting (<see cref="KeepsOut"/>): of those repositories the work that gives way too, so
+    /// no release and no service, nor what an admitted run waits for, which may be a CI job's.
+    /// </summary>
+    internal bool Reaches(RunRecord r) => KeepsOut is null || !r.Service && r.WithinRun is null && TakeBack.GivesWay(r, KeepsOut);
 
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
@@ -191,7 +194,7 @@ public sealed class PressureState
 
     /// <summary>The enforced gate that keeps a run costing <paramref name="cost"/> out now; null when none does.</summary>
     internal Gate? Refusing(Admission.AdmissionCost cost, IReadOnlyCollection<RunRecord> all, DateTime now, bool enforced = true) =>
-        Gates.FirstOrDefault(g => g.Enforced == enforced && !g.Admits(cost, all, now));
+        Gates.FirstOrDefault(g => g.Enforced == enforced && !g.Admits(cost, KeepsOut is null ? all : all.Where(Reaches), now));   // the others take no turn of theirs
 
     /// <summary>
     /// How much of the time since <paramref name="from"/> a gate held the line. A waiter's starvation clock leaves it

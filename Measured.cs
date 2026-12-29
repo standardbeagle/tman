@@ -225,6 +225,8 @@ public static class Measured
         Admission.AdmissionCost? reserve = null)
     {
         var room = new Room { BudgetCores = budget.Cores, BudgetMemMb = budget.MemMb };
+        // a queue may be told to book more than the machine has, which the whole growth kept for every run made up for; one reserve does not
+        if (pressure is { GrowthReserve: not null, LimitMb: { } most } && most < room.BudgetMemMb) room.BudgetMemMb = most;
         // work booked here that runs on the peer surface (Capacity.RunsOnPeer: a WSL hold for a Windows CI job or E2E run) is in neither this
         // host's use nor, by design, the peer's outside load: it is charged at its whole booking, never measured as nothing
         var mine = admitted.Where(r => !Capacity.RunsOnPeer(r)).ToList();
@@ -235,7 +237,8 @@ public static class Measured
         room.ToComeMb = mine.Sum(r => ToComeMb(r, now)) + ofPeers;
         room.ToComeCores = Math.Round(mine.Sum(r => ToComeCores(r, now)) + peers.Sum(r => r.AdmittedCores ?? 0), 2);
         room.StartingCores = Math.Round(mine.Where(r => Starting(r, now)).Sum(r => ToComeCores(r, now)), 2);
-        (room.Margin, room.MarginMb) = (margin, (long)(margin * budget.MemMb));
+        (room.Margin, room.MarginMb) = (margin, (long)(margin * room.BudgetMemMb));
+        room.InUseIsKnown = host is not null;
         if (host is { } h)
         {
             (room.ReserveMb, room.ReserveCores) = (reserve?.MemMb ?? 0, Math.Round(reserve?.Cores ?? 0, 2));
@@ -246,8 +249,8 @@ public static class Measured
             double Unseen(double busy) => Math.Round(Math.Clamp(used - busy, 0, counted), 2);
             var (shown, unseen) = (room.ToComeCores, Unseen(room.BusyCores));
             (room.ToComeCores, room.StartingCores) = (Math.Round(room.ToComeCores + unseen, 2), Math.Round(room.StartingCores + unseen, 2));
-            room.FreeMemMb = budget.MemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
-            if (pressure?.GrowthReserve is { } share) room.ShareGrowth(SharedGrowthMb(mine, (long)(share * budget.MemMb), now) + ofPeers, Math.Max(margin, SharedGrowthMargin));
+            room.FreeMemMb = room.BudgetMemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
+            if (pressure?.GrowthReserve is { } share) room.ShareGrowth(SharedGrowthMb(mine, (long)(share * room.BudgetMemMb), now) + ofPeers, Math.Max(margin, SharedGrowthMargin));
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
             else if (pressure.Slowed) (room.Slowed, room.NotLasting) = (true, "the pressure gate calls this machine slowed");
@@ -262,10 +265,15 @@ public static class Measured
             : pressure is null ? "no fresh judgement of this machine's pressure (no watcher, or pressure and floor are off)"
             : pressure.Memory ? "jobs here are waiting on memory"
             : pressure.Cpu ? "this machine is switching between threads more than it works"
-            : pressure.Floor.State != Gate.Phase.Open ? "the memory floor is not open"
-            : pressure.Paused.Count > 0 ? "a run stands still here until there is memory for it"
+            : pressure.KeepsOut is null ? ShortOfMemory(pressure)
             : null;
+        room.ClosedToGiving = pressure is { KeepsOut: not null } ? ShortOfMemory(pressure) : null;
         return room;
+
+        static string? ShortOfMemory(PressureState s) =>
+            s.Floor.State != Gate.Phase.Open ? "the memory floor is not open"
+            : s.Paused.Count > 0 ? "a run stands still here until there is memory for it"
+            : null;
     }
 
     /// <summary>
@@ -481,6 +489,18 @@ public static class Measured
             PeerMemApart && Capacity.RunsOnPeer(r) ? 0 : (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + Measured.ToComeMb(r, now);
 
         public bool Fits(Admission.AdmissionCost c) => Fits(c, past: false);
+
+        /// <summary>Why the room is shut to the runs that give way for memory, and to them only (<see cref="PressureState.KeepsOut"/>); null when it is not.</summary>
+        public string? ClosedToGiving { get; set; }
+
+        /// <summary>
+        /// Whether a run that gives way for memory may start by the bookings as well: only into memory that is there. The floor counts on that where
+        /// one reserve is kept for the growth of all.
+        /// </summary>
+        internal bool HasMemoryFor(Admission.AdmissionCost c) => ClosedToGiving is null && (InUseIsKnown is false || MemOf(c) <= FreeMemMb);
+
+        /// <summary>Whether this host's use is measured at all: where it is not, <see cref="FreeMemMb"/> says nothing.</summary>
+        internal bool InUseIsKnown { get; set; }
 
         /// <param name="past">The start takes the booked cores past the limit, so only cores that last count (<see cref="LastingCores"/>).</param>
         public bool Fits(Admission.AdmissionCost c, bool past) =>

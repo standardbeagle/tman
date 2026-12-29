@@ -147,11 +147,14 @@ static class TakeBack
 
     /// <summary>Whether this machine may ever pause this run: it pauses, and the run is an agent's of a listed repository, as for the asking, also a build's or a lint's.</summary>
     internal static bool MayEverBePaused(RunRecord r, Config.Switches on) =>
-        on is { TakeBack: Config.Switch.On, TakeBackPauses: true } && !r.IsNested && Label(r, "kind") is "test" or "ci" or "build" or "lint" && on.TakeBackRepos is { } repos && IsAgentsOf(r, repos);
+        on is { TakeBack: Config.Switch.On, TakeBackPauses: true } && !r.IsNested && on.TakeBackRepos is { } repos && GivesWay(r, repos);
 
     /// <summary>Whether an agent started the run, for one of <paramref name="repos"/>: the only work that is ever made to give way for memory.</summary>
     internal static bool IsAgentsOf(RunRecord r, IEnumerable<string> repos) =>
         !r.Hold && Label(r, "by") == "agent" && Label(r, "repo") is { } repo && repos.Contains(repo);
+
+    /// <summary>The kinds of that work that can be held still, asked or stopped.</summary>
+    internal static bool GivesWay(RunRecord r, IEnumerable<string> repos) => Label(r, "kind") is "test" or "ci" or "build" or "lint" && IsAgentsOf(r, repos);
 
     /// <summary>
     /// A compiler has no clock. A test has: what overlapped a pause may fail by its own time limit, so only a run whose runner follows the room

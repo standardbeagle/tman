@@ -892,7 +892,9 @@ scheduler {
 }
 ```
 
-With `take-back` on and `take-back-repos` set, the gates (`pressure`, `floor`) keep only agents' runs of those repositories waiting. Everything else, CI first of all, starts by the bookings as if they were off.
+With `take-back` on and `take-back-repos` set, the gates (`pressure`, `floor`) keep only agents' runs of those repositories waiting, and of
+these the kinds `test`, `ci`, `build` and `lint`: what can be asked, held still or stopped. Everything else, CI jobs' holds first of all, starts by the bookings as if the gates were off, also past a run they keep
+out. With `growth-reserve` as well, those runs start only into memory that is there, whatever the bookings say, and the measured room is never taken for more than the machine has.
 
 `growth-reserve 0.05` works only on Linux, with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples. Without it the room is what is free less all that every running job may still take, though they
 seldom take it at once. A machine that holds a job still when memory gets short needs less for a start now: one reserve for all of them, and a margin of 15% at least, so that nothing is started only to be held. Jobs in their

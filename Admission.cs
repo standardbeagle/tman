@@ -1397,7 +1397,7 @@ public static class Admission
         }
         var waited = now - at;
         // the file is read only for a run that would be starving by the plain clock
-        return waited >= StarvationBound && PressureState.Lately() is { } s ? waited - s.HeldSince(at, now) : waited;
+        return waited >= StarvationBound && PressureState.Lately() is { } s && s.Reaches(run) ? waited - s.HeldSince(at, now) : waited;
     }
 
     /// <summary>

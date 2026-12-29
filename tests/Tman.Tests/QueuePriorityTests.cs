@@ -169,7 +169,7 @@ public class QueuePriorityTests : IDisposable
         run.QueuedUtc = null;
         run.Cwd = "/tmp";
         using var over = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        try { await Admission.ClaimAdmission(run, global::Tman.Config.Queue("q"), new AdmissionCost(1, 64), false, null, null, over.Token, (_, _) => over.Cancel()); }
+        try { await Admission.ClaimAdmission(run, global::Tman.Config.Queue("q"), new Admission.AdmissionCost(1, 64), false, null, null, over.Token, (_, _) => over.Cancel()); }
         catch (OperationCanceledException) { }
         Assert.Equal(stamped, Store.LoadAll().Single(r => r.Id == "second").TurnBackSeconds);
     }
