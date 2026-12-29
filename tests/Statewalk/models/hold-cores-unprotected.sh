@@ -20,7 +20,6 @@ variant() {
     echo "hold-cores-unprotected: $name: failed, but not on $invariant:" >&2; printf '%s\n' "$out" >&2; failed=1
   fi
 }
-# before the rule: whoever fits takes the slot, however long the older run has waited
 # held although nobody judged the machine lately
 variant unjudged held-only-on-a-judged-shortage 'requires "judged is Lately and cores is Short"' 'requires "cores is Short"'
 # held already between the two marks
