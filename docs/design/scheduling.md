@@ -3340,7 +3340,8 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 ### 23.1 The rules
 
 1. **Room is what is free now, less a reserve.** The reserve is the growth that can come before anything can be taken back: one look of the watcher where runs can be paused, 2 minutes where they can only be stopped, the
-   whole growth where neither works. A run that has just started counts at what it is expected to need until it has shown what it takes. A booking is that expectation and the ceiling of a run, no longer a claim on room.
+   whole growth where neither works. Runs that have just started count together at three quarters of what they are expected to need, the largest of them whole, until they have shown what they take (`StartingShare`);
+   and the memory floor carries a growth on for 30 s, not 60 (`AheadWhereRunsAreHeld`). A booking is that expectation and the ceiling of a run, no longer a claim on room.
    (Replaces the sum of growth still to come in §7; T1.) *Where* means the machine, not the run: CI jobs and the user's own runs are never taken back, and are covered by the same reserve, for something else is. (`growth-reserve`,
    beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
 2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after

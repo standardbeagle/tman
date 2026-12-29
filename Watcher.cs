@@ -289,6 +289,12 @@ public sealed class Watcher : IDisposable
     static readonly TimeSpan ConfigEvery = TimeSpan.FromSeconds(15), SaveUsualEvery = TimeSpan.FromMinutes(5);
     /// <summary>How far ahead the floor looks, and how long a new run is counted at its booking.</summary>
     internal static readonly TimeSpan Ahead = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The same where one reserve is kept for the growth of all: a growth is ended there within seconds by holding a run still. In 73 minutes of
+    /// one runner (2026-12-29) a minute ahead shut the floor three times and never rightly, half a minute not once.
+    /// </summary>
+    internal static readonly TimeSpan AheadWhereRunsAreHeld = TimeSpan.FromSeconds(30);
     /// <summary>The share of a side's memory its use may reach when no larger user reserve is declared.</summary>
     internal const double LimitShare = 0.95;
     const int SpansKept = 64;
@@ -482,7 +488,7 @@ public sealed class Watcher : IDisposable
         return Capacity.HoldsReserve(hostMb, reserveMb) ? Math.Min(share, hostMb - reserveMb) : share;
     }
 
-    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth (<see cref="Measured.GrowthMb"/>), or at their booking when they have just begun.</summary>
+    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now (<see cref="AheadWhereRunsAreHeld"/> with a shared reserve) at their present growth (<see cref="Measured.GrowthMb"/>), or at their booking when they have just begun.</summary>
     /// <param name="sharedGrowth">
     /// One reserve is kept for the growth of all (`growth-reserve`): admission has kept the room of those that have just begun, and a growth is ended when
     /// it shows, so only growth that shows counts. Counted at their booking as well they shut the floor with half the memory free (build3, 2026-12-28).
@@ -493,7 +499,7 @@ public sealed class Watcher : IDisposable
         foreach (var r in all)
         {
             if (ServiceKeeper.AtWorkSince(r) is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
-            var growth = Measured.GrowthMb(r);
+            var growth = Measured.GrowthMb(r, sharedGrowth ? AheadWhereRunsAreHeld : Ahead);
             // a new run may take what it is predicted to need (Measured.FreshClaim), not a floor booked over it
             var toCome = !sharedGrowth && now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
             ahead += Math.Max(growth, toCome);

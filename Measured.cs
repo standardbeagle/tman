@@ -45,6 +45,11 @@ public static class Measured
     /// starts has to stay below that, or it is started to be held.
     /// </summary>
     public const double SharedGrowthMargin = 0.15;
+    /// <summary>
+    /// The part of what runs in their first minute are expected to take that is kept for them together where runs can be held still. Few reach
+    /// all of it, and not at once: on one runner (2026-12-29, 321 looks) they added 30% of it (median), 71% at the 95th percentile.
+    /// </summary>
+    public const double StartingShare = 0.75;
     /// <summary>A run past this many times its median duration is past its predicted peak: it is charged its growth alone.</summary>
     public const double PastPeakAfter = 1.5;
     public const string LogName = "measured.jsonl";
@@ -55,14 +60,14 @@ public static class Measured
     internal const double NearItsPeak = 0.9;
 
     /// <summary>
-    /// What <paramref name="r"/> adds in <see cref="Watcher.Ahead"/> at its present growth, MB: no further than it is expected to reach, the largest of its
+    /// What <paramref name="r"/> adds in <paramref name="ahead"/> (<see cref="Watcher.Ahead"/> when not given) at its present growth, MB: no further than it is expected to reach, the largest of its
     /// booking, its predicted peak and what it has needed already, until it is near that (<see cref="NearItsPeak"/>). Work grows fast for seconds as it starts, and carried on for
     /// the whole minute that shut the memory floor with half the memory free. In a week of one runner (to 2026-12-29) the fastest growth of 762 of 2753
     /// runs led past all they were expected to reach, and 52 needed more than that.
     /// </summary>
-    internal static long GrowthMb(RunRecord r)
+    internal static long GrowthMb(RunRecord r, TimeSpan? ahead = null)
     {
-        var growth = (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
+        var growth = (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * (ahead ?? Watcher.Ahead).TotalMinutes);
         var (need, reach) = (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0, Math.Max(r.MemNeedMb ?? 0, Math.Max(r.AdmittedMemMb ?? 0, r.Prediction?.MemMb ?? 0)));
         return need >= NearItsPeak * reach ? growth : Math.Min(growth, reach - need);
     }
@@ -295,14 +300,16 @@ public static class Measured
 
     /// <summary>
     /// What is kept for the growth of all running work where the watcher holds a run still when memory gets short: that ends a growth at its next
-    /// look, so what all of them grow until then is enough. A run that has just started counts at all it is expected to take, or a line of them
-    /// would start into the same room; one that gave its room back for a while has that kept (scheduling.md §23.1, rule 1).
+    /// look, so what all of them grow until then is enough. Runs that have just started count at <see cref="StartingShare"/> of what they are
+    /// expected to take, and never less than the largest of them alone, or a line of them would start into the same room; one that gave its room
+    /// back for a while has that kept (scheduling.md §23.1, rule 1).
     /// </summary>
     static long SharedGrowthMb(List<RunRecord> mine, long reserveMb, DateTime now)
     {
         var starting = mine.Where(r => WorkedFor(r, now) < Warmup).ToList();
         var kept = mine.Except(starting).Sum(r => Math.Max(0, KeptMb(r, now) - (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0)));
-        return kept + Math.Max(starting.Sum(r => ToComeMb(r, now)), reserveMb);
+        var claims = starting.Select(r => ToComeMb(r, now)).ToList();
+        return kept + Math.Max(Math.Max((long)(StartingShare * claims.Sum()), claims.DefaultIfEmpty().Max()), reserveMb);
     }
 
     /// <summary>
