@@ -108,6 +108,18 @@ public sealed class PressureState
     /// </summary>
     public double? GrowthReserve { get; set; }
 
+    /// <summary>
+    /// The repositories whose agents' runs the gates keep out, where the machine takes room back from those only (`take-back-repos`): what may
+    /// not be asked, held still or stopped is not made to wait for memory either, and starts by the bookings as without the gates. Null: everybody waits.
+    /// </summary>
+    public List<string>? KeepsOut { get; set; }
+
+    /// <summary>
+    /// Whether the gates may keep <paramref name="r"/> waiting (<see cref="KeepsOut"/>): of those repositories the work that gives way too, so
+    /// no release and no service, nor what an admitted run waits for, which may be a CI job's.
+    /// </summary>
+    internal bool Reaches(RunRecord r) => KeepsOut is null || !r.Service && r.WithinRun is null && TakeBack.GivesWay(r, KeepsOut);
+
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
 
@@ -182,7 +194,7 @@ public sealed class PressureState
 
     /// <summary>The enforced gate that keeps a run costing <paramref name="cost"/> out now; null when none does.</summary>
     internal Gate? Refusing(Admission.AdmissionCost cost, IReadOnlyCollection<RunRecord> all, DateTime now, bool enforced = true) =>
-        Gates.FirstOrDefault(g => g.Enforced == enforced && !g.Admits(cost, all, now));
+        Gates.FirstOrDefault(g => g.Enforced == enforced && !g.Admits(cost, KeepsOut is null ? all : all.Where(Reaches), now));   // the others take no turn of theirs
 
     /// <summary>
     /// How much of the time since <paramref name="from"/> a gate held the line. A waiter's starvation clock leaves it
@@ -348,7 +360,7 @@ public sealed class Watcher : IDisposable
                     {
                         var now = Clock.UtcNow;
                         var live = Store.LoadLive();
-                        var (used, expected, limit, booked) = MemoryAhead(live, now);
+                        var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
@@ -397,7 +409,8 @@ public sealed class Watcher : IDisposable
         if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
-        s.GrowthReserve = TakeBack.HoldsRuns(switches) ? switches.GrowthReserve : null;
+        s.GrowthReserve = SharesGrowth(switches) ? switches.GrowthReserve : null;
+        s.KeepsOut = switches is { TakeBack: Config.Switch.On, TakeBackRepos: { Count: > 0 } repos } ? [.. repos.Order(StringComparer.Ordinal)] : null;
 
         var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
         var cpu = s.Cpu ? "this machine is switching between threads more than it works" : peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
@@ -433,12 +446,19 @@ public sealed class Watcher : IDisposable
     static List<PressureState.Span> Close(List<PressureState.Span> holds, DateTime now) =>
         [.. holds.Select(h => h.ToUtc is null ? h with { ToUtc = now } : h)];
 
-    static (long? Used, long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
+    /// <summary>
+    /// Whether one reserve stands for the growth of all here: set, where runs are held still when memory gets short, and where starts are judged by the
+    /// memory there is, since the floor then leaves the first minute of a run to them.
+    /// </summary>
+    internal static bool SharesGrowth(Config.Switches on) =>
+        on.GrowthReserve is not null && TakeBack.HoldsRuns(on) && Measured.Settings().Mode == Config.Switch.On;
+
+    static (long? Used, long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now, bool sharedGrowth)
     {
         var reserve = Config.MachineUserReserve()?.MemMb ?? 0;
         var limit = LimitOf(Host.MemMb, reserve);
         var used = Host.MemoryInUseMb();
-        return (used, used is { } u ? Expected(u, all, now) : null, limit,
+        return (used, used is { } u ? Expected(u, all, now, sharedGrowth) : null, limit,
             all.Where(r => r.AdmittedUtc is not null && !r.IsFinished && !Capacity.RunsOnPeer(r)).Sum(r => r.AdmittedMemMb ?? 0));
     }
 
@@ -454,7 +474,11 @@ public sealed class Watcher : IDisposable
     }
 
     /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth, or at their booking when they have just begun.</summary>
-    internal static long Expected(long usedMb, IEnumerable<RunRecord> all, DateTime now)
+    /// <param name="sharedGrowth">
+    /// One reserve is kept for the growth of all (`growth-reserve`): admission has kept the room of those that have just begun, and a growth is ended when
+    /// it shows, so only growth that shows counts. Counted at their booking as well they shut the floor with half the memory free (build3, 2026-12-28).
+    /// </param>
+    internal static long Expected(long usedMb, IEnumerable<RunRecord> all, DateTime now, bool sharedGrowth = false)
     {
         double ahead = 0;
         foreach (var r in all)
@@ -462,7 +486,7 @@ public sealed class Watcher : IDisposable
             if (ServiceKeeper.AtWorkSince(r) is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
             var growth = Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Ahead.TotalMinutes;
             // a new run may take what it is predicted to need (Measured.FreshClaim), not a floor booked over it
-            var toCome = now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
+            var toCome = !sharedGrowth && now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
             ahead += Math.Max(growth, toCome);
         }
         return usedMb + (long)ahead;

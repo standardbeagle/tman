@@ -84,6 +84,7 @@ public sealed class RunSummary
     public bool ReservedBySize { get; set; }
     public DateTime? ReservedUtc { get; set; }
     public double? CutoffSeconds { get; set; }
+    public double? TurnBackSeconds { get; set; }
     public bool Detached { get; set; }
     public bool Released { get; set; }
     public bool UsageReported { get; set; }
@@ -179,6 +180,7 @@ public sealed class RunSummary
             ReservedBySize = r.ReservedBySize,
             ReservedUtc = r.ReservedUtc,
             CutoffSeconds = r.CutoffSeconds,
+            TurnBackSeconds = r.TurnBackSeconds,
             Detached = r.Detached,
             Released = r.Released,
             UsageReported = r.UsageReported,
@@ -276,6 +278,7 @@ public sealed class RunSummary
         ReservedBySize = ReservedBySize,
         ReservedUtc = ReservedUtc,
         CutoffSeconds = CutoffSeconds,
+        TurnBackSeconds = TurnBackSeconds,
         Detached = Detached,
         Released = Released,
         UsageReported = UsageReported,

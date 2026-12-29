@@ -909,6 +909,10 @@ scheduler {
 }
 ```
 
+With `take-back` on and `take-back-repos` set, the gates (`pressure`, `floor`) keep only agents' runs of those repositories waiting, and of
+these the kinds `test`, `ci`, `build` and `lint`: what can be asked, held still or stopped. Everything else, CI jobs' holds first of all, starts by the bookings as if the gates were off, also past a run they keep
+out. With `growth-reserve` as well, those runs start only into memory that is there, whatever the bookings say, and the measured room is never taken for more than the machine has.
+
 `growth-reserve 0.05` works only on Linux, with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples. Without it the room is what is free less all that every running job may still take, though they
 seldom take it at once. A machine that holds a job still when memory gets short needs less for a start now: one reserve for all of them, and a margin of 15% at least, so that nothing is started only to be held. Jobs in their
 first minute still count in full. It only ever adds room: where the whole growth is less, that is kept. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
@@ -977,6 +981,10 @@ and `expectedStartUnknown` then says why (the hold, service or idle run without 
 (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
 document carries `now`, this machine's clock: a placer comparing machines compares the seconds, never two clocks
 (docs/design/scheduling.md §11, N5).
+
+`scheduler { fair-turns "on" }` (off by default) lets agents take turns: a run labelled `by=agent` with an `agent` stands 2 minutes further back in line for each other run of that agent in the
+queue when it joins, 10 minutes at most. It changes the order only: with room for all nobody waits for it, and a run is passed only by those that join within that time after it. Holds, CI and the
+user's own runs are never moved.
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the

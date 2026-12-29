@@ -96,4 +96,88 @@ public class QueuePriorityTests : IDisposable
         // and a pass is the same cost whatever the line: the second measure is the proof of the first
         Assert.True(parses <= 6, $"{parses} parses for {waiters} waiters");
     }
+
+    static RunRecord OfAgent(string id, double minutes, string? agent, string by = "agent", string? kind = null, bool hold = false)
+    {
+        var r = Waiter(id, minutes);
+        r.Labels = new SortedDictionary<string, string> { ["by"] = by };
+        if (agent is not null) r.Labels["agent"] = agent;
+        if (kind is not null) r.Labels["kind"] = kind;
+        r.Hold = hold;
+        return r;
+    }
+
+    /// <summary>The line as it forms: each run is stamped as it joins, against those that are there.</summary>
+    static RunRecord[] Join(params RunRecord[] rs)
+    {
+        for (var i = 0; i < rs.Length; i++)
+            if (Admission.TurnBack(rs[i], rs[..i]) is { Ticks: > 0 } back) rs[i].TurnBackSeconds = back.TotalSeconds;
+        return rs;
+    }
+
+    [Fact]
+    public void AnAgentsSecondRun_GoesBehindAnotherAgentsFirst_ThatJoinedALittleLater()
+    {
+        Config("");
+        Assert.Equal(["a1", "b1", "a2", "b2", "a3"], Order(Join(OfAgent("a1", 0, "a"), OfAgent("a2", 0, "a"), OfAgent("a3", 0, "a"), OfAgent("b1", 1, "b"), OfAgent("b2", 1, "b"))));
+    }
+
+    [Fact]
+    public void ARunIsMovedBackByTenMinutesAtMost_HoweverManyItsAgentHas()
+    {
+        Config("");
+        var line = Join([.. Enumerable.Range(0, 40).Select(i => OfAgent($"a{i:00}", 0, "a")), OfAgent("in", 9.9, "b"), OfAgent("out", 10.1, "c")]);
+        Assert.Equal(TimeSpan.FromMinutes(10), Admission.TurnBack(OfAgent("next", 0, "a"), line));
+        var order = Order(line);
+        Assert.True(order.IndexOf("in") < order.IndexOf("a39"), "one that joins inside the bound goes ahead of the last of them");
+        Assert.Equal("out", order[^1]);
+    }
+
+    [Fact]
+    public void OnlyRunsOfTheSameAgentInTheSameQueueThatAreNotOver_AreCounted()
+    {
+        var me = OfAgent("me", 0, "a");
+        RunRecord With(Action<RunRecord> change) { var r = OfAgent("o", 0, "a"); change(r); return r; }
+        Assert.Equal(TimeSpan.FromMinutes(2), Admission.TurnBack(me, [With(_ => { })]));
+        Assert.Equal(TimeSpan.FromMinutes(2), Admission.TurnBack(me, [With(r => { r.State = RunState.Running; r.AdmittedUtc = T0; })]));
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(me, [me]));
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(me, [With(r => r.State = RunState.Exited)]));
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(me, [With(r => r.Queue = "other")]));
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(me, [With(r => r.Hold = true)]));
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(me, [OfAgent("o", 0, "b")]));
+    }
+
+    [Theory]
+    [InlineData("a", "user", null, false)]   // the user's own
+    [InlineData("a", "agent", "ci", false)]
+    [InlineData("a", "agent", null, true)]
+    [InlineData(null, "agent", null, false)]
+    public void WhatIsNoAgentsRun_IsNeverMovedBack(string? agent, string by, string? kind, bool hold) =>
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(OfAgent("me", 0, agent, by, kind, hold), [OfAgent("o1", 0, agent, by, kind, hold), OfAgent("o2", 0, "a")]));
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("scheduler { fair-turns \"off\" }", null)]
+    [InlineData("scheduler { fair-turns \"on\" }", 120.0)]
+    public async Task ARunThatJoins_IsStampedOnlyWhereTheMachineSaysSo(string scheduler, double? stamped)
+    {
+        Config(scheduler);
+        var first = OfAgent("first", 0, "a");
+        first.AdmittedCores = 1;
+        Store.Save(first);
+        var run = OfAgent("second", 0, "a");
+        run.QueuedUtc = null;
+        run.Cwd = "/tmp";
+        using var over = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await Admission.ClaimAdmission(run, global::Tman.Config.Queue("q"), new Admission.AdmissionCost(1, 64), false, null, null, over.Token, (_, _) => over.Cancel()); }
+        catch (OperationCanceledException) { }
+        Assert.Equal(stamped, Store.LoadAll().Single(r => r.Id == "second").TurnBackSeconds);
+    }
+
+    [Fact]
+    public void AWrongWord_IsRefused()
+    {
+        Config("scheduler { fair-turns \"yes\" }");
+        Assert.Contains("fair-turns", Assert.Throws<FormatException>(global::Tman.Config.MachineSwitches).Message);
+    }
 }

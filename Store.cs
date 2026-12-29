@@ -577,6 +577,12 @@ public sealed class RunRecord
     public double? CutoffSeconds { get; set; }
 
     /// <summary>
+    /// How far behind the time it joined this run stands, because its agent had other runs here already (<see cref="Admission.TurnBack"/>);
+    /// null for none. Set once, when it joins.
+    /// </summary>
+    public double? TurnBackSeconds { get; set; }
+
+    /// <summary>
     /// How long the run waited in its queue before admission, or before its queue-timeout ended it;
     /// null when it never queued. An admitted run that was moved here (`--line-since`) counts its wait elsewhere too; a queue-timeout is of
     /// this queue, and counts here alone.

@@ -209,6 +209,8 @@ public class PressureTests : IDisposable
         Assert.Equal(1000, Watcher.Expected(1000, [Run(600, 8000, 500, 0), Run(600, 12_000, 0, 0, hold: true)], T0));
         Assert.Equal(1300, Watcher.Expected(1000, [Run(600, 8000, 500, 300), Run(600, 8000, 500, -900)], T0));
         Assert.Equal(1000 + 7500, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0));
+        // with one reserve for the growth of all, only what is seen to grow
+        Assert.Equal(1000 + 60, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0, sharedGrowth: true));
     }
 
     [Fact]
@@ -292,6 +294,196 @@ public class PressureTests : IDisposable
         Shut(enforced: true, at: now.AddMinutes(-2));
         Pass();
         Assert.True(Admitted("newwork00001"));
+    }
+
+    [Theory]
+    [InlineData("pause", "mine")]
+    [InlineData("stop", "mine")]
+    [InlineData("observe", null)]
+    [InlineData("off", null)]
+    public void TheGatesReachOnlyTheRepositoriesRoomIsTakenBackFrom(string takeBack, string? reached)
+    {
+        _home.WriteFile("tman.kdl", $"scheduler {{\n    take-back \"{takeBack}\"\n    take-back-repos \"mine\"\n}}\n");
+        var s = new PressureState();
+        Watcher.Decide(s, new Side(8).Judge, null, 100, 1000, 0, new Lasting(Gate.Step), 1000, Config.MachineSwitches(), T0);
+        PressureState.Write(s);
+        Assert.Equal(reached is null ? null : [reached], PressureState.Read()!.KeepsOut);
+    }
+
+    static void Labelled(string id, double ago, string? by, string? repo, string? kind = "test", bool hold = false, long memMb = 5000, Action<RunRecord>? also = null)
+    {
+        var r = Waiter(id, ago, memMb);
+        (r.Labels, r.Hold) = (new SortedDictionary<string, string>(), hold);
+        foreach (var (k, v) in new[] { ("by", by), ("repo", repo), ("kind", kind) }) if (v is not null) r.Labels[k] = v;
+        also?.Invoke(r);
+        Store.Save(r);
+    }
+
+    static void KeepingOut(Action<PressureState>? also = null)
+    {
+        var s = PressureState.Read()!;
+        s.KeepsOut = ["mine"];
+        also?.Invoke(s);
+        PressureState.Write(s);
+    }
+
+    [Theory]
+    [InlineData(null, "mine", "ci", true)]          // a CI job's hold
+    [InlineData("agent", "client", "test", false)]  // another repository
+    [InlineData(null, "mine", "test", false)]       // the user's own
+    [InlineData("agent", "mine", "release", false)]
+    [InlineData(null, null, null, false)]
+    public void WhileAGateIsShut_WorkThatNeverGivesRoomBack_StartsAsBefore_AlsoPastOneThatHasTo(string? by, string? repo, string? kind, bool hold)
+    {
+        Shut(enforced: true);
+        KeepingOut();
+        Labelled("agentsrun001", 50, "agent", "mine");   // two of them do not fit the queue's 8 GB
+        Labelled("other0000001", 5, by, repo, kind, hold);
+        Pass();
+        Assert.False(Admitted("agentsrun001"));
+        Assert.True(Admitted("other0000001"));
+    }
+
+    [Fact]
+    public void WhatAnAdmittedRunWaitsFor_AndAService_AreNeverKeptOut()
+    {
+        var s = new PressureState { KeepsOut = ["mine"] };
+        bool Reached(Action<RunRecord>? also = null) { Labelled("x", 0, "agent", "mine", also: also); return s.Reaches(Store.Load("x")!); }
+        Assert.True(Reached());
+        Assert.False(Reached(r => r.Service = true));
+        Assert.False(Reached(r => r.WithinRun = "outer"));
+        Assert.True(new PressureState().Reaches(Waiter("y", 0)));
+    }
+
+    [Fact]
+    public void TimeAGateHeldTheLine_IsTakenFromTheAgeOfThoseItKeepsOutOnly()
+    {
+        Admission.StarvationBound = TimeSpan.FromMinutes(5);
+        var now = DateTime.UtcNow;
+        Shut(enforced: true, at: now);
+        KeepingOut(s => s.Holds = [new(now.AddMinutes(-20), null)]);
+        Labelled("agentsrun001", 1200, "agent", "mine");
+        Labelled("cihold000001", 1200, null, "mine", "ci", hold: true);
+        Assert.InRange(Admission.InLine(Store.Load("agentsrun001")!, now).TotalMinutes, -0.1, 0.1);
+        Assert.InRange(Admission.InLine(Store.Load("cihold000001")!, now).TotalMinutes, 19.9, 20.1);
+    }
+
+    [Fact]
+    public void WhileAGateReopens_TheOthersTakeNoTurnOfThoseItKeepsOut()
+    {
+        var now = DateTime.UtcNow;
+        var s = new PressureState { AtUtc = now, KeepsOut = ["mine"] };
+        (s.Floor.State, s.Floor.Enforced, s.Floor.Allow, s.Floor.StepUtc, s.Floor.SinceUtc) = (Gate.Phase.Reopening, true, 1, now.AddSeconds(-20), now.AddMinutes(-2));
+        RunRecord Started(string repo) { Labelled("s", 30, "agent", repo, also: r => r.AdmittedUtc = now.AddSeconds(-5)); return Store.Load("s")!; }
+        Assert.Null(s.Refusing(new(1, 100), [Started("client")], now));
+        Assert.NotNull(s.Refusing(new(1, 100), [Started("mine")], now));
+    }
+
+    [Fact]
+    public void WhereARunStandsStill_TheRoomIsShutOnlyToWorkThatGivesWay()
+    {
+        Measured.Room Of(List<string>? keepsOut) => Measured.RoomOf(Config.Queue("q"), [],
+            new PressureState { AtUtc = T0, KeepsOut = keepsOut, Paused = ["p"] }, new(1, 1000), 0.05, T0);
+        Assert.NotNull(Of(null).Closed);
+        Assert.Null(Of(["mine"]).Closed);
+        Assert.NotNull(Of(["mine"]).ClosedToGiving);
+        Assert.False(Of(["mine"]).HasMemoryFor(new(1, 1)));
+    }
+
+    [Fact]
+    public void AStartIntoMemoryThatIsNotThere_IsSeen_AndWhereNothingIsMeasuredNothingIsHeld()
+    {
+        Measured.Room Of(Host.Usage? host) => Measured.RoomOf(Config.Queue("q"), [], new PressureState { AtUtc = T0, KeepsOut = ["mine"] }, host, 0.05, T0);
+        Assert.True(Of(new(1, 4000)).HasMemoryFor(new(1, 3000)));
+        Assert.False(Of(new(1, 4000)).HasMemoryFor(new(1, 5000)));
+        Assert.True(Of(null).HasMemoryFor(new(1, 5000)));
+    }
+
+    [Theory]
+    [InlineData(0.05, true, false)]
+    [InlineData(null, true, true)]    // the whole growth is kept for each: the bookings hold, as before
+    [InlineData(0.05, false, true)]   // nothing here that ends: it would wait for ever
+    public void WithOneReserve_WhatGivesWayStartsOnlyIntoMemoryThatIsThere_AndCiGoesPastIt(double? reserve, bool working, bool starts)
+    {
+        _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
+        // every gate open, but a run stands still for want of memory
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, KeepsOut = ["mine"], GrowthReserve = reserve, Paused = ["p"] });
+        if (working) Labelled("working00001", 60, null, "client", memMb: 100, also: r => (r.State, r.AdmittedUtc) = (RunState.Running, DateTime.UtcNow.AddSeconds(-50)));
+        Labelled("agentsrun001", 50, "agent", "mine");
+        Pass();
+        Assert.Equal(starts, Admitted("agentsrun001"));
+        if (starts) return;
+        Assert.Contains("no memory for it", Store.Load("agentsrun001")!.Waiting!.Gate);
+        Labelled("cihold000001", 5, null, "mine", "ci", hold: true);
+        Labelled("smaller00001", 4, "agent", "mine", memMb: 10);
+        Pass();
+        Assert.True(Admitted("cihold000001"));
+        Assert.False(Admitted("smaller00001"));   // nobody of them while one stands still
+    }
+
+    [Theory]
+    [InlineData(1, 40, true)]        // the first of them has no memory: a small one that has it does not wait for it
+    [InlineData(1200, 40, false)]    // until it has waited so long that the line drains for it
+    public void OneThereIsNoMemoryFor_LetsSmallerOnesPast_ForAWhile(double waited, long smallMb, bool past)
+    {
+        const long used = 10_000;
+        var (host, bound) = (Admission.MeasureHost, Admission.StarvationBound);
+        (Admission.MeasureHost, Admission.StarvationBound) = (() => new Host.Usage(1, used), TimeSpan.FromMinutes(5));
+        try
+        {
+            _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem 4000g\n}\n");
+            _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
+            // a machine with 3 GB more than what is in use now, and a little for the reserve and the margin
+            PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, KeepsOut = ["mine"], GrowthReserve = 0.02, LimitMb = (long)((used + 3000) / 0.93) });
+            Labelled("working00001", 60, null, "client", memMb: 100, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb) = (RunState.Running, DateTime.UtcNow.AddSeconds(-300), 100));
+            Labelled("bigone000001", waited, "agent", "mine", memMb: 500_000);
+            Labelled("smaller00001", 0.5, "agent", "mine", memMb: smallMb);
+            Pass();
+            Assert.False(Admitted("bigone000001"));
+            Assert.Equal(past, Admitted("smaller00001"));
+        }
+        finally { (Admission.MeasureHost, Admission.StarvationBound) = (host, bound); }
+    }
+
+    [Fact]
+    public void ARoomOpenToAllButThoseThatGiveWay_KeepsOneOfThemWaiting_AndThePassGoesOn()
+    {
+        var host = Admission.MeasureHost;
+        Admission.MeasureHost = () => new Host.Usage(1, 10_000);
+        try
+        {
+            _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem 4000g\n}\n");
+            _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
+            PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, KeepsOut = ["mine"], Paused = ["p"] });
+            // the bookings are full with a run that uses next to nothing
+            Labelled("working00001", 900, null, "client", memMb: 4_096_000, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.MemNeedMb) = (RunState.Running, DateTime.UtcNow.AddMinutes(-10), 10, 10));
+            Labelled("agentsrun001", 5, "agent", "mine", memMb: 100);
+            Labelled("others000001", 4, "agent", "client", memMb: 100);
+            Pass();
+            Assert.False(Admitted("agentsrun001"));
+            Assert.True(Admitted("others000001"));
+        }
+        finally { Admission.MeasureHost = host; }
+    }
+
+    [Theory]
+    [InlineData(Gate.Phase.Closed, false)]
+    [InlineData(Gate.Phase.Reopening, true)]
+    public void WhileTheFloorReopens_WhatGivesWayHasTheRoomAgain(Gate.Phase floor, bool room)
+    {
+        var s = new PressureState { AtUtc = T0, KeepsOut = ["mine"] };
+        s.Floor.State = floor;
+        Assert.Equal(room, Measured.RoomOf(Config.Queue("q"), [], s, new(1, 1000), 0.05, T0).HasMemoryFor(new(1, 100)));
+    }
+
+    [Fact]
+    public void WithOneReserveForAllGrowth_TheRoomIsNeverMoreThanTheMachineHas()
+    {
+        long Budget(double? reserve, long limit) => Measured.RoomOf(Config.Queue("q"), [],
+            new PressureState { AtUtc = T0, GrowthReserve = reserve, LimitMb = limit }, new(1, 1000), 0.05, T0).BudgetMemMb;
+        Assert.Equal(8192, Budget(null, 6000));
+        Assert.Equal(6000, Budget(0.05, 6000));
+        Assert.Equal(8192, Budget(0.05, 9000));
     }
 
     [Fact]
