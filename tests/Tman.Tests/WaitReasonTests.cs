@@ -100,6 +100,27 @@ public class WaitReasonTests
         Assert.Equal("short of cores: needs 4, 1 of 10 free; short of memory: needs 4.0GB, 1000MB free of 24.0GB", Why(q with { MeasuredMode = Config.Switch.Observe }, me));
     }
 
+    /// <summary>A start past the bookings also has to fit the machine both surfaces share (scheduling.md §7, A10); one the bookings allow does not.</summary>
+    [Fact]
+    public void TheMachinesOwnMemory_IsAReason_ForAStartPastTheBookingsOnly()
+    {
+        var me = Waiter("me", 4, 3072);
+        var room = new Measured.Room { FreeCores = 5, LastingCores = 5, FreeMemMb = 5000 };
+        var q = Snap(1, 9000, [], me) with { Room = room, MeasuredMode = Config.Switch.On, Machine = new(10, 8000, CountsAll: true, FreeMb: 1024) };
+        const string short3 = "needs 3.0GB of this machine's memory; 1.0GB is free beyond the user's reserve and what running work may still take";
+        Assert.Equal(short3, Why(q, me));
+        (room.FreeCores, room.LastingCores) = (3.7, 3.7);
+        Assert.Equal("short of cores: needs 4, 3.7 of 10 free; " + short3, Why(q, me));
+        (room.FreeCores, room.LastingCores) = (5, 5);
+        // no fresh figure is no room
+        Assert.Equal("nothing starts past the bookings now: this machine's memory is not known (no word from Windows)", Why(q with { Machine = q.Machine! with { Unreadable = "no word from Windows" } }, me));
+        Assert.Equal("there is room for it now", Why(q with { Machine = q.Machine! with { FreeMb = 3072 } }, me));
+        Assert.Equal("there is room for it now", Why(q with { Machine = q.Machine! with { CountsAll = false } }, me));
+        Assert.Equal("there is room for it now", Why(q with { Free = new(5, 9000) }, me));
+        // measured admission only watches: the bookings alone are what it is short of
+        Assert.Equal("short of cores: needs 4, 1 of 10 free", Why(q with { MeasuredMode = Config.Switch.Observe }, me));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("memory pressure")]
