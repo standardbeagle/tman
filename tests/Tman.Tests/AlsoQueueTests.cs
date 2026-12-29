@@ -494,6 +494,88 @@ public sealed class AlsoQueueTests : IDisposable
         Assert.InRange(big.AlsoLineSeconds!.Value, 720, 780);
     }
 
+    // ---- two runs that need the same slot (tests/Statewalk/models/slot-turn.kdl)
+
+    /// <summary>Default has 3 cores and 1 GB left until a run ends in about 10 minutes; `big` needs 2 cores, 2 GB and one of pg's slots, of which `left` are free.</summary>
+    RunRecord BigWaitsForRoomAndASlot(TimeSpan joinedAgo, int left = 1)
+    {
+        var busy = Holder("busy00000001", "default", [], cores: 1, memMb: 3072);
+        busy.AdmittedUtc = DateTime.UtcNow - TimeSpan.FromMinutes(60);   // before the older run joined: it did not pass it
+        busy.Prediction = new() { WallSeconds = 5000, MedianWallSeconds = 4200 };
+        Store.Save(busy);
+        if (left == 1) Holder("pgholder0001", "default", ["pg"], cores: 0, memMb: 0);
+        return Waiter("joint0000001", "default", ["pg"], cores: 2, memMb: 2048, joinedAgo: joinedAgo);
+    }
+
+    /// <summary>A later run that fits now. 0 seconds: it has no history, so nobody knows when it ends.</summary>
+    RunRecord Small(string[] also, double wallSeconds, double cores = 0.25)
+    {
+        var r = Waiter("small0000001", "default", also, cores: cores, memMb: 128, joinedAgo: TimeSpan.FromMinutes(1));
+        if (wallSeconds > 0) r.Prediction = new() { WallSeconds = wallSeconds, MedianWallSeconds = wallSeconds };
+        Store.Save(r);
+        return r;
+    }
+
+    [Theory]
+    [InlineData(20, 1, "pg", 0, false)]      // it may have the slot still when the older run could start
+    [InlineData(20, 1, "pg", 120, true)]     // it is done with it by then
+    [InlineData(20, 1, "", 0, true)]         // it needs no slot: a run that waited for one holds back nobody else
+    [InlineData(20, 2, "pg", 0, true)]       // there is a slot for each
+    [InlineData(5, 1, "pg", 0, true)]        // the older run has not waited long
+    public void ASlotThatComesFree_GoesPastARunThatWaitedLongForIt_OnlyToOneThatEndsFirst(int waitedMinutes, int left, string also, double wallSeconds, bool starts)
+    {
+        var big = BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(waitedMinutes), left);
+        var small = Small(also.Length == 0 ? [] : [also], wallSeconds);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Null(Reload(big).AdmittedUtc);
+        Assert.NotNull(Reload(big).AlsoFreeUtc);   // the slot is free for it: only the room is missing
+        Assert.Equal(starts, Reload(small).AdmittedUtc is not null);
+    }
+
+    [Fact]
+    public void ARunTheQueueDrainsFor_IsNotPassedForItsSlot_ByOneThatFitsBesideIt()
+    {
+        var big = BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(40));
+        var on = Reload(big);
+        on.AlsoFreeUtc = DateTime.UtcNow - TimeSpan.FromMinutes(20);
+        Store.SaveLive(on);
+        var small = Small(["pg"], 0);              // beside it in cores and memory, but there is one slot
+        var plain = Waiter("plain0000001", "default", [], cores: 0.25, memMb: 128, joinedAgo: TimeSpan.FromMinutes(1));
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Null(Reload(small).AdmittedUtc);
+        Assert.NotNull(Reload(plain).AdmittedUtc); // as large, and beside it in everything it needs
+    }
+
+    [Fact]
+    public void TheSlotsOfAllRunsWhoseTurnItIs_CountTogether()
+    {
+        BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(20), left: 2);
+        Waiter("joint0000002", "default", ["pg"], cores: 2, memMb: 2048, joinedAgo: TimeSpan.FromMinutes(18));
+        var small = Small(["pg"], 0);              // there is one beside either of them, and none beside both
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Null(Reload(small).AdmittedUtc);
+    }
+
+    [Fact]
+    public void ARunThatNeedsNoSlot_StartsEvenWhenItDelaysOneThatWaitsForASlot()
+    {
+        BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(20));
+        var wide = Small([], 0, cores: 3);         // with it there is 1 core when the busy one ends, and the older run needs 2
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.NotNull(Reload(wide).AdmittedUtc);
+    }
+
+    [Fact]
+    public void WorkOfAnAdmittedRun_WaitsForNobodysTurnAtASlot()
+    {
+        BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(20));
+        var small = Small(["pg"], 0, cores: 3);
+        small.OuterId = "busy00000001";            // the run that must end before the older one starts may be waiting for this
+        Store.Save(small);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.NotNull(Reload(small).AdmittedUtc);
+    }
+
     // ---- what else keeps the other queue from admitting it
 
     [Fact]

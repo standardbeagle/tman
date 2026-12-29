@@ -1,0 +1,129 @@
+// Two runs need the same slot of a second queue (`--also-queue pg`). The older one also needs room it does not have yet. May a later,
+// smaller one take the slot meanwhile?
+// Until this rule the wait for the slot counted for nobody: the older run was in its own line only from the moment a slot was free
+// (RunRecord.AlsoFreeUtc), so whatever fitted took the slot first, again and again. On a 32-core runner (2026-12-29) a run waited 22
+// minutes for one of two slots; when one came free it lacked 4 GB, and two later runs took the slot within 20 seconds.
+//
+// The rule (Admission.SlotTurn): of two runs that need one slot, one whose WHOLE wait is past `backfill-until` is passed for it only by a
+// run whose history says it ends before the older one could start. Fitting beside it in cores and memory is not enough: the slot is what
+// it takes. Only runs that need the slot are held; the older run still holds back nobody else while it waits for a slot.
+//
+// Checked: one contested slot; the older run also waits for the end of one admitted run (its room). Two later runs that need the slot come
+// without end, each Short (predicted to end before the admitted run) or Long.
+// Not modelled: the projection (BackfillTests.cs), a second free slot (then nobody takes the older run's: AlsoQueueTests.cs).
+model "slot-turn"
+fixture "one-slot-left"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Room" {
+    state "Taken" initial=#true observe="an admitted run has the room the older run needs"
+    state "Free" terminal=#true observe="that run has ended"
+    instance "room"
+    action "comesFree" environment=#true description="after every run that is predicted to end before it" {
+        requires "not (not (l1 is Behind) and len1 is Short) and not (not (l2 is Behind) and len2 is Short)"
+        move from="Taken" to="Free"
+        roles "work"
+    }
+}
+
+machine "Wait" {
+    state "Short" initial=#true terminal=#true observe="the older run's whole wait is under backfill-until"
+    state "Long" terminal=#true observe="past it, the time it waited for the slot included"
+    instance "wait"
+    action "growsLong" environment=#true {
+        requires "old is Waits"
+        move from="Short" to="Long"
+        roles "work"
+    }
+}
+
+machine "Older" {
+    state "Waits" initial=#true observe="queued; needs the slot and the room"
+    state "Started" terminal=#true observe="admitted in both queues in one step"
+    instance "old"
+    action "starts" description="first in line, so judged before everyone behind it" {
+        requires "room is Free and l1 is Behind and l2 is Behind"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Later1" {
+    state "Behind" initial=#true terminal=#true observe="joined later, needs the slot, and has the room it needs"
+    state "TookEarly" terminal=#true observe="has the slot; the older run had not waited long when it took it"
+    state "TookLate" terminal=#true observe="has the slot, taken from a run that had waited long"
+    instance "l1"
+    action "takesEarly1" {
+        requires "old is Waits and room is Taken and l2 is Behind and wait is Short"
+        move from="Behind" to="TookEarly"
+        roles "pass"
+    }
+    action "takesLate1" {
+        requires "old is Waits and room is Taken and l2 is Behind and wait is Long and len1 is Short"
+        move from="Behind" to="TookLate"
+        roles "pass"
+    }
+    action "ends1" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        move from="TookEarly" to="Behind"
+        move from="TookLate" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Length1" {
+    state "Long" initial=#true terminal=#true observe="may outlive the admitted run, or nothing predicts it"
+    state "Short" terminal=#true observe="predicted to end before the admitted run"
+    instance "len1"
+    action "isShort1" environment=#true {
+        requires "l1 is Behind"
+        move from="Long" to="Short"
+        roles "work"
+    }
+    action "isLong1" environment=#true {
+        requires "l1 is Behind"
+        move from="Short" to="Long"
+        roles "work"
+    }
+}
+
+machine "Later2" {
+    state "Behind" initial=#true terminal=#true observe="joined later, needs the slot, and has the room it needs"
+    state "TookEarly" terminal=#true observe="has the slot; the older run had not waited long when it took it"
+    state "TookLate" terminal=#true observe="has the slot, taken from a run that had waited long"
+    instance "l2"
+    action "takesEarly2" {
+        requires "old is Waits and room is Taken and l1 is Behind and wait is Short"
+        move from="Behind" to="TookEarly"
+        roles "pass"
+    }
+    action "takesLate2" {
+        requires "old is Waits and room is Taken and l1 is Behind and wait is Long and len2 is Short"
+        move from="Behind" to="TookLate"
+        roles "pass"
+    }
+    action "ends2" environment=#true description="and the next one like it, or unlike it, joins the line" {
+        move from="TookEarly" to="Behind"
+        move from="TookLate" to="Behind"
+        roles "work"
+    }
+}
+
+machine "Length2" {
+    state "Long" initial=#true terminal=#true observe="may outlive the admitted run, or nothing predicts it"
+    state "Short" terminal=#true observe="predicted to end before the admitted run"
+    instance "len2"
+    action "isShort2" environment=#true {
+        requires "l2 is Behind"
+        move from="Long" to="Short"
+        roles "work"
+    }
+    action "isLong2" environment=#true {
+        requires "l2 is Behind"
+        move from="Short" to="Long"
+        roles "work"
+    }
+}
+
+invariant "one-holder" "l1 is Behind or l2 is Behind"
+invariant "nobody-who-passed-a-long-wait-keeps-the-slot-from-it" "not (old is Waits and room is Free) or (not (l1 is TookLate) and not (l2 is TookLate))"
