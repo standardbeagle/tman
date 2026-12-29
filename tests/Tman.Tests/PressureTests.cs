@@ -426,13 +426,11 @@ public class PressureTests : IDisposable
     [InlineData(1200, 40, false)]    // until it has waited so long that the line drains for it
     public void OneThereIsNoMemoryFor_LetsSmallerOnesPast_ForAWhile(double waited, long smallMb, bool past)
     {
-        var (load, bound) = (Environment.GetEnvironmentVariable(Host.LoadEnvVar), Admission.StarvationBound);
-        if (!OperatingSystem.IsLinux()) return;   // the memory in use is read from this machine
-        Admission.StarvationBound = TimeSpan.FromMinutes(5);
-        Environment.SetEnvironmentVariable(Host.LoadEnvVar, null);
+        const long used = 10_000;
+        var (host, bound) = (Admission.MeasureHost, Admission.StarvationBound);
+        (Admission.MeasureHost, Admission.StarvationBound) = (() => new Host.Usage(1, used), TimeSpan.FromMinutes(5));
         try
         {
-            var used = Host.MemoryInUseMb()!.Value;
             _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem 4000g\n}\n");
             _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
             // a machine with 3 GB more than what is in use now, and a little for the reserve and the margin
@@ -444,15 +442,14 @@ public class PressureTests : IDisposable
             Assert.False(Admitted("bigone000001"));
             Assert.Equal(past, Admitted("smaller00001"));
         }
-        finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, load); Admission.StarvationBound = bound; }
+        finally { (Admission.MeasureHost, Admission.StarvationBound) = (host, bound); }
     }
 
     [Fact]
     public void ARoomOpenToAllButThoseThatGiveWay_KeepsOneOfThemWaiting_AndThePassGoesOn()
     {
-        var load = Environment.GetEnvironmentVariable(Host.LoadEnvVar);
-        if (!OperatingSystem.IsLinux()) return;
-        Environment.SetEnvironmentVariable(Host.LoadEnvVar, null);
+        var host = Admission.MeasureHost;
+        Admission.MeasureHost = () => new Host.Usage(1, 10_000);
         try
         {
             _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem 4000g\n}\n");
@@ -466,7 +463,7 @@ public class PressureTests : IDisposable
             Assert.False(Admitted("agentsrun001"));
             Assert.True(Admitted("others000001"));
         }
-        finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, load); }
+        finally { Admission.MeasureHost = host; }
     }
 
     [Theory]
