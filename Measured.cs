@@ -14,7 +14,7 @@ namespace Tman;
 /// </code>
 /// <para>
 /// STILL TO COME is per admitted run: a run younger than <see cref="Warmup"/>, or with no sample, may still take all of its booking;
-/// a warm run may grow for a minute at its present rate, and may still reach the rest of its predicted peak — from its history's
+/// a warm run may grow for a minute at its present rate (<see cref="GrowthMb"/>), and may still reach the rest of its predicted peak — from its history's
 /// memory curve (<see cref="History.Prediction.RestPeakMb"/>, the p90 peak of what is left of runs of the same work at the same point)
 /// when there is one, else its whole predicted peak until it has run 1.5 × its median duration. A run with no prediction may still
 /// take its booking until it has run 5 minutes, then 2.5 times the most it has needed so far, if that is less (<see cref="ShownCharge"/>). A hold of running work is in use already; one older than <see cref="HoldSettle"/> may grow by a quarter of what it
@@ -51,6 +51,22 @@ public static class Measured
     public const long LogCapBytes = 1024 * 1024;
     static string LogPath => Path.Combine(Store.Root, LogName);
 
+    /// <summary>From this share of what a run is expected to reach on, its growth is taken as it is: it may be one of those that need more.</summary>
+    internal const double NearItsPeak = 0.9;
+
+    /// <summary>
+    /// What <paramref name="r"/> adds in <see cref="Watcher.Ahead"/> at its present growth, MB: no further than it is expected to reach, the largest of its
+    /// booking, its predicted peak and what it has needed already, until it is near that (<see cref="NearItsPeak"/>). Work grows fast for seconds as it starts, and carried on for
+    /// the whole minute that shut the memory floor with half the memory free. In a week of one runner (to 2026-12-29) the fastest growth of 762 of 2753
+    /// runs led past all they were expected to reach, and 52 needed more than that.
+    /// </summary>
+    internal static long GrowthMb(RunRecord r)
+    {
+        var growth = (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
+        var (need, reach) = (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0, Math.Max(r.MemNeedMb ?? 0, Math.Max(r.AdmittedMemMb ?? 0, r.Prediction?.MemMb ?? 0)));
+        return need >= NearItsPeak * reach ? growth : Math.Min(growth, reach - need);
+    }
+
     /// <summary>What memory an admitted run may still add to what the host has in use, MB.</summary>
     internal static long ToComeMb(RunRecord r, DateTime now)
     {
@@ -68,7 +84,7 @@ public static class Measured
         }
         var need = r.MemNeedNowMb ?? r.CurrentMemMb;
         if (need is not { } n || age < Warmup) return Math.Max(0, FreshClaim(r) - (need ?? 0));
-        var growth = n + (long)(Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Watcher.Ahead.TotalMinutes);
+        var growth = n + GrowthMb(r);
         // never past its booking, as FreshClaim: a booking sized from what the work needs lies below the predicted peak, which counts shared
         // memory once per process. Of 408 such runs on one runner (to 2026-12-25) 11 outgrew the booking, no more often than any other run
         var peak = RestPeak(r, age) is { } ahead ? Math.Min(ahead, booked > 0 ? booked : ahead) : ShownCharge(r, age, n) ?? booked;
