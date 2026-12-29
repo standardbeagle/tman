@@ -209,6 +209,8 @@ public class PressureTests : IDisposable
         Assert.Equal(1000, Watcher.Expected(1000, [Run(600, 8000, 500, 0), Run(600, 12_000, 0, 0, hold: true)], T0));
         Assert.Equal(1300, Watcher.Expected(1000, [Run(600, 8000, 500, 300), Run(600, 8000, 500, -900)], T0));
         Assert.Equal(1000 + 7500, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0));
+        // with one reserve for the growth of all, only what is seen to grow
+        Assert.Equal(1000 + 60, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0, sharedGrowth: true));
     }
 
     [Fact]
@@ -292,6 +294,51 @@ public class PressureTests : IDisposable
         Shut(enforced: true, at: now.AddMinutes(-2));
         Pass();
         Assert.True(Admitted("newwork00001"));
+    }
+
+    [Theory]
+    [InlineData("pause", "mine")]
+    [InlineData("stop", "mine")]
+    [InlineData("observe", null)]
+    [InlineData("off", null)]
+    public void TheGatesReachOnlyTheRepositoriesRoomIsTakenBackFrom(string takeBack, string? reached)
+    {
+        _home.WriteFile("tman.kdl", $"scheduler {{\n    take-back \"{takeBack}\"\n    take-back-repos \"mine\"\n}}\n");
+        var s = new PressureState();
+        Watcher.Decide(s, new Side(8).Judge, null, 100, 1000, 0, new Lasting(Gate.Step), 1000, Config.MachineSwitches(), T0);
+        PressureState.Write(s);
+        Assert.Equal(reached is null ? null : [reached], PressureState.Read()!.KeepsOut);
+    }
+
+    [Fact]
+    public void WhileAGateIsShut_WorkThatNeverGivesRoomBack_StartsAsBefore_AlsoPastOneThatMayHaveTo()
+    {
+        Shut(enforced: true);
+        var s = PressureState.Read()!;
+        s.KeepsOut = ["mine"];
+        PressureState.Write(s);
+        void Labelled(string id, double ago, string? by, string? repo, bool hold = false, string? kind = null)
+        {
+            var r = Waiter(id, ago, memMb: 5000);   // two of them do not fit the queue's 8 GB
+            (r.Labels, r.Hold) = (new SortedDictionary<string, string>(), hold);
+            foreach (var (k, v) in new[] { ("by", by), ("repo", repo), ("kind", kind) }) if (v is not null) r.Labels[k] = v;
+            Store.Save(r);
+        }
+        Labelled("agentsrun001", 50, "agent", "mine");
+        Labelled("cihold000001", 5, null, "mine", hold: true, kind: "ci");
+        Pass();
+        Assert.False(Admitted("agentsrun001"));
+        Assert.True(Admitted("cihold000001"), "CI waits for nobody the gate keeps out");
+        foreach (var (id, by, repo) in new[] { ("otherrepo001", "agent", "client"), ("release00001", (string?)null, "mine"), ("unlabelled01", null, null) })
+        {
+            var last = Store.LoadLive().Single(r => r.AdmittedUtc is not null);
+            last.State = RunState.Exited;
+            Store.Save(last);
+            Labelled(id, 5, by, repo);
+            Pass();
+            Assert.True(Admitted(id), id);
+        }
+        Assert.False(Admitted("agentsrun001"));
     }
 
     [Fact]

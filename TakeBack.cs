@@ -147,8 +147,11 @@ static class TakeBack
 
     /// <summary>Whether this machine may ever pause this run: it pauses, and the run is an agent's of a listed repository, as for the asking, also a build's or a lint's.</summary>
     internal static bool MayEverBePaused(RunRecord r, Config.Switches on) =>
-        on is { TakeBack: Config.Switch.On, TakeBackPauses: true } && !r.IsNested && Label(r, "by") == "agent" && Label(r, "kind") is "test" or "ci" or "build" or "lint"
-        && Label(r, "repo") is { } repo && on.TakeBackRepos?.Contains(repo) == true;
+        on is { TakeBack: Config.Switch.On, TakeBackPauses: true } && !r.IsNested && Label(r, "kind") is "test" or "ci" or "build" or "lint" && on.TakeBackRepos is { } repos && IsAgentsOf(r, repos);
+
+    /// <summary>Whether an agent started the run, for one of <paramref name="repos"/>: the only work that is ever made to give way for memory.</summary>
+    internal static bool IsAgentsOf(RunRecord r, IEnumerable<string> repos) =>
+        !r.Hold && Label(r, "by") == "agent" && Label(r, "repo") is { } repo && repos.Contains(repo);
 
     /// <summary>
     /// A compiler has no clock. A test has: what overlapped a pause may fail by its own time limit, so only a run whose runner follows the room
@@ -289,8 +292,7 @@ static class TakeBack
 
     /// <summary>Whether this machine may ever ask this run: it asks, the run is an agent's (<c>by=agent</c>), and its repository is on the list.</summary>
     internal static bool MayEverBeAsked(RunRecord r, Config.Switches on) =>
-        on.TakeBack == Config.Switch.On && !r.IsNested && Label(r, "by") == "agent" && Label(r, "kind") is "test" or "ci"
-        && Label(r, "repo") is { } repo && on.TakeBackRepos?.Contains(repo) == true;
+        on.TakeBack == Config.Switch.On && !r.IsNested && Label(r, "kind") is "test" or "ci" && on.TakeBackRepos is { } repos && IsAgentsOf(r, repos);
 
     /// <summary>
     /// Whether it may be asked now. Not one that keeps a counted slot, which it would keep from others while it waits; not one whose

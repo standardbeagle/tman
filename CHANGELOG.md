@@ -11,8 +11,12 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **Agents take turns in the line.** `scheduler { fair-turns "on" }`, off by default: each run an agent already has in the queue places its next one 2 minutes further back, 10 at most, so ten runs
+  started at once no longer keep another agent's first behind all ten. An order, not a wait. Never for holds, CI or runs without `by=agent` and an `agent` label.
 - **With almost no memory left, a run is stopped at once to go on later,** without 2 minutes to give its room first. Over 96% in use, only with `take-back "stop"` or `"pause"`, and only a run that
   could be stopped before.
+- **Where room is taken back only from listed repositories, the pressure gate and the memory floor keep only those waiting.** With `take-back` on and `take-back-repos`, everything else starts by
+  the bookings as without the gates, also past a run they keep out. And with `growth-reserve` the floor no longer counts new runs at their whole prediction, which shut it with half the memory free.
 - **A machine that holds runs still can keep less memory free for growth.** `growth-reserve 0.05`, off by default: one reserve for all running work instead of the sum of what each
   run may still take, for a start now; expected starts keep the whole. Only with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples.
 - **When memory is short, a run that still grows can be held still.** `take-back "pause"`, off by default, Linux only, for the repositories `take-back-repos` lists: it goes on when memory

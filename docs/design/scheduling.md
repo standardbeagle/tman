@@ -622,6 +622,9 @@ see the user's precedence below.
   late owner still runs first, and F3 is what limits a backlog's size. Δ is recomputed once a minute,
   not every pass, and the gate has hysteresis (on at Σ D ≥ 0.25, off below 0.15), so the line does not
   oscillate. The user's own runs (origin user, F5) carry no penalty, whatever repository they are in.
+  *Built first, smaller:* `fair-turns` places an agent's run 2 min behind its join time for each other run of that agent waiting or running in
+  the queue, at most 10 min, stamped once when it joins (`TurnBackSeconds`). No clock, no hysteresis: the order of two waiters never changes. By agent, not
+  by repository; the label is the caller's word. The bound stays inside F2's 15 min, so INV-S4 holds as written. F2 itself is not built.
 - **F3. Backpressure, not refusal: a soft cap.** fleet-run counts an owner's (repository's) waiting
   runs across the fleet from the probes it already makes. Above 16 waiting runs per repository, a new
   submission waits on the client side, holding nothing anywhere (P3), until the count falls. It is a

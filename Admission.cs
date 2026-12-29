@@ -498,6 +498,7 @@ public static class Admission
             {
                 Id = run.Id, Command = "", Args = [], State = RunState.Queued, Queue = a.Name, QueuedUtc = run.QueuedUtc, Labels = run.Labels,
                 AdmittedSlots = a.Slots, Hold = run.Hold, Service = run.Service, HeldRunning = run.HeldRunning, WithinRun = run.WithinRun,
+                TurnBackSeconds = run.TurnBackSeconds,
             };
             var admittedHere = AdmittedRuns(a.Name, records).Where(r => r.Id != run.Id).ToList();
             if (!Admits(here, queue, new AdmissionCost(0, 0, a.Slots), false, records, admittedHere, null)) return a.Name;
@@ -593,6 +594,8 @@ public static class Admission
         if (!again || record.QueuedUtc is null)
         {
             record.QueuedUtc = Clock.UtcNow;
+            // before the place it brings along, which is behind a promised start in the line's own order
+            record.TurnBackSeconds = TakesTurns() && TurnBack(record, Store.LoadLive()) is { Ticks: > 0 } back ? back.TotalSeconds : null;
             if (lineSince is { } waitsSince)
                 record.QueuedUtc = PlaceSince(record, waitsSince, queue, Store.LoadLive(), MachineGate.KeptLines(live.Physical, record.QueuedUtc.Value), record.QueuedUtc.Value);
         }
@@ -1656,7 +1659,36 @@ public static class Admission
         var at = r.QueuedUtc!.Value;
         if (PriorityNow() is { } p && IsOfKind(r, p)) at -= p.HeadStart;
         // the run's own priority (`tman prio`, or the `prio` label it was started with): aging too, PriorityStep a step, never a lane
-        return at - PriorityStep * PriorityOf(r);
+        at -= PriorityStep * PriorityOf(r);
+        return r.TurnBackSeconds is { } back ? at.AddSeconds(back) : at;
+    }
+
+    /// <summary>How far each run an agent already has here moves its next one back in line, and the most they do together.</summary>
+    internal static readonly TimeSpan TurnStep = TimeSpan.FromMinutes(2), MaxTurnBack = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How far behind its join time <paramref name="run"/> is placed so that agents take turns (`fair-turns "on"`): <see cref="TurnStep"/> for
+    /// each other run its agent has waiting or running in this queue, at most <see cref="MaxTurnBack"/>. An agent that starts ten runs at once
+    /// no longer keeps the next agent's first behind all ten. It is an order, not a wait: with room for all of them nobody waits for it, and a
+    /// run is passed only by those that join within the bound after it. Only for runs labelled `by=agent` with an `agent`; never a hold, CI's
+    /// or the user's own. The label is the caller's word: this keeps order among agents that mean well and is no protection from one that does not.
+    /// </summary>
+    internal static TimeSpan TurnBack(RunRecord run, IEnumerable<RunRecord> all)
+    {
+        if (TurnOwner(run) is not { } owner) return TimeSpan.Zero;
+        var back = TurnStep * all.Count(o => o.Id != run.Id && !o.IsFinished && o.Queue == run.Queue && TurnOwner(o) == owner);
+        return back < MaxTurnBack ? back : MaxTurnBack;
+    }
+
+    static string? TurnOwner(RunRecord r) =>
+        !r.Hold && !r.IsNested && r.Labels is { } l && l.TryGetValue("by", out var by) && by == "agent" && !(l.TryGetValue("kind", out var kind) && kind == "ci")
+            && l.TryGetValue("agent", out var agent) && agent.Length > 0 ? agent : null;
+
+    /// <summary>The machine config's `fair-turns`; off when the file cannot be read, which never keeps a run from joining.</summary>
+    static bool TakesTurns()
+    {
+        try { return Config.MachineSwitches().FairTurns; }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>

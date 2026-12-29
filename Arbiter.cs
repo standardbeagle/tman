@@ -565,6 +565,7 @@ public static class Arbiter
         catch (Exception e) { Measured.Fault("cutoffs", e, now); }
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
+        var keptWaiting = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in line)
         {
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
@@ -587,12 +588,14 @@ public static class Arbiter
             if (classBlock is not null) classBlocked.Add(w.Id);
             // the line as this waiter sees it: a run that waits only for another queue's slot is not ahead of it, nor is one its class holds
             var blockedIds = Admission.BlockedByAlsoQueue(all);
-            var seen = blockedIds.Count == 0 && classBlocked.Count == 0 ? all
-                : all.Where(o => o.Id == w.Id || !blockedIds.Contains(o.Id) && !classBlocked.Contains(o.Id)).ToList();
+            var seen = blockedIds.Count == 0 && classBlocked.Count == 0 && keptWaiting.Count == 0 ? all
+                : all.Where(o => o.Id == w.Id || !blockedIds.Contains(o.Id) && !classBlocked.Contains(o.Id) && !keptWaiting.Contains(o.Id)).ToList();
             var cost = Admission.CostOf(w);
             // a hold of work already running is not new work: refusing it would only hide load that is there
             var working = w is { Hold: true, HeldRunning: true };
-            var shut = working ? null : pressure?.Refusing(cost, all, now);
+            var shut = working || pressure?.Reaches(w) == false ? null : pressure?.Refusing(cost, all, now);
+            // whom the gates keep out while others may start is not ahead of those: they would wait for the memory it waits for
+            if (shut is not null && pressure?.KeepsOut is not null) keptWaiting.Add(w.Id);
             // the memory free now decides last, for every door into the queue; the waiter keeps its place in the line meanwhile
             var memBlock = working ? null : MachineMemory.Block(cost, effective.Machine, machineTaken);
             // Room that the other surface, or another queue here, keeps for a waiter earlier in the line of the whole machine (INV-S2). The
@@ -797,7 +800,7 @@ public static class Arbiter
                         l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
                         l["soonerSeconds"] = Math.Round((now - since).TotalSeconds, 1);
                     });
-                if (!working && pressure?.Refusing(cost, all, now, enforced: false) is { } would)
+                if (!working && pressure?.Reaches(w) != false && pressure?.Refusing(cost, all, now, enforced: false) is { } would)
                     Watcher.Log(would == pressure.Floor ? "floor" : "pressure", "would have waited", would.Describe(), false, pressure, now, w);
                 var beside = w.Exclusive ? admitted.Where(r => !Admission.Undrainable(r)).ToList() : new List<RunRecord>();
                 w.Passed = pass;
