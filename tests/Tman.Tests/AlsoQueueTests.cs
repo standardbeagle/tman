@@ -469,6 +469,31 @@ public sealed class AlsoQueueTests : IDisposable
         }
     }
 
+    [Fact]
+    public void WhatARunWaitedInItsOwnQueue_AddsUpOverEveryTimeTheOtherQueueWasFree()
+    {
+        Holder("busy00000001", "default", [], cores: 3, memMb: 3072);
+        Holder("pgholder0000", "default", ["pg"], cores: 0, memMb: 0);
+        var big = Waiter("joint0000001", "default", ["pg"], cores: 2, memMb: 2048, joinedAgo: TimeSpan.FromMinutes(60));
+        for (var i = 1; i <= 2; i++)
+        {
+            var on = Reload(big);
+            on.AlsoFreeUtc = DateTime.UtcNow - TimeSpan.FromMinutes(6);
+            Store.SaveLive(on);
+            var full = Holder($"pgholder000{i}", "default", ["pg"], cores: 0, memMb: 0);
+            Arbiter.Pass("default", null, Gate, ["pg"]);
+            Assert.Null(Reload(big).AlsoFreeUtc);
+            full.State = RunState.Exited;
+            Store.Save(full);
+            Arbiter.Pass("default", null, Gate, ["pg"]);
+        }
+        Assert.InRange(Admission.InLine(Reload(big), DateTime.UtcNow), TimeSpan.FromMinutes(12), TimeSpan.FromMinutes(13));
+        // its own process saves the copy it holds, so that one has to learn it as well
+        Assert.Null(big.AlsoLineSeconds);
+        Assert.True(Arbiter.Adopt(big));
+        Assert.InRange(big.AlsoLineSeconds!.Value, 720, 780);
+    }
+
     // ---- what else keeps the other queue from admitting it
 
     [Fact]

@@ -309,8 +309,9 @@ Every policy below applies one of these.
   run or a 20 to 35% run is not starving or draining at join. Drain status is sticky: once a waiter
   drains, no later change of `prio` or penalty undoes it. *Checked in code (0.28 branch):* this is
   already so. `Starving` and `PastBackfill` (which `Drains` uses) read `InLine` = now − `QueuedUtc` (or
-  `AlsoFreeUtc` for a run also waiting on another queue), less pressure-held time; `LineTime` is used
-  only to order. `InLine` never decreases while a run waits, so drain status is already sticky. A move
+  `AlsoFreeUtc` for a run also waiting on another queue, plus what it waited here before that queue last filled up), less pressure-held time;
+  `LineTime` is used only to order. `InLine` never decreases while a run waits, so drain status is already sticky; only a run that waits for
+  another queue is out of this line, at 0, while that queue is full, and then goes on from where it was. A move
   re-joins with a new `QueuedUtc`, which N4 fixes.
 - **S1. Every finite waiter, and every CI hold, drains by `B`.** (For later *runs* a CI hold's drain is recorded only: §17.1.) The reservation lapse stops excluding a
   waiter from draining; since every reserver is past `B` when it lapses, a lapse then ends nothing but
@@ -318,7 +319,9 @@ Every policy below applies one of these.
   fits-beside passes stay open after the cutoff. A CI job's hold (a hold with a `job` label, not a container's
   and not of work already running) drains like a finite run (its end is its job's p90). Other holds drain for later holds only: their
   owner's work may be queued behind them. Work an admitted run is itself waiting for (`WithinRun` or `OuterId` names a run that is admitted
-  here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8).
+  here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8). Where the gates keep some runs out
+  for memory, work whose `OuterId` is admitted here also passes a run that lacks memory, for as long as the outer run lives: several such runs, one
+  after another, can keep a large one waiting that long.
 - **S2. A backfill cutoff per drainer.** (Recorded only: the next drainer is stamped, and nothing is held back by it, §17.1.) When a waiter that drains is the next to be drained for, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
@@ -3441,7 +3444,7 @@ of 33. The last of them was no better than the old rules. Replayed afterwards on
 | One reserve, 26 GB | 5.5 | 15.9 | 1.0 and 5.3 |
 
 So the smaller budget ate the gain, which probably explains that try. Change one of the two at a time. This replay plays no pause, and it leaves out CI's place in the line, counted slots and the booking limit: the evening really waited 30 h
-where it says 12.8. The comparison counts, not the hours. A budget above the memory limit of the pressure judge (95% of the machine) changes nothing for starts by real use: `Measured.RoomOf` takes the smaller of the two, which this replay does not.
+where it says 12.8. The comparison counts, not the hours. A budget above the memory limit of the pressure judge (95% of the machine) changes nothing for starts by real use where one reserve is set: `Measured.RoomOf` then takes the smaller of the two, which this replay does not.
 A smaller budget does not make the evening safer: from 25 to 28.2 GB its memory is over 95% full for 4.9 to 5.8 min. Mostly two or three runs of 7 to 9 GB peak together there, whose growth one reserve does not cover.
 
 *Tried and left out: a turn for the overdue run.* Past `backfill-until` a large run had the room kept for it, 30 min at a time: what gives way started only where both fit. Its model held, but it lengthens the wait it was meant to

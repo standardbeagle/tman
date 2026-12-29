@@ -655,14 +655,18 @@ public class PressureTests : IDisposable
     });
 
     [Theory]
-    [InlineData(13)]
-    [InlineData(30)]    // the large one fits the bookings, and only the memory that run holds keeps it waiting
-    public void WorkOfAnAdmittedRun_StartsAheadOfALargeRunThatWaitedLong(int bookGb) => WithThreeGbFree(() =>
+    [InlineData("working00001", true)]
+    [InlineData("nobody000001", false)]    // no run of that id is admitted here
+    [InlineData("peer:working1", false)]   // nothing here says when a run of the other side ends, so its work would pass for ever
+    public void WorkStartedInsideAnAdmittedRun_DoesNotWaitBehindOneThatWaitsForThatRunsMemory(string outer, bool starts) => WithThreeGbFree(() =>
     {
-        Working(9000);     // may wait for it, and the overdue one waits for the memory of both
-        Labelled("bigone000001", 1200, "agent", "mine", memMb: 5000);
-        Small(also: r => r.OuterId = "working00001");
+        // books nothing, as a wrapper does whose own runs book for themselves, and holds 9 GB all the same
+        Labelled("working00001", 1300, null, "client", memMb: 0, also: r => (r.State, r.AdmittedUtc, r.AdmittedCores, r.MemNeedNowMb, r.CurrentMemMb) =
+            (RunState.Running, DateTime.UtcNow.AddSeconds(-300), 0, 9000, 9000));
+        Labelled("bigone000001", 1200, "agent", "mine", memMb: 5000);     // fits the bookings: only memory keeps it waiting
+        Small(also: r => (r.OuterId, r.Prediction) = (outer, null));       // nothing says that it ends first
         Pass();
-        Assert.True(Admitted("smaller00001"), Why("smaller00001"));
-    }, bookGb);
+        Assert.False(Admitted("bigone000001"), Why("bigone000001"));
+        Assert.Equal(starts, Admitted("smaller00001"));
+    });
 }

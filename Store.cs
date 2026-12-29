@@ -437,8 +437,8 @@ public sealed class RunRecord
 
     /// <summary>
     /// For a run that waits in several queues: when its other queues last became free for it (null while they are not). The clocks of its own
-    /// queue's line (<see cref="Admission.InLine"/>: starvation, backfill) start here, not at <see cref="QueuedUtc"/>: waiting for a slot
-    /// elsewhere is not waiting for room here, and must not make the run drain this queue the moment the slot comes free. Its place among
+    /// queue's line (<see cref="Admission.InLine"/>: starvation, backfill) go on from here, with what it had waited before (<see cref="AlsoLineSeconds"/>), not from <see cref="QueuedUtc"/>:
+    /// waiting for a slot elsewhere is not waiting for room here, and must not alone make the run drain this queue. Its place among
     /// the waiters is still by <see cref="QueuedUtc"/>. Only a waiting record carries it, and an older tman never sees one.
     /// </summary>
     public DateTime? AlsoFreeUtc { get; set; }
