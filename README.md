@@ -858,7 +858,7 @@ would have waited. `on` holds admission.
 | --- | --- | --- |
 | `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
 | `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second | the same |
-| `floor` | memory in use, plus a minute of every run's growth (no further than the largest of its booking, its predicted peak and what it has needed already, until it is near that), passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory) | 30 s under 95% of that limit |
+| `floor` | memory in use, plus a minute of every run's growth, half a minute with `growth-reserve` (no further than the largest of its booking, its predicted peak and what it has needed already, until it is near that), passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory) | 30 s under 95% of that limit |
 
 What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
 nothing. High CPU use, full swap and large bookings are never reasons. A job stalled at its own limit is its own affair.
@@ -915,7 +915,7 @@ out. With `growth-reserve` as well, those runs start only into memory that is th
 
 `growth-reserve 0.05` works only on Linux, with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples. Without it the room is what is free less all that every running job may still take, though they
 seldom take it at once. A machine that holds a job still when memory gets short needs less for a start now: one reserve for all of them, and a margin of 15% at least, so that nothing is started only to be held. Jobs in their
-first minute count at three quarters of what they are expected to take, the largest of them in full, and the floor carries a growth on for half a minute instead of a whole one. It only ever adds room: where the whole growth is less, that is kept. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
+first minute count at three quarters of what they may still take, the largest of them and CI's in full, and the floor carries a growth on for half a minute instead of a whole one. It only ever adds room: where the whole growth is less, that is kept. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
 watcher says in `pressure.json` that this machine holds jobs; where no watcher says so, the whole growth is kept, whatever the file has.
 
 ```

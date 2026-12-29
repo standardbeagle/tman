@@ -72,7 +72,31 @@ public sealed class MeasuredTests : IDisposable
     public void TheLargestThatHasJustStarted_CountsWhole_WhereTheGrowthIsShared()
     {
         Assert.Equal(8000, Room(Pausing(), Fresh("a", 8100), Settled("d", 1000)).ToComeMb);
-        Assert.Equal(8000, Room(Pausing(), Fresh("a", 8100), Fresh("b", 600)).ToComeMb);
+        Assert.Equal(8000, Room(Pausing(), Fresh("a", 8100), Fresh("b", 600), Settled("d", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void AHoldThatHasJustStarted_CountsWhole_WhereTheGrowthIsShared()
+    {
+        var hold = Admitted("h", 1, 2000, TimeSpan.FromSeconds(10), hold: true);
+        Assert.Equal(4500 + 2000, Room(Pausing(), Fresh("a", 3100), Fresh("b", 3100), hold, Settled("d", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void ARunThatGaveItsRoomInItsFirstMinute_CountsWhole_WhereTheGrowthIsShared()
+    {
+        var r = Fresh("a", 3100);
+        r.RoomHeldMb = 3000;
+        Assert.Equal(3000 + 3000, Room(Pausing(), r, Fresh("b", 3100), Settled("d", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void AsManyAsStartInOneMinute_CouldTakeAThirdMoreThanIsKept_AndNoMore()
+    {
+        var runs = new List<RunRecord>();
+        while (Room(Pausing(), [.. runs]).FreeMemMb >= 1000 && runs.Count < 100) runs.Add(Fresh("r" + runs.Count, 1100));
+        Assert.Equal(21, runs.Count);   // 1000 MB each into 16,631 MB
+        Assert.InRange(1000 * runs.Count, 0, (Box.MemMb - 6000 - 0.15 * Box.MemMb) / Measured.StartingShare);
     }
 
     [Fact]

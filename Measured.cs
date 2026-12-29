@@ -46,7 +46,7 @@ public static class Measured
     /// </summary>
     public const double SharedGrowthMargin = 0.15;
     /// <summary>
-    /// The part of what runs in their first minute are expected to take that is kept for them together where runs can be held still. Few reach
+    /// The part of what runs in their first minute may still take that is kept for them together where runs can be held still. Few reach
     /// all of it, and not at once: on one runner (2026-12-29, 321 looks) they added 30% of it (median), 71% at the 95th percentile.
     /// </summary>
     public const double StartingShare = 0.75;
@@ -300,16 +300,19 @@ public static class Measured
 
     /// <summary>
     /// What is kept for the growth of all running work where the watcher holds a run still when memory gets short: that ends a growth at its next
-    /// look, so what all of them grow until then is enough. Runs that have just started count at <see cref="StartingShare"/> of what they are
-    /// expected to take, and never less than the largest of them alone, or a line of them would start into the same room; one that gave its room
+    /// look, so what all of them grow until then is enough. Runs that have just started count at <see cref="StartingShare"/> of what they may
+    /// still take, and never less than the largest of them alone, holds whole, or a line of them would start into the same room; one that gave its room
     /// back for a while has that kept (scheduling.md §23.1, rule 1).
     /// </summary>
     static long SharedGrowthMb(List<RunRecord> mine, long reserveMb, DateTime now)
     {
         var starting = mine.Where(r => WorkedFor(r, now) < Warmup).ToList();
         var kept = mine.Except(starting).Sum(r => Math.Max(0, KeptMb(r, now) - (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0)));
-        var claims = starting.Select(r => ToComeMb(r, now)).ToList();
-        return kept + Math.Max(Math.Max((long)(StartingShare * claims.Sum()), claims.DefaultIfEmpty().Max()), reserveMb);
+        // a hold cannot be held still, and a run that gave its room back was promised all of it
+        var inPart = starting.Where(r => !r.Hold && KeptMb(r, now) == 0).ToList();
+        var claims = inPart.Select(r => ToComeMb(r, now)).ToList();
+        var whole = starting.Except(inPart).Sum(r => ToComeMb(r, now));
+        return kept + Math.Max(whole + Math.Max((long)(StartingShare * claims.Sum()), claims.DefaultIfEmpty().Max()), reserveMb);
     }
 
     /// <summary>

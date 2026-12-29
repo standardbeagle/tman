@@ -1186,7 +1186,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   do not starts at the free cores, held there by a CPU quota, never under half its prediction or under
   1 core. Memory and slots are booked in full.
 - *The guard:* the pressure watcher closes admission on memory stall or CPU thrash. The floor closes
-  it when memory in use plus a minute of growth passes 95%. A run's growth is carried no further than the
+  it when memory in use plus a minute of growth (half a minute with a shared reserve, §23.1) passes 95%. A run's growth is carried no further than the
   largest of its booking, its predicted peak and what it has needed already, until it needs nine tenths of that. Reopening is gradual (1, 2, 4).
 - *Kernel limits:* `limits` (record mode on two runners) and `run-ceiling` (the hub) hold a run to a
   multiple of its booking. A run that outgrows it is ended, recorded, and booked higher next time.
@@ -1242,7 +1242,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - **A3. Memory shedding: a best-effort mitigation, decided by tman** (§10). It cannot prevent every
   kernel OOM (pressure is sampled every few seconds and memory can grow faster; a killed process may
   release memory slowly), so it is a mitigation with an escalation path, not a guarantee.
-  - *Trigger:* the floor is breached (memory in use plus a minute of growth > 95%) *and* memory stall
+  - *Trigger:* the floor is breached (memory in use plus a minute of growth, or half of one by §23.1, > 95%) *and* memory stall
     is above the pressure threshold, on two consecutive readings.
   - *Eligible:* finite runs that are not user-origin, not promised, not holds or services, and not
     nested under a finite run (that parent is the candidate); work nested under a *hold* (a CI job's
@@ -3340,7 +3340,8 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 ### 23.1 The rules
 
 1. **Room is what is free now, less a reserve.** The reserve is the growth that can come before anything can be taken back: one look of the watcher where runs can be paused, 2 minutes where they can only be stopped, the
-   whole growth where neither works. Runs that have just started count together at three quarters of what they are expected to need, the largest of them whole, until they have shown what they take (`StartingShare`);
+   whole growth where neither works. Runs that have just started count together at three quarters of what they may still take, the largest of them and every hold whole, until they have shown what they take (`StartingShare`): so many may start in one minute that they
+   could take a third more than is kept for them, and what comes of that is ended by the pause;
    and the memory floor carries a growth on for 30 s, not 60 (`AheadWhereRunsAreHeld`). A booking is that expectation and the ceiling of a run, no longer a claim on room.
    (Replaces the sum of growth still to come in §7; T1.) *Where* means the machine, not the run: CI jobs and the user's own runs are never taken back, and are covered by the same reserve, for something else is. (`growth-reserve`,
    beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
