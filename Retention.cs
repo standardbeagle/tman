@@ -326,11 +326,13 @@ public static class Retention
     internal static void ReapKillRequests(RetentionPolicy p, DateTime at, PruneReport report)
     {
         if (!Directory.Exists(RunsDir)) return;
-        foreach (var f in new DirectoryInfo(RunsDir).EnumerateFiles().Where(f => f.Extension is ".kill" or ServiceKeeper.RequestExtension or ServiceKeeper.TakenExtension or StopOrder.Extension or RoomFile.Extension or RoomFile.FollowsExtension).ToList())
+        foreach (var f in new DirectoryInfo(RunsDir).EnumerateFiles().Where(f => f.Extension is ".kill" or ServiceKeeper.RequestExtension or ServiceKeeper.TakenExtension or StopOrder.Extension or Pause.Extension or RoomFile.Extension or RoomFile.FollowsExtension).ToList())
         {
             if (at - f.LastWriteTimeUtc <= p.TempAge) continue;
             var id = Path.GetFileNameWithoutExtension(f.Name);
             if (File.Exists(Path.Combine(RunsDir, id + ".json"))) continue;
+            // the only list of what it holds: let go first, and kept when that fails
+            if (f.Extension == Pause.Extension && !Pause.Forget(id)) continue;
             Remove(f.FullName, PruneReport.KillRequests, report);
         }
     }

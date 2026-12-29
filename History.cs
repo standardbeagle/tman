@@ -347,7 +347,8 @@ public static class History
     {
         if (r.ParentId is not null || r.Hold) return;
         if (r.State is not (RunState.Exited or RunState.Culled)) return;
-        var wall = r.WallSeconds ?? 0;
+        // what it takes to do the work: the time it stood still or waited for its room is this machine's shortage, not the work's length
+        var wall = (r.WallSeconds ?? 0) - (r.RoomWaitedSeconds ?? 0);
         if (wall <= 0 || r.PeakMemMb <= 0) return;
         var key = KeyFor(r.Labels, r.Group);
         var scope = WorkIdentity.ScopeOf(r);

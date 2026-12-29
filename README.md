@@ -121,6 +121,7 @@ tman init --shims --gitignore
 | `--max-parallel N` | 2 | queue until one of the bucket's N slots can be held; a run that has to wait says so once on stderr (with the queue timeout) and once more, `slot acquired after Xs`, when it gets through. While it waits it is a `queued` run: `tman list` shows it, `tman kill` ends it (exit 75), and Ctrl+C ends it as `killed: cancelled while queued` with exit 130 — none of which starts its child |
 | `--queue-timeout T` | 5m | give up waiting — for a bucket slot, or for a [named queue](#named-queues)'s admission; the run is recorded `killed: queue timeout …` with `QueueTimedOut: true` and how long it waited (`QueuedSeconds`), and exits 75 — tman stopped it, as with `tman kill`, so a supervisor re-runs it rather than charging the work |
 | `--queue Q` | — | wait in the machine-wide [named queue](#named-queues) Q, admitted by measured cost; with no queue named anywhere, the machine's `default` queue if one is declared |
+| `--line-since TIME` | now | the run began to wait then in another machine's line (`2026-12-28T19:05:00Z`): its age counts in this queue too. It stands behind the run this machine is kept free for already, whatever its priority, and no more than a day counts. Not with `--exclusive` |
 | `--no-queue` | off | join no queue, even one the alias, `defaults`, or the machine's `default` names |
 | `--exclusive` | off | run alone in its queue: wait for admitted runs to finish — not for `tman hold` bookings, service runs or load outside the queue — then hold the queue until it exits; holds are still admitted beside it. Past the starvation bound it stops waiting and starts beside the runs still admitted, naming them on stderr — but never beside another exclusive run |
 | `--reserve` | off | drain the queue for this run now, not after the starvation bound: no later run is admitted ahead of it unless its history says it ends before this run could start. One reservation per queue; it lapses after 30 min. See [Reservations](#reservations) |
@@ -864,6 +865,12 @@ toward `max-time`. A runner says that it follows the file in `<id>.follows` besi
 labelled with it, takes its old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set, so that a runner that kept its results goes on from
 them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it. A run is stopped twice at most, and never while nothing in it follows the file.
 `~/.tman/stops.jsonl` has a line before each stop (`stopping`) and one with what came of it (`back in line`, `ended first`, `not stopped`).
+
+`take-back "pause"` does both, and before them it holds a run still (Linux, the kernel's `cgroup.freeze`): while memory is short, the run that still grows and has worked least, one at a look, a merge batch last. That ends its
+growth and gives nothing back. It goes on when memory is enough again, after 5 minutes at the latest; one that can be stopped is stopped then instead. While a run stands still this machine starts nothing by measured room and asks nobody.
+Only runs labelled `by=agent` of the listed repositories are held: builds and lints, and test runs whose runner follows the room file, since a pause can make a test fail by its own time limit. Never one that shares
+a cgroup with anything else, has `docker` or `ssh` in it, holds a lock others wait for in tman's store, has a counted slot (itself or a run inside it), is waited for by its owner, or is being ended. One that could not be held is tried
+again after a minute. The time a run stood still is not learned as its length. `pressure.jsonl` has `paused`, `not paused` with the reason, and `goes on`.
 
 On a WSL and Windows pair (below), CPU trouble closes both sides, a Windows memory shortage closes both, and a WSL
 shortage only WSL. `tman queue` and `tman list` say why nothing starts; `tman queue --json` has it as `host.pressure`.

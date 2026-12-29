@@ -606,6 +606,18 @@ public sealed class MachineMemoryTests : IDisposable
     }
 
     [Fact]
+    public void ARunThatMovesHere_LearnsWhomEitherSideKeepsRoomFor_OrThatNobodyCanSay()
+    {
+        var now = DateTime.UtcNow;
+        Assert.Empty(MachineGate.KeptLines(null, now)!);
+        using (var gate = MachineGate.Claim(Box(_peer.Path), Gate)) gate.Reserve(new MachineGate.Keep(now, now.AddMinutes(-18), 4, 1000, false, "kept", "other"), "other", now);
+        Assert.Equal([now.AddMinutes(-18)], MachineGate.KeptLines(Box(_peer.Path), now));
+        Assert.Empty(MachineGate.KeptLines(Box(_peer.Path), now + HostLoad.Fresh * 2)!);   // whoever kept it is gone
+        using var other = MachineGate.Claim(Box(_peer.Path), Gate);
+        Assert.Null(MachineGate.KeptLines(Box(_peer.Path), now));
+    }
+
+    [Fact]
     public void APassThatCannotGetTheLock_StartsNothingAndStaysOwed()
     {
         WindowsSays(freeMb: 20 * Gb);

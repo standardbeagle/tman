@@ -482,6 +482,17 @@ internal sealed class MachineGate : IDisposable
     }
 
     /// <summary>
+    /// The places in line of the waiters room is kept for on this machine, on either side, for a run about to join. None where no lock is
+    /// shared; null when it could not be read in time.
+    /// </summary>
+    internal static IReadOnlyList<DateTime>? KeptLines(PhysicalHost? physical, DateTime now)
+    {
+        using var gate = Claim(physical, TimeSpan.FromSeconds(2));
+        if (gate.Busy || gate.Unreachable is not null) return null;
+        return [.. new[] { gate._keepMine, gate._keepTheirs }.OfType<Keep>().Where(k => (now - k.At).Duration() <= HostLoad.Fresh).Select(k => k.Line)];
+    }
+
+    /// <summary>
     /// <paramref name="queue"/> with <paramref name="kept"/> taken from the machine. Its own budget stays: that bounds what runs in the VM.
     /// The other surface counts as busy, so the lone-run rule does not start a run in the kept room.
     /// </summary>

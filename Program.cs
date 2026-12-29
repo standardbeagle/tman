@@ -104,6 +104,7 @@ public static partial class Program
 
         string? name = null, aliasName = null, queueName = null, restart = null;
         bool replace = false, noQueue = false, exclusive = false, service = false, reserve = false;
+        DateTime? lineSince = null;
         var cliCaps = new Caps();
         var cliRecycle = new RecycleRules();
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -133,6 +134,7 @@ public static partial class Program
                     case "--service": service = true; break;
                     case "--restart": restart = ServiceKeeper.ParseRule(Next(), a); break;
                     case "--reserve": reserve = true; break;
+                    case "--line-since": lineSince = ParseLineSince(Next()); break;
                     case "--label": Labels.AddFlag(cliLabels, Next()); break;
                     // The run's expected cost, as an alias's `cores`/`mem` declare it: a floor under the
                     // bucket's measured history, for a command the queue has not measured yet.
@@ -172,6 +174,8 @@ public static partial class Program
             throw new FormatException("--slots is a queue's count; --no-queue and --slots cannot both be given");
         if (noQueue && reserve)
             throw new FormatException("--reserve drains a queue for the run; --no-queue and --reserve cannot both be given");
+        if (noQueue && lineSince is not null)
+            throw new FormatException("--line-since is a place in a queue's line; --no-queue and --line-since cannot both be given");
         if (noQueue && alsoRaw.Count > 0)
             throw new FormatException("--also-queue books a slot beside the run's own queue; --no-queue and --also-queue cannot both be given");
         // read before anything waits or is replaced: a scope tman cannot read refuses the run whole
@@ -202,7 +206,7 @@ public static partial class Program
                 alias.Command, args, caps, name ?? alias.Name, alias.Name, replace,
                 RunKey.ScopeDir(config), config.Dir, cwd: config.Dir,
                 queue: noQueue || aliasNoQueue ? null : Join(queueName ?? alias.Queue ?? config.DefaultQueue,
-                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve, alsoRaw),
+                    cliCaps.QueueTimeout, alias.Exclusive || exclusive, alias.Service || service, cliSlots, reserve, alsoRaw, lineSince),
                 expectedCores: cliCores ?? alias.ExpectedCores ?? config.ExpectedCores,
                 expectedMemMb: cliMemMb ?? alias.ExpectedMemMb ?? config.ExpectedMemMb,
                 projectMemMb: alias.ExpectedMemMb ?? config.ExpectedMemMb, labels: labels, service: alias.Service || service,
@@ -217,7 +221,7 @@ public static partial class Program
             return await GatedRun(
                 cmdArgs[0], cmdArgs[1..].ToArray(), caps, name, null, replace,
                 RunKey.ScopeDir(config), config?.Dir,
-                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve, alsoRaw),
+                queue: noQueue ? null : Join(queueName ?? config?.DefaultQueue, cliCaps.QueueTimeout, exclusive, service, cliSlots, reserve, alsoRaw, lineSince),
                 expectedCores: cliCores ?? config?.ExpectedCores, expectedMemMb: cliMemMb ?? config?.ExpectedMemMb,
                 projectMemMb: config?.ExpectedMemMb, labels: labels, service: service, restart: Rule(restart, service),
                 recycle: cliRecycle.Checked(service));
@@ -240,7 +244,7 @@ public static partial class Program
     /// wait, and is no judge of a line shared across projects.
     /// </param>
     internal static QueueJoin? Join(string? name, TimeSpan? cliQueueTimeout, bool exclusive, bool service = false, int? slots = null,
-        bool reserve = false, IReadOnlyList<string>? alsoRaw = null)
+        bool reserve = false, IReadOnlyList<string>? alsoRaw = null, DateTime? lineSince = null)
     {
         // an exclusive run names its own queue, or joins the machine's "default": exclusivity is a
         // claim on the shared limit, and a run that holds a queue only if it happens to name one
@@ -254,12 +258,25 @@ public static partial class Program
             if (reserve)
                 throw new FormatException(
                     "--reserve needs a queue to drain: name one with --queue, or declare the machine's \"default\" queue in " + Config.MachineConfigPath);
+            if (lineSince is not null)
+                throw new FormatException(
+                    "--line-since needs a queue to stand in: name one with --queue, or declare the machine's \"default\" queue in " + Config.MachineConfigPath);
             return null;
         }
+        // after 5 minutes an exclusive run stops waiting for the queue to empty, because this machine did not manage it: time spent elsewhere says nothing of that
+        if (exclusive && lineSince is not null)
+            throw new FormatException("an exclusive run waits for this queue to empty, whatever it waited for elsewhere; --line-since and --exclusive cannot both be given");
         var queue = Config.Queue(resolved);
         if (cliQueueTimeout is { } timeout) queue = queue with { Timeout = timeout };
-        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots, reserve, AlsoQueues(queue.Name, alsoRaw));
+        return new QueueJoin(queue, exclusive, service, slots ?? queue.DefaultSlots, reserve, AlsoQueues(queue.Name, alsoRaw), lineSince);
     }
+
+    /// <summary>`--line-since`: a time with its zone. One without could be meant in the caller's zone or this machine's, hours apart.</summary>
+    internal static DateTime ParseLineSince(string text) =>
+        DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
+        && at.Kind != DateTimeKind.Unspecified
+            ? at.ToUniversalTime()
+            : throw new FormatException($"--line-since takes a time with its zone, as in 2026-12-28T19:05:00Z, not \"{text}\"");
 
     /// <summary>The most queues a run may book beside its own: a handful, so that taking their gates stays a short step.</summary>
     internal const int MaxAlsoQueues = 4;
@@ -312,7 +329,8 @@ public static partial class Program
     const string ReplacedReason = "replaced by newer run";
 
     /// <summary>A queue a run joins, with the exclusivity it brings, or as a service that never ends.</summary>
-    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0, bool Reserve = false, IReadOnlyList<AlsoQueue>? Also = null);
+    public sealed record QueueJoin(NamedQueue Queue, bool Exclusive, bool Service = false, int Slots = 0, bool Reserve = false, IReadOnlyList<AlsoQueue>? Also = null,
+        DateTime? LineSince = null);
 
     /// <param name="queue">The queue this run joins after its bucket admits it, or null.</param>
     internal static async Task<int> GatedRun(
@@ -548,7 +566,7 @@ public static partial class Program
                 // in line from here: a machine config rewritten for a newer tman while this run waits or runs is met with the one it was judged by
                 Config.KeepLastGoodMachineConfig = true;
                 if (!await Admission.ClaimAdmission(record, queue.Queue, cost, queue.Exclusive, expectedCores, expectedMemMb, interrupt.Token, waits,
-                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also)))
+                        reserve: queue.Reserve, callerGone: () => Caller.Gone(), alsoQueues: Nesting.AlsoFor(nesting, queue.Also), lineSince: queue.LineSince))
                     return Runner.ExitCodeFor(record);
                 backInLine = async () =>
                 {

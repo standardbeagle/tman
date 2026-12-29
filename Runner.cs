@@ -533,6 +533,8 @@ public static class Runner
                     nextTick = waited + TimeSpan.FromSeconds(1);
                     cut = Store.KillsNow(record.Id) ? "it is to end now" : confinement.Breach() ?? OverMaxMem(asking);
                     if (cut is not null) break;
+                    // held by a watcher that had read the record before it said so: it could not save its work, nor end
+                    if (record.EndsAPause == true && Pause.Since(record.Id) is not null) Pause.End(record);
                     record.HeartbeatUtc = Utc();
                     Save();
                 }
@@ -795,6 +797,9 @@ public static class Runner
                 killRequested = true;
             }
 
+            // held still it could not end when asked, and what left its tree would stay held after it
+            if (record.EndsAPause == true && Pause.Since(record.Id) is not null) Pause.End(record);
+
             // a Ctrl+C has reached the command through the terminal already, and whoever pressed it waits
             bool CtrlC() => interrupted || Interrupt.Received != sigintsBefore;
             var cancelledAtOnce = interrupt.IsCancellationRequested && Interrupt.StopWords is null;
@@ -953,7 +958,7 @@ public static class Runner
             {
                 SaveOutcome(record, log);
                 // after the outcome: until then the watcher may still ask it
-                if (!record.IsNested) RoomFile.Forget(record.Id);
+                if (!record.IsNested) { RoomFile.Forget(record.Id); Pause.Forget(record.Id); }
                 if (mayGoOnLater) StopOrder.EndedFirst(record, Utc());
             }
             if (outPump.SinkStuck || errPump.SinkStuck)
@@ -1024,7 +1029,7 @@ public static class Runner
     {
         Store.Delete(Store.ExitHintPathFor(record.Id));
         Store.Save(record);
-        if (!record.IsNested) RoomFile.Forget(record.Id);
+        if (!record.IsNested) { RoomFile.Forget(record.Id); Pause.Forget(record.Id); }
         var line = service.Says(record.Supervised!.LastExit!.Reason);
         log?.Write(line + Environment.NewLine);
         Say(line);

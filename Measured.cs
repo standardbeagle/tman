@@ -256,6 +256,7 @@ public static class Measured
             : pressure.Memory ? "jobs here are waiting on memory"
             : pressure.Cpu ? "this machine is switching between threads more than it works"
             : pressure.Floor.State != Gate.Phase.Open ? "the memory floor is not open"
+            : pressure.Paused.Count > 0 ? "a run stands still here until there is memory for it"
             : null;
         return room;
     }

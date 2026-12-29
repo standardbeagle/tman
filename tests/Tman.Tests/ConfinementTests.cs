@@ -130,6 +130,12 @@ public sealed class MemScopeFactAttribute : FactAttribute
     }
 }
 
+/// <summary>The same for a test with cases.</summary>
+public sealed class MemScopeTheoryAttribute : TheoryAttribute
+{
+    public MemScopeTheoryAttribute() => Skip = new MemScopeFactAttribute().Skip;
+}
+
 /// <summary>
 /// A fact that needs a systemd user manager with the cpu controller delegated — what max-cpu's
 /// limit is made of on Linux. Skipped, naming what is missing, where there is none.
