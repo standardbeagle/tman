@@ -1489,7 +1489,9 @@ them out. A project can say so with a label on those runs, `size.since=<a word o
 change, for instance `tman run --label size.since=smaller-pages -- ./test`. Once 5 runs with that word have ended well, only
 runs with it size the next one; until then all count, as without it. A run that then needs more raises the figure for the next.
 A checkout from before the change has no word, and learns from runs without one while there are 3 of them. The runs counted are those of the key, and for
-a new name or clone those of the same command, as above: a name that has older runs needs five of its own.
+a new name or clone those of the same command, as above: a name that has older runs needs five of its own. A named run without labels is
+counted under its name in every checkout of its repository, so tasks that each have a checkout share
+their five; what such runs needed in this checkout, or for this very command, is not booked under.
 
 - Set it on the command that changed, not in `TMAN_LABELS` for everything, and not on a command that does very different
   work from run to run: five small ones would say little about the next.
