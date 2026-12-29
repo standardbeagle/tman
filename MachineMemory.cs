@@ -292,9 +292,14 @@ public static class MachineMemory
     internal static bool HoldsUnbooked(Admission.AdmissionCost cost, HostAccount? account, bool known, long takenMb, Admission.AdmissionCost? beside = null)
     {
         if (account is not { } a) return known;
-        if (!Counts(cost, a)) return true;
-        return a.Unreadable is null && Block(cost, a, takenMb + (beside is { } b && Counts(b, a) ? b.MemMb : 0)) is null;
+        return BlockUnbooked(cost, a, takenMb + (beside is { } b && Counts(b, a) ? b.MemMb : 0)) is null;
     }
+
+    /// <summary>Why <see cref="HoldsUnbooked"/> says no, in words; null where it says yes, or no account is kept.</summary>
+    internal static string? BlockUnbooked(Admission.AdmissionCost cost, HostAccount? account, long takenMb) =>
+        account is not { } a || !Counts(cost, a) ? null
+        : a.Unreadable is { } why ? $"nothing starts past the bookings now: this machine's memory is not known ({why})"
+        : Block(cost, a, takenMb);
 
     /// <summary>Whether <paramref name="account"/> counts the memory of this work.</summary>
     internal static bool Counts(Admission.AdmissionCost cost, HostAccount account) => cost.OnPeer || account.CountsAll;
