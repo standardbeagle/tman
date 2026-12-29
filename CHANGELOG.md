@@ -95,6 +95,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **Many switches no longer close the `pressure` gate of a machine that is half idle.** Light work that talks to a database switches far more than usual without filling the CPUs. The gate now closes for it only while over 70% of them are busy, and opens after a minute with under half of them busy.
 - **A run that waits for the memory WSL and Windows share is told so.** Where real use starts runs (`measured "on"`), such a start also has to fit what is free on the machine itself. `waitReason`
   did not know that, and said "there is room for it now", or only which cores were short, while cores stood idle. Who starts is unchanged.
 - **A queue no longer says it is full because a run waits for a slot of another queue.** `tman queue` judged a run arriving now behind such a waiter, which an admission leaves out of the line, so
