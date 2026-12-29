@@ -1,0 +1,99 @@
+// The cores of what runs inside a hold (HoldCores, `scheduler { hold-cores "on" }`). A hold books cores for an agent's work and a run nested in
+// it books nothing, so nothing held that run to them: a test run in a hold of 2 cores had 30 threads at work and took a machine of 12 to a
+// load of 51 (2026-12-29). While the machine is short of cores the run is held to about its hold's; otherwise it takes what it finds.
+//
+// What protects whom:
+// - held only on a judgement: nobody has looked at the machine lately, nothing is held, and what was held is let go;
+// - held for a minute at least: held threads do not queue, so the queue falls BECAUSE of the limit, and a low queue in that minute says nothing;
+// - between the two marks (1 and 1.5 threads per CPU) everything stays as it is: neither held nor let go.
+//
+// Checked: one run "r"; the machine's cores (Free: under 1 thread per CPU; Between; Short: 1.5 or more) and whether they were judged lately
+// ("judged"), both set by the environment, but only between two looks of the run, so each look answers the figures it read. The state a
+// look leaves the run in says what it rested on, so that an invariant can compare the two.
+// Not modelled: the limit itself and who has one (HoldCoresTests.cs), the scope that carries it (Confinement).
+// Each protection was checked taken out, and fails (tests/Statewalk/models/hold-cores-unprotected.sh).
+model "hold-cores"
+fixture "machine-of-12"
+actor "look" role="look"
+actor "work" role="work"
+
+machine "Cores" {
+    state "Free" initial=#true terminal=#true observe="fewer than 1 thread per CPU runs or waits to"
+    state "Between" terminal=#true observe="1 to 1.5"
+    state "Short" terminal=#true observe="1.5 or more"
+    instance "cores"
+    action "fills" environment=#true {
+        requires "r is Loose or r is HeldNew or r is HeldOld"
+        move from="Free" to="Between"
+        move from="Between" to="Short"
+        roles "work"
+    }
+    action "empties" environment=#true {
+        requires "r is Loose or r is HeldNew or r is HeldOld"
+        move from="Short" to="Between"
+        move from="Between" to="Free"
+        roles "work"
+    }
+}
+
+machine "Judged" {
+    state "Lately" initial=#true terminal=#true observe="pressure.json is fresh"
+    state "Not" terminal=#true observe="nobody watches the machine"
+    instance "judged"
+    action "watcherGone" environment=#true {
+        requires "r is Loose or r is HeldNew or r is HeldOld"
+        move from="Lately" to="Not"
+        roles "work"
+    }
+    action "watcherBack" environment=#true {
+        requires "r is Loose or r is HeldNew or r is HeldOld"
+        move from="Not" to="Lately"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Loose" initial=#true observe="no quota: it takes the cores it finds"
+    state "Taken" observe="this look put the quota on"
+    state "HeldNew" observe="held, for less than a minute"
+    state "HeldOld" observe="held, for a minute or more"
+    state "LetGoNew" observe="this look took the quota off within the first minute"
+    state "LetGoOld" observe="this look took the quota off after it"
+    state "Ended" terminal=#true observe="ended"
+    instance "r"
+    action "hold" {
+        requires "judged is Lately and cores is Short"
+        move from="Loose" to="Taken"
+        roles "look"
+    }
+    action "letGoNew" {
+        requires "judged is Not"
+        move from="HeldNew" to="LetGoNew"
+        roles "look"
+    }
+    action "letGoOld" {
+        requires "judged is Not or cores is Free"
+        move from="HeldOld" to="LetGoOld"
+        roles "look"
+    }
+    action "lookEnds" {
+        move from="Taken" to="HeldNew"
+        move from="LetGoNew" to="Loose"
+        move from="LetGoOld" to="Loose"
+        roles "look"
+    }
+    action "aMinutePasses" environment=#true {
+        move from="HeldNew" to="HeldOld"
+        roles "work"
+    }
+    action "ends" environment=#true {
+        move from="Loose" to="Ended"
+        move from="HeldNew" to="Ended"
+        move from="HeldOld" to="Ended"
+        roles "work"
+    }
+}
+
+invariant "held-only-on-a-judged-shortage" "not (r is Taken) or (judged is Lately and cores is Short)"
+invariant "a-low-queue-in-the-first-minute-lets-nothing-go" "not (r is LetGoNew) or judged is Not"
+invariant "let-go-only-when-cores-are-free-or-unknown" "not (r is LetGoOld) or judged is Not or cores is Free"

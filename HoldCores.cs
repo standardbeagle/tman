@@ -3,7 +3,7 @@ namespace Tman;
 /// <summary>
 /// The cores of what runs inside a hold (`scheduler { hold-cores "on" }`). A hold books cores for an agent's work, and a run nested in it books
 /// nothing, so nothing held that run to them: a test run in a hold of 2 cores had 30 threads at work and took a machine of 12 to a load of 51
-/// (2026-12-29). While cores are free such a run takes what it finds; while the machine is short of them it is held to <see cref="Limit"/>.
+/// (2026-12-29). Model: tests/Statewalk/models/hold-cores.kdl. While cores are free such a run takes what it finds; while the machine is short of them it is held to <see cref="Limit"/>.
 /// </summary>
 internal static class HoldCores
 {
