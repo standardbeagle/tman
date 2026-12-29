@@ -3428,6 +3428,21 @@ limit reached). Each answer names its owner and what removes it. What it may rem
 | *Twice the work:* this design | 430 to 590 | 10 to 14 | 65 to 69% | 49 to 81 |
 | *Twice the work:* with GitHub's machines | 210 to 260 | 3.6 to 5.0 | 73 to 76% | 27 to 57 |
 
+**One reserve and a smaller budget cancel each other out.** The live tries of 28 December on the 29 GB machine changed two things at once: one reserve for all growth in place of every run's own, and a budget of 27 GB, later 26, in place
+of 33. The last of them was no better than the old rules. Replayed afterwards on that machine's measured use and the recorded memory curves of its runs (835 runs; the reserve is 15% of the budget; hours waited):
+
+| | 14 h, night and morning | 7 h, evening | Memory over 95% full, min |
+|---|---|---|---|
+| Every run's whole growth kept, 33 GB | 4.9 | 12.8 | 1.6 and 1.1 |
+| One reserve, 33 GB | 1.2 | 2.8 | 5.4 and 4.8 |
+| One reserve, 27 GB | 4.4 | 12.5 | 1.0 and 5.8 |
+
+So the smaller budget ate the gain, which probably explains that try. Change one of the two at a time. This replay plays no pause, and it leaves out CI's place in the line, counted slots and the booking limit: the evening really waited 30 h
+where it says 12.8. The comparison counts, not the hours. A budget above the memory limit of the pressure judge (95% of the machine) changes nothing for starts by real use: `Measured.RoomOf` takes the smaller of the two, which this replay does not.
+
+*Tried and left out: lending a short run the room a large one needs only later.* For runs of up to 1.5 GB and 3 minutes, known from three earlier ones and back before the peaks: none of the 835 could borrow. Up to 3 GB and 5 minutes: 5, and
+the waiting stayed the same.
+
 **With 61 GB in the largest machine** (ordered; the design does not wait for it):
 
 | | Today's rules | This design |
