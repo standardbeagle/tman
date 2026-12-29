@@ -93,6 +93,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run that waits for the memory WSL and Windows share is told so.** Where real use starts runs (`measured "on"`), such a start also has to fit what is free on the machine itself. `waitReason`
+  did not know that, and said "there is room for it now", or only which cores were short, while cores stood idle. Who starts is unchanged.
 - **A queue no longer says it is full because a run waits for a slot of another queue.** `tman queue` judged a run arriving now behind such a waiter, which an admission leaves out of the line, so
   a scheduler that asks before it sends work sent none to a machine with most of its cores and memory free. The answer and the expected start now go by the line an admission sees.
 - **A run that waited long for a slot of its second queue gets it in turn.** With `--also-queue`, later runs of the same main queue that needed the same slot took it whenever the older one still lacked cores or memory.
