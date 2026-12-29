@@ -55,6 +55,16 @@ public sealed record NamedQueue(
     public bool PeerBusy { get; init; }
 
     /// <summary>
+    /// The cores this surface has left before the other surface's unbooked load comes off, and the most this queue may book whatever that load is.
+    /// Null where that load is not known. Never declared, as <see cref="PeerBusy"/>.
+    /// </summary>
+    public (double Cores, double AtMost)? BeforeOutside { get; init; }
+
+    /// <summary>What <see cref="Cores"/> would be with <paramref name="outside"/> cores of such load; as it is where either is not known.</summary>
+    internal double CoresBeside(double? outside) =>
+        BeforeOutside is { } b && outside is { } o ? Math.Max(0, Math.Min(b.Cores - o, b.AtMost)) : Cores;
+
+    /// <summary>
     /// What this surface has left of the memory beside work of the other surface that never ends (<see cref="Admission.NeverEnds"/>): now, and
     /// once that surface's other work has ended. Null where no such work is booked. It does not make the peer busy: a run larger than what it
     /// leaves would wait for ever. That run starts alone past the budget, but never past this: the memory such work holds stays held. Not the

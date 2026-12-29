@@ -1279,7 +1279,9 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   first two parts like any measured start. Outside A9: exclusive runs (they start beside holds only), a run larger than the whole budget with
   nothing else booked, neither by runs nor by outside load, and the light lane, which has its own bound.
   - *Free cores are what was left at the busiest of the last 75 s.* The pressure watcher keeps its readings of busy cores (one every 5 s, each the
-    mean of 30 s) in its state; busy cores are the highest of those and of the reading now. Fewer than 75 s of readings (a watcher that has just started)
+    mean of 30 s) in its state; busy cores are the highest of those and of the reading now. On a machine two surfaces share (WSL and Windows) each reading
+    also keeps the other surface's unbooked load of that moment, and is judged by the budget that load left then: a dip there is no more room than a dip
+    here. Load there that turns into a booking within the 75 s counts twice until the window has passed it, which only delays a start past the bookings. Fewer than 75 s of readings (a watcher that has just started)
     is not known, and not known is not free: no start past the bookings until the window is full. A run that has just ended still counts for up to
     75 s, which only makes a start past the bookings later. Projections (`StartEta`, `ExpectedStart`) use this figure for 75 s and what is free now after
     that. Carried further, a minute's peak would project a head past `B` behind the longest admitted run, and a later run let past on that would then delay it (INV-S2;

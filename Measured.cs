@@ -254,7 +254,7 @@ public static class Measured
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
             else if (pressure.Slowed) (room.Slowed, room.NotLasting) = (true, "the pressure gate calls this machine slowed");
-            else if (pressure.BusiestLately(now) is not { } busiest) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
+            else if (pressure.BusiestLately(now, budget) is not { } busiest) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
             else
             {
                 room.BusiestCores = Math.Round(Math.Max(0, Math.Max(h.Cores, busiest) - room.ReserveCores), 2);

@@ -89,6 +89,33 @@ public sealed class RecentPeakTests : IDisposable
         Assert.True(Starts(Waits("w", 1, 2), Six, [suite], room: quiet));      // quiet all along: this room is real
     }
 
+    /// <summary>
+    /// Two surfaces share the cores (WSL and Windows). What Windows' unbooked load takes is off the budget only while it lasts, so a dip there
+    /// showed as room, as a dip here once did.
+    /// </summary>
+    [Theory]
+    [InlineData(4.0, 0.0)]      // both sides were busy 40 s ago: 8 - (2 + 4) is what lasts, less what the suite may still take
+    [InlineData(0.0, 4.0)]      // idle there all along: the room is real
+    public void AQuietMomentOfTheOtherSurface_IsNoRoomPastTheBookedCores(double outsideThen, double lasting)
+    {
+        var s = new PressureState { AtUtc = Now };
+        for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago == 40 ? outsideThen : 0);
+        var room = Measured.RoomOf(Six with { Cores = 8, BeforeOutside = (8, 8) }, [CiHoldForGood(3)], s, new Host.Usage(2, 4096), 0.1, Now);
+        var idle = Measured.RoomOf(Six with { Cores = 8, BeforeOutside = (8, 8) }, [CiHoldForGood(3)], Watched((90, 2), (0, 2)), new Host.Usage(2, 4096), 0.1, Now);
+        Assert.Equal(idle.LastingCores!.Value - 4 + lasting, room.LastingCores!.Value, precision: 6);
+        Assert.Equal(idle.FreeCores, room.FreeCores);       // what fits the bookings is judged by now, as ever
+    }
+
+    [Fact]
+    public void LoadOfTheOtherSurfaceThatIsOffTheBudgetAlready_IsNotCountedTwice()
+    {
+        var s = new PressureState { AtUtc = Now };
+        for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago >= 40 ? 3 : null);
+        NamedQueue With(double outsideNow) => Six with { Cores = 8 - outsideNow, BeforeOutside = (8, 8) };
+        Assert.Equal(2, s.BusiestLately(Now, With(3)));                                                 // the same 3, or not known: as now
+        Assert.Equal(4, s.BusiestLately(Now, With(1)));                                                 // it was 2 more
+    }
+
     [Fact]
     public void WhatIsBusyNow_CountsEvenBeforeTheWatcherSeesIt()
     {

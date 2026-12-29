@@ -91,6 +91,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **On a computer that WSL and Windows share, a short dip in the other side's load is no longer room for a start past the booked cores.** Such a start has to fit what the busiest moment of the last 75 seconds left;
+  only this side's moments were remembered, and the other side's load counted as it was now.
 - **A run started inside an admitted one that books nothing no longer waits behind a large run that lacks memory** (where `take-back-repos` keeps some runs out for memory). The large run waited for the memory of the outer run, and that one for its own work, so neither went on.
 - **A run that waits for a slot of a second queue (`--also-queue`) keeps the time it has waited in its own.** It began anew each time the other queue filled up, so on a busy machine a large run might never have reached `backfill-until`, and later runs kept starting ahead of it.
 - **A service no longer passes a waiting run on the length of its earlier runs.** One whose earlier runs were short counted as over before the

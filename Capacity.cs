@@ -123,12 +123,50 @@ public static class Capacity
         /// <summary>The machine's own memory account (<see cref="MachineMemory"/>); null where none is kept.</summary>
         internal MachineMemory.State? Machine { get; init; }
 
+        /// <summary>
+        /// The cores left here before the other surface's unbooked load comes off, and the most this surface may book whatever that load is; null
+        /// where that load is not known.
+        /// </summary>
+        internal (double Cores, double AtMost)? BeforeOutside { get; init; }
+
         /// <summary>True when budgets are cut to the surface; false when declared budgets stand as written.</summary>
         public bool Limits => Cores is not null;
     }
 
     /// <summary>The surface as the machine config declares it, reading the peer store if there is one.</summary>
     public static Surface Current() => Compute(Config.MachineUserReserve(), Config.MachinePhysicalHost());
+
+    /// <summary>
+    /// The peer's unbooked load beyond its part of the reserve: the user's own load on that side eats the reserve there first, as this side's
+    /// does here (<see cref="BeyondReserve"/>). Null when the peer's reading is absent or too old. <paramref name="self"/> is this side's own use,
+    /// asked for only where the peer's figures contain it.
+    /// </summary>
+    internal static Admission.AdmissionCost? OutsideOf(HostLoad.Reading? load, PhysicalHost physical, UserReserve reserve, Func<Host.Usage?> self)
+    {
+        if (HostLoad.Unattributed(load, Clock.UtcNow, load is { Os: "windows" } && !OperatingSystem.IsWindows() ? self() : null) is not { } u) return null;
+        var peerShare = 1 - physical.Share;
+        var outside = new Admission.AdmissionCost(Math.Max(0, u.Cores - reserve.Cores * peerShare), Math.Max(0, u.MemMb - (long)(reserve.MemMb * peerShare)));
+        // Work this surface booked for the peer side (a hold labelled on=peer: the WSL broker's hold for a Windows CI job) is in the peer's host
+        // figures as unbooked load AND in this surface's own bookings. Charged once: it comes off the peer's outside load. On 2026-12-06 a 6-core
+        // Windows CI job showed as a 6-core hold and as ~6 cores of Windows outside load, and the WSL surface fell from 10 cores to 2-5.
+        return (outside.Cores > 0 || outside.MemMb > 0) && OwnPeerWork() is { } w && (w.Cores > 0 || w.MemMb > 0)
+            ? new Admission.AdmissionCost(Math.Max(0, outside.Cores - w.Cores), Math.Max(0, outside.MemMb - w.MemMb))
+            : outside;
+    }
+
+    /// <summary>
+    /// The cores of <see cref="OutsideOf"/> now, for a side with a peer store that says so; else null. Bounded, for the watcher, which gives the
+    /// <paramref name="busyHere"/> it read itself: <see cref="MeasureSelfAsGuest"/> takes the CPU sample admission measures its window from.
+    /// </summary>
+    internal static double? OutsideCores(double busyHere)
+    {
+        if (Config.MachinePhysicalHost() is not { Peer: { } store } physical) return null;
+        // a stopped distro behind \\wsl.localhost can hang an open; the watcher must not hang with it
+        var read = Task.Run(() => HostLoad.Read(store));
+        // where the peer's store cannot be read, the peer may have written its reading into this one (ReadPeer)
+        return OutsideOf((read.Wait(TimeSpan.FromSeconds(1)) ? read.Result : null) ?? HostLoad.Read(Store.Root, HostLoad.PeerFileName), physical, Config.MachineUserReserve() ?? new UserReserve(0, 0),
+            () => new Host.Usage(busyHere, 0))?.Cores;
+    }
 
     internal static Surface Compute(UserReserve? reserve, PhysicalHost? physical)
     {
@@ -142,23 +180,10 @@ public static class Capacity
         PeerReading? peer = physical.Peer is { } store ? ReadPeer(store) : null;
         double cores;
         long mem;
+        (double Cores, double AtMost)? beforeOutside = null;
         if (peer is { Reachable: true })
         {
-            // the peer's unbooked load beyond its part of the reserve: the user's own load on that
-            // side eats the reserve there first, as this side's does here (BeyondReserve)
-            var unattributed = HostLoad.Unattributed(peer.Load, Clock.UtcNow,
-                peer.Load is { Os: "windows" } && !OperatingSystem.IsWindows() ? MeasureSelfAsGuest() : null);
-            var peerShare = 1 - physical.Share;
-            Admission.AdmissionCost? outside = unattributed is { } u
-                ? new Admission.AdmissionCost(Math.Max(0, u.Cores - r.Cores * peerShare), Math.Max(0, u.MemMb - (long)(r.MemMb * peerShare)))
-                : null;
-            // Work this surface booked for the peer side (a hold labelled on=peer: the WSL broker's hold
-            // for a Windows CI job) is in the peer's host figures as unbooked load AND in this surface's
-            // own bookings. Charged once: it comes off the peer's outside load. On 2026-12-06 a 6-core
-            // Windows CI job showed as a 6-core hold and as ~6 cores of Windows outside load, and the WSL
-            // surface fell from 10 cores to 2-5.
-            if (outside is { } o && (o.Cores > 0 || o.MemMb > 0) && OwnPeerWork() is { } w && (w.Cores > 0 || w.MemMb > 0))
-                outside = new Admission.AdmissionCost(Math.Max(0, o.Cores - w.Cores), Math.Max(0, o.MemMb - w.MemMb));
+            var outside = OutsideOf(peer.Load, physical, r, MeasureSelfAsGuest);
             peer = peer with { Outside = outside };
             // Work the peer booked that runs HERE (on=peer). The peer charges it to itself and takes it off
             // what it charges as this host's outside load; this surface must book it as its own, or both
@@ -185,6 +210,8 @@ public static class Capacity
                 cores = Math.Min(cores, usableCores * physical.Share);
                 mem = Math.Min(mem, (long)(usableMem * physical.Share));
             }
+            if (outside is not null)
+                beforeOutside = (usableCores - peer.Cores - here.Cores, Math.Min(Host.Cores, peerBlind ? usableCores * physical.Share : usableCores));
         }
         else
         {
@@ -197,7 +224,7 @@ public static class Capacity
         var machine = MachineMemory.Of(physical, r.MemMb, peer, Math.Max(0, cores));
         cores = Math.Clamp(cores, 0, Host.Cores);
         mem = Math.Clamp(mem, 0, Host.MemMb);
-        return new Surface(reserve, physical, peer, cores, mem) { Machine = machine };
+        return new Surface(reserve, physical, peer, cores, mem) { Machine = machine, BeforeOutside = beforeOutside };
     }
 
     /// <summary>The memory this surface's system has at all, MB; settable for tests.</summary>
@@ -213,6 +240,7 @@ public static class Capacity
         var cut = queue with
         {
             Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface),
+            BeforeOutside = surface.BeforeOutside is { } b ? (b.Cores, Math.Min(queue.Cores, b.AtMost)) : null,
             PeerStays = PeerStays(surface) ? (surface.MemMb.Value, Math.Min(MeasureHostMb(), surface.MemMb.Value + PeerEndingMb(surface))) : null,
         };
         return surface.Machine is { Setting.Mode: Config.Switch.On } m ? OnTheMachine(cut, queue, surface, m) : cut;

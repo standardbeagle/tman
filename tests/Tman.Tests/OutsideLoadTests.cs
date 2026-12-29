@@ -191,6 +191,58 @@ public class OutsideLoadTests : IDisposable
         Assert.Equal(Math.Min(2, Host.Cores), surface.Cores!.Value, precision: 6);
     }
 
+    /// <summary>What the peer's unbooked load took off the room is kept with each reading, so that a start past the bookings is judged by the
+    /// busiest moment of both surfaces, and it says how much of it is off the budget now.</summary>
+    [Fact]
+    public void ThePeersUnbookedLoad_IsKeptWithEachReadingOfThisSide()
+    {
+        _home.WriteFile("tman.kdl", $"user-reserve {{ cores 2; mem 1m }}\nphysical-host \"box\" {{ cores 6; mem 64g; share \"50%\"; peer \"{_peer.Path.Replace('\\', '/')}\" }}\n");
+        PeerLoad("linux", 4, 4096, 1, 1024, DateTime.UtcNow);
+        Assert.Equal(2, Capacity.OutsideCores(1));           // 3 nobody booked, less the peer's half of the reserve
+        Assert.Equal(4, Capacity.Effective(Eight, Capacity.Current()).BeforeOutside!.Value.Cores);     // 6, less the reserve
+
+        var s = new PressureState { AtUtc = DateTime.UtcNow };
+        s.SawBusy(1, DateTime.UtcNow, Capacity.OutsideCores(1));
+        PressureState.Write(s);
+        Assert.Equal(2, Assert.Single(PressureState.Read()!.Busy).Outside);
+
+        PeerLoad("linux", 4, 4096, 1, 1024, DateTime.UtcNow - TimeSpan.FromHours(1));
+        Assert.Null(Capacity.OutsideCores(1));
+    }
+
+    /// <summary>
+    /// A queue of 2 cores on a machine of 16: the peer's load takes room from it only past 14. Each moment is judged by the budget it had, so
+    /// neither does load that cost nothing hide this side's own peak, nor does it count as one. One core was busy here 40 s ago and is now, unless said.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 0, 6, false, 0)]        // this side's own peak of 2; the peer's 6 cores since cost nothing and do not hide it
+    [InlineData(1, 6, 0, false, 1)]        // the peer's 6 cores then cost nothing either
+    [InlineData(1, 15, 0, false, 0)]       // 15 did: one core was left then, and it was busy
+    [InlineData(1, 15, 15, false, 0)]      // and still are: off the budget now, charged once
+    [InlineData(1, 15, 0, true, 1)]        // the peer's reading is too old: held to the share, and nothing on top
+    public void EachMomentIsJudgedByTheBudgetItHad(double busyThen, double outsideThen, double outsideNow, bool stale, double lasting)
+    {
+        Assert.True(Host.Cores >= 2, "needs two cores");
+        PeerLoad("linux", outsideNow, 1024, 0, 0, stale ? DateTime.UtcNow - TimeSpan.FromHours(1) : DateTime.UtcNow);
+        var budget = Capacity.Effective(Eight with { Cores = 2 }, Capacity.Compute(null, Box(_peer.Path, cores: 16)));
+        var now = DateTime.UtcNow;
+        var s = new PressureState { AtUtc = now };
+        for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(ago == 40 ? busyThen : 1, now.AddSeconds(-ago), ago == 40 ? outsideThen : outsideNow);
+        Assert.Equal(lasting, Measured.RoomOf(budget, [], s, new Host.Usage(1, 1024), 0.1, now).LastingCores!.Value, precision: 6);
+    }
+
+    /// <summary>Where the peer's store cannot be read, its reading in this store counts for the watcher as for admission.</summary>
+    [Fact]
+    public void ThePeersReadingInThisStore_CountsForTheWatcherToo()
+    {
+        var gone = Path.Combine(_peer.Path, "gone").Replace('\\', '/');
+        _home.WriteFile("tman.kdl", $"physical-host \"box\" {{ cores 6; mem 64g; share \"50%\"; peer \"{gone}\" }}\n");
+        // 3 cores busy there, 1 of them booked; 1 more booked for work that runs here; and it cannot see this side, which then keeps to its share
+        HostLoad.Write(Store.Root, new HostLoad.Reading(DateTime.UtcNow, "linux", 3, 1024, 1, 0, ForPeerCores: 1, SeesPeer: false), HostLoad.PeerFileName);
+        Assert.Equal(2, Capacity.OutsideCores(1));
+        Assert.Equal((4, Math.Min(Host.Cores, 3)), Capacity.Current().BeforeOutside);
+    }
+
     [Fact]
     public void AStaleOrAbsentReading_IsUnknown_AndLeavesThisSurfaceItsShare()
     {
