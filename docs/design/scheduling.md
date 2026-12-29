@@ -1283,8 +1283,10 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   Three parts, each for starts that take the booked cores past the budget. A start the bookings allow is judged as before. A `start-now` is judged by the
   first two parts like any measured start. Outside A9: exclusive runs (they start beside holds only), a run larger than the whole budget with
   nothing else booked, neither by runs nor by outside load, and the light lane, which has its own bound.
-  - *Free cores are what was left at the busiest of the last 75 s.* The pressure watcher keeps its readings of busy cores (one every 5 s, each the
-    mean of 30 s) in its state; busy cores are the highest of those and of the reading now. On a machine two surfaces share (WSL and Windows) each reading
+  - *Free cores are what was left on average over the last 75 s, or is left now if that is less.* The pressure watcher keeps its readings of busy cores (one every 5 s, each the
+    mean of 30 s) in its state; busy cores are their average, each counted until the next, or the reading now if that is higher. Until 2026-12-29 it was the highest
+    of them. That left a machine of 32 with many runs idle: with someone waiting, 3 cores were free on average in 131 of 300 looks (54 minutes), and
+    in 83% of those still were over the next two minutes; the busiest moment left 3 in 36, and those held no better (75%). The gap on build1 above stays shut: 6.0 falling to 3.9 is about 5 of 6 on average. On a machine two surfaces share (WSL and Windows) each reading
     also keeps the other surface's unbooked load of that moment, and is judged by the budget that load left then: a dip there is no more room than a dip
     here. Load there that turns into a booking within the 75 s counts twice until the window has passed it, which only delays a start past the bookings. Fewer than 75 s of readings (a watcher that has just started)
     is not known, and not known is not free: no start past the bookings until the window is full. A run that has just ended still counts for up to
@@ -1427,7 +1429,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
   | 3 | No admitted exclusive run (and, for an exclusive waiter, nothing admitted) | a non-strict exclusive waiter past `S0` beside unfinished finite runs; never an `exclusive strict` one |
   | 4 | Peer surface's work leaves room (past the cores alone, only beside work there that never ends, A7); where the machine keeps one account, its memory and what is free now (A7) | nothing: not the lone-run rule, a starvation start, measured room, or `start-now`. An exclusive start passes the cores, and without the account the bookings' memory too; never the account's |
   | 5 | Memory fits: booked budget, or measured room with margin | lone-run rule; starvation start (past the booked budget only, one past and none while over; never past measured room, margin waived; with no fresh measured reading, today's rule, S3a); running hold |
-  | 6 | Cores fit the bookings, or what the busiest of the last 75 s left (A9), or CPU-capped admission at ≥ the floor | starvation start: to 1.25 × the budget from `S0`, without that limit from `B` (A9) |
+  | 6 | Cores fit the bookings, or what was left on average over the last 75 s (A9), or CPU-capped admission at ≥ the floor | starvation start: to 1.25 × the budget from `S0`, without that limit from `B` (A9) |
   | 7 | User reserve untouched | `start-now` by the user only |
   | 8 | Line order: every earlier waiter is passed by a per-pass rule and its cutoff (§3 S2) | light lane (after a drainer's `C`, only if it fits beside); the user's `start-now`; running hold; a promised run at its moment passes a waiter whose commitment is younger than the promise (PM3a) |
   | 9 | No promise's moment crossed (§15 `Keeps`) | running hold; the user's `start-now`; a drainer older than the promise (PM3a) |
@@ -1456,7 +1458,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - `INV-A8 what-can-never-fit-does-not-wait`: a hold above the most memory the account could ever leave is refused, a run above it is cut to it, and
   nothing is refused for what is only taken now or for a size that is unknown or old (`too-large.kdl` `only-what-can-never-fit-is-refused`,
   `a-running-hold-and-a-run-are-never-refused`; the waiting is a deadlock).
-- `INV-A9 past-the-cores-only-on-lasting-room`: a start past the core limit fits what the busiest of the last 75 s left, or is a starving waiter's; before `B` no such start
+- `INV-A9 past-the-cores-only-on-lasting-room`: a start past the core limit fits what was left on average over the last 75 s, or is a starving waiter's; before `B` no such start
   happens while the machine is slowed, and a starving one stays within 1.25 × the budget; from `B` nothing in A9 holds a starving waiter (`recent-peak.kdl`:
   `a-quiet-moment-is-not-room`, `no-start-past-the-cores-while-slowed`, `at-most-a-quarter-past`, `a-later-hold-leaves-the-quarter`; the waiting without the bound is a deadlock). Tests: `RecentPeakTests`.
 - `INV-A10 a-virtual-machine-is-charged-once`: with a reading of the machine as it is, its hold's memory in use and still to come add up to its booking (or to

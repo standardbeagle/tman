@@ -223,7 +223,7 @@ public sealed class MeasuredTests : IDisposable
         Measured.Room RoomAt(double busy) => Measured.RoomOf(queue, [settled, build, hold], Calm(), new Host.Usage(busy, 2000), 0.1, T0);
         Assert.Equal((6d, 6d, 2d), (RoomAt(4).ToComeCores, RoomAt(4).StartingCores, RoomAt(4).FreeCores));
         Assert.Equal((1d, 2d), (RoomAt(9).ToComeCores, RoomAt(9).FreeCores));
-        // the busiest moment lately had the build's five in it, so nothing is hidden there: 12 - 9 busy - 1 to come
+        // the last 75 s had the build's five in them, so nothing is hidden there: 12 - 9 busy - 1 to come
         var lately = new PressureState { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 9), new(T0, 9)] };
         Assert.Equal(2, Measured.RoomOf(queue, [settled, build, hold], lately, new Host.Usage(4, 2000), 0.1, T0).LastingCores);
         // nor does a starting run that uses more than it booked hide another's: 12 - 5 busy - 1 to come - 3 not shown

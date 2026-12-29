@@ -87,7 +87,7 @@ sealed class MomentPlay(NamedQueue last, IReadOnlyDictionary<string, RunRecord> 
                 var room = new Measured.Room { BudgetCores = queue.Cores, BudgetMemMb = queue.MemMb, FreeCores = cores, FreeMemMb = mem, Closed = BookingsOnly ? "observe" : sample.Closed };
                 // the minute samples stand in for the watcher's readings of the last 75 seconds
                 // (left out of both plays under --compare: its effect is not that of the parts compared)
-                var lately = samples.Where(s => s.At <= sample.At && s.At > sample.At - PressureState.Recent).Max(s => s.BusyCores);
+                var lately = samples.Where(s => s.At <= sample.At && s.At > sample.At - PressureState.Recent).Average(s => s.BusyCores);
                 room.LastingCores = rule && Compare is null ? cores - Math.Max(0, (lately ?? 0) - (sample.BusyCores ?? 0)) : cores;
                 var line = here.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
                 if (line.FirstOrDefault(w => Admission.PastBackfill(w, queue, now)) is { } head) heads.Add(head.Id);

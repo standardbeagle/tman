@@ -132,18 +132,28 @@ public sealed class PressureState
     /// </summary>
     public List<BusyAt> Busy { get; set; } = [];
 
-    /// <summary>How far back <see cref="BusiestLately"/> looks. A quiet moment between two busy phases is shorter.</summary>
+    /// <summary>How far back <see cref="BusyLately"/> looks. A quiet moment between two busy phases is shorter.</summary>
     public static readonly TimeSpan Recent = TimeSpan.FromSeconds(75);
 
     /// <summary>
-    /// The most cores that were busy at any reading kept, which cover the last <see cref="Recent"/>; null while they do not. With a
+    /// The cores that were busy on average over the last <see cref="Recent"/>, each reading counted until the next; null while the readings do not
+    /// cover it. Not the busiest of them: on a machine of 32 with many runs that left room for 3 cores in 36 of 300
+    /// looks where they were free on average, and stayed so, in 131 (2026-12-29). With a
     /// <paramref name="budget"/>, each reading is judged by the budget of its moment: what the other surface's load left less of then counts as
-    /// busy, so a quiet moment there is no more room than one here. The busiest is the one that left the least room.
+    /// busy, so a quiet moment there is no more room than one here.
     /// </summary>
-    internal double? BusiestLately(DateTime now, NamedQueue? budget = null) =>
-        Busy.Count > 0 && Busy[0].AtUtc <= now - Recent && Busy[^1].AtUtc >= now - Fresh
-            ? Busy.Where(b => b.AtUtc <= now).Max(b => (double?)(b.Cores + (budget is null ? 0 : budget.Cores - budget.CoresBeside(b.Outside))))
-            : null;
+    internal double? BusyLately(DateTime now, NamedQueue? budget = null)
+    {
+        var seen = Busy.Where(b => b.AtUtc <= now).ToList();
+        if (seen.Count == 0 || seen[0].AtUtc > now - Recent || Busy[^1].AtUtc < now - Fresh) return null;
+        double coreSeconds = 0;
+        for (var i = 0; i < seen.Count; i++)
+        {
+            var (from, to) = (seen[i].AtUtc > now - Recent ? seen[i].AtUtc : now - Recent, i + 1 < seen.Count ? seen[i + 1].AtUtc : now);
+            if (to > from) coreSeconds += (to - from).TotalSeconds * (seen[i].Cores + (budget is null ? 0 : budget.Cores - budget.CoresBeside(seen[i].Outside)));
+        }
+        return coreSeconds / Recent.TotalSeconds;
+    }
 
     /// <summary>Keeps <paramref name="cores"/> as the reading of now, and drops what is no longer needed.</summary>
     internal void SawBusy(double cores, DateTime now, double? outside = null)

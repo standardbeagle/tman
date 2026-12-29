@@ -64,14 +64,14 @@ public sealed class RecentPeakTests : IDisposable
         Measured.RoomOf(Six, admitted, watched, new Host.Usage(busyNow, 4096), 0.1, Now);
 
     [Fact]
-    public void TheBusiestReadingCounts_AndIsKnownOnceTheReadingsCoverTheWindow()
+    public void EachReadingCountsUntilTheNext_AndTheAverageIsKnownOnceTheyCoverTheWindow()
     {
-        Assert.Equal(6, Watched((80, 1), (40, 6), (0, 2)).BusiestLately(Now));
-        Assert.Equal(2, Watched((120, 6), (80, 1), (40, 2), (0, 2)).BusiestLately(Now));   // that peak is over
-        Assert.Null(Watched((40, 1), (0, 1)).BusiestLately(Now));                          // not watched long enough
-        Assert.Null(Read((200, 1), (0, 1)).BusiestLately(Now));                            // nobody looked in between
-        Assert.Null(Read((120, 1), (100, 1), (80, 1)).BusiestLately(Now));                 // and nobody looks any more
-        Assert.Null(new PressureState { AtUtc = Now }.BusiestLately(Now));
+        Assert.Equal(275 / 75d, Watched((80, 1), (40, 6), (0, 2)).BusyLately(Now)!.Value, precision: 6);   // 35 s of 1, 40 s of 6
+        Assert.Equal(115 / 75d, Watched((120, 6), (80, 1), (40, 2), (0, 2)).BusyLately(Now)!.Value, precision: 6);   // that peak is over
+        Assert.Null(Watched((40, 1), (0, 1)).BusyLately(Now));                          // not watched long enough
+        Assert.Null(Read((200, 1), (0, 1)).BusyLately(Now));                            // nobody looked in between
+        Assert.Null(Read((120, 1), (100, 1), (80, 1)).BusyLately(Now));                 // and nobody looks any more
+        Assert.Null(new PressureState { AtUtc = Now }.BusyLately(Now));
     }
 
     // build1, 2026-12-23 19:17:45Z: 6.0 cores busy at 19:16:19Z, 3.9 a minute later, and a 2-core hold started on the difference
@@ -81,7 +81,7 @@ public sealed class RecentPeakTests : IDisposable
         var suite = Suite(5);
         var room = RoomWith(Watched((80, 5), (60, 6), (0, 3.9)), busyNow: 3.9, suite);
         Assert.True(room.FreeCores >= 2, room.Describe());
-        Assert.True(room.LastingCores < 0.1, room.Describe());
+        Assert.True(room.LastingCores < 1, room.Describe());
         Assert.False(Starts(Waits("w", 1, 2), Six, [suite], room: room));      // 7 of 6 booked: by the cores that last
         Assert.True(Starts(Waits("w", 1, 1), Six, [suite], room: room));       // 6 of 6: the bookings hold it as ever
 
@@ -89,20 +89,32 @@ public sealed class RecentPeakTests : IDisposable
         Assert.True(Starts(Waits("w", 1, 2), Six, [suite], room: quiet));      // quiet all along: this room is real
     }
 
+    /// <summary>Many runs at once swing: what the busiest moment left is not what is free. Load of right now counts all the same.</summary>
+    [Fact]
+    public void OnALargeMachine_WhatIsFreeOnAverageIsRoom()
+    {
+        var large = Six with { Cores = 32, MemMb = 64 * 1024 };
+        var hold = CiHoldForGood(31);
+        var swings = Read([.. Enumerable.Range(0, 11).Select(i => (100d - 10 * i, i % 2 == 0 ? 20d : 31d))]);
+        Measured.Room At(double busyNow) => Measured.RoomOf(large, [hold], swings, new Host.Usage(busyNow, 4096), 0.1, Now);
+        Assert.True(Starts(Waits("w", 1, 3), large, [hold], room: At(20)), At(20).Describe());
+        Assert.False(Starts(Waits("w", 1, 3), large, [hold], room: At(31)), At(31).Describe());
+    }
+
     /// <summary>
     /// Two surfaces share the cores (WSL and Windows). What Windows' unbooked load takes is off the budget only while it lasts, so a dip there
     /// showed as room, as a dip here once did.
     /// </summary>
     [Theory]
-    [InlineData(4.0, 0.0)]      // both sides were busy 40 s ago: 8 - (2 + 4) is what lasts, less what the suite may still take
-    [InlineData(0.0, 4.0)]      // idle there all along: the room is real
-    public void AQuietMomentOfTheOtherSurface_IsNoRoomPastTheBookedCores(double outsideThen, double lasting)
+    [InlineData(4.0)]      // busy there until 10 s ago
+    [InlineData(0.0)]      // idle there all along: the room is real
+    public void AQuietMomentOfTheOtherSurface_IsNoRoomPastTheBookedCores(double outsideThen)
     {
         var s = new PressureState { AtUtc = Now };
-        for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago == 40 ? outsideThen : 0);
+        for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago > 10 ? outsideThen : 0);
         var room = Measured.RoomOf(Six with { Cores = 8, BeforeOutside = (8, 8) }, [CiHoldForGood(3)], s, new Host.Usage(2, 4096), 0.1, Now);
         var idle = Measured.RoomOf(Six with { Cores = 8, BeforeOutside = (8, 8) }, [CiHoldForGood(3)], Watched((90, 2), (0, 2)), new Host.Usage(2, 4096), 0.1, Now);
-        Assert.Equal(idle.LastingCores!.Value - 4 + lasting, room.LastingCores!.Value, precision: 6);
+        Assert.Equal(idle.LastingCores!.Value - outsideThen * 65 / 75, room.LastingCores!.Value, precision: 2);
         Assert.Equal(idle.FreeCores, room.FreeCores);       // what fits the bookings is judged by now, as ever
     }
 
@@ -112,15 +124,15 @@ public sealed class RecentPeakTests : IDisposable
         var s = new PressureState { AtUtc = Now };
         for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago >= 40 ? 3 : null);
         NamedQueue With(double outsideNow) => Six with { Cores = 8 - outsideNow, BeforeOutside = (8, 8) };
-        Assert.Equal(2, s.BusiestLately(Now, With(3)));                                                 // the same 3, or not known: as now
-        Assert.Equal(4, s.BusiestLately(Now, With(1)));                                                 // it was 2 more
+        Assert.Equal(2, s.BusyLately(Now, With(3))!.Value, precision: 6);                                                 // the same 3, or not known: as now
+        Assert.Equal(2 + 2 * 45 / 75d, s.BusyLately(Now, With(1))!.Value, precision: 6);                       // it was 2 more, for 45 s
     }
 
     [Fact]
     public void WhatIsBusyNow_CountsEvenBeforeTheWatcherSeesIt()
     {
         var room = RoomWith(Watched((80, 1), (0, 1)), busyNow: 5);
-        Assert.Equal(5, room.BusiestCores);
+        Assert.Equal(5, room.BusyLatelyCores);
     }
 
     [Fact]
@@ -161,8 +173,8 @@ public sealed class RecentPeakTests : IDisposable
     [Fact]
     public void AHandoverBetweenWatchers_KeepsTheWindow()
     {
-        Assert.Equal(6, Read((90, 1), (70, 6), (50, 1), (10, 2), (0, 2)).BusiestLately(Now));      // 40 s without a reading
-        Assert.Null(Read((90, 1), (75, 6), (10, 2), (0, 2)).BusiestLately(Now));                    // 65 s: nobody watched
+        Assert.Equal(185 / 75d, Read((90, 1), (70, 6), (50, 1), (10, 2), (0, 2)).BusyLately(Now)!.Value, precision: 6);      // 40 s without a reading
+        Assert.Null(Read((90, 1), (75, 6), (10, 2), (0, 2)).BusyLately(Now));                    // 65 s: nobody watched
     }
 
     [Fact]
@@ -174,7 +186,7 @@ public sealed class RecentPeakTests : IDisposable
         var s = Watcher.Afresh(left);
         Assert.False(s.Slowed);                                                // what it judged is not believed
         s.SawBusy(2, Now);
-        Assert.Equal(6, s.BusiestLately(Now));
+        Assert.Equal(175 / 75d, s.BusyLately(Now)!.Value, precision: 6);       // 5 s of 1, 20 s of 6, 50 s of 1
     }
 
     [Fact]

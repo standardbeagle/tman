@@ -159,7 +159,7 @@ public static class Simulator
                 var (c, mem) = MeasuredCharge(byId[a.Id].Recorded, a, now);
                 (room.FreeCores, room.FreeMemMb) = (room.FreeCores - c, room.FreeMemMb - mem);
             }
-            // a run's cores are constant here, so the busiest of the last 75 seconds is what is busy now (A9)
+            // a run's cores are constant here, so the average of the last 75 seconds is what is busy now (A9)
             room.LastingCores = room.FreeCores;
         }
         Admission.StampCutoffs(live.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal), null, admitted, null, queue, now);
