@@ -569,8 +569,9 @@ public static class Arbiter
         // memory they wait for. Before each other they keep their place, but one there is no memory for lets smaller ones past until the line drains for it
         var givesWay = pressure?.KeepsOut is null ? [] : line.Where(pressure.Reaches).ToList();
         var noMemory = new HashSet<string>(StringComparer.Ordinal);
+        var keepsTheRoom = givesWay.Count == 0 ? null : Admission.ReservationHolder(queueName, unheld, now)?.Id;
         HashSet<string> NotAheadOf(RunRecord w) => givesWay.Count == 0 ? []
-            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && !o.Reserve && !Admission.PastBackfill(o, effective, now)).Select(o => o.Id)]
+            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && o.Id != keepsTheRoom && !Admission.PastBackfill(o, effective, now)).Select(o => o.Id)]
             : [.. givesWay.Where(o => noMemory.Contains(o.Id) || pressure.Refusing(Admission.CostOf(o), all, now) is not null).Select(o => o.Id)];
         foreach (var w in line)
         {
@@ -712,9 +713,9 @@ public static class Arbiter
             var decision = !open || light || forced ? default : view.Decide(w, cost, fewerCores: !behindExclusive && capping != Config.Switch.Off);
             // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
             byMeasure = decision.Door == Door.Room;
-            if (decision.RoomWould)
+            if (decision.RoomWould && shadow is not null)   // null: the room was open, but not to work that gives way
             {
-                shadow!.Take(real);
+                shadow.Take(real);
                 if (w.MeasuredSinceUtc is null)
                 {
                     w.MeasuredSinceUtc = now;

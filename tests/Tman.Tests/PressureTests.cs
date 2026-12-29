@@ -447,6 +447,28 @@ public class PressureTests : IDisposable
         finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, load); Admission.StarvationBound = bound; }
     }
 
+    [Fact]
+    public void ARoomOpenToAllButThoseThatGiveWay_KeepsOneOfThemWaiting_AndThePassGoesOn()
+    {
+        var load = Environment.GetEnvironmentVariable(Host.LoadEnvVar);
+        if (!OperatingSystem.IsLinux()) return;
+        Environment.SetEnvironmentVariable(Host.LoadEnvVar, null);
+        try
+        {
+            _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem 4000g\n}\n");
+            _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
+            PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, KeepsOut = ["mine"], Paused = ["p"] });
+            // the bookings are full with a run that uses next to nothing
+            Labelled("working00001", 900, null, "client", memMb: 4_096_000, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.MemNeedMb) = (RunState.Running, DateTime.UtcNow.AddMinutes(-10), 10, 10));
+            Labelled("agentsrun001", 5, "agent", "mine", memMb: 100);
+            Labelled("others000001", 4, "agent", "client", memMb: 100);
+            Pass();
+            Assert.False(Admitted("agentsrun001"));
+            Assert.True(Admitted("others000001"));
+        }
+        finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, load); }
+    }
+
     [Theory]
     [InlineData(Gate.Phase.Closed, false)]
     [InlineData(Gate.Phase.Reopening, true)]
