@@ -695,8 +695,8 @@ public class PressureTests : IDisposable
     static string Why(string id) => Store.Load(id) is { } r ? $"{id}: {r.State}, {r.Waiting?.Gate ?? "no reason"}" : $"{id}: gone";
 
     // ends in ten minutes, by its history
-    static void Working(long memMb) => Labelled("working00001", 1300, null, "client", memMb: memMb, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.Prediction) =
-        (RunState.Running, DateTime.UtcNow.AddSeconds(-300), memMb, new History.Prediction { MemMb = memMb, Cores = 1, MedianWallSeconds = 900, WallSeconds = 900 }));
+    static void Working(long memMb, long? nowMb = null) => Labelled("working00001", 1300, null, "client", memMb: memMb, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.Prediction) =
+        (RunState.Running, DateTime.UtcNow.AddSeconds(-300), nowMb ?? memMb, new History.Prediction { MemMb = memMb, Cores = 1, MedianWallSeconds = 900, WallSeconds = 900 }));
 
     static void Small(string repo = "mine", Action<RunRecord>? also = null) => Labelled("smaller00001", 5, "agent", repo, memMb: 40, also: r =>
     {
@@ -704,6 +704,7 @@ public class PressureTests : IDisposable
         also?.Invoke(r);
     });
 
+    // The work here may still grow by 2.9 GB, so one reserve is kept for all growth, with the wider margin:
     // 13 GB less 10 in use, the reserve and a margin of 15% (1996 MB) leave about 1 GB, and half the margin is about 1 GB more
     [Theory]
     [InlineData(1700, 700, true, false)]     // it misses by less than half the margin, and what is left of that half is too little for the next one
@@ -712,7 +713,7 @@ public class PressureTests : IDisposable
     [InlineData(100, 1700, true, true)]      // and here by less
     public void TheLongestWaiterThereIsNoMemoryFor_MayTakeHalfTheMargin_AndNobodyElse(long firstMb, long secondMb, bool first, bool second) => WithThreeGbFree(() =>
     {
-        Working(100);
+        Working(3000, nowMb: 100);
         Labelled("longest00001", 60, "agent", "mine", memMb: firstMb);
         Labelled("nextone00001", 30, "agent", "mine", memMb: secondMb);
         Pass();
@@ -726,10 +727,10 @@ public class PressureTests : IDisposable
     [InlineData(null, 1700, true)]     // nobody waits for memory: the run that arrives is the longest there is none for
     [InlineData(null, 2600, false)]    // more than half the margin
     [InlineData(3000L, 1700, false)]   // one that waits for memory already has it
-    [InlineData(500L, 1700, true)]     // that one waits for something else
+    [InlineData(500L, 1700, false)]    // that one takes its room first, and with it the arrival misses by more than half
     public void ARunThatArrives_IsToldWhatThePassWouldLendIt(long? waitingMb, long probeMb, bool admits) => WithThreeGbFree(() =>
     {
-        Working(100);
+        Working(3000, nowMb: 100);
         if (waitingMb is { } mb) Labelled("longest00001", 60, "agent", "mine", memMb: mb);
         QueueReport.Snapshot Asked(SortedDictionary<string, string>? labels) =>
             QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow, probeLabels: labels);
@@ -754,15 +755,16 @@ public class PressureTests : IDisposable
         Measured.Room Of(double? reserve, params string[] paused) => Measured.RoomOf(Config.Queue("q") with { MemMb = 10_000 }, [],
             new PressureState { AtUtc = T0, KeepsOut = ["mine"], GrowthReserve = reserve, Paused = [.. paused] }, new(1, 5000), 0.05, T0);
         var room = Of(0.02);
-        Assert.False(room.HasMemoryFor(new(1, 4000)));
-        Assert.True(room.Lend(new(1, 4000)));
-        Assert.True(room.HasMemoryFor(new(1, 4000)) && room.Fits(new(1, 4000)));
+        Assert.Equal((4500, 500), (room.FreeMemMb, room.MarginMb));     // nothing here grows: the narrow margin
+        Assert.False(room.HasMemoryFor(new(1, 4600)));
+        Assert.True(room.Lend(new(1, 4600)));
+        Assert.True(room.HasMemoryFor(new(1, 4600)) && room.Fits(new(1, 4600)));
         room.EndLoan();
-        Assert.False(room.HasMemoryFor(new(1, 4000)) || room.Fits(new(1, 4000)));
-        Assert.False(room.Lend(new(1, 4300)));                     // more than half
+        Assert.False(room.HasMemoryFor(new(1, 4600)) || room.Fits(new(1, 4600)));
+        Assert.False(room.Lend(new(1, 4800)));                     // more than half
         Assert.False(room.Lend(new(1, 100)));                      // it needs none
         Assert.False(Of(null).Lend(new(1, 4600)));
-        Assert.False(Of(0.02, "p").Lend(new(1, 4000)));
+        Assert.False(Of(0.02, "p").Lend(new(1, 4600)));
     }
 
     [Theory]
