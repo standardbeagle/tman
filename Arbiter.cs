@@ -566,12 +566,13 @@ public static class Arbiter
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
         // Where the gates keep only some runs out (PressureState.KeepsOut), those they do are not ahead of the others: a CI job would wait for the
-        // memory they wait for. Before each other they keep their place, but one there is no memory for lets smaller ones past until the line drains for it
+        // memory they wait for. Before each other they keep their place, but one there is no memory for lets smaller ones past until the line drains for it,
+        // and work started inside an admitted run always: the memory it waits for may be that run's, which ends only once its own work has
         var givesWay = pressure?.KeepsOut is null ? [] : line.Where(pressure.Reaches).ToList();
         var noMemory = new HashSet<string>(StringComparer.Ordinal);
         var keepsTheRoom = givesWay.Count == 0 ? null : Admission.ReservationHolder(queueName, unheld, now)?.Id;
         HashSet<string> NotAheadOf(RunRecord w) => givesWay.Count == 0 ? []
-            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && o.Id != keepsTheRoom && !Admission.PastBackfill(o, effective, now)).Select(o => o.Id)]
+            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && (Admission.StartedInsideAnAdmittedHere(w, all) || o.Id != keepsTheRoom && !Admission.PastBackfill(o, effective, now))).Select(o => o.Id)]
             : [.. givesWay.Where(o => noMemory.Contains(o.Id) || pressure.Refusing(Admission.CostOf(o), all, now) is not null).Select(o => o.Id)];
         foreach (var w in line)
         {
@@ -583,12 +584,12 @@ public static class Arbiter
             if (joint && !w.AlsoQueues!.All(a => also?.Contains(a.Name) == true)) continue;
             // a member that joined after this pass looked for one, so it holds no class lock: the pass its joining woke judges it
             if (classLock is null && live.Classes.Any(c => c.Concerns(w, all))) continue;
-            // when its other queues last became free for it starts this queue's clocks for it (RunRecord.AlsoFreeUtc), cleared when they close again
+            // when its other queues last became free for it starts this queue's clocks for it (RunRecord.AlsoFreeUtc), stopped when they close again
             var working0 = w is { Hold: true, HeldRunning: true };
             var behindUs = NotAheadOf(w);
             var alsoBlock = joint && !working0 ? Admission.AlsoBlocker(w, behindUs.Count == 0 ? all : all.Where(o => !behindUs.Contains(o.Id))) : null;
             if (joint && alsoBlock is null && w.AlsoFreeUtc is null) { w.AlsoFreeUtc = now; changed.Add(w); }
-            else if (joint && alsoBlock is not null && w.AlsoFreeUtc is not null) { w.AlsoFreeUtc = null; changed.Add(w); }
+            else if (joint && alsoBlock is not null && w.AlsoFreeUtc is not null) { Admission.LeaveLine(w, now); changed.Add(w); }
             // a class's ceiling holds a member whatever room the host has, and by every door (the line, the light lane, start-now, the
             // measured room); a hold of work already running is admitted as the queue admits it, since its work is there already
             var classBlock = live.Classes.Count == 0 || working0 ? null
@@ -1078,7 +1079,7 @@ public static class Arbiter
         mine.AdmittedUtc = disk.AdmittedUtc;
         mine.QueuedSeconds = disk.QueuedSeconds;
         mine.WaitingForOutside = disk.WaitingForOutside;
-        mine.AlsoFreeUtc = disk.AlsoFreeUtc;
+        (mine.AlsoFreeUtc, mine.AlsoLineSeconds) = (disk.AlsoFreeUtc, disk.AlsoLineSeconds);
         mine.ReservedUtc = disk.ReservedUtc;
         mine.CutoffSeconds = disk.CutoffSeconds;
         mine.Waiting = disk.Waiting;

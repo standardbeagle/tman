@@ -603,4 +603,70 @@ public class PressureTests : IDisposable
         }
         finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, before); }
     }
+
+    /// <summary>A machine that starts by real use, with one reserve for the growth of all and about 3 GB more than what is in use; "mine" gives way.</summary>
+    /// <param name="bookGb">What may be booked: more than there is, and what does not give way starts by its booking.</param>
+    void WithThreeGbFree(Action test, int bookGb = 13)
+    {
+        const long used = 10_000;
+        var (host, bound) = (Admission.MeasureHost, Admission.StarvationBound);
+        (Admission.MeasureHost, Admission.StarvationBound) = (() => new Host.Usage(1, used), TimeSpan.FromMinutes(5));
+        try
+        {
+            _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem " + bookGb + "g\n}\n");
+            _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
+            PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, KeepsOut = ["mine"], GrowthReserve = 0.02, LimitMb = (long)((used + 3000) / 0.93) });
+            test();
+        }
+        finally { (Admission.MeasureHost, Admission.StarvationBound) = (host, bound); }
+    }
+
+    static string Why(string id) => Store.Load(id) is { } r ? $"{id}: {r.State}, {r.Waiting?.Gate ?? "no reason"}" : $"{id}: gone";
+
+    // ends in ten minutes, by its history
+    static void Working(long memMb) => Labelled("working00001", 1300, null, "client", memMb: memMb, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.Prediction) =
+        (RunState.Running, DateTime.UtcNow.AddSeconds(-300), memMb, new History.Prediction { MemMb = memMb, Cores = 1, MedianWallSeconds = 900, WallSeconds = 900 }));
+
+    static void Small(string repo = "mine", Action<RunRecord>? also = null) => Labelled("smaller00001", 5, "agent", repo, memMb: 40, also: r =>
+    {
+        r.Prediction = new History.Prediction { MemMb = 40, Cores = 1, MedianWallSeconds = 5, WallSeconds = 5 };
+        also?.Invoke(r);
+    });
+
+    [Theory]
+    [InlineData(600, "mine", "mine")]
+    [InlineData(1200, "mine", "mine")]      // also once the large one is past `backfill-until`: it ends first, by its history
+    [InlineData(1200, "client", "mine")]
+    [InlineData(1200, "mine", "client")]
+    public void AShortRunStartsAheadOfALargeOne_ThatWaitsForWorkEndingLater(double waited, string bigRepo, string smallRepo) => WithThreeGbFree(() =>
+    {
+        Working(9000);
+        Labelled("bigone000001", waited, "agent", bigRepo, memMb: 5000);
+        Small(smallRepo);
+        Pass();
+        Assert.False(Admitted("bigone000001"), Why("bigone000001"));
+        Assert.True(Admitted("smaller00001"), Why("smaller00001"));
+        var ended = Store.Load("working00001")!;
+        ended.State = RunState.Exited;
+        Store.Save(ended);
+        Admission.MeasureHost = () => new Host.Usage(1, 1000);
+        Pass();
+        Assert.True(Admitted("bigone000001"), Why("bigone000001"));
+    });
+
+    [Theory]
+    [InlineData("working00001", true)]
+    [InlineData("nobody000001", false)]    // no run of that id is admitted here
+    [InlineData("peer:working1", false)]   // nothing here says when a run of the other side ends, so its work would pass for ever
+    public void WorkStartedInsideAnAdmittedRun_DoesNotWaitBehindOneThatWaitsForThatRunsMemory(string outer, bool starts) => WithThreeGbFree(() =>
+    {
+        // books nothing, as a wrapper does whose own runs book for themselves, and holds 9 GB all the same
+        Labelled("working00001", 1300, null, "client", memMb: 0, also: r => (r.State, r.AdmittedUtc, r.AdmittedCores, r.MemNeedNowMb, r.CurrentMemMb) =
+            (RunState.Running, DateTime.UtcNow.AddSeconds(-300), 0, 9000, 9000));
+        Labelled("bigone000001", 1200, "agent", "mine", memMb: 5000);     // fits the bookings: only memory keeps it waiting
+        Small(also: r => (r.OuterId, r.Prediction) = (outer, null));       // nothing says that it ends first
+        Pass();
+        Assert.False(Admitted("bigone000001"), Why("bigone000001"));
+        Assert.Equal(starts, Admitted("smaller00001"));
+    }, bookGb: 30);     // more than there is, so the bookings alone would let the large one start
 }

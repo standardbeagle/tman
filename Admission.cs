@@ -1389,15 +1389,28 @@ public static class Admission
     internal static TimeSpan InLine(RunRecord run, DateTime now)
     {
         if (run.QueuedUtc is not { } at) return TimeSpan.Zero;
-        // a run that also waits for another queue is in this line only from the moment that queue could take it
+        var before = TimeSpan.Zero;
+        // a run that also waits for another queue is in this line only while that queue could take it
         if (run is { AdmittedUtc: null, AlsoQueues.Count: > 0 })
         {
             if (run.AlsoFreeUtc is not { } free) return TimeSpan.Zero;
-            at = free;
+            (at, before) = (free, TimeSpan.FromSeconds(run.AlsoLineSeconds ?? 0));
         }
-        var waited = now - at;
+        var waited = before + (now - at);
         // the file is read only for a run that would be starving by the plain clock
         return waited >= StarvationBound && PressureState.Lately() is { } s && s.Reaches(run) ? waited - s.HeldSince(at, now) : waited;
+    }
+
+    /// <summary>
+    /// Another queue <paramref name="run"/> also waits for can no longer take it: it leaves this line until that queue can again, and what it has
+    /// waited here is kept (<see cref="RunRecord.AlsoLineSeconds"/>), without the time a gate held it.
+    /// </summary>
+    internal static void LeaveLine(RunRecord run, DateTime now)
+    {
+        if (run.AlsoFreeUtc is not { } free) return;
+        var held = PressureState.Lately() is { } s && s.Reaches(run) ? s.HeldSince(free, now) : TimeSpan.Zero;
+        run.AlsoLineSeconds = (run.AlsoLineSeconds ?? 0) + Math.Max(0, (now - free - held).TotalSeconds);
+        run.AlsoFreeUtc = null;
     }
 
     /// <summary>
@@ -1429,6 +1442,13 @@ public static class Admission
     /// The same for a run that ends as well: the step of a slots-only hold, which keeps its slots until the step has run.
     /// </summary>
     internal static bool AwaitedByAdmittedWork(RunRecord run, IEnumerable<RunRecord> all) => StartedWithin(run.WithinRun, all);
+
+    /// <summary>
+    /// True for a run started inside one that is admitted here and books nothing for it (<see cref="RunRecord.OuterId"/>): that one may wait for it.
+    /// Not inside a run of the peer surface, whose record is not read here, so nothing would say when it has ended.
+    /// </summary>
+    internal static bool StartedInsideAnAdmittedHere(RunRecord run, IEnumerable<RunRecord> all) =>
+        run.OuterId?.StartsWith(PeerRunPrefix, StringComparison.Ordinal) == false && StartedWithin(run.OuterId, all);
 
     static bool StartedWithin(string? outer, IEnumerable<RunRecord> all) =>
         outer is { Length: > 0 } id
