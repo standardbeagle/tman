@@ -97,7 +97,7 @@ public sealed class WorkIdentityTests : IDisposable
         Assert.Null(WorkIdentity.RepoOf(Path.GetPathRoot(_tree.Path)));
     }
 
-    RunRecord Run(string clone, string name, string[] args, long peakMb, double cpuSeconds = 400, double wall = 100) => new()
+    RunRecord Run(string clone, string? name, string[] args, long peakMb, double cpuSeconds = 400, double wall = 100) => new()
     {
         Id = Guid.NewGuid().ToString("N")[..12], Name = name, Command = Path.Combine(clone, "build-and-test.sh"), Args = args,
         Cwd = clone, ProjectRoot = clone, Group = RunKey.For(name, "build-and-test.sh", clone), State = RunState.Exited,
@@ -127,6 +127,87 @@ public sealed class WorkIdentityTests : IDisposable
         Assert.Equal(("work", 5, 3328), (p.Source, p.Runs, p.MemMb));
         p = History.Predict(before.Labels, before.Group, before)!;
         Assert.Equal(("work", 3, 8960), (p.Source, p.Runs, p.MemMb));
+    }
+
+    // an alias whose script names what it runs, so that no two runs have one argument shape
+    int _selection;
+    RunRecord Since(string clone, string? word, long peakMb, string? name = "test-run-select", int exit = 0, string? focus = null)
+    {
+        var r = Run(clone, name, ["part" + _selection++ + "/spec.ts"], peakMb);
+        r.Labels = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        if (word is not null) r.Labels["size.since"] = word;
+        if (focus is not null) r.Labels["size.focus"] = focus;
+        (r.ExitCode, r.HeartbeatUtc) = (exit, DateTime.UtcNow.AddSeconds(_selection - 1000));
+        return r;
+    }
+
+    static History.Prediction Next(RunRecord r) => History.Predict(r.Labels, r.Group, r)!;
+
+    [Fact]
+    public void ACheckoutWithOlderRuns_IsSizedByTheRunsSinceAChangeInEveryCheckout_OnceFiveEndedWell()
+    {
+        // build3, 2026-12-29: each task has a checkout of its own, none reached five, and all kept booking 8.5 GB for runs that peak at 4.9
+        for (var i = 0; i < 5; i++) History.Record(Since(Arm("mine"), null, 7600));
+        for (var i = 0; i < 4; i++) History.Record(Since(Arm("task" + i), "pr36", 4400));
+        for (var i = 0; i < 3; i++) History.Record(Since(Arm("task" + i), "pr36", 1900, exit: 1));
+        var here = Since(Arm("mine"), "pr36", 0);
+        Assert.Equal(("key", 8448), (Next(here).Source, Next(here).MemMb));   // 7600 x 1.1 = 8360 -> 8448: four that ended well say too little
+
+        History.Record(Since(Arm("task9"), "pr36", 4400));
+        var p = Next(here);
+        Assert.Equal(("work", 8, 4864), (p.Source, p.Runs, p.MemMb));   // 4400 x 1.1 = 4840 -> 4864
+        Assert.Contains("since \"pr36\"", p.Why);
+        Assert.Equal(("work", 8, 4864), (Next(Since(Arm("fresh"), "pr36", 0)).Source, Next(Since(Arm("fresh"), "pr36", 0)).Runs, Next(Since(Arm("fresh"), "pr36", 0)).MemMb));
+        Assert.Equal(8448, Next(Since(Arm("mine"), null, 0)).MemMb);       // a checkout without the change
+        Assert.Equal(8448, Next(Since(Arm("mine"), "other", 0)).MemMb);    // another change
+        var filtered = Since(Arm("mine"), "pr36", 0, focus: "filtered");   // none of these is one, so nothing here says what it needs
+        Assert.Null(History.Predict(filtered.Labels, filtered.Group, filtered));
+    }
+
+    [Fact]
+    public void TheRunsSinceAChangeInOtherCheckouts_CountOnlyUnderTheSameNameInTheSameRepository()
+    {
+        for (var i = 0; i < 5; i++) History.Record(Since(Arm("mine"), null, 7600));
+        for (var i = 0; i < 6; i++) History.Record(Since(Arm("task" + i), "pr36", 1000, name: "test-run"));
+        for (var i = 0; i < 6; i++) History.Record(Since(Arm("task" + i), "pr36", 1000, name: "test-run-select@v2"));
+        for (var i = 0; i < 5; i++) History.Record(Since(Arm("mine"), null, 7600, name: null));   // a run without a name is any run of its program
+        for (var i = 0; i < 6; i++) History.Record(Since(Arm("task" + i), "pr36", 1000, name: null));
+        Assert.Equal(8448, Next(Since(Arm("mine"), "pr36", 0, name: null)).MemMb);
+        var other = Path.Combine(_tree.Path, "elsewhere");
+        Git(other, Core + "[remote \"origin\"]\n\turl = https://github.com/sb/other\n");
+        for (var i = 0; i < 6; i++) History.Record(Since(other, "pr36", 1000));
+        Assert.Equal(("key", 8448), (Next(Since(Arm("mine"), "pr36", 0)).Source, Next(Since(Arm("mine"), "pr36", 0)).MemMb));
+    }
+
+    [Fact]
+    public void ARunThatNeedsMore_RaisesTheNextEverywhere_AndInItsOwnCheckoutUntilFiveThereSayOtherwise()
+    {
+        for (var i = 0; i < 20; i++) History.Record(Since(Arm("task" + i % 5), "pr36", 3000));
+        History.Record(Since(Arm("mine"), "pr36", 6000));
+        Assert.Equal(6656, Next(Since(Arm("task1"), "pr36", 0)).MemMb);    // 6000 x 1.1 = 6600 -> 6656: the latest anywhere
+        History.Record(Since(Arm("task1"), "pr36", 3000));
+        Assert.Equal(3328, Next(Since(Arm("task1"), "pr36", 0)).MemMb);    // one of 22 is over the p90
+        History.Record(Since(Arm("mine"), "pr36", 3000));
+        Assert.Equal(6656, Next(Since(Arm("mine"), "pr36", 0)).MemMb);     // here one of two needed it
+        Assert.Contains("in this checkout", Next(Since(Arm("mine"), "pr36", 0)).Why);
+    }
+
+    [Fact]
+    public void AFullRunUnderANameThatAlsoRunsSmallSelections_IsNotSizedByThose()
+    {
+        RunRecord Full(string clone, long peakMb) { var r = Since(clone, "pr36", peakMb); r.Args = ["all"]; return r; }
+        for (var i = 0; i < 2; i++) History.Record(Full(Arm("task" + i), 6000));
+        for (var i = 0; i < 20; i++) History.Record(Since(Arm("task" + i % 5), "pr36", 1000));
+        Assert.Equal(1280, Next(Since(Arm("fresh"), "pr36", 0)).MemMb);   // 1000 x 1.1 = 1100 -> 1280
+        Assert.Equal(6656, Next(Full(Arm("fresh"), 0)).MemMb);            // 6000 x 1.1 = 6600 -> 6656
+    }
+
+    [Fact]
+    public void ACheckoutWithFiveRunsSinceAChange_LearnsFromItsOwn()
+    {
+        for (var i = 0; i < 5; i++) History.Record(Since(Arm("mine"), "pr36", 2000));
+        for (var i = 0; i < 9; i++) History.Record(Since(Arm("task" + i), "pr36", 5000));
+        Assert.Equal(("key", 5, 2304), (Next(Since(Arm("mine"), "pr36", 0)).Source, Next(Since(Arm("mine"), "pr36", 0)).Runs, Next(Since(Arm("mine"), "pr36", 0)).MemMb));
     }
 
     [Fact]
