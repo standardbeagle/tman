@@ -99,7 +99,9 @@ public static class QueueReport
         var account = Arbiter.MachineAccount(queue, declared, surface);
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
-        var view = new LineView(queue, all, admitted, outside)
+        // the line as a pass sees it: a run that only waits for another queue's slot, or for its class, keeps nobody here from starting
+        var line = Admission.LineOnly(all);
+        var view = new LineView(queue, line, admitted, outside)
         {
             Room = room, RoomAdmits = mode == Config.Switch.On, StartInRoom = startOf,
             // a start by the room also fits the machine itself (A10), asked as the pass asks it
@@ -109,7 +111,7 @@ public static class QueueReport
         // either door lets it in, as in the pass
         var admits = booked0 || mode == Config.Switch.On && byRoom;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
-        var reservation = Admission.ReservationOf(queue, Admission.LineOnly(all), admitted, outside, now);
+        var reservation = Admission.ReservationOf(queue, line, admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
         var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null;
         admits &= !refused;
@@ -117,7 +119,8 @@ public static class QueueReport
         double? capped = null;
         if (!admits && !refused && capsCpu && view.Decide(arrival, probe, fewerCores: true) is { Door: Door.FewerCores } fewer)
             capped = fewer.Cost.Cores;
-        var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now), admitted, queue, now, out var startUnknown);
+        var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now).Where(w => w.Queue != queue.Name || line.Contains(w)),
+            admitted, queue, now, out var startUnknown);
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
             room, byRoom && !refused, booked0 && !refused, mode, probeStart, capped,
