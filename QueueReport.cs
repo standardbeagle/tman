@@ -46,12 +46,14 @@ public static class QueueReport
         HostAccount? Machine = null,
         Config.Switch MachineMode = Config.Switch.Off,
         string? MachineAlone = null,
-        string? ProbeStartUnknown = null);
+        string? ProbeStartUnknown = null,
+        (long MemMb, IReadOnlyList<string> Repos)? Lends = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
+    /// <param name="probeLabels">The labels of the run asked about, where the answer turns on them: what gives way for memory is judged by them.</param>
     public static Snapshot Take(NamedQueue declared, List<RunRecord> all, double? probeCores, long? probeMemMb, DateTime now,
-        int? probeSlots = null, Capacity.Surface? surface = null)
+        int? probeSlots = null, Capacity.Surface? surface = null, SortedDictionary<string, string>? probeLabels = null)
     {
         surface ??= Capacity.Current();
         // the budget admission judges by: declared, cut to what the surface may book (see Capacity)
@@ -86,7 +88,7 @@ public static class QueueReport
         // finite run — the "~" id sorts after every real id, so an equal join time puts it last too
         var arrival = new RunRecord
         {
-            Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now,
+            Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now, Labels = probeLabels,
         };
         // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
         var pressure = PressureState.Current(now);
@@ -101,6 +103,13 @@ public static class QueueReport
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
         // the line as a pass sees it: a run that only waits for another queue's slot, or for its class, keeps nobody here from starting
         var line = Admission.LineOnly(all);
+        // the part of the margin a pass lends to the longest waiter there is no memory for (Arbiter.Pass): to a run that arrives when nobody waits so
+        bool GivesWay(RunRecord r) => pressure is { KeepsOut: not null } && r is not { Hold: true, HeldRunning: true } && pressure.Reaches(r);
+        var lends = room.MayLend && !line.Any(w => w is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && w.Queue == queue.Name && Reaper.RunnerAlive(w)
+            && GivesWay(w) && !room.HasMemoryFor(Measured.CandidateCost(w, Admission.CostOf(w))));
+        if (lends && GivesWay(arrival)) room.Lend(probe);
+        var noRoom = GivesWay(arrival) && pressure!.GrowthReserve is not null && !room.HasMemoryFor(probe)
+            && admitted.Any(r => !Admission.Undrainable(r) && !Admission.IdleRun(r, now));
         var view = new LineView(queue, line, admitted, outside)
         {
             Room = room, RoomAdmits = mode == Config.Switch.On, StartInRoom = startOf,
@@ -113,7 +122,7 @@ public static class QueueReport
         // the reservation, judged as admission judges it: the effective budget, beside outside load
         var reservation = Admission.ReservationOf(queue, line, admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
-        var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null;
+        var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null || noRoom;
         admits &= !refused;
         // not admitted at what it asks for: the cores a pass would admit it at, held to them (Admission.CoreCapped), as the arbiter judges it
         double? capped = null;
@@ -125,7 +134,7 @@ public static class QueueReport
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
             room, byRoom && !refused, booked0 && !refused, mode, probeStart, capped,
             surface.Machine is { } m ? MachineMemory.Account(m, queue.Name, now) : null, surface.Machine?.Setting.Mode ?? Config.Switch.Off,
-            MachineAlone(surface), startUnknown);
+            MachineAlone(surface), startUnknown, lends && pressure?.KeepsOut is { } repos ? (room.LendableMb, repos) : null);
     }
 
     // the lock and the kept room bind only a surface that takes part: said here, since the machine is oversubscribed without a trace otherwise
@@ -229,6 +238,16 @@ public static class QueueReport
                 {
                     w.WriteStartObject("measured");
                     w.WriteString("mode", q.MeasuredMode.ToString().ToLowerInvariant());
+                    // memory beside `freeMemMb` that the next run without enough may take of the margin, for work of these repositories that gives way
+                    if (q.Lends is { } lends)
+                    {
+                        w.WriteStartObject("lends");
+                        w.WriteNumber("memMb", lends.MemMb);
+                        w.WriteStartArray("repos");
+                        foreach (var repo in lends.Repos) w.WriteStringValue(repo);
+                        w.WriteEndArray();
+                        w.WriteEndObject();
+                    }
                     room.Write(w);
                     w.WriteEndObject();
                 }

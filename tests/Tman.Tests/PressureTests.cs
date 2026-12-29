@@ -695,14 +695,91 @@ public class PressureTests : IDisposable
     static string Why(string id) => Store.Load(id) is { } r ? $"{id}: {r.State}, {r.Waiting?.Gate ?? "no reason"}" : $"{id}: gone";
 
     // ends in ten minutes, by its history
-    static void Working(long memMb) => Labelled("working00001", 1300, null, "client", memMb: memMb, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.Prediction) =
-        (RunState.Running, DateTime.UtcNow.AddSeconds(-300), memMb, new History.Prediction { MemMb = memMb, Cores = 1, MedianWallSeconds = 900, WallSeconds = 900 }));
+    static void Working(long memMb, long? nowMb = null) => Labelled("working00001", 1300, null, "client", memMb: memMb, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.Prediction) =
+        (RunState.Running, DateTime.UtcNow.AddSeconds(-300), nowMb ?? memMb, new History.Prediction { MemMb = memMb, Cores = 1, MedianWallSeconds = 900, WallSeconds = 900 }));
 
     static void Small(string repo = "mine", Action<RunRecord>? also = null) => Labelled("smaller00001", 5, "agent", repo, memMb: 40, also: r =>
     {
         r.Prediction = new History.Prediction { MemMb = 40, Cores = 1, MedianWallSeconds = 5, WallSeconds = 5 };
         also?.Invoke(r);
     });
+
+    // The work here may still grow by 2.9 GB, so one reserve is kept for all growth, with the wider margin:
+    // 13 GB less 10 in use, the reserve and a margin of 15% (1996 MB) leave about 1 GB, and half the margin is about 1 GB more
+    [Theory]
+    [InlineData(1700, 100, true, false)]     // it misses by less than half the margin; what it leaves of that half is for nobody, however small
+    [InlineData(2600, 1700, false, false)]   // it misses by more: nobody behind it gets what it could not use
+    [InlineData(500, 1700, true, false)]     // it fits as it is; the next one is then the longest there is no memory for, and misses by more
+    [InlineData(100, 1700, true, true)]      // and here by less
+    public void TheLongestWaiterThereIsNoMemoryFor_MayTakeHalfTheMargin_AndNobodyElse(long firstMb, long secondMb, bool first, bool second) => WithThreeGbFree(() =>
+    {
+        Working(3000, nowMb: 100);
+        Labelled("longest00001", 60, "agent", "mine", memMb: firstMb);
+        Labelled("nextone00001", 30, "agent", "mine", memMb: secondMb);
+        Pass();
+        Assert.Equal(first, Admitted("longest00001"));
+        Assert.Equal(second, Admitted("nextone00001"));
+    });
+
+    static readonly SortedDictionary<string, string> Mine = new(StringComparer.Ordinal) { ["by"] = "agent", ["repo"] = "mine", ["kind"] = "test" };
+
+    [Theory]
+    [InlineData(null, 1700, true)]     // nobody waits for memory: the run that arrives is the longest there is none for
+    [InlineData(null, 2600, false)]    // more than half the margin
+    [InlineData(3000L, 1700, false)]   // one that waits for memory already has it
+    [InlineData(500L, 1700, false)]    // that one takes its room first, and with it the arrival misses by more than half
+    public void ARunThatArrives_IsToldWhatThePassWouldLendIt(long? waitingMb, long probeMb, bool admits) => WithThreeGbFree(() =>
+    {
+        Working(12_000, nowMb: 100);     // the bookings are full, so only the memory that is there decides
+        if (waitingMb is { } mb) Labelled("longest00001", 60, "agent", "mine", memMb: mb);
+        QueueReport.Snapshot Asked(SortedDictionary<string, string>? labels) =>
+            QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow, probeLabels: labels);
+        Assert.Equal(admits, Asked(Mine).AdmitsProbe);
+        Assert.False(Asked(null).MeasuredAdmitsProbe);     // no word of who asks: nothing is lent
+        Assert.False(Asked(new(Mine) { ["repo"] = "client" }).MeasuredAdmitsProbe);
+        using var doc = JsonDocument.Parse(QueueReport.Json([Asked(null)], new Dictionary<string, string>(), DateTime.UtcNow));
+        var measured = doc.RootElement.GetProperty("queues")[0].GetProperty("measured");
+        Assert.Equal(waitingMb is not 3000, measured.TryGetProperty("lends", out var lends));
+        if (waitingMb is 3000) return;
+        Assert.InRange(lends.GetProperty("memMb").GetInt64(), 990, 1005);
+        Assert.Equal("mine", Assert.Single(lends.GetProperty("repos").EnumerateArray().ToList()).GetString());
+        // and the pass does as it was told
+        Labelled("arrives00001", 0, "agent", "mine", memMb: probeMb);
+        Pass();
+        if (waitingMb is null) Assert.Equal(admits, Admitted("arrives00001"));
+    });
+
+    [Theory]
+    [InlineData("mine", 1700, true)]
+    [InlineData("mine", 2600, false)]      // the bookings have room for it, the memory does not
+    [InlineData("client", 2600, true)]     // work that gives way to nobody starts by its booking
+    public void ARunThatArrives_IsNotToldToCome_WhereOnlyTheBookingsHaveRoom(string repo, long probeMb, bool admits) => WithThreeGbFree(() =>
+    {
+        Working(3000, nowMb: 100);
+        Assert.Equal(admits, QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow,
+            probeLabels: new(Mine) { ["repo"] = repo }).AdmitsProbe);
+        Labelled("arrives00001", 0, "agent", repo, memMb: probeMb);
+        Pass();
+        Assert.Equal(admits, Admitted("arrives00001"));
+    });
+
+    [Fact]
+    public void NoMarginIsLent_WhereTheWholeGrowthIsKept_OrOneStandsStill()
+    {
+        Measured.Room Of(double? reserve, params string[] paused) => Measured.RoomOf(Config.Queue("q") with { MemMb = 10_000 }, [],
+            new PressureState { AtUtc = T0, KeepsOut = ["mine"], GrowthReserve = reserve, Paused = [.. paused] }, new(1, 5000), 0.05, T0);
+        var room = Of(0.02);
+        Assert.Equal((4500, 500), (room.FreeMemMb, room.MarginMb));     // nothing here grows: the narrow margin
+        Assert.False(room.HasMemoryFor(new(1, 4600)));
+        Assert.True(room.Lend(new(1, 4600)));
+        Assert.True(room.HasMemoryFor(new(1, 4600)) && room.Fits(new(1, 4600)));
+        room.EndLoan();
+        Assert.False(room.HasMemoryFor(new(1, 4600)) || room.Fits(new(1, 4600)));
+        Assert.False(room.Lend(new(1, 4800)));                     // more than half
+        Assert.False(room.Lend(new(1, 100)));                      // it needs none
+        Assert.False(Of(null).Lend(new(1, 4600)));
+        Assert.False(Of(0.02, "p").Lend(new(1, 4600)));
+    }
 
     [Theory]
     [InlineData(600, "mine", "mine")]

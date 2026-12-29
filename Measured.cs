@@ -271,6 +271,7 @@ public static class Measured
             var (shown, unseen) = (room.ToComeCores, Unseen(room.BusyCores));
             (room.ToComeCores, room.StartingCores) = (Math.Round(room.ToComeCores + unseen, 2), Math.Round(room.StartingCores + unseen, 2));
             room.FreeMemMb = room.BudgetMemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
+            room.SharesGrowth = pressure?.GrowthReserve is not null;
             if (pressure?.GrowthReserve is { } share) room.ShareGrowth(SharedGrowthMb(mine, (long)(share * room.BudgetMemMb), now) + ofPeers, Math.Max(margin, SharedGrowthMargin));
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
@@ -511,6 +512,30 @@ public static class Measured
             (FreeMemMb, OnlyNowMb, ToComeMb, Margin, MarginMb) = (FreeMemMb + more, more, toComeMb, margin, marginMb);
         }
 
+        /// <summary>
+        /// The part of the margin the run being judged may take: half of it at most, and only the longest waiter there is no memory for
+        /// (Arbiter.Pass). A machine that holds a job still when memory gets short has the margin for what nobody foresaw; kept whole against the
+        /// head of the line, it left that one waiting beside free memory (2026-12-29, build3: 18 minutes of an hour, at 15.5 GB in use of 30).
+        /// </summary>
+        public long LentMb { get; private set; }
+
+        /// <summary>Lends <paramref name="c"/> half the margin when it lacks memory without it and does not with it.</summary>
+        internal bool Lend(Admission.AdmissionCost c)
+        {
+            if (!MayLend || HasMemoryFor(c) || MemOf(c) > FreeMemMb + LendableMb) return false;
+            LentMb = LendableMb;
+            return true;
+        }
+
+        internal void EndLoan() => LentMb = 0;
+
+        internal bool MayLend => SharesGrowth && InUseIsKnown && Closed is null && ClosedToGiving is null;
+
+        internal long LendableMb => MarginMb / 2;
+
+        /// <summary>Whether this machine keeps one reserve for the growth of all (`growth-reserve`): it can hold a run whose start was too much.</summary>
+        internal bool SharesGrowth { get; set; }
+
         /// <summary>What <paramref name="r"/> gives back of this kernel's memory when it ends.</summary>
         internal long GivesBackMb(RunRecord r, DateTime now) =>
             PeerMemApart && Capacity.RunsOnPeer(r) ? 0 : (r.MemNeedNowMb ?? r.CurrentMemMb ?? 0) + Measured.ToComeMb(r, now);
@@ -524,14 +549,14 @@ public static class Measured
         /// Whether a run that gives way for memory may start by the bookings as well: only into memory that is there. The floor counts on that where
         /// one reserve is kept for the growth of all.
         /// </summary>
-        internal bool HasMemoryFor(Admission.AdmissionCost c) => ClosedToGiving is null && (InUseIsKnown is false || MemOf(c) <= FreeMemMb);
+        internal bool HasMemoryFor(Admission.AdmissionCost c) => ClosedToGiving is null && (InUseIsKnown is false || MemOf(c) <= FreeMemMb + LentMb);
 
         /// <summary>Whether this host's use is measured at all: where it is not, <see cref="FreeMemMb"/> says nothing.</summary>
         internal bool InUseIsKnown { get; set; }
 
         /// <param name="past">The start takes the booked cores past the limit, so only cores that last count (<see cref="LastingCores"/>).</param>
         public bool Fits(Admission.AdmissionCost c, bool past) =>
-            Closed is null && MemOf(c) <= FreeMemMb && c.Cores <= (past ? LastingCores : FreeCores) + 1e-9;
+            Closed is null && MemOf(c) <= FreeMemMb + LentMb && c.Cores <= (past ? LastingCores : FreeCores) + 1e-9;
 
         public void Take(Admission.AdmissionCost c)
         {
@@ -593,6 +618,7 @@ public static class Measured
         (line["busiestCores"], line["lastingCores"]) = (room.BusiestCores, room.LastingCores);
         (line["reserveMb"], line["reserveCores"]) = (room.ReserveMb, room.ReserveCores);
         if (room.GrowthIsShared) (line["growthIsShared"], line["marginMb"]) = (true, room.MarginMb);
+        if (room.LentMb > 0) line["lentMb"] = room.LentMb;
     }
 
     /// <summary>How often a queue with waiters logs a <c>sample</c> line.</summary>
