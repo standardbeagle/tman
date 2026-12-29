@@ -1,6 +1,6 @@
-# tman — supervise runaway test processes from AI coding agents
+# tman — lets your AI coding agents share one machine
 
-**Runaway tests, meet the reaper.** A single NativeAOT binary that supervises every process it launches — killing runs that have genuinely hung, capping time, memory, and CPU when you ask it to, and automatically reaping the orphans your LLM agents leave behind when they hang, get distracted, or your machine suspends.
+**Your agents share one machine. tman makes them take turns.** A single NativeAOT binary that every test and build run goes through: it refuses a second copy of a run that is already going, queues what does not fit yet, and leaves a record of each run. Behind that stands a backstop: it ends the rare run that hangs or leaks, and reaps the orphans an agent leaves behind.
 
 [![release](https://img.shields.io/github/v/release/standardbeagle/tman?color=58d68d&label=release)](https://github.com/standardbeagle/tman/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-58d68d)](LICENSE)
@@ -25,19 +25,29 @@ Works with **[Claude Code](https://dev.standardbeagle.com/tman/setup/claude-code
 
 ## Why
 
-LLM agents start test suites and then hang, get distracted, or survive a machine suspend — leaving processes that drain your system for hours. `tman` wraps every run with hard limits and a reaper, so nothing outlives its welcome.
+Coding agents run tests and builds all the time, from several sessions at once. Usually nothing has hung: four sessions have simply started `npm test` on the same machine, they fight over the same cores, and nobody can say afterwards what ran. With `tman`, a named run has no second copy beside it, a run that does not fit waits in line, and every run leaves a record. For the rarer run that does hang or leak, it keeps a backstop.
+
+**On every run**
+
+- **dedup locks** — `--name test` refuses a second copy in the same project, and an alias run is named after its alias; `--replace` kills the old run and waits for it to hand the name back
+- **resource gating** — `--max-parallel 2` queues excess runs instead of stampeding cores
+- **one line for the whole machine** — declare a [named queue](#named-queues) once and runs from every project wait in it until the cores and memory they need are free
+- **run records** — command, directory, exit code, peak memory, start and end of each run; `tman list --all` and `tman status --json` read them back
+- **failure logs** — every supervised run leaves `.tman/<alias>.log`, and a failed one leaves `.tman/<alias>.fail.log` with the failure lines extracted; both are cleared at the start of the next run
+- **per-project scoping** — locks and slots bucket by name (or command) *and* directory, so one repo's runs never block another's
+- **folder aliases** — `.tman.kdl` per project, with repo-root shims so `./test` is supervised transparently
+- **orphan reaping** — every `tman` command kills children whose runner died and prunes expired records; a lock whose runner died is taken over in place by the next run of that name
+
+**The backstop, for the run that misbehaves**
 
 - **wall-time + stall kills** — `--max-time 10m`, `--stall 30m` (silent *and* idle across the whole process tree = hung, so quiet-but-busy work like `go test` keeps running)
 - **resource culling** — opt-in `--max-mem 2g` kills the whole process tree, measured across the tree on Linux, macOS and Windows, so a runner that forks its workers cannot hide behind an idle root
 - **CPU limits, not CPU kills** — opt-in `--max-cpu 95` holds the tree to 95% of the machine with a kernel quota (a cgroup on Linux, a Job Object rate cap on Windows): a build that uses its cores is throttled and finishes. `--max-cpu-action kill` culls instead
 - **kernel-enforced limits** — opt-in `--limit-cpus 4` runs the tree on four CPUs (an affinity mask, so `nproc` and every runner's worker pool see four), and `--limit-mem 8g` is a ceiling the kernel holds rather than one tman samples; Linux and Windows
-- **orphan reaping** — every `tman` command kills children whose runner died and prunes expired records; a lock whose runner died is taken over in place by the next run of that name
-- **dedup locks** — `--name test` refuses duplicates; `--replace` kills the old run and waits for it to hand the name back
-- **resource gating** — `--max-parallel 2` queues excess runs instead of stampeding cores
-- **failure logs** — every supervised run leaves `.tman/<alias>.log`, and a failed one leaves `.tman/<alias>.fail.log` with the failure lines extracted; both are cleared at the start of the next run
-- **per-project scoping** — locks and slots bucket by name (or command) *and* directory, so one repo's runs never block another's
-- **folder aliases** — `.tman.kdl` per project, with repo-root shims so `./test` is supervised transparently
-- **~3.8 MB native binary**, zero runtime deps, cross-platform (linux/mac/windows, x64/arm64)
+
+Size these as backstops, not as budgets: a limit tight enough to fire often mostly kills runs that were working.
+
+**~3.8 MB native binary**, zero runtime deps, cross-platform (linux/mac/windows, x64/arm64)
 
 ## Install
 
@@ -73,13 +83,20 @@ Prebuilt binaries are attached to every [GitHub release](https://github.com/stan
 ## Quick start
 
 ```sh
-# supervise anything
-tman run --max-time 10m --max-mem 2g -- npm test
-
 # adopt in a project (auto-detects npm / pytest / go / make)
 cd your-project
 tman init --shims --gitignore
-./test        # now supervised: stall backstop, dedup + parallel gating
+./test        # one at a time in this project, recorded, with a stall backstop
+
+# any command; the name makes a second copy refuse to start
+tman run --name test -- npm test
+
+# what runs now, and what ran before
+tman list
+tman list --all
+
+# limits for a suite that has misbehaved
+tman run --max-time 10m --max-mem 2g -- npm test
 ```
 
 ## Commands
