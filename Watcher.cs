@@ -91,6 +91,8 @@ public sealed class PressureState
     /// <summary>Memory in use with a minute of every run's growth added, and what it may reach; MB.</summary>
     public long? ExpectedMb { get; set; }
     public long? LimitMb { get; set; }
+    /// <summary>How far the memory in use now is over <see cref="TakeBack.StopLine"/>, MB; null where it is not.</summary>
+    public long? OverStopLineMb { get; set; }
     /// <summary>What every admission books, beside <see cref="LimitMb"/>. A reading only: bookings above the limit close nothing.</summary>
     public long? BookedMb { get; set; }
     public List<Span> Holds { get; set; } = [];
@@ -98,6 +100,13 @@ public sealed class PressureState
     public Shortage? Shortage { get; set; }
     /// <summary>The runs that stand still now (<see cref="Pause"/>), read anew at each look. While there is one nothing starts by measured room (INV-T1).</summary>
     public List<string> Paused { get; set; } = [];
+
+    /// <summary>
+    /// The share of the budget that is enough for the growth of all running work, because this watcher holds a run still when memory gets short
+    /// (`growth-reserve`); null where it does not. Said by whoever would do it: an older watcher, or none, leaves it out, and then the whole
+    /// growth is kept.
+    /// </summary>
+    public double? GrowthReserve { get; set; }
 
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
@@ -339,8 +348,9 @@ public sealed class Watcher : IDisposable
                     {
                         var now = Clock.UtcNow;
                         var live = Store.LoadLive();
-                        var (expected, limit, booked) = MemoryAhead(live, now);
+                        var (used, expected, limit, booked) = MemoryAhead(live, now);
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
                         HostLoad.PublishPressure(state);
@@ -387,6 +397,7 @@ public sealed class Watcher : IDisposable
         if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
+        s.GrowthReserve = TakeBack.HoldsRuns(switches) ? switches.GrowthReserve : null;
 
         var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
         var cpu = s.Cpu ? "this machine is switching between threads more than it works" : peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
@@ -422,11 +433,12 @@ public sealed class Watcher : IDisposable
     static List<PressureState.Span> Close(List<PressureState.Span> holds, DateTime now) =>
         [.. holds.Select(h => h.ToUtc is null ? h with { ToUtc = now } : h)];
 
-    static (long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
+    static (long? Used, long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
     {
         var reserve = Config.MachineUserReserve()?.MemMb ?? 0;
         var limit = LimitOf(Host.MemMb, reserve);
-        return (Host.MemoryInUseMb() is { } used ? Expected(used, all, now) : null, limit,
+        var used = Host.MemoryInUseMb();
+        return (used, used is { } u ? Expected(u, all, now) : null, limit,
             all.Where(r => r.AdmittedUtc is not null && !r.IsFinished && !Capacity.RunsOnPeer(r)).Sum(r => r.AdmittedMemMb ?? 0));
     }
 

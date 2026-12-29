@@ -40,6 +40,113 @@ public sealed class MeasuredTests : IDisposable
 
     static PressureState Calm() => new() { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 0), new(T0, 0)] };
 
+    // ---- one reserve for the growth of all, where a run can be held still
+
+    static readonly History.Prediction Peaks4G = new() { MemMb = 4000, MedianWallSeconds = 1200, WallSeconds = 1500 };
+    static RunRecord Settled(string id, long need) => Admitted(id, 1, 5000, TimeSpan.FromMinutes(3), need: need, curCores: 1, p: Peaks4G);
+    static PressureState Pausing(double share = 0.05) { var s = Calm(); s.GrowthReserve = share; return s; }
+    static Measured.Room Room(PressureState p, params RunRecord[] admitted) => Measured.RoomOf(Box, admitted, p, new Host.Usage(4, 6000), 0.05, T0);
+
+    [Fact]
+    public void WhereARunCanBeHeld_TheGrowthOfAllIsOneReserve()
+    {
+        RunRecord[] four = [Settled("a", 1000), Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)];
+        var (whole, shared) = (Room(Calm(), four), Room(Pausing(), four));
+        Assert.Equal((12_000, false), (whole.ToComeMb, whole.GrowthIsShared));
+        Assert.Equal(((long)(0.05 * Box.MemMb), (long)(0.15 * Box.MemMb)), (shared.ToComeMb, shared.MarginMb));
+        Assert.Equal(Box.MemMb - 6000 - shared.ToComeMb - shared.MarginMb, shared.FreeMemMb);
+        Assert.Contains("for all together", shared.Describe());
+    }
+
+    [Fact]
+    public void RunsThatHaveJustStarted_CountWhole_AlsoWhereTheGrowthIsShared()
+    {
+        RunRecord Fresh(string id) => Admitted(id, 1, 3000, TimeSpan.FromSeconds(10), need: 100);
+        Assert.Equal(5800, Room(Pausing(), Fresh("a"), Fresh("b"), Settled("c", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void TheRoomARunGaveBack_StaysItsOwn_WhereTheGrowthIsShared()
+    {
+        var r = Settled("a", 200);
+        r.RoomHeldMb = 3000;
+        Assert.Equal(2800 + (long)(0.05 * Box.MemMb), Room(Pausing(), r, Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void TheReserveNeverLeavesLessRoomThanTheWholeGrowth()
+    {
+        var past = Admitted("a", 1, 5000, TimeSpan.FromHours(1), need: 4000, curCores: 1, p: Peaks4G);
+        var (whole, shared) = (Room(Calm(), past), Room(Pausing(), past));
+        Assert.Equal((whole.FreeMemMb, whole.ToComeMb, whole.MarginMb, false), (shared.FreeMemMb, shared.ToComeMb, shared.MarginMb, shared.GrowthIsShared));
+    }
+
+    /// <summary>A holds 10 GB and ends in 10 minutes; B holds 1 GB, will take 8 and runs for hours. The head fits once A has ended, if nobody takes its room.</summary>
+    static (RunRecord[] Admitted, RunRecord Head, RunRecord Passer) AHeadBehindOneThatEnds()
+    {
+        RunRecord Of(string id, long need, long peak, double wall) =>
+            Admitted(id, 1, peak, TimeSpan.FromMinutes(2), need: need, curCores: 1, p: new() { MemMb = peak, MedianWallSeconds = wall, WallSeconds = wall });
+        RunRecord Waits(string id, long mem) => Waiter(id, 1, mem, p: new() { MemMb = mem, MedianWallSeconds = 9000, WallSeconds = 9000 });
+        return ([Of("a", 10_000, 10_000, 720), Of("b", 1000, 8000, 10_800)], Waits("head", 14_000), Waits("x", 5000));
+    }
+
+    [Fact]
+    public void AForecastKeepsTheWholeGrowth_SoOneLetPastDoesNotDelayTheHeadUnseen()
+    {
+        var (admitted, head, passer) = AHeadBehindOneThatEnds();
+        Measured.Room Now(PressureState p) => Measured.RoomOf(Box, admitted, p, new Host.Usage(4, 11_500), 0.05, T0);
+        var (whole, shared) = (Now(Calm()), Now(Pausing()));
+        Assert.True(shared.FreeMemMb > whole.FreeMemMb + 1000, "the case needs a reserve that leaves more room");
+        DateTime? Eta(Measured.Room room, RunRecord? beside) => Measured.StartEta(room, head, beside, admitted, Box, T0);
+        Assert.Equal(T0.AddMinutes(10), Eta(whole, null));
+        Assert.Equal((Eta(whole, null), Eta(whole, passer)), (Eta(shared, null), Eta(shared, passer)));
+        Assert.NotEqual(Eta(shared, null), Eta(shared, passer));
+        DateTime? Expected(Measured.Room room, params RunRecord[] ahead) => Measured.ExpectedStart(room, head, ahead, admitted, Box, T0);
+        Assert.Equal((Expected(whole), Expected(whole, passer)), (Expected(shared), Expected(shared, passer)));
+        Assert.NotEqual(Expected(shared), Expected(shared, passer));
+    }
+
+    [Fact]
+    public void WhatFitsNow_IsExpectedNow_AlsoWhereOnlyTheSharedReserveLeavesTheRoom()
+    {
+        RunRecord[] four = [Settled("a", 1000), Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)];
+        var w = Waiter("w", 1, 12_000);
+        Assert.NotEqual(T0, Measured.ExpectedStart(Room(Calm(), four), w, [], four, Box, T0));
+        Assert.Equal(T0, Measured.ExpectedStart(Room(Pausing(), four), w, [], four, Box, T0));
+    }
+
+    [Theory]
+    [InlineData("pause", "on", "on", "observe", true, true)]
+    [InlineData("stop", "on", "on", "observe", true, false)]
+    [InlineData("pause", "observe", "on", "observe", true, false)]
+    [InlineData("pause", "on", "observe", "observe", true, false)]
+    [InlineData("pause", "on", "on", "off", true, false)]        // nobody sees which run grows
+    [InlineData("pause", "on", "on", "observe", false, false)]   // no repository whose runs may be held
+    public void OnlyAWatcherThatHoldsRuns_SaysOneReserveIsEnough(string takeBack, string pressure, string floor, string samples, bool repos, bool says)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        _home.WriteFile("tman.kdl", $"scheduler {{\n    pressure \"{pressure}\"\n    floor \"{floor}\"\n    take-back \"{takeBack}\"\n    samples \"{samples}\"\n{(repos ? "    take-back-repos \"mine\"\n" : "")}    growth-reserve 0.07\n}}\n");
+        var s = new PressureState { GrowthReserve = 0.3 };   // what the last watcher said does not stay
+        Watcher.Decide(s, new PressureJudge(8, new Usual(), new Usual()), null, 100, 1000, 0, new Lasting(Gate.Step), 0, Config.MachineSwitches(), T0);
+        Assert.Equal(says ? 0.07 : null, s.GrowthReserve);
+        // and what is written is read
+        PressureState.Write(s);
+        Assert.Equal(s.GrowthReserve, PressureState.Read()!.GrowthReserve);
+    }
+
+    [Theory]
+    [InlineData("off", null)]
+    [InlineData("0.05", 0.05)]
+    [InlineData("0", -1.0)]
+    [InlineData("0.9", -1.0)]
+    [InlineData("some", -1.0)]
+    public void TheReserve_IsAShareOfTheBudget_OrOff(string value, double? expected)
+    {
+        _home.WriteFile("tman.kdl", $"scheduler {{\n    growth-reserve \"{value}\"\n}}\n");
+        if (expected == -1.0) Assert.Contains("growth-reserve", Assert.Throws<FormatException>(Config.MachineSwitches).Message);
+        else Assert.Equal(expected, Config.MachineSwitches().GrowthReserve);
+    }
+
     [Fact]
     public void AFreshRun_MayStillTakeItsWholeBooking()
     {

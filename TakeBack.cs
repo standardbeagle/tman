@@ -14,6 +14,8 @@ public sealed class Shortage
     public List<string> Silent { get; set; } = [];
     /// <summary>Those that could not be paused, and it was said.</summary>
     public Dictionary<string, DateTime> NotPaused { get; set; } = [];
+    /// <summary>When a run was last stopped; the next is <see cref="TakeBack.AnswerTime"/> later at the earliest.</summary>
+    public DateTime? StoppedUtc { get; set; }
 }
 
 /// <summary>
@@ -22,7 +24,7 @@ public sealed class Shortage
 /// would meet and what would be lost. With `take-back "ask"` a run that follows its <see cref="RoomFile"/> is asked for its room, and
 /// gets it again in the look that finds the shortage over, before anything new is let in. With `take-back "pause"` a run that still grows is
 /// held still first (<see cref="Pause"/>). With `take-back "stop"` one that gave no answer
-/// is stopped and goes on later (<see cref="StopOrder"/>), but only while jobs here wait on memory: a closed floor is a forecast.
+/// is stopped and goes on later (<see cref="StopOrder"/>), but only while jobs here wait on memory or it is almost full: a closed floor is a forecast.
 /// <para>
 /// Only a test run an agent started may be named: it can be run again. Never a hold, a service, a run its owner reserved room for or
 /// that the user started now, an exclusive run, one nested in another, or one whose kind of work is not known.
@@ -41,6 +43,12 @@ static class TakeBack
     /// <summary>A run that holds less than this gives nothing worth stopping it for.</summary>
     internal const long WorthMb = 128;
 
+    /// <summary>The share of this side's memory that, once in use, is too full to ask and wait: a run is stopped at once.</summary>
+    internal const double StopLine = 0.96;
+
+    /// <summary>How far the memory in use is over <see cref="StopLine"/>, MB; null where it is not, or not known.</summary>
+    internal static long? OverStopLine(long? usedMb, long hostMb) => usedMb - (long)(hostMb * StopLine) is > 0 and var over ? over : null;
+
     /// <summary>The time a run that was asked has to end the pieces it is in; after it, one that still holds most of what it held gave no answer.</summary>
     internal static readonly TimeSpan PieceTime = TimeSpan.FromMinutes(2);
 
@@ -54,7 +62,7 @@ static class TakeBack
         // read from the files, not from what this watcher remembers: another one may have asked
         if (over || on != Config.Switch.On) GiveAllBack(all, s, over ? "memory is enough again" : "take-back no longer asks", now);
         if (switches.TakeBackPauses) Pause.LetLooseGo(all);
-        if (!over && switches.TakeBackPauses) PauseOne(s, all, switches, now);
+        var paused = !over && switches.TakeBackPauses && PauseOne(s, all, switches, now);
         s.Paused = [.. all.Where(r => r.State == RunState.Running && Pause.Since(r.Id) is not null).Select(r => r.Id)];
         if (on == Config.Switch.Off || over)
         {
@@ -63,6 +71,8 @@ static class TakeBack
         }
         if (on == Config.Switch.On)
         {
+            // one just paused takes no more: the next look tells whether that was enough
+            if (!paused && StopOne(s, all, switches, now)) return;
             // a paused run is this shortage's answer; it cannot end its pieces, and takes nothing more meanwhile
             if (s.Paused.Count == 0) Ask(s, all, switches, now);
             return;
@@ -104,7 +114,7 @@ static class TakeBack
     /// Holds one run still that takes more memory: an agent's own before one of a merge batch, and of those the one that has worked least. One
     /// a look, so that the next look sees what it brought. Growth alone is ended by it, so a run that does not grow is asked instead.
     /// </summary>
-    static void PauseOne(PressureState s, IReadOnlyCollection<RunRecord> all, Config.Switches switches, DateTime now)
+    static bool PauseOne(PressureState s, IReadOnlyCollection<RunRecord> all, Config.Switches switches, DateTime now)
     {
         foreach (var r in all.Where(r => MayEverBePaused(r, switches) && StandsStillUnharmed(r) && !KeepsASlot(r) && !OwnerWaits(r.OuterId, all) && !OwnerWaits(r.ProvenWithin, all)
                      && r.MemGrowthNowMbPerMin >= GrowsMbPerMin && Pause.Since(r.Id) is null && StopOrder.Read(r.Id) is null && RoomFile.Read(r.Id) is not { AskedUtc: not null }
@@ -122,9 +132,18 @@ static class TakeBack
             }
             Watcher.Log("take-back", "paused", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute", true, s, now, r,
                 l => (l["heldMb"], l["growthMbPerMin"]) = (HeldMb(r), r.MemGrowthNowMbPerMin));
-            return;
+            return true;
         }
+        return false;
     }
+
+    /// <summary>
+    /// Whether this machine holds runs still when memory gets short: set to, with the gates that keep new work out meanwhile, a repository whose
+    /// runs it may hold, and samples to see which of them grows. Whether a single run can be held shows only when it is tried.
+    /// </summary>
+    internal static bool HoldsRuns(Config.Switches on) =>
+        OperatingSystem.IsLinux() && on is { TakeBack: Config.Switch.On, TakeBackPauses: true, Pressure: Config.Switch.On, Floor: Config.Switch.On, TakeBackRepos.Count: > 0 }
+        && on.Samples != Config.Switch.Off;
 
     /// <summary>Whether this machine may ever pause this run: it pauses, and the run is an agent's of a listed repository, as for the asking, also a build's or a lint's.</summary>
     internal static bool MayEverBePaused(RunRecord r, Config.Switches on) =>
@@ -180,7 +199,7 @@ static class TakeBack
         var first = shortage.LastUtc is null;
         shortage.LastUtc = now;
         // before another is asked: that one would need its two minutes too, and memory has been short for as long already
-        if (Choose(all.Where(r => MayBeStopped(r, all, s, shortage, switches)), [], left) is { } last && Stop(s, last, left, now)) return;
+        if (Choose(all.Where(r => MayBeStopped(r, all, s, shortage, switches)), [], left) is { } last && Stop(s, last, "memory is short here, and it did not give its room when asked", left, now)) return;
         if (Choose(all.Where(r => MayBeAsked(r, all, switches, now)), [], left) is not { } c)
         {
             if (first) Nobody("no run here may be asked for its room, or none follows its room file", true, s, all, left, now);
@@ -195,9 +214,8 @@ static class TakeBack
     }
 
     /// <summary>Orders the stop, the line in the stop log first. False when that line or the order could not be written: then nothing is stopped.</summary>
-    static bool Stop(PressureState s, Choice c, long shortMb, DateTime now)
+    static bool Stop(PressureState s, Choice c, string why, long shortMb, DateTime now)
     {
-        const string why = "memory is short here, and it did not give its room when asked";
         if (!StopOrder.Note(c.Run, "stopping", why, now, cap: true)) return false;
         try { StopOrder.Give(c.Run.Id, why); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -205,24 +223,45 @@ static class TakeBack
             StopOrder.Note(c.Run, "not stopped", "the order could not be written", now);
             return false;
         }
+        // nobody is asked or stopped before this one's room can have shown
+        s.Shortage!.StoppedUtc = s.Shortage.LastUtc = now;
         Watcher.Log("take-back", "stopped", why, true, s, now, c.Run, l => Describe(l, c, shortMb, now));
         return true;
+    }
+
+    /// <summary>
+    /// Stops one run at once where memory in use is over <see cref="StopLine"/>, also when nobody grows and so nobody was paused: the two minutes an
+    /// asked run has are more than the kernel may leave. One that stands still and frees enough goes first, for it gets nothing done meanwhile.
+    /// </summary>
+    static bool StopOne(PressureState s, IReadOnlyCollection<RunRecord> all, Config.Switches switches, DateTime now)
+    {
+        if (s.OverStopLineMb is not { } overMb || !StopsNow(s, switches)) return false;
+        var shortage = s.Shortage ??= new Shortage { SinceUtc = now };
+        if (now - shortage.StoppedUtc < AnswerTime) return false;
+        var may = all.Where(r => GoesOnWhereItWas(r, all, switches)).ToList();
+        // well below the line, not just under it: a small run would be stopped for nothing, and the next one after it
+        var left = Math.Max(overMb, ShortMb(s));
+        return (Choose(may.Where(r => s.Paused.Contains(r.Id) && HeldMb(r) >= left), [], left) ?? Choose(may, [], left)) is { } c && Stop(s, c, "memory here is almost full", left, now);
     }
 
     /// <summary>
     /// Whether it may be stopped now: it was asked in this shortage and gave no answer, and a process of it follows its room file still, for only
     /// such a command is known to go on where it was. Its tman can take it back into line, and it was stopped less than
     /// <see cref="StopOrder.Most"/> times. Only where shortage keeps the line shut (`pressure "on"`, `floor "on"`): else it comes back at once,
-    /// into the same shortage. And only while jobs wait on memory: a floor that closed foresees a minute of growth that mostly does not come, which is
+    /// into the same shortage. And only while jobs wait on memory, or it is almost full: a floor that closed foresees a minute of growth that mostly does not come, which is
     /// reason enough to ask and to start nothing, not to undo work.
     /// </summary>
     static bool MayBeStopped(RunRecord r, IReadOnlyCollection<RunRecord> all, PressureState s, Shortage shortage, Config.Switches on) =>
-        StopsNow(s, on) && shortage.Silent.Contains(r.Id) && MayEverBeAsked(r, on) && MayGiveWay(r) && !KeepsASlot(r) && !OwnerWaits(r.OuterId, all) && !OwnerWaits(r.ProvenWithin, all)
+        StopsNow(s, on) && shortage.Silent.Contains(r.Id) && GoesOnWhereItWas(r, all, on);
+
+    /// <summary>Whether a stop would cost it little and nobody else anything (<see cref="MayBeStopped"/> says why each).</summary>
+    static bool GoesOnWhereItWas(RunRecord r, IReadOnlyCollection<RunRecord> all, Config.Switches on) =>
+        MayEverBeAsked(r, on) && MayGiveWay(r) && !KeepsASlot(r) && !OwnerWaits(r.OuterId, all) && !OwnerWaits(r.ProvenWithin, all)
         && r.CanGoOnLater == true && (r.Stops ?? 0) < StopOrder.Most && StopOrder.Read(r.Id) is null && RoomFile.Follows(r);
 
     /// <summary>Whether memory is short enough, and this machine set, to stop a run for it (<see cref="MayBeStopped"/> says why). A pause that is over asks it too.</summary>
     internal static bool StopsNow(PressureState s, Config.Switches on) =>
-        s.Memory && on is { TakeBackStops: true, Pressure: Config.Switch.On, Floor: Config.Switch.On };
+        (s.Memory || s.OverStopLineMb is not null) && on is { TakeBackStops: true, Pressure: Config.Switch.On, Floor: Config.Switch.On };
 
     /// <summary>
     /// Gives every run that was asked its room again, whichever watcher asked it. A file that cannot be written now is found again

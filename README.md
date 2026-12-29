@@ -863,7 +863,8 @@ toward `max-time`. A runner says that it follows the file in `<id>.follows` besi
 
 `take-back "stop"` asks in the same way, and a run that still holds most of its room after 2 minutes is stopped, if `pressure` and `floor` are `on` and jobs here are waiting on memory; a floor that has closed only asks. The run does not end: its tman removes the containers
 labelled with it, takes its old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set, so that a runner that kept its results goes on from
-them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it. A run is stopped twice at most, and never while nothing in it follows the file.
+them. `max-time` counts all its starts together, without the waits, and no `queue-timeout` ends it.
+Once more than 96% of the memory is in use nobody is asked first: one such run is stopped at once, and another after 30 seconds if that was not enough. A run is stopped twice at most, and never while nothing in it follows the file.
 `~/.tman/stops.jsonl` has a line before each stop (`stopping`) and one with what came of it (`back in line`, `ended first`, `not stopped`).
 
 `take-back "pause"` does both, and before them it holds a run still (Linux, the kernel's `cgroup.freeze`): while memory is short, the run that still grows and has worked least, one at a look, a merge batch last. That ends its
@@ -884,11 +885,17 @@ use, and ten runs waited on an idle machine. `measured` judges a waiter by the r
 scheduler {
     measured "observe"     // off (the default) | observe | on
     measured-margin 0.1    // the share of the budget kept free beyond the prediction (0.02 to 0.5)
+    growth-reserve "off"   // off (the default), or a share of the budget (0.05) for the growth of all running work together, below
     young-charge "on"      // on (the default) | observe | off: what a run nothing predicts may still add, below
     young-charge-after 5m  // how long it runs before what it has shown counts (at least 1m)
     young-charge-k 2.5     // how many times the most it has needed so far it may still reach (1 to 10)
 }
 ```
+
+`growth-reserve 0.05` works only on Linux, with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples. Without it the room is what is free less all that every running job may still take, though they
+seldom take it at once. A machine that holds a job still when memory gets short needs less for a start now: one reserve for all of them, and a margin of 15% at least, so that nothing is started only to be held. Jobs in their
+first minute still count in full. It only ever adds room: where the whole growth is less, that is kept. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
+watcher says in `pressure.json` that this machine holds jobs; where no watcher says so, the whole growth is kept, whatever the file has.
 
 ```
 free memory = budget − memory in use − Σ what admitted work may still add − margin × budget

@@ -3142,7 +3142,7 @@ The room comes back in the look that finds the shortage over, before the line is
 **Built, and off: stop** (`take-back "stop"`; `StopOrder.cs`). It asks as above. A run that still holds most of its room after 2 min is stopped, before another is asked. What the text above did not say:
 
 - *Only where the line stays shut.* `pressure` and `floor` must be `on`: with gates that only observe, the stopped run comes back at once into the same shortage.
-- *Only while jobs wait on memory.* The floor closes on a forecast, a minute of growth, and the forecast mostly does not come true: on the 32-core machine it shut 67 times in a day,
+- *Only while jobs wait on memory,* or, since §23, while it is almost full. The floor closes on a forecast, a minute of growth, and the forecast mostly does not come true: on the 32-core machine it shut 67 times in a day,
   and in none of 91 closings over 43 h did use reach the limit within 2.5 min (23.6 of 26.8 GB at most; some of that because it shut). So a shut floor asks, which costs a wait, and starts nothing;
   a stop, which costs work, needs the shortage itself. A run that was asked early has had its 2 min by then and is stopped at once.
 - *Twice at most*, so that a run ends some day. In one that comes back nothing is counted from before: it is asked again before it is stopped again.
@@ -3332,19 +3332,33 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
 
 1. **Room is what is free now, less a reserve.** The reserve is the growth that can come before anything can be taken back: one look of the watcher where runs can be paused, 2 minutes where they can only be stopped, the
    whole growth where neither works. A run that has just started counts at what it is expected to need until it has shown what it takes. A booking is that expectation and the ceiling of a run, no longer a claim on room.
-   (Replaces the sum of growth still to come in §7; T1.)
+   (Replaces the sum of growth still to come in §7; T1.) *Where* means the machine, not the run: CI jobs and the user's own runs are never taken back, and are covered by the same reserve, for something else is. (`growth-reserve`,
+   beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
 2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after
    5 minutes paused, it is stopped, keeps what it proved, and is back at its old place with a larger booking; over the stop line with nobody paused or growing, one run is stopped all the same. The last clause is new:
-   without it a machine full of runs that no longer grow stays over its memory. While a run is paused the machine takes nothing new (INV-T1).
+   without it a machine full of runs that no longer grow stays over its memory. (Built: `TakeBack.StopOne`, at 96% of the memory in use, one run at a time and 30 s apart, first one that stands still, if it frees enough; only a run that
+   goes on where it was, and as every stop only with `take-back "stop"` or `"pause"`.) While a run is paused the machine takes nothing new (INV-T1).
 3. **One line for the fleet.** A run has a place by the time it joined, and keeps it wherever it goes. The line gives the order and nothing else: whether a run starts on a machine is decided by that machine's own tman, from
    its own state. Of the machines with room it gets the one where it ends first.
 4. **One machine at a time is kept free for a large run.** A run that has waited past its time has the machine on which it can start first kept for it: what is expected to end before that may still start there. Everything
    else runs on the others. A machine is kept only if the run fits there once all that ends has ended.
 5. **A run that has outgrown every machine ends with that reason.** It is not put back in line, where it would wait for ever and keep a machine free for nothing.
+   (On one machine nobody waits for ever: a run larger than its queue starts there alone, and one stopped twice stays. So tman ends none for it, which would end runs that could finish; it is the fleet line's to ask
+   whether any machine is large enough.)
 6. **Public work may go to GitHub's machines** when it has waited longer than a start there takes (§21.3 has the limits; they stay).
 7. **Who only waits holds nothing.** An agent whose run is in line or running holds no agent slot; its run has room of its own.
+   tman says no more for it than it does: `list --json` names the process that waits for a run (`runnerPid`), its agent's session, whether anybody waits at all (`detached`) and the run's state. Whether the agent
+   does anything beside that wait only its terminal's keeper can see, so the judgement is BeagleTerm's.
 
 *Tried and left out.* After a stop, keeping the larger reserve and judging newcomers at their whole need: for 15 minutes it changes nothing that can be told from chance, for 60 it nearly doubles the waiting.
+
+*Tried and left out: the whole growth of what is never taken back.* Keeping it for CI jobs and holds beside the reserve is no safer (0 to 5 looks over a machine's memory, with it and without) and costs most of the gain: 67 h of waiting against 29 as
+recorded, 114 to 169 against 43 to 44 with sizes wrong, about 5,000 against 466 to 587 at twice the work.
+
+*Tried and left out: two lower limits of the reserve.* The largest single growth (a limit of T1, §21, which this replaces): 4 to 12% more waiting, 44 to 77% more at twice the work. A CI job whole for its first 10 minutes: 1.8 to 6 times
+the waiting. Neither is safer: a machine is over its memory in 0 to 2 looks without them, and in 0 to 33 with them.
+
+*Not built yet: judging a newcomer at 0.6 of its expected peak,* as the replay does. tman judges it at the whole. Replayed: 35 h against 29 as recorded, 53 to 59 against 43 to 44 with sizes wrong, about 1,000 against 466 to 587 at twice the work.
 
 *Tried and left out: turns between agents.* Each further waiting run of one agent stands as if it had joined 30 to 180 s after that agent's last, and a machine is kept only for the first of them. The case: 28 December, one agent joins 25 runs of
 4 cores and 4 GB within 20 minutes. Replayed with four such floods, turns change nothing that can be told from chance, also at twice the load. What helps is the rest of the design: of the runs that join in the two hours after a flood began, one in ten waits
