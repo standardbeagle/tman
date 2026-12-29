@@ -56,7 +56,10 @@ const adopt = (): Block[] => [
       "test for before they do anything.",
   ),
   code(
-    `npm install -g @standardbeagle/tman   # or the install.sh one-liner
+    `# Linux and macOS
+curl -fsSL https://raw.githubusercontent.com/standardbeagle/tman/main/install.sh | sh
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex
 
 cd your-project
 tman init --shims --gitignore`,
