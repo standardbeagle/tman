@@ -93,6 +93,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run that waited long for a slot of its second queue gets it in turn.** With `--also-queue`, later runs of the same main queue that needed the same slot took it whenever the older one still lacked cores or memory.
+  Past `backfill-until`, its time in wait for the slot included, only a run that ends before it could start goes first. Runs that need no such slot pass as before.
 - **Work that grows fast as it starts no longer shuts the memory floor with half the memory free.** A run's growth was carried on for a whole minute. It now goes no further than the largest of its
   booking, its predicted peak and what it has needed already, until the run needs nine tenths of that. Real-use starts (`measured`) charge it the same way.
 - **On a computer that WSL and Windows share, a short dip in the other side's load is no longer room for a start past the booked cores.** Such a start has to fit what the busiest moment of the last 75 seconds left;
