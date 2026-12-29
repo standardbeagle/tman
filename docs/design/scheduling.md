@@ -3357,6 +3357,8 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
    its own state. Of the machines with room it gets the one where it ends first.
 4. **One machine at a time is kept free for a large run.** A run that has waited past its time has the machine on which it can start first kept for it: what is expected to end before that may still start there. Everything
    else runs on the others. A machine is kept only if the run fits there once all that ends has ended.
+   While it waits there it still starts on another machine that has the room for it first, before any younger run, and the kept one is free with that.
+   It moves for room only, never for a place in another line.
 5. **A run that has outgrown every machine ends with that reason.** It is not put back in line, where it would wait for ever and keep a machine free for nothing.
    (On one machine nobody waits for ever: a run larger than its queue starts there alone, and one stopped twice stays. So tman ends none for it, which would end runs that could finish; it is the fleet line's to ask
    whether any machine is large enough.)

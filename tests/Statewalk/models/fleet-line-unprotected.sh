@@ -55,4 +55,9 @@ variant kept-for-ever kept-only-while-it-is-waited-for \
   'effect machine="RoomA" from="Free" to="Large"
             effect machine="Keep" from="KeepsA" to="Nothing"' \
   'effect machine="RoomA" from="Free" to="Large"'
+# the same when it starts on the other machine
+variant kept-for-one-that-left kept-only-while-it-is-waited-for \
+  'effect machine="RoomB" from="Free" to="Large"
+            effect machine="Keep" from="KeepsA" to="Nothing"' \
+  'effect machine="RoomB" from="Free" to="Large"'
 exit $failed
