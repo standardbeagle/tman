@@ -1031,7 +1031,10 @@ public static class Admission
                     bool StandsInTheWayOf(RunRecord? w) => w is not null
                         && (StartsOf(candidate, w, admitted, outside, queue, now, measuredStart) is { Alone: not null, Kept: false }
                             || StartReachable(w) && !Admission.StartReachable(w, queue, [.. admitted, candidate], outside, before: candidate));
-                    var drainers = earlier.Where(o => Drains(o) || measured is not null && !ownWork && IsJobHold(o)).ToList();
+                    // the runs whose turn it is at a slot this one would take from them (SlotTurn). Holds take no part, and work of an admitted run waits for no turn
+                    var losesSlot = ownWork || candidate.Hold || candidate.AlsoQueues is not { Count: > 0 } ? []
+                        : LoseASlotTo(candidate, earlier.Where(o => !o.Hold && (Drains(o) || SlotTurn(o, queue, now))).ToList(), all);
+                    var drainers = earlier.Where(o => Drains(o) || measured is not null && !ownWork && IsJobHold(o) || losesSlot.Contains(o)).ToList();
                     // whoever drains behind it: the loop below asks only for those
                     if (candidate.Service && !drainers.Contains(first) && (StandsInTheWayOf(first) || StandsInTheWayOf(AtFewestCores(first, queue)))) return false;
                     if (drainers.Count > 0)
@@ -1042,7 +1045,8 @@ public static class Admission
                             // where the cutoff holds (recorded only by default), from it on only a run that fits beside it passes, whatever its history says (S2)
                             var inTime = ownWork || EndsByTheCutoff(candidate, d, now);
                             var endsFirst = inTime && BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
-                            if (!endsFirst && !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart)) return RefusedFor(d);
+                            // beside it in cores and memory is not beside it when both need the last slot of another queue
+                            if (!endsFirst && (losesSlot.Contains(d) || !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart))) return RefusedFor(d);
                             // it may start sooner at fewer cores than it asked for, and that start is kept as well (AtFewestCores)
                             var fewest = AtFewestCores(d, queue);
                             if (fewest is not null)
@@ -1396,9 +1400,38 @@ public static class Admission
             if (run.AlsoFreeUtc is not { } free) return TimeSpan.Zero;
             (at, before) = (free, TimeSpan.FromSeconds(run.AlsoLineSeconds ?? 0));
         }
-        var waited = before + (now - at);
+        return LessHeld(run, before + (now - at), at, now);
+    }
+
+    /// <summary><paramref name="waited"/> without the time since <paramref name="at"/> in which a gate held <paramref name="run"/>.</summary>
+    static TimeSpan LessHeld(RunRecord run, TimeSpan waited, DateTime at, DateTime now) =>
         // the file is read only for a run that would be starving by the plain clock
-        return waited >= StarvationBound && PressureState.Lately() is { } s && s.Reaches(run) ? waited - s.HeldSince(at, now) : waited;
+        waited >= StarvationBound && PressureState.Lately() is { } s && s.Reaches(run) ? waited - s.HeldSince(at, now) : waited;
+
+    /// <summary>
+    /// Whether <paramref name="run"/>, which also waits for a slot of another queue, has its turn at that slot: its whole wait, the time the
+    /// slot was taken included, is past <c>backfill-until</c>. Its own line does not count that time (<see cref="InLine"/>), so that it holds
+    /// back nobody it does not compete with. Asked of runs of one main queue; holds take no part. Until this rule whoever
+    /// fitted took the slot first (2026-12-29: 22 minutes in wait for it, then passed twice in 20 seconds). Model: tests/Statewalk/models/slot-turn.kdl.
+    /// </summary>
+    static bool SlotTurn(RunRecord run, NamedQueue queue, DateTime now) =>
+        run is { AdmittedUtc: null, AlsoQueues.Count: > 0, QueuedUtc: { } at } && LessHeld(run, now - at, at, now) >= BackfillUntil(queue);
+
+    /// <summary>
+    /// Those of <paramref name="turns"/> that need a slot of a queue <paramref name="candidate"/> also books, where that queue has too few left
+    /// for all of them once it is admitted.
+    /// </summary>
+    static List<RunRecord> LoseASlotTo(RunRecord candidate, List<RunRecord> turns, IReadOnlyCollection<RunRecord> all)
+    {
+        List<RunRecord> lose = [];
+        foreach (var wanted in candidate.AlsoQueues ?? [])
+        {
+            int Needs(RunRecord o) => o.AlsoQueues?.Where(q => q.Name == wanted.Name).Sum(q => q.Slots) ?? 0;
+            var need = turns.Where(o => Needs(o) > 0).ToList();
+            if (need.Count > 0 && Config.MachineQueues().FirstOrDefault(q => q.Name == wanted.Name) is { Slots: { } slots }
+                && slots - AdmittedRuns(wanted.Name, all).Sum(r => r.AdmittedSlots ?? 0) < wanted.Slots + need.Sum(Needs)) lose.AddRange(need);
+        }
+        return lose;
     }
 
     /// <summary>
