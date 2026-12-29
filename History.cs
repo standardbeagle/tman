@@ -34,6 +34,11 @@ public static class History
     /// that runs them all (fleet-run sets it on test and e2e runs). Its predictions learn only from runs alike (<see cref="FocusOf"/>).
     /// </summary>
     public const string FocusLabel = "size.focus";
+    /// <summary>
+    /// A word of the project's own, any, for a change after which its work needs less memory. The project sets it on its runs in the same commit
+    /// as the change, so a checkout from before does not have it. See <see cref="SinceTheChange"/>.
+    /// </summary>
+    public const string SinceLabel = "size.since";
     /// <summary>Test projects (or test packages) the change touches.</summary>
     public const string ChangeTests = "chg.tests";
     /// <summary>"1" when the change touches nothing but documentation.</summary>
@@ -45,6 +50,8 @@ public static class History
 
     public const int Depth = 32;
     public const int MaxKeys = 2000;
+    /// <summary>Runs with one <see cref="SinceLabel"/> that ended well before those with it alone size the next.</summary>
+    public const int SinceRuns = 5;
     public static readonly TimeSpan KeyTtl = TimeSpan.FromDays(30);
     /// <summary>Runs a key needs before its own history predicts; below that, the repository's pooled runs do.</summary>
     public const int MinRuns = 3;
@@ -116,6 +123,8 @@ public static class History
         public string? Repo { get; set; }
         /// <summary>True when it ran a filtered part of a suite, false when it ran all of it (<see cref="FocusOf"/>); null when not known (filed before 0.28).</summary>
         public bool? Focused { get; set; }
+        /// <summary>Its <see cref="SinceLabel"/>; null without one.</summary>
+        public string? Since { get; set; }
 
         /// <summary>
         /// The cores it was held to, and those it was predicted at, when it was admitted at fewer (<see cref="Admission.CoreCapped"/>); null
@@ -186,6 +195,23 @@ public static class History
         var alike = entries.Where(e => f ? e.Focused == true : e.Focused != true).ToList();
         return f && sameShape && alike.Count < MinRuns ? entries.Where(e => e.Focused != false).ToList() : alike;
     }
+
+    /// <summary>
+    /// Of the runs of one command, those a run with this <see cref="SinceLabel"/> learns from: the ones with the same word once
+    /// <see cref="SinceRuns"/> of them ended well (a run that failed may have stopped long before its peak), and every one until then. Otherwise the
+    /// peaks from before a fix size the work until newer runs have pushed them out. A run without a word is from before the change, or of a project
+    /// that names none: it learns from runs without one, or the smaller new ones would size a branch that does not have the fix (<see cref="Predict"/>
+    /// says what it does where too few are left).
+    /// </summary>
+    internal static List<Entry> SinceTheChange(List<Entry> entries, IReadOnlyDictionary<string, string>? labels)
+    {
+        var since = SinceOf(labels);
+        var same = entries.Where(e => e.Since == since).ToList();
+        return since is null || same.Count(e => e.ExitCode == 0) >= SinceRuns ? same : entries;
+    }
+
+    static string? SinceOf(IReadOnlyDictionary<string, string>? labels) =>
+        labels is not null && labels.TryGetValue(SinceLabel, out var s) && s.Length > 0 ? s : null;
 
     /// <summary>A run's predicted cost and where it came from.</summary>
     public sealed class Prediction
@@ -387,6 +413,7 @@ public static class History
             ArgShape = WorkIdentity.FiledShape(WorkIdentity.ArgShape(r.Command, r.Args, scope)),
             Repo = PoolOf(key) is null ? WorkIdentity.RepoOf(scope) : null,
             Focused = FocusOf(r.Labels, r),
+            Since = SinceOf(r.Labels),
             CappedCores = r.CappedFromCores is null ? null : r.AdmittedCores,
             CappedFromCores = r.CappedFromCores,
         };
@@ -557,9 +584,31 @@ public static class History
     /// </param>
     public static Prediction? Predict(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run = null)
     {
+        var (passedOver, needed) = (false, 0L);
+        var p = PredictFrom(labels, group, run, runs =>
+        {
+            var same = SinceTheChange(runs, labels);
+            if (SinceOf(labels) is null && same.Count < runs.Count)
+            {
+                passedOver = true;
+                needed = Math.Max(needed, same.Select(e => e.PeakMemMb).DefaultIfEmpty().Max());
+            }
+            return same;
+        });
+        if (!passedOver || p is { Source: "key" or "shape" or "work" }) return p;
+        // a checkout from before the change, with under MinRuns of its own kind left: the runs since are smaller, but they are of this command, and
+        // say more than other commands or none do. Where that is less than its own kind needed, the higher of the two answers stands
+        var every = PredictFrom(labels, group, run, runs => runs);
+        return every is null || p is not null && every.MemMb < needed * MemHeadroom && p.MemMb > every.MemMb ? p : every;
+    }
+
+    /// <param name="learnFrom">Of the runs of this command, the ones to learn from.</param>
+    static Prediction? PredictFrom(IReadOnlyDictionary<string, string>? labels, string? group, RunRecord? run, Func<List<Entry>, List<Entry>> learnFrom)
+    {
         var key = KeyFor(labels, group);
         var focus = FocusOf(labels, run);
-        var entries = Alike(KeyRuns(key), focus, sameShape: true);
+        List<Entry> Same(List<Entry> runs) => learnFrom(Alike(runs, focus, sameShape: true));
+        var entries = Same(KeyRuns(key));
         var source = "key";
         List<Entry> own = [];
         string? program = null;
@@ -570,7 +619,7 @@ public static class History
             if (!Directory.Exists(Dir)) return null;
             if (PoolOf(key) is { } pool)
             {
-                entries = Alike(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"), focus, sameShape: true);
+                entries = Same(ReadGlob($"{Hash(pool)}-{Hash(ShapeOf(key)!)}-*.jsonl"));
                 source = "shape";
                 // a command new to this machine: the repository's runs of the same program and first word ("go vet" for
                 // "go vet ./internal/mocks"), before all of its runs of that program (build3/beagle-ab, 2026-12-17..20: a new run name
@@ -601,7 +650,7 @@ public static class History
                 var programs = ReadGlob(RepoPoolOf(repo) + "-*.jsonl", e => e.ArgShape is { } s && WorkIdentity.ProgramOf(s) == program);
                 var mine = Alike(programs, focus);
                 own = entries;
-                entries = Alike(programs.Where(e => e.ArgShape == filed).ToList(), focus, sameShape: true);
+                entries = Same(programs.Where(e => e.ArgShape == filed).ToList());
                 source = "work";
                 if (entries.Count < MinRuns)
                 {
@@ -691,6 +740,7 @@ public static class History
             "stem" => $"{entries.Count} runs of the repository's `{(program ?? "").Replace('_', ' ')}` commands (this command has under {MinRuns})",
             _ => $"{entries.Count} pooled runs of the repository's {program ?? ProgramOf(key)} commands (this command has under {MinRuns})",
         };
+        if (!pooled && entries[0].Since is { } word && entries.All(e => e.Since == word)) from += $" since \"{word}\"";
         var peakIs = pooled && ownPeak > p90Peak ? $"highest peak {g(peak)} of this command's {own!.Count} runs (over the p90 of {from})"
             : !pooled && latestPeak > p90Peak ? $"latest run's peak {g(peak)} (over the p90 peak {g(p90Peak)} of {from})"
             : $"p90 peak {g(peak)} of {from}";
