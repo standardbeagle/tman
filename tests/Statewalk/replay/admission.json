@@ -21,7 +21,7 @@
    "rooms": null,
    "guard": {
     "full": {
-     "why": "memory in use and still growing would not fit in a minute",
+     "why": "memory in use and still growing would soon not fit",
      "expectedMb": 10210,
      "limitMb": 9852,
      "bookedMb": 8864,
@@ -396,7 +396,7 @@
    },
    "guard": {
     "full": {
-     "why": "memory in use and still growing would not fit in a minute",
+     "why": "memory in use and still growing would soon not fit",
      "expectedMb": 28312,
      "limitMb": 27172,
      "bookedMb": 26272,
