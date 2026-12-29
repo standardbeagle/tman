@@ -154,6 +154,124 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(5376, History.Predict(Work("dotnet test x"), "g")!.MemMb);
     }
 
+    static Dictionary<string, string> Since(string? word, string name = "t")
+    {
+        var l = Named(Work(), name);
+        if (word is not null) l["size.since"] = word;
+        return l;
+    }
+
+    [Fact]
+    public void FromTheFifthRunSinceAChange_OnlyThoseSizeTheNext_AndOneThatNeedsMoreRaisesItAtOnce()
+    {
+        for (var i = 0; i < 10; i++) History.Record(Finished(Since(null), 8000, 400, 100));
+        for (var i = 0; i < 4; i++) History.Record(Finished(Since("smaller-pages"), 3000, 400, 100));
+        for (var i = 0; i < 5; i++)   // stopped in the build: they say nothing of the peak
+        {
+            var broken = Finished(Since("smaller-pages"), 600, 40, 10);
+            broken.ExitCode = 1;
+            History.Record(broken);
+        }
+        Assert.Equal(8960, History.Predict(Since("smaller-pages"), "g")!.MemMb);   // 8000 x 1.1 = 8800 -> 8960: four say too little
+        History.Record(Finished(Since("smaller-pages"), 3000, 400, 100));
+        var p = History.Predict(Since("smaller-pages"), "g")!;
+        Assert.Equal((3328, 10), (p.MemMb, p.Runs));   // 3000 x 1.1 = 3300 -> 3328; what failed counts as it always did, once there are five
+        Assert.Contains("10 runs of this work since \"smaller-pages\"", p.Why);
+        Assert.Equal(8960, History.Predict(Since("another"), "g")!.MemMb);   // a new word starts its own count
+
+        History.Record(Finished(Since("smaller-pages"), 5000, 400, 100));
+        Assert.Equal(5632, History.Predict(Since("smaller-pages"), "g")!.MemMb);   // 5000 x 1.1 = 5500 -> 5632
+    }
+
+    [Fact]
+    public void ACheckoutFromBeforeTheChange_IsNotSizedByTheRunsSince()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Since(null), 8000, 400, 100));
+        for (var i = 0; i < 28; i++) History.Record(Finished(Since("smaller-pages"), 3000, 400, 100));
+        Assert.Equal(8960, History.Predict(Since(null), "g")!.MemMb);   // with all 31 the p90 and the latest are both 3000
+    }
+
+    [Fact]
+    public void ACheckoutFromBeforeTheChange_WhoseNameRanMostlyTheNewOne_LooksToOtherNames()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Since(null, "other" + i), 8000, 400, 100));
+        for (var i = 0; i < 2; i++) History.Record(Finished(Since(null, "mine"), 7000, 400, 100));
+        for (var i = 0; i < 30; i++) History.Record(Finished(Since("smaller-pages", "mine"), 3000, 400, 100));
+        var p = History.Predict(Since(null, "mine"), "g")!;
+        Assert.Equal(("shape", 5, 8960), (p.Source, p.Runs, p.MemMb));
+    }
+
+    [Fact]
+    public void ANewNameLearnsFromTheRunsSinceTheChange_AndANameWithOlderRunsOnlyFromItsOwn()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Since(null, "mine"), 8000, 400, 100));
+        for (var i = 0; i < 5; i++) History.Record(Finished(Since("smaller-pages", "agent" + i), 3000, 400, 100));
+        var fresh = History.Predict(Since("smaller-pages", "fresh"), "g")!;
+        Assert.Equal(("shape", 5, 3328), (fresh.Source, fresh.Runs, fresh.MemMb));
+        Assert.Equal(8960, History.Predict(Since(null, "fresh"), "g")!.MemMb);
+        // the same command can be a small part of the suite under another name: it does not replace what this name needed
+        Assert.Equal(8960, History.Predict(Since("smaller-pages", "mine"), "g")!.MemMb);
+    }
+
+    [Fact]
+    public void AFullSuiteIsNotSizedByFilteredRunsSinceTheChange()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Focus(Since(null), "full"), 8000, 400, 100));
+        for (var i = 0; i < 5; i++) History.Record(Finished(Focus(Since("smaller-pages"), "filtered"), 600, 400, 100));
+        var full = History.Predict(Focus(Since("smaller-pages"), "full"), "g")!;
+        Assert.Equal(("key", 8960), (full.Source, full.MemMb));
+        Assert.Equal(768, History.Predict(Focus(Since("smaller-pages"), "filtered"), "g")!.MemMb);
+    }
+
+    [Theory]
+    [InlineData(0, 4352)]   // 3900 x 1.1 = 4290 -> 4352, as before the word: not the 1280 of the builds
+    [InlineData(2, 8192)]   // 7300 x 1.1 = 8030 -> 8192: what its own kind needed
+    public void ACheckoutFromBeforeTheChange_WithTooFewRunsOfItsKind_IsNotSizedByOtherCommands(int ofItsKind, long memMb)
+    {
+        static Dictionary<string, string> Suite(string? word)
+        {
+            var l = Work("dotnet test");
+            if (word is not null) l["size.since"] = word;
+            return l;
+        }
+        for (var i = 0; i < 30; i++) History.Record(Finished(Work("dotnet build"), 1000, 400, 100));
+        for (var i = 0; i < ofItsKind; i++) History.Record(Finished(Suite(null), 7300, 400, 100));
+        for (var i = 0; i < 25; i++) History.Record(Finished(Suite("smaller-pages"), 3900, 400, 100));   // so many that the p90 of all is theirs
+        Assert.Equal(memMb, History.Predict(Suite(null), "g")!.MemMb);
+    }
+
+    [Fact]
+    public void ACheckoutFromBeforeTheChange_WhoseOwnRunIsOutOfThePool_IsNotSizedByOtherCommands()
+    {
+        static Dictionary<string, string> Suite(string name, string? word)
+        {
+            var l = Named(Work("dotnet test"), name);
+            if (word is not null) l["size.since"] = word;
+            return l;
+        }
+        History.Record(Finished(Suite("mine", null), 7300, 400, 100));
+        for (var i = 0; i < 9; i++) History.Record(Finished(Suite("mine", "smaller-pages"), 3900, 400, 100));
+        for (var i = 0; i < 128; i++) History.Record(Finished(Suite("other" + i % 4, "smaller-pages"), 3900, 400, 100));
+        for (var i = 0; i < 120; i++) History.Record(Finished(Named(Work("dotnet build"), "build" + i % 4), 1000, 400, 100));
+        Assert.Equal(4352, History.Predict(Suite("mine", null), "g")!.MemMb);   // as before the word; the builds alone say 1280
+    }
+
+    [Fact]
+    public void ACheckoutFromBeforeTheChange_WithOnlyTwoRunsSinceIt_IsSizedByThose()
+    {
+        for (var i = 0; i < 2; i++) History.Record(Finished(Since("smaller-pages"), 3900, 400, 100));
+        var p = History.Predict(Since(null), "g")!;
+        Assert.Equal(("few", 5120), (p.Source, p.MemMb));   // 3900 x 1.25 = 4875 -> 5120, as before the word
+    }
+
+    [Fact]
+    public void AnEmptyWordIsNone()
+    {
+        for (var i = 0; i < 3; i++) History.Record(Finished(Since(""), 8000, 400, 100));
+        for (var i = 0; i < 28; i++) History.Record(Finished(Since("smaller-pages"), 3000, 400, 100));
+        Assert.Equal(8960, History.Predict(Since(null), "g")!.MemMb);
+    }
+
     static Dictionary<string, string> Named(Dictionary<string, string> l, string name) { l[History.FamilyLabel] = name; return l; }
 
     /// <summary>Rewrites every history line without its "focused" field, as tman 0.27 filed them.</summary>

@@ -35,14 +35,24 @@ public sealed class SizingTests : IDisposable
     }
 
     /// <summary>One run from admission to its history; returns what it booked and what it was sized at.</summary>
-    static (long Booked, long? Sized) Run(long need, bool clean = true, long? cache = 0, long? project = null, string family = "a", string? kind = null)
+    static (long Booked, long? Sized) Run(long need, bool clean = true, long? cache = 0, long? project = null, string family = "a", string? kind = null, string? since = null)
     {
         var r = NewRun(family, kind);
+        if (since is not null) r.Labels!["size.since"] = since;
         var booked = Sizing.Apply(r, Asked, project).MemMb;
         (r.PeakMemMb, r.WallSeconds, r.CpuSeconds, r.HeartbeatUtc) = (need, 10, 10, DateTime.UtcNow);
         (r.MemNeedMb, r.MemClean, r.ActiveCacheMb) = (need, clean, cache);
         History.Record(r);
         return (booked, r.SizedMemMb);
+    }
+
+    [Fact]
+    public void ARunFromBeforeAChange_IsNotCutToWhatTheRunsSinceNeeded()
+    {
+        Switch("on");
+        for (var i = 0; i < 6; i++) Run(2000, since: "smaller-pages");
+        Assert.Equal(2560, Run(2000, since: "smaller-pages").Booked);   // 2000 x 1.25, to 64 MB
+        Assert.Equal(8192, Run(7000).Booked);
     }
 
     [Fact]
