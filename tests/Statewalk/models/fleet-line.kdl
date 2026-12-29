@@ -12,6 +12,7 @@
 //   a line that survives the hub's restart still knows what it gave
 //   a large run past its time has ONE machine kept for it, and small runs start there only if they end before it can start
 //   only one machine is kept at a time, so the small ones always have another to run on
+//   the large run a machine is kept for starts on another that has the room first, and the kept one is free with that
 // Not modelled: which of several free machines is taken, how long a gift lasts, the room itself, and the owner's own death (tman ends the
 // waiter whose owner is gone, run.kdl).
 model "fleet-line"
@@ -157,6 +158,7 @@ machine "RoomB" {
     state "Free" initial=#true terminal=#true
     state "Taken" terminal=#true
     state "Small" terminal=#true
+    state "Large" terminal=#true observe="b runs"
     instance "bRoom"
     action "smallStartsOnB" environment=#true {
         requires "not (keep is KeepsBoth)"
@@ -173,6 +175,7 @@ machine "Large" {
     state "Waits" initial=#true
     state "Overdue" observe="past its time: a machine is kept for it"
     state "Runs"
+    state "RunsOnB"
     state "Done" terminal=#true
     instance "b"
     action "waitsTooLong" environment=#true {
@@ -192,9 +195,20 @@ machine "Large" {
         }
         roles "pass"
     }
+    action "largeStartsOnTheOther" description="B has the room for it before A is empty: it leaves A's line, and A is kept no more" {
+        requires "bRoom is Free and not (r is GivenB)"
+        move from="Overdue" to="RunsOnB" {
+            effect machine="RoomB" from="Free" to="Large"
+            effect machine="Keep" from="KeepsA" to="Nothing"
+        }
+        roles "pass"
+    }
     action "largeEnds" environment=#true {
         move from="Runs" to="Done" {
             effect machine="RoomA" from="Large" to="Free"
+        }
+        move from="RunsOnB" to="Done" {
+            effect machine="RoomB" from="Large" to="Free"
         }
         roles "work"
     }
