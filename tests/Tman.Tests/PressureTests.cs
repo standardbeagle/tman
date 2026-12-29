@@ -91,6 +91,17 @@ public class PressureTests : IDisposable
     }
 
     [Fact]
+    public void SwitchingMuch_IsTroubleOnlyWhileMostCpusAreBusy()
+    {
+        Assert.False(new Side(6).Run(120, queue: 16, switches: 9000, busy: 3.6).Judge.Cpu);
+        Assert.True(new Side(6).Run(60, queue: 16, switches: 9000, busy: 4.5).Judge.Cpu);
+        // the crowd has left and light work that talks a lot is what remains: over within a minute and the time it takes to see it
+        var s = new Side(6).Run(60, queue: 16, switches: 9000, busy: 4.5);
+        Assert.True(s.Run(120, queue: 16, switches: 9000, busy: 3.6).Judge.Cpu);
+        Assert.False(s.Run(75, queue: 16, switches: 9000, busy: 2.4).Judge.Cpu);
+    }
+
+    [Fact]
     public void WindowsPageReads_AreComparedWithWhatIsUsualThere_AndNothingIsJudgedBeforeThatIsKnown()
     {
         Assert.True(new Side(8).Run(60, reads: 900).Judge.Memory);
