@@ -671,6 +671,7 @@ public class PressureTests : IDisposable
 
     [Theory]
     [InlineData(13)]
+    [InlineData(30)]    // the large one fits the bookings, and only the memory that run holds keeps it waiting
     public void WorkOfAnAdmittedRun_StartsAheadOfALargeRunThatWaitedLong(int bookGb) => WithThreeGbFree(() =>
     {
         Working(9000);     // may wait for it, and the overdue one waits for the memory of both
