@@ -209,8 +209,8 @@ public class PressureTests : IDisposable
         Assert.Equal(1000, Watcher.Expected(1000, [Run(600, 8000, 500, 0), Run(600, 12_000, 0, 0, hold: true)], T0));
         Assert.Equal(1300, Watcher.Expected(1000, [Run(600, 8000, 500, 300), Run(600, 8000, 500, -900)], T0));
         Assert.Equal(1000 + 7500, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0));
-        // with one reserve for the growth of all, only what is seen to grow
-        Assert.Equal(1000 + 60, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0, sharedGrowth: true));
+        // with one reserve for the growth of all, only what is seen to grow, half a minute on
+        Assert.Equal(1000 + 30, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0, sharedGrowth: true));
     }
 
     [Theory]
@@ -232,8 +232,23 @@ public class PressureTests : IDisposable
             MemGrowthNowMbPerMin = growth, Prediction = predicted > 0 ? new History.Prediction { MemMb = predicted } : null,
         };
         Assert.Equal(1000 + adds, Watcher.Expected(1000, [r], T0));
-        Assert.Equal(1000 + adds, Watcher.Expected(1000, [r], T0, sharedGrowth: true));
         Assert.Equal(adds, Measured.GrowthMb(r));
+    }
+
+    [Theory]
+    // needs now, growth in MB/min, what the forecast adds: booked 3000
+    [InlineData(500, 1000, 500)]
+    [InlineData(500, 4000, 2000)]
+    [InlineData(500, 9000, 2500)]    // still no further than its booking
+    [InlineData(2700, 6000, 3000)]   // near its booking: its whole growth
+    public void WhereARunCanBeHeld_AGrowthIsCarriedOnForHalfAMinute(long need, double growth, long adds)
+    {
+        var r = new RunRecord
+        {
+            Id = "g", Command = "x", Args = [], State = RunState.Running, AdmittedUtc = T0.AddMinutes(-10), AdmittedMemMb = 3000, MemNeedNowMb = need,
+            MemGrowthNowMbPerMin = growth,
+        };
+        Assert.Equal(1000 + adds, Watcher.Expected(1000, [r], T0, sharedGrowth: true));
     }
 
     [Theory]

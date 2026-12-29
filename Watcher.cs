@@ -85,10 +85,10 @@ public sealed class PressureState
     public bool Cpu { get; set; }
     /// <summary>Closed for pressure, here or where it is shared with the other side of this computer.</summary>
     public Gate Pressure { get; set; } = new();
-    /// <summary>Closed because memory in use, a minute from now, would not fit.</summary>
+    /// <summary>Closed because memory in use would soon not fit (<see cref="Watcher.Expected"/>).</summary>
     public Gate Floor { get; set; } = new();
     public PressureReading? Reading { get; set; }
-    /// <summary>Memory in use with a minute of every run's growth added, and what it may reach; MB.</summary>
+    /// <summary>Memory in use with every run's coming growth added (<see cref="Watcher.Expected"/>), and what it may reach; MB.</summary>
     public long? ExpectedMb { get; set; }
     public long? LimitMb { get; set; }
     /// <summary>How far the memory in use now is over <see cref="TakeBack.StopLine"/>, MB; null where it is not.</summary>
@@ -278,7 +278,7 @@ internal partial class PressureJson : JsonSerializerContext;
 /// </para>
 /// <para>
 /// THE FLOOR needs no stall to have happened: it closes when the memory in use, with a minute of every run's present
-/// growth added (<see cref="Measured.GrowthMb"/>), would pass what the side may reach. A run admitted less than a minute ago counts at its booking if
+/// growth added, half a minute where a run can be held still (<see cref="Measured.GrowthMb"/>), would pass what the side may reach. A run admitted less than a minute ago counts at its booking if
 /// that is more, as it has not had time to take it. Everything else counts at what it uses, bookings included: a hold
 /// that books 12 GB for a job using 2 is 2.
 /// </para>
@@ -289,6 +289,12 @@ public sealed class Watcher : IDisposable
     static readonly TimeSpan ConfigEvery = TimeSpan.FromSeconds(15), SaveUsualEvery = TimeSpan.FromMinutes(5);
     /// <summary>How far ahead the floor looks, and how long a new run is counted at its booking.</summary>
     internal static readonly TimeSpan Ahead = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The same where one reserve is kept for the growth of all: a growth is ended there within seconds by holding a run still. In 73 minutes of
+    /// one runner (2026-12-29) a minute ahead shut the floor three times and never rightly, half a minute not once.
+    /// </summary>
+    internal static readonly TimeSpan AheadWhereRunsAreHeld = TimeSpan.FromSeconds(30);
     /// <summary>The share of a side's memory its use may reach when no larger user reserve is declared.</summary>
     internal const double LimitShare = 0.95;
     const int SpansKept = 64;
@@ -438,7 +444,7 @@ public sealed class Watcher : IDisposable
             Log(name, what, g.Why ?? $"after {Canon.Duration(now - (since ?? now))}", g.Enforced, s, now);
         }
         Move(s.Pressure, "pressure", memory ?? cpu, memory is null, switches.Pressure);
-        Move(s.Floor, "floor", over ? "memory in use and still growing would not fit in a minute" : null, false, switches.Floor);
+        Move(s.Floor, "floor", over ? "memory in use and still growing would soon not fit" : null, false, switches.Floor);
 
         var holding = s.Gates.Any(g => g.Enforced && g.State != Gate.Phase.Open);
         if (holding && s.Holds is not [.., { ToUtc: null }])
@@ -482,7 +488,7 @@ public sealed class Watcher : IDisposable
         return Capacity.HoldsReserve(hostMb, reserveMb) ? Math.Min(share, hostMb - reserveMb) : share;
     }
 
-    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now at their present growth (<see cref="Measured.GrowthMb"/>), or at their booking when they have just begun.</summary>
+    /// <summary>What is in use, plus what the runs will have added <see cref="Ahead"/> from now (<see cref="AheadWhereRunsAreHeld"/> with a shared reserve) at their present growth (<see cref="Measured.GrowthMb"/>), or at their booking when they have just begun.</summary>
     /// <param name="sharedGrowth">
     /// One reserve is kept for the growth of all (`growth-reserve`): admission has kept the room of those that have just begun, and a growth is ended when
     /// it shows, so only growth that shows counts. Counted at their booking as well they shut the floor with half the memory free (build3, 2026-12-28).
@@ -493,7 +499,7 @@ public sealed class Watcher : IDisposable
         foreach (var r in all)
         {
             if (ServiceKeeper.AtWorkSince(r) is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
-            var growth = Measured.GrowthMb(r);
+            var growth = Measured.GrowthMb(r, sharedGrowth ? AheadWhereRunsAreHeld : Ahead);
             // a new run may take what it is predicted to need (Measured.FreshClaim), not a floor booked over it
             var toCome = !sharedGrowth && now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
             ahead += Math.Max(growth, toCome);

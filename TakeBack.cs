@@ -88,7 +88,7 @@ static class TakeBack
             return;
         }
         shortage.Named.Add(c.Run.Id);
-        Watcher.Log("take-back", c.Stop ? "would stop" : "would ask", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute",
+        Watcher.Log("take-back", c.Stop ? "would stop" : "would ask", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would soon not fit",
             false, s, now, c.Run, l => Describe(l, c, left, now));
     }
 
@@ -130,7 +130,7 @@ static class TakeBack
                 shortage.NotPaused[r.Id] = now;
                 continue;
             }
-            Watcher.Log("take-back", "paused", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute", true, s, now, r,
+            Watcher.Log("take-back", "paused", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would soon not fit", true, s, now, r,
                 l => (l["heldMb"], l["growthMbPerMin"]) = (HeldMb(r), r.MemGrowthNowMbPerMin));
             return true;
         }
@@ -215,7 +215,7 @@ static class TakeBack
         try { RoomFile.Ask(c.Run.Id, c.HeldMb, now); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         shortage.Named.Add(c.Run.Id);
-        Watcher.Log("take-back", "asked", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would not fit in a minute",
+        Watcher.Log("take-back", "asked", s.Memory ? "jobs here are waiting on memory" : "memory in use and still growing would soon not fit",
             true, s, now, c.Run, l => Describe(l, c, left, now));
     }
 

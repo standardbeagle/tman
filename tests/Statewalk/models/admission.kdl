@@ -51,7 +51,7 @@ machine "Mode" {
 machine "Guard" {
     state "Calm" initial=#true observe="host.pressure: both gates open, enforced"
     state "Short" observe="pressure gate closed and enforced: jobs here are waiting on memory"
-    state "Full" observe="floor gate closed and enforced: memory in use and still growing would not fit in a minute"
+    state "Full" observe="floor gate closed and enforced: memory in use and still growing would soon not fit"
     state "Noticed" observe="memory trouble judged, pressure gate closed but not enforced (observe)"
     state "Unwatched" observe="no fresh judgement: host.pressure null"
     state "Reopening" observe="pressure gate reopening, one job this step"
