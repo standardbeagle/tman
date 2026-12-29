@@ -633,7 +633,8 @@ public static class Arbiter
             var givesWayHere = !working && pressure is { KeepsOut: not null } && pressure.Reaches(w);
             var noRoom = givesWayHere && !light && pressure!.GrowthReserve is not null && room?.HasMemoryFor(real) == false
                 && admitted.Any(r => !Admission.Undrainable(r) && !Admission.IdleRun(r, now));
-            if (noRoom) noMemory.Add(w.Id);
+            // with no such reserve the bookings may still start it; while they do not, others do not wait behind it for a room that is shut to it alone
+            if (noRoom || givesWayHere && room?.ClosedToGiving is not null) noMemory.Add(w.Id);
             // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
             Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
             var byMeasure = false;
