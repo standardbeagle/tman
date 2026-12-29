@@ -419,7 +419,7 @@ public sealed class AlsoQueueTests : IDisposable
     }
 
     [Fact]
-    public void TheOtherQueuesClocksStartAgain_WhenItClosesAndOpensForTheRunAnotherTime()
+    public void TheClocksOfItsOwnQueue_Stop_WhenTheOtherQueueClosesForTheRunAgain()
     {
         var holder = Holder("pgholder0001", "default", ["pg"]);
         Holder("pgholder0003", "default", ["pg"]);                                   // both slots of pg taken
@@ -436,6 +436,37 @@ public sealed class AlsoQueueTests : IDisposable
         Holder("pgholder0002", "default", ["pg"]);                                   // pg is taken again
         Arbiter.Pass("default", null, Gate, ["pg"]);
         Assert.Null(Reload(w).AlsoFreeUtc);                                          // blocked again: cleared
+    }
+
+    [Fact]
+    public void TheTimeARunWaitedInItsOwnQueue_IsKeptWhileTheOtherQueueIsFull_AndGoesOnAfterwards()
+    {
+        Holder("busy00000001", "default", [], cores: 3, memMb: 3072);               // default has 1 core, 1 GB left
+        Holder("pgholder0001", "default", ["pg"], cores: 0, memMb: 0);
+        var big = Waiter("joint0000001", "default", ["pg"], cores: 2, memMb: 2048, joinedAgo: TimeSpan.FromMinutes(60));
+        FreeFor(big, TimeSpan.FromMinutes(10));                                      // pg could take it for ten minutes: it waited for room here
+        var pgHolder = Holder("pgholder0002", "default", ["pg"], cores: 0, memMb: 0);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Equal(TimeSpan.Zero, Admission.InLine(Reload(big), DateTime.UtcNow)); // pg is full: it is in no line here, and drains nothing
+
+        var ended = Reload(pgHolder);
+        ended.State = RunState.Exited;
+        Store.Save(ended);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Null(Reload(big).AdmittedUtc);
+        Assert.InRange(Admission.InLine(Reload(big), DateTime.UtcNow), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(11));
+
+        FreeFor(big, TimeSpan.FromMinutes(6));                                       // 10 and 6 are past backfill-until, neither is alone
+        var later = Waiter("small0000001", "default", [], cores: 0.25, memMb: 128, joinedAgo: TimeSpan.FromMinutes(1));
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Null(Reload(later).AdmittedUtc);
+
+        static void FreeFor(RunRecord r, TimeSpan time)
+        {
+            var on = Reload(r);
+            on.AlsoFreeUtc = DateTime.UtcNow - time;
+            Store.SaveLive(on);
+        }
     }
 
     // ---- what else keeps the other queue from admitting it
