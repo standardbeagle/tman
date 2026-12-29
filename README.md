@@ -986,6 +986,10 @@ document carries `now`, this machine's clock: a placer comparing machines compar
 queue when it joins, 10 minutes at most. It changes the order only: with room for all nobody waits for it, and a run is passed only by those that join within that time after it. Holds, CI and the
 user's own runs are never moved.
 
+`scheduler { hold-cores "on" }` (off by default, Linux) holds what runs inside a hold to about the hold's cores while the machine is short of them. A run nested in a
+hold books nothing, so 30 threads can work in a hold of 2 cores. With it, each run started directly in a hold that books cores gets a scope of its own; from 1.5 threads
+queued or running per CPU on it is held to 1.5 times the hold's cores, 2 at least, for a minute at least, until fewer than 1 per CPU are left. CI's holds are left out.
+
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
 p90, starts at the next pass past the line and the bookings, booked at no more than that size, at most 4 at once per queue:

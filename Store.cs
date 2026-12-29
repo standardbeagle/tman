@@ -134,7 +134,8 @@ public sealed class RunRecord
     /// What holds <see cref="CpuLimitCores"/>: <c>scope</c> (a systemd user scope tman made),
     /// <c>cgroup</c> (a leaf in the machine config's delegated cgroup), <c>enclosing</c> (a cgroup the
     /// run was already inside, whose quota is at or below max-cpu) or <c>job</c> (a Windows Job
-    /// Object's CPU rate cap). Null when <see cref="CpuLimitCores"/> is.
+    /// Object's CPU rate cap) or <c>hold</c> (its own scope, while cores are short: <see cref="HoldCores"/>). Null when
+    /// <see cref="CpuLimitCores"/> is.
     /// </summary>
     public string? CpuLimitedBy { get; set; }
     /// <summary>
