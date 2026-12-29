@@ -3454,8 +3454,6 @@ cap. Eight plays each with shuffled arrivals on the 29 GB machine, without and w
 | Longest wait of a large run, min | 62, 84 | 112, 184 |
 | CI, hours waited | 32, 31 | 185, 164 |
 
-One fault was left as well: where more may be booked than there is memory, it held back work an admitted run waits for.
-
 *Tried and left out: lending a short run the room a large one needs only later.* For runs of up to 1.5 GB and 3 minutes, known from three earlier ones and back before the peaks: none of the 835 could borrow. Up to 3 GB and 5 minutes: 5, and
 the waiting stayed the same.
 
