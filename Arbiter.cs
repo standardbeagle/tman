@@ -566,12 +566,13 @@ public static class Arbiter
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
         // Where the gates keep only some runs out (PressureState.KeepsOut), those they do are not ahead of the others: a CI job would wait for the
-        // memory they wait for. Before each other they keep their place, but one there is no memory for lets smaller ones past until the line drains for it
+        // memory they wait for. Before each other they keep their place, but one there is no memory for lets smaller ones past until the line drains for it,
+        // and work of an admitted run always: the memory it waits for may be that run's, which ends only once its own work has
         var givesWay = pressure?.KeepsOut is null ? [] : line.Where(pressure.Reaches).ToList();
         var noMemory = new HashSet<string>(StringComparer.Ordinal);
         var keepsTheRoom = givesWay.Count == 0 ? null : Admission.ReservationHolder(queueName, unheld, now)?.Id;
         HashSet<string> NotAheadOf(RunRecord w) => givesWay.Count == 0 ? []
-            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && o.Id != keepsTheRoom && !Admission.PastBackfill(o, effective, now)).Select(o => o.Id)]
+            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && (Admission.OwnWorkOfAnAdmitted(w, all) || o.Id != keepsTheRoom && !Admission.PastBackfill(o, effective, now))).Select(o => o.Id)]
             : [.. givesWay.Where(o => noMemory.Contains(o.Id) || pressure.Refusing(Admission.CostOf(o), all, now) is not null).Select(o => o.Id)];
         foreach (var w in line)
         {

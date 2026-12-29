@@ -946,7 +946,7 @@ public static class Admission
         // on itself (design §8). Where the drain limit holds (DrainsForRuns; recorded only by default) a CI job's drains for later runs too, but for work an admitted run waits for, by the same
         // argument. Until 0.28.3 a hold drained nothing, and later holds passed it whenever nothing could say they would not end first:
         // beagle-ab 2026-12-21, a 4-core CI hold waited 45 minutes and was given back unadmitted
-        var ownWork = AwaitedByAdmittedWork(candidate, all) || StartedWithin(candidate.OuterId, all);
+        var ownWork = OwnWorkOfAnAdmitted(candidate, all);
         bool Drains(RunRecord o) => o.Id == holder?.Id || (PastBackfill(o, queue, now) && (!o.Hold || candidate.Hold || DrainsForRuns(o) && !ownWork));
         if (exclusive)
         {
@@ -1442,6 +1442,9 @@ public static class Admission
     /// The same for a run that ends as well: the step of a slots-only hold, which keeps its slots until the step has run.
     /// </summary>
     internal static bool AwaitedByAdmittedWork(RunRecord run, IEnumerable<RunRecord> all) => StartedWithin(run.WithinRun, all);
+
+    /// <summary>The same, and a run started inside an admitted one: that one may wait for it, whether or not it said so.</summary>
+    internal static bool OwnWorkOfAnAdmitted(RunRecord run, IReadOnlyCollection<RunRecord> all) => AwaitedByAdmittedWork(run, all) || StartedWithin(run.OuterId, all);
 
     static bool StartedWithin(string? outer, IEnumerable<RunRecord> all) =>
         outer is { Length: > 0 } id
