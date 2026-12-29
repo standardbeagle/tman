@@ -120,8 +120,11 @@ public sealed class PressureState
     /// </summary>
     internal bool Reaches(RunRecord r) => KeepsOut is null || !r.Service && r.WithinRun is null && TakeBack.GivesWay(r, KeepsOut);
 
-    /// <summary>The cores that were busy, as one reading said.</summary>
-    public sealed record BusyAt(DateTime AtUtc, double Cores);
+    /// <summary>
+    /// The cores that were busy, as one reading said, and those the other surface's unbooked load took off the room then
+    /// (<see cref="Capacity.OutsideOf"/>); null where that is not known.
+    /// </summary>
+    public sealed record BusyAt(DateTime AtUtc, double Cores, double? Outside = null);
 
     /// <summary>
     /// The readings of the last <see cref="Recent"/>, and the one just before them, oldest first: how busy this side has
@@ -132,20 +135,23 @@ public sealed class PressureState
     /// <summary>How far back <see cref="BusiestLately"/> looks. A quiet moment between two busy phases is shorter.</summary>
     public static readonly TimeSpan Recent = TimeSpan.FromSeconds(75);
 
-    /// <summary>The most cores that were busy at any reading kept, which cover the last <see cref="Recent"/>; null while they do not.</summary>
-    internal double? BusiestLately(DateTime now) =>
+    /// <summary>
+    /// The most cores that were busy at any reading kept, which cover the last <see cref="Recent"/>; null while they do not. What the other surface
+    /// took then, over the <paramref name="outsideNow"/> that is off the budget, counts as busy: a quiet moment there is no more room than one here.
+    /// </summary>
+    internal double? BusiestLately(DateTime now, double outsideNow = 0) =>
         Busy.Count > 0 && Busy[0].AtUtc <= now - Recent && Busy[^1].AtUtc >= now - Fresh
-            ? Busy.Where(b => b.AtUtc <= now).Max(b => (double?)b.Cores)
+            ? Busy.Where(b => b.AtUtc <= now).Max(b => (double?)(b.Cores + (b.Outside ?? outsideNow) - outsideNow))
             : null;
 
     /// <summary>Keeps <paramref name="cores"/> as the reading of now, and drops what is no longer needed.</summary>
-    internal void SawBusy(double cores, DateTime now)
+    internal void SawBusy(double cores, DateTime now, double? outside = null)
     {
         Busy.RemoveAll(b => b.AtUtc >= now);
         // nobody looked in between; but a watcher that takes over reads for a judge's window before its first word, and that
         // empties nothing: with short runs handing the watch on, no room past the bookings would ever last
         if (Busy.Count > 0 && Busy[^1].AtUtc < now - Fresh - PressureJudge.Window) Busy.Clear();
-        Busy.Add(new(now, cores));
+        Busy.Add(new(now, cores, outside));
         var before = Busy.FindLastIndex(b => b.AtUtc <= now - Recent);
         if (before > 0) Busy.RemoveRange(0, before);
     }
@@ -361,7 +367,7 @@ public sealed class Watcher : IDisposable
                         var now = Clock.UtcNow;
                         var live = Store.LoadLive();
                         var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
-                        var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now, Capacity.OutsideCores());
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
@@ -402,11 +408,11 @@ public sealed class Watcher : IDisposable
     /// which the waiting line has to be told.
     /// </summary>
     internal static bool Decide(PressureState s, PressureJudge judge, HostPressure? peer, long? expectedMb, long? limitMb, long bookedMb,
-        Lasting floor, double atSeconds, Config.Switches switches, DateTime now)
+        Lasting floor, double atSeconds, Config.Switches switches, DateTime now, double? outsideCores = null)
     {
         (s.AtUtc, s.Memory, s.Cpu, s.Reading) = (now, judge.Memory, judge.Cpu, judge.Last);
         (s.ExpectedMb, s.LimitMb, s.BookedMb) = (expectedMb, limitMb, bookedMb);
-        if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
+        if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now, outsideCores);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
         s.GrowthReserve = SharesGrowth(switches) ? switches.GrowthReserve : null;

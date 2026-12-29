@@ -584,6 +584,11 @@ public class PressureTests : IDisposable
             var sample = Path.Combine(_home.Path, "host-cpu");
             var taken = File.ReadAllText(sample);
             var touched = Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.evt").Length;
+            // another surface of the same machine, 4 cores busy there with what nobody booked
+            var peer = Path.Combine(_home.Path, "peer");
+            Directory.CreateDirectory(peer);
+            HostLoad.Write(peer, new HostLoad.Reading(DateTime.UtcNow, "linux", 4, 1024, 0, 0));
+            _home.WriteFile("tman.kdl", $"physical-host \"box\" {{ cores 64; mem 64g; share \"50%\"; peer \"{peer}\" }}\n");
             using (Watcher.Offer())
             using (Watcher.Offer())
             {
@@ -597,6 +602,7 @@ public class PressureTests : IDisposable
             }
             var s = PressureState.Read()!;
             Assert.NotNull(s.Reading!.MemStallPct);
+            Assert.Equal(4, s.Busy[^1].Outside);
             Assert.Equal(taken, File.ReadAllText(sample));
             Assert.Equal(touched, Directory.GetFiles(Path.Combine(_home.Path, "runs"), "*.evt").Length);
             Assert.True(s.LimitMb > 0);

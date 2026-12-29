@@ -54,6 +54,9 @@ public sealed record NamedQueue(
     /// </summary>
     public bool PeerBusy { get; init; }
 
+    /// <summary>The cores the other surface's unbooked load has taken off <see cref="Cores"/> (<see cref="Capacity.OutsideOf"/>). Never declared.</summary>
+    public double OutsideCores { get; init; }
+
     /// <summary>
     /// What this surface has left of the memory beside work of the other surface that never ends (<see cref="Admission.NeverEnds"/>): now, and
     /// once that surface's other work has ended. Null where no such work is booked. It does not make the peer busy: a run larger than what it

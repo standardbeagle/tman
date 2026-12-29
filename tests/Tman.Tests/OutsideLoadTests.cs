@@ -191,6 +191,25 @@ public class OutsideLoadTests : IDisposable
         Assert.Equal(Math.Min(2, Host.Cores), surface.Cores!.Value, precision: 6);
     }
 
+    /// <summary>What the peer's unbooked load took off the room is kept with each reading, so that a start past the bookings is judged by the
+    /// busiest moment of both surfaces, and it says how much of it is off the budget now.</summary>
+    [Fact]
+    public void ThePeersUnbookedLoad_IsKeptWithEachReadingOfThisSide()
+    {
+        _home.WriteFile("tman.kdl", $"user-reserve {{ cores 2; mem 0 }}\nphysical-host \"box\" {{ cores 6; mem 64g; share \"50%\"; peer \"{_peer.Path.Replace('\\', '/')}\" }}\n");
+        PeerLoad("linux", 4, 4096, 1, 1024, DateTime.UtcNow);
+        Assert.Equal(2, Capacity.OutsideCores());           // 3 nobody booked, less the peer's half of the reserve
+        Assert.Equal(2, Capacity.Effective(Eight, Capacity.Current()).OutsideCores);
+
+        var s = new PressureState { AtUtc = DateTime.UtcNow };
+        s.SawBusy(1, DateTime.UtcNow, Capacity.OutsideCores());
+        PressureState.Write(s);
+        Assert.Equal(2, Assert.Single(PressureState.Read()!.Busy).Outside);
+
+        PeerLoad("linux", 4, 4096, 1, 1024, DateTime.UtcNow - TimeSpan.FromHours(1));
+        Assert.Null(Capacity.OutsideCores());
+    }
+
     [Fact]
     public void AStaleOrAbsentReading_IsUnknown_AndLeavesThisSurfaceItsShare()
     {
