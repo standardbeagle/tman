@@ -1280,7 +1280,9 @@ public static partial class Program
 
     static int CmdQueue(string[] argv)
     {
-        var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots"]);
+        var args = ReadReportArgs("queue", argv, ["--json"], positionals: 1, valued: ["--cores", "--mem", "--slots", "--probe-labels"]);
+        var probeLabels = args.Values.TryGetValue("--probe-labels", out var pl) ? new SortedDictionary<string, string>(StringComparer.Ordinal) : null;
+        foreach (var kv in pl?.Split(',', StringSplitOptions.RemoveEmptyEntries) ?? []) Labels.AddFlag(probeLabels!, kv);
         int? slots = args.Values.TryGetValue("--slots", out var sl) ? ParseSlotsFlag(sl) : null;
         double? cores = null;
         long? memMb = null;
@@ -1304,7 +1306,7 @@ public static partial class Program
         // published, and the WSL peer charged the Windows host's own load as none (beagle-ab and build1,
         // 2026-12-05). A periodic `tman queue` on such a surface keeps the reading fresh.
         if (surface.Physical is not null) HostLoad.Publish(all, now, surface.Peer?.Reachable ?? false);
-        var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now, slots, surface)).ToList();
+        var snapshots = queues.Select(q => QueueReport.Take(q, all, cores, memMb, now, slots, surface, probeLabels)).ToList();
         // the classes of runs and their ceilings, judged as a pass judges them (a class drains past the machine's backfill-until)
         var classes = RunClass.Report(Config.MachineClasses(), all, now, Admission.BackfillUntil(Config.MachineSwitches().BackfillUntil));
         IReadOnlyList<string> errors = [.. Config.MachineConfigErrors(), .. WindowGrant.Ignored() is { } ignored ? new[] { ignored } : []];

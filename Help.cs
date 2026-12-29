@@ -378,7 +378,7 @@ public static class Help
               --label K=V         only records carrying label K=V (repeatable)
             """),
         new("queue",
-            ["tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N]"],
+            ["tman queue [<name>] [--json] [--label K=V]... [--cores N] [--mem M] [--slots N] [--probe-labels K=V,...]"],
             "machine queues: budget, admitted, waiting, room",
             """
             Each machine queue as admission sees it: its budget, the admitted runs and what they
@@ -396,6 +396,8 @@ public static class Help
               --cores N           the cost to ask the verdict for (default: the queue's cores-default)
               --mem M             likewise, memory (default: the queue's mem-default)
               --slots N           likewise, slots (default: 1 in a queue that counts slots, else 0)
+              --probe-labels K=V,...  the labels of the run asked about, where the answer turns on them
+                                  (repo, by and kind say whether it gives way for memory)
 
             The budget is the one admission uses: the declared budget cut to what this machine may
             book once ~/.tman/tman.kdl's user-reserve and physical-host are taken off (host.userReserve,

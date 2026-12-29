@@ -720,6 +720,34 @@ public class PressureTests : IDisposable
         Assert.Equal(second, Admitted("nextone00001"));
     });
 
+    static readonly SortedDictionary<string, string> Mine = new(StringComparer.Ordinal) { ["by"] = "agent", ["repo"] = "mine", ["kind"] = "test" };
+
+    [Theory]
+    [InlineData(null, 1700, true)]     // nobody waits for memory: the run that arrives is the longest there is none for
+    [InlineData(null, 2600, false)]    // more than half the margin
+    [InlineData(3000L, 1700, false)]   // one that waits for memory already has it
+    [InlineData(500L, 1700, true)]     // that one waits for something else
+    public void ARunThatArrives_IsToldWhatThePassWouldLendIt(long? waitingMb, long probeMb, bool admits) => WithThreeGbFree(() =>
+    {
+        Working(100);
+        if (waitingMb is { } mb) Labelled("longest00001", 60, "agent", "mine", memMb: mb);
+        QueueReport.Snapshot Asked(SortedDictionary<string, string>? labels) =>
+            QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow, probeLabels: labels);
+        Assert.Equal(admits, Asked(Mine).AdmitsProbe);
+        Assert.False(Asked(null).MeasuredAdmitsProbe);     // no word of who asks: nothing is lent
+        Assert.False(Asked(new(Mine) { ["repo"] = "client" }).MeasuredAdmitsProbe);
+        using var doc = JsonDocument.Parse(QueueReport.Json([Asked(null)], new Dictionary<string, string>(), DateTime.UtcNow));
+        var measured = doc.RootElement.GetProperty("queues")[0].GetProperty("measured");
+        Assert.Equal(waitingMb is not 3000, measured.TryGetProperty("lends", out var lends));
+        if (waitingMb is 3000) return;
+        Assert.InRange(lends.GetProperty("memMb").GetInt64(), 990, 1005);
+        Assert.Equal("mine", Assert.Single(lends.GetProperty("repos").EnumerateArray().ToList()).GetString());
+        // and the pass does as it was told
+        Labelled("arrives00001", 0, "agent", "mine", memMb: probeMb);
+        Pass();
+        if (waitingMb is null) Assert.Equal(admits, Admitted("arrives00001"));
+    });
+
     [Fact]
     public void NoMarginIsLent_WhereTheWholeGrowthIsKept_OrOneStandsStill()
     {

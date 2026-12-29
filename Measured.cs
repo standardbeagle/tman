@@ -522,12 +522,16 @@ public static class Measured
         /// <summary>Lends <paramref name="c"/> half the margin when it lacks memory without it and does not with it.</summary>
         internal bool Lend(Admission.AdmissionCost c)
         {
-            if (!SharesGrowth || Closed is not null || HasMemoryFor(c) || ClosedToGiving is not null || MemOf(c) > FreeMemMb + MarginMb / 2) return false;
-            LentMb = MarginMb / 2;
+            if (!MayLend || HasMemoryFor(c) || MemOf(c) > FreeMemMb + LendableMb) return false;
+            LentMb = LendableMb;
             return true;
         }
 
         internal void EndLoan() => LentMb = 0;
+
+        internal bool MayLend => SharesGrowth && InUseIsKnown && Closed is null && ClosedToGiving is null;
+
+        internal long LendableMb => MarginMb / 2;
 
         /// <summary>Whether this machine keeps one reserve for the growth of all (`growth-reserve`): it can hold a run whose start was too much.</summary>
         internal bool SharesGrowth { get; set; }
