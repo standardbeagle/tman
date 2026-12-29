@@ -54,8 +54,15 @@ public sealed record NamedQueue(
     /// </summary>
     public bool PeerBusy { get; init; }
 
-    /// <summary>The cores the other surface's unbooked load has taken off <see cref="Cores"/> (<see cref="Capacity.OutsideOf"/>). Never declared.</summary>
-    public double OutsideCores { get; init; }
+    /// <summary>
+    /// The cores this surface has left before the other surface's unbooked load comes off, and the most this queue may book whatever that load is.
+    /// Null where that load is not known. Never declared, as <see cref="PeerBusy"/>.
+    /// </summary>
+    public (double Cores, double AtMost)? BeforeOutside { get; init; }
+
+    /// <summary>What <see cref="Cores"/> would be with <paramref name="outside"/> cores of such load; as it is where either is not known.</summary>
+    internal double CoresBeside(double? outside) =>
+        BeforeOutside is { } b && outside is { } o ? Math.Max(0, Math.Min(b.Cores - o, b.AtMost)) : Cores;
 
     /// <summary>
     /// What this surface has left of the memory beside work of the other surface that never ends (<see cref="Admission.NeverEnds"/>): now, and

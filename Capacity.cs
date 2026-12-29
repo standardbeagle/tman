@@ -123,6 +123,12 @@ public static class Capacity
         /// <summary>The machine's own memory account (<see cref="MachineMemory"/>); null where none is kept.</summary>
         internal MachineMemory.State? Machine { get; init; }
 
+        /// <summary>
+        /// The cores left here before the other surface's unbooked load comes off, and the most this surface may book whatever that load is; null
+        /// where that load is not known.
+        /// </summary>
+        internal (double Cores, double AtMost)? BeforeOutside { get; init; }
+
         /// <summary>True when budgets are cut to the surface; false when declared budgets stand as written.</summary>
         public bool Limits => Cores is not null;
     }
@@ -157,7 +163,8 @@ public static class Capacity
         if (Config.MachinePhysicalHost() is not { Peer: { } store } physical) return null;
         // a stopped distro behind \\wsl.localhost can hang an open; the watcher must not hang with it
         var read = Task.Run(() => HostLoad.Read(store));
-        return OutsideOf(read.Wait(TimeSpan.FromSeconds(1)) ? read.Result : null, physical, Config.MachineUserReserve() ?? new UserReserve(0, 0),
+        // where the peer's store cannot be read, the peer may have written its reading into this one (ReadPeer)
+        return OutsideOf((read.Wait(TimeSpan.FromSeconds(1)) ? read.Result : null) ?? HostLoad.Read(Store.Root, HostLoad.PeerFileName), physical, Config.MachineUserReserve() ?? new UserReserve(0, 0),
             () => new Host.Usage(busyHere, 0))?.Cores;
     }
 
@@ -173,6 +180,7 @@ public static class Capacity
         PeerReading? peer = physical.Peer is { } store ? ReadPeer(store) : null;
         double cores;
         long mem;
+        (double Cores, double AtMost)? beforeOutside = null;
         if (peer is { Reachable: true })
         {
             var outside = OutsideOf(peer.Load, physical, r, MeasureSelfAsGuest);
@@ -202,6 +210,8 @@ public static class Capacity
                 cores = Math.Min(cores, usableCores * physical.Share);
                 mem = Math.Min(mem, (long)(usableMem * physical.Share));
             }
+            if (outside is not null)
+                beforeOutside = (usableCores - peer.Cores - here.Cores, Math.Min(Host.Cores, peerBlind ? usableCores * physical.Share : usableCores));
         }
         else
         {
@@ -214,7 +224,7 @@ public static class Capacity
         var machine = MachineMemory.Of(physical, r.MemMb, peer, Math.Max(0, cores));
         cores = Math.Clamp(cores, 0, Host.Cores);
         mem = Math.Clamp(mem, 0, Host.MemMb);
-        return new Surface(reserve, physical, peer, cores, mem) { Machine = machine };
+        return new Surface(reserve, physical, peer, cores, mem) { Machine = machine, BeforeOutside = beforeOutside };
     }
 
     /// <summary>The memory this surface's system has at all, MB; settable for tests.</summary>
@@ -230,7 +240,7 @@ public static class Capacity
         var cut = queue with
         {
             Cores = Math.Min(queue.Cores, surface.Cores!.Value), MemMb = Math.Min(queue.MemMb, surface.MemMb!.Value), PeerBusy = PeerBusy(surface),
-            OutsideCores = surface.Peer?.Outside?.Cores ?? 0,
+            BeforeOutside = surface.BeforeOutside is { } b ? (b.Cores, Math.Min(queue.Cores, b.AtMost)) : null,
             PeerStays = PeerStays(surface) ? (surface.MemMb.Value, Math.Min(MeasureHostMb(), surface.MemMb.Value + PeerEndingMb(surface))) : null,
         };
         return surface.Machine is { Setting.Mode: Config.Switch.On } m ? OnTheMachine(cut, queue, surface, m) : cut;

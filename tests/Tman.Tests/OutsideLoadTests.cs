@@ -199,7 +199,7 @@ public class OutsideLoadTests : IDisposable
         _home.WriteFile("tman.kdl", $"user-reserve {{ cores 2; mem 1m }}\nphysical-host \"box\" {{ cores 6; mem 64g; share \"50%\"; peer \"{_peer.Path.Replace('\\', '/')}\" }}\n");
         PeerLoad("linux", 4, 4096, 1, 1024, DateTime.UtcNow);
         Assert.Equal(2, Capacity.OutsideCores(1));           // 3 nobody booked, less the peer's half of the reserve
-        Assert.Equal(2, Capacity.Effective(Eight, Capacity.Current()).OutsideCores);
+        Assert.Equal(4, Capacity.Effective(Eight, Capacity.Current()).BeforeOutside!.Value.Cores);     // 6, less the reserve
 
         var s = new PressureState { AtUtc = DateTime.UtcNow };
         s.SawBusy(1, DateTime.UtcNow, Capacity.OutsideCores(1));

@@ -100,8 +100,8 @@ public sealed class RecentPeakTests : IDisposable
     {
         var s = new PressureState { AtUtc = Now };
         for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago == 40 ? outsideThen : 0);
-        var room = Measured.RoomOf(Six with { Cores = 8 }, [CiHoldForGood(3)], s, new Host.Usage(2, 4096), 0.1, Now);
-        var idle = Measured.RoomOf(Six with { Cores = 8 }, [CiHoldForGood(3)], Watched((90, 2), (0, 2)), new Host.Usage(2, 4096), 0.1, Now);
+        var room = Measured.RoomOf(Six with { Cores = 8, BeforeOutside = (8, 8) }, [CiHoldForGood(3)], s, new Host.Usage(2, 4096), 0.1, Now);
+        var idle = Measured.RoomOf(Six with { Cores = 8, BeforeOutside = (8, 8) }, [CiHoldForGood(3)], Watched((90, 2), (0, 2)), new Host.Usage(2, 4096), 0.1, Now);
         Assert.Equal(idle.LastingCores!.Value - 4 + lasting, room.LastingCores!.Value, precision: 6);
         Assert.Equal(idle.FreeCores, room.FreeCores);       // what fits the bookings is judged by now, as ever
     }
@@ -111,8 +111,9 @@ public sealed class RecentPeakTests : IDisposable
     {
         var s = new PressureState { AtUtc = Now };
         for (var ago = 90; ago >= 0; ago -= 10) s.SawBusy(2, Now.AddSeconds(-ago), ago >= 40 ? 3 : null);
-        Assert.Equal(2, s.BusiestLately(Now, outsideNow: 3));                                           // the same 3, or not known: as now
-        Assert.Equal(4, s.BusiestLately(Now, outsideNow: 1));                                           // it was 2 more
+        NamedQueue With(double outsideNow) => Six with { Cores = 8 - outsideNow, BeforeOutside = (8, 8) };
+        Assert.Equal(2, s.BusiestLately(Now, With(3)));                                                 // the same 3, or not known: as now
+        Assert.Equal(4, s.BusiestLately(Now, With(1)));                                                 // it was 2 more
     }
 
     [Fact]

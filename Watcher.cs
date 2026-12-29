@@ -136,12 +136,13 @@ public sealed class PressureState
     public static readonly TimeSpan Recent = TimeSpan.FromSeconds(75);
 
     /// <summary>
-    /// The most cores that were busy at any reading kept, which cover the last <see cref="Recent"/>; null while they do not. What the other surface
-    /// took then, over the <paramref name="outsideNow"/> that is off the budget, counts as busy: a quiet moment there is no more room than one here.
+    /// The most cores that were busy at any reading kept, which cover the last <see cref="Recent"/>; null while they do not. With a
+    /// <paramref name="budget"/>, each reading is judged by the budget of its moment: what the other surface's load left less of then counts as
+    /// busy, so a quiet moment there is no more room than one here. The busiest is the one that left the least room.
     /// </summary>
-    internal double? BusiestLately(DateTime now, double outsideNow = 0) =>
+    internal double? BusiestLately(DateTime now, NamedQueue? budget = null) =>
         Busy.Count > 0 && Busy[0].AtUtc <= now - Recent && Busy[^1].AtUtc >= now - Fresh
-            ? Busy.Where(b => b.AtUtc <= now).Max(b => (double?)(b.Cores + (b.Outside ?? outsideNow) - outsideNow))
+            ? Busy.Where(b => b.AtUtc <= now).Max(b => (double?)(b.Cores + (budget is null ? 0 : budget.Cores - budget.CoresBeside(b.Outside))))
             : null;
 
     /// <summary>Keeps <paramref name="cores"/> as the reading of now, and drops what is no longer needed.</summary>
@@ -368,7 +369,8 @@ public sealed class Watcher : IDisposable
                         var live = Store.LoadLive();
                         var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now,
-                            judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null);
+                            // on Windows no room is measured (Host.MeasureUsage), so nothing asks for the moments of WSL's load
+                            !OperatingSystem.IsWindows() && judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null);
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
