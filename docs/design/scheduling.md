@@ -3444,6 +3444,18 @@ So the smaller budget ate the gain, which probably explains that try. Change one
 where it says 12.8. The comparison counts, not the hours. A budget above the memory limit of the pressure judge (95% of the machine) changes nothing for starts by real use: `Measured.RoomOf` takes the smaller of the two, which this replay does not.
 A smaller budget does not make the evening safer: from 25 to 28.2 GB its memory is over 95% full for 4.9 to 5.8 min. Mostly two or three runs of 7 to 9 GB peak together there, whose growth one reserve does not cover.
 
+*Tried and left out: a turn for the overdue run.* Past `backfill-until` a large run had the room kept for it, 30 min at a time: what gives way started only where both fit. Its model held, but it lengthens the wait it was meant to
+cap. Eight plays each with shuffled arrivals on the 29 GB machine, without and with it, the means:
+
+| | 33 GB | 30 GB |
+|---|---|---|
+| Small runs, hours waited | 55, 62 | 232, 307 |
+| Large runs, hours waited | 124, 130 | 427, 479 |
+| Longest wait of a large run, min | 62, 84 | 112, 184 |
+| CI, hours waited | 32, 31 | 185, 164 |
+
+One fault was left as well: where more may be booked than there is memory, it held back work an admitted run waits for.
+
 *Tried and left out: lending a short run the room a large one needs only later.* For runs of up to 1.5 GB and 3 minutes, known from three earlier ones and back before the peaks: none of the 835 could borrow. Up to 3 GB and 5 minutes: 5, and
 the waiting stayed the same.
 
