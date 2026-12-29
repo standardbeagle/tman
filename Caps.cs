@@ -29,6 +29,8 @@ public sealed record Caps
     /// sampled once a second and can be outrun between samples. See <see cref="Confinement"/>.
     /// </summary>
     public long? LimitMemMb { get; init; }
+    /// <summary>How long a command that is asked to end gets before it is killed; zero kills at once. Null is the default (<see cref="PoliteStop.GraceOf"/>).</summary>
+    public TimeSpan? StopGrace { get; init; }
     public TimeSpan? QueueTimeout { get; init; }
     /// <summary>How long finished run records survive before automatic pruning.</summary>
     public TimeSpan? Retain { get; init; }
@@ -72,6 +74,7 @@ public sealed record Caps
         MaxParallel = MaxParallel ?? lower.MaxParallel,
         LimitCpus = LimitCpus ?? lower.LimitCpus,
         LimitMemMb = LimitMemMb ?? lower.LimitMemMb,
+        StopGrace = StopGrace ?? lower.StopGrace,
         QueueTimeout = QueueTimeout ?? lower.QueueTimeout,
         Retain = Retain ?? lower.Retain,
         RetainSuccess = RetainSuccess ?? lower.RetainSuccess,
@@ -133,7 +136,7 @@ public sealed record Caps
 
     /// <summary>The settings a caps-bearing `.tman.kdl` block may hold, in the order the docs list them.</summary>
     public static readonly IReadOnlyList<string> Keys =
-        ["max-time", "stall", "max-mem", "max-cpu", "max-cpu-action", "max-parallel", "limit-cpus", "limit-mem", "queue-timeout", "retain", "retain-success", "retain-summary"];
+        ["max-time", "stall", "max-mem", "max-cpu", "max-cpu-action", "max-parallel", "limit-cpus", "limit-mem", "stop-grace", "queue-timeout", "retain", "retain-success", "retain-summary"];
 
     /// <summary>
     /// <paramref name="caps"/> with <paramref name="key"/> set from <paramref name="value"/>: the one
@@ -151,6 +154,7 @@ public sealed record Caps
         {
             "max-time" => caps with { MaxTime = ParseDuration(value) ?? throw Bad(duration) },
             "stall" => caps with { Stall = ParseDuration(value) ?? throw Bad(duration) },
+            "stop-grace" => caps with { StopGrace = ParseDuration(value) ?? throw Bad(duration + ", or 0 to kill at once") },
             "queue-timeout" => caps with { QueueTimeout = ParseDuration(value) ?? throw Bad(duration) },
             "retain" => caps with { Retain = ParseDuration(value) ?? throw Bad(duration) },
             "retain-success" => caps with { RetainSuccess = ParseDuration(value) ?? throw Bad(duration) },

@@ -27,10 +27,30 @@ public static class JsonReport
     public static string Runs(IEnumerable<RunRecord> runs, IReadOnlyCollection<RunRecord> all) =>
         Document(w =>
         {
+            Features(w);
             w.WriteStartArray("runs");
             foreach (var r in runs) WriteRun(w, r, all);
             w.WriteEndArray();
         });
+
+    /// <summary>
+    /// <c>features</c>: a word for each part a caller may build on, so it need not compare versions; an older tman has no such list.
+    /// <c>stop-grace</c>: `run --stop-grace`, `kill --now`, and a run's <c>stopGraceSeconds</c> and <c>stop</c>.
+    /// <c>restart</c>: `run --service --restart`, `tman restart`, and a run's <c>supervised</c>.
+    /// <c>recycle</c>: `run --service --recycle-…` and `--health`, and in <c>supervised</c> <c>recycles</c>, <c>lastRecycle</c> and <c>leak</c>.
+    /// <c>terminal-messages</c>: <see cref="TerminalMessages"/>, and <c>TMAN_NO_RESUME</c> for a caller that starts the service again itself.
+    /// <c>line-since</c>: `run --line-since`; an older tman refuses the flag, so whoever moves a run between machines asks first.
+    /// </summary>
+    internal static void Features(Utf8JsonWriter w)
+    {
+        w.WriteStartArray("features");
+        w.WriteStringValue("stop-grace");
+        w.WriteStringValue("restart");
+        w.WriteStringValue("recycle");
+        w.WriteStringValue("terminal-messages");
+        w.WriteStringValue("line-since");
+        w.WriteEndArray();
+    }
 
     /// <summary>One line of a stream (`tman watch --json`, `tman hold --wait --json`): unindented, schema first.</summary>
     internal static string Line(Action<Utf8JsonWriter> body) => Document(body, LineOptions);
@@ -143,6 +163,11 @@ public static class JsonReport
         Time(w, "queuedAt", QueuedAt(r));
         Time(w, "admittedAt", r.AdmittedUtc);
         Time(w, "startedAt", StartedAt(r));
+        Number(w, "stopGraceSeconds", r.StopGraceSeconds);
+        Stop(w, r);
+        // a run stopped to give its room back: how often, and its latest start
+        Number(w, "stops", r.Stops);
+        Time(w, "restartedAt", (r.Stops is > 0 || r.Supervised is { Restarts: > 0 }) && r.State != RunState.Queued && r.Pid != 0 ? r.StartedUtc : null);
         Time(w, "endedAt", r.IsFinished ? r.HeartbeatUtc : null);
         Time(w, "heartbeatAt", r.HeartbeatUtc);
         String(w, "queue", r.Queue);
@@ -152,10 +177,12 @@ public static class JsonReport
         Number(w, "admittedMemMb", r.AdmittedMemMb);
         Number(w, "cappedFromCores", r.CappedFromCores);
         Number(w, "cappedAtCores", r.CappedAtCores);
+        Number(w, "limitStretch", r.LimitStretch);
         Number(w, "admittedSlots", r.AdmittedSlots);
         AlsoQueues(w, r);
         w.WriteBoolean("exclusive", r.Exclusive);
         w.WriteBoolean("reserve", r.Reserve);
+        w.WriteBoolean("reservedBySize", r.ReservedBySize);
         Time(w, "reservedAt", r.ReservedUtc);
         Reservation(w, r, all, budget);
         w.WriteBoolean("hold", r.Hold);
@@ -163,6 +190,7 @@ public static class JsonReport
         w.WriteBoolean("released", r.Released);
         Owner(w, r);
         w.WriteBoolean("service", r.Service);
+        SupervisedPart(w, r);
         var used = HoldUsage.Reported(r);
         w.WriteNumber("peakMemMb", used.PeakMemMb);
         w.WriteNumber("peakCores", used.PeakCores);
@@ -176,6 +204,61 @@ public static class JsonReport
         WaitingForOutside(w, r);
         QueueReport.Predicted(w, r);
         WriteLabels(w, r.Labels);
+        w.WriteEndObject();
+    }
+
+    /// <summary><c>supervised</c>: what the tman of a run with `--service` does with it; null for any other run.</summary>
+    static void SupervisedPart(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.Supervised is not { } s) { w.WriteNull("supervised"); return; }
+        w.WriteStartObject("supervised");
+        String(w, "state", ServiceKeeper.StateOf(r));
+        w.WriteString("restart", s.Restart);
+        w.WriteNumber("restarts", s.Restarts - s.Recycles);
+        Time(w, "restartAt", r.IsFinished ? null : s.RestartAtUtc);
+        w.WriteNumber("crashes", ServiceKeeper.CrashesNow(s, DateTime.UtcNow));
+        if (s.LastExit is not { } last) w.WriteNull("lastExit");
+        else
+        {
+            w.WriteStartObject("lastExit");
+            Time(w, "at", last.AtUtc);
+            Number(w, "exitCode", last.ExitCode);
+            w.WriteString("reason", last.Reason);
+            String(w, "output", last.Output);
+            w.WriteEndObject();
+        }
+        w.WriteNumber("recycles", s.Recycles);
+        if (s.LastRecycle is not { } recycled) w.WriteNull("lastRecycle");
+        else
+        {
+            w.WriteStartObject("lastRecycle");
+            Time(w, "at", recycled.AtUtc);
+            w.WriteString("reason", recycled.Reason);
+            Number(w, "memBeforeMb", recycled.MemBeforeMb);
+            Number(w, "memAfterMb", recycled.MemAfterMb);
+            w.WriteEndObject();
+        }
+        if (s.Leak is not { } leak) w.WriteNull("leak");
+        else
+        {
+            w.WriteStartObject("leak");
+            Time(w, "at", leak.AtUtc);
+            w.WriteString("reason", leak.Reason);
+            Number(w, "mbPerHour", leak.MbPerHour);
+            w.WriteEndObject();
+        }
+        w.WriteEndObject();
+    }
+
+    /// <summary><c>stop</c>: when the run's command was asked to end, when it is killed, why, and what came of it; null when it was never asked.</summary>
+    static void Stop(Utf8JsonWriter w, RunRecord r)
+    {
+        if (r.StopAskedUtc is not { } at) { w.WriteNull("stop"); return; }
+        w.WriteStartObject("stop");
+        Time(w, "askedAt", at);
+        Time(w, "killsAt", at + TimeSpan.FromSeconds(r.StopGraceSeconds ?? 0));
+        String(w, "reason", r.StopAskedFor);
+        String(w, "outcome", r.StopOutcome);
         w.WriteEndObject();
     }
 
@@ -224,14 +307,15 @@ public static class JsonReport
     }
 
     /// <summary>
-    /// <c>reservation</c>: for a run waiting in a queue whose reservation a run holds, that reservation —
+    /// <c>reservation</c>: for a run waiting in a queue whose reservation it holds or a run ahead of it does, that reservation —
     /// <c>{holderId, holderName, holdsIt, draining, waitingOn: [ids], eta, etaSeconds}</c> — else null.
     /// The ETA projects the admitted runs' median durations against the queue's declared budget; null
     /// when a run it waits on has no history.
     /// </summary>
     internal static void Reservation(Utf8JsonWriter w, RunRecord r, IReadOnlyCollection<RunRecord> all, NamedQueue? queue = null)
     {
-        if (r is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } name } || ReservationIn(name, all, queue) is not { } info)
+        if (r is not { State: RunState.Queued, AdmittedUtc: null, Queue: { } name } || ReservationIn(name, all, queue) is not { } info
+            || !Admission.Concerns(info, r))
         {
             w.WriteNull("reservation");
             return;
@@ -337,6 +421,7 @@ public static class JsonReport
     {
         RunState.Running or RunState.Queued => null,
         _ when r.Released => "released",
+        _ when r.Supervised?.End == ServiceKeeper.CrashLooping => "crash-loop",
         RunState.Exited => "exit",
         RunState.TimedOut => "max-time",
         RunState.Stalled => "stall",
@@ -364,10 +449,11 @@ public static class JsonReport
 
     /// <summary>
     /// When the child started: null for a run that never had one — still queued, ended while
-    /// queued, or unable to start. A hold starts nothing of its own; it is under way once admitted.
+    /// queued, or unable to start. One stopped to go on later, or started again as a service, keeps its first start. A hold starts nothing of its own; it is under way once admitted.
     /// </summary>
     internal static DateTime? StartedAt(RunRecord r) =>
-        r.State == RunState.Queued ? null
+        r.FirstStartUtc is { } first ? first
+        : r.State == RunState.Queued ? null
         : r.Hold ? r.AdmittedUtc
         : r.Pid == 0 ? null
         : r.StartedUtc;

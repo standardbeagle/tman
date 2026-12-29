@@ -73,6 +73,20 @@ public class QueueJsonTests : IDisposable
     static JsonElement Named(JsonElement root, string name) =>
         root.GetProperty("queues").EnumerateArray().Single(q => q.GetProperty("name").GetString() == name);
 
+    [UnixFact("runs a shell")]
+    public async Task ARun_RecordsWhenItWasLastSeenToDoAnything()
+    {
+        var before = DateTime.UtcNow;
+        var result = await TmanProcess.Run(_home.Path, _cwd.Path, null, ["run", "--name", "talks", "--queue", "q", "--", "sh", "-c", "for i in 1 2 3 4 5 6; do echo $i; sleep 0.5; done"]);
+        Assert.True(result.Exit == 0, result.Err);
+        var run = Store.LoadAll().Single(r => r.Name == "talks");
+        Assert.InRange(run.ActiveUtc!.Value, before, DateTime.UtcNow);
+
+        Seed("held-run", 1, 512, admitted: true, TimeSpan.FromMinutes(5));
+        var entry = Named(await Queues(), "q").GetProperty("admitted").EnumerateArray().Single();
+        Assert.Equal(JsonValueKind.Null, entry.GetProperty("activeAt").ValueKind);
+    }
+
     [UnixFact("probes this test's own pid as the seeded runs' runner")]
     public async Task AQueue_ReportsItsBudgetAdmissionsLineAndVerdict()
     {
@@ -248,6 +262,9 @@ public class QueueJsonTests : IDisposable
         Assert.Equal("waiting00002", waiter.GetProperty("id").GetString());
         // its place is in the whole line, not among the runs the filter kept
         Assert.Equal(2, waiter.GetProperty("position").GetInt32());
+        Assert.StartsWith("short of cores: needs 3, ", waiter.GetProperty("waitReason").GetString());
+        // and as the waiter says it on its "still queued" line
+        Assert.StartsWith("short of cores: needs 3, ", WaitReason.Now(Store.Load("waiting00002")!, Config.Queue("q")));
         Assert.Equal(3, q.GetProperty("booked").GetProperty("cores").GetDouble());
         Assert.Equal(2, q.GetProperty("admittedCount").GetInt32());
         Assert.Equal(2, q.GetProperty("waitingCount").GetInt32());

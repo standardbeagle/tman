@@ -10,6 +10,7 @@ namespace Tman.Tests;
 /// and predicting memory, cores and time with the change factor and the docs-only scale.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public sealed class HistoryTests : IDisposable
 {
     readonly TempDir _home = new();
@@ -42,6 +43,18 @@ public sealed class HistoryTests : IDisposable
     };
 
     [Fact]
+    public void TheTimeARunStoodStill_IsNotLearnedAsItsLength()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var r = Finished(Work(), 1000, 100, 160);
+            r.RoomWaitedSeconds = 60;
+            History.Record(r);
+        }
+        Assert.Equal(100, History.Predict(Work(), "g")!.WallSeconds);
+    }
+
+    [Fact]
     public void ARunIsRecordedUnderTheKeyItsLabelsName_AndOnlyTheLast32AreKept()
     {
         for (var i = 0; i < 40; i++) History.Record(Finished(Work(), 1000 + i, 100, 50));
@@ -51,6 +64,30 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(History.Depth, lines.Length);
         Assert.Contains("\"peakMemMb\":1039", lines[^1]);
         Assert.Contains("\"peakMemMb\":1008", lines[0]);
+    }
+
+    /// <summary>
+    /// The second run ends after the first has read the file and before it replaces it. Where an append keeps others out,
+    /// the second waits for it; where it does not, the second is let finish first, and the first drops its line.
+    /// </summary>
+    [Fact]
+    public async Task TwoRunsOfTheSameWorkEndingTogether_AreBothRecorded()
+    {
+        Task? second = null;
+        await Task.Run(() =>
+        {
+            History.ReadForTest.Value = () =>
+            {
+                using (ExecutionContext.SuppressFlow()) second = Task.Run(() => History.Record(Finished(Work(), 5000, 100, 50)));
+                if (!History.Appending) second.Wait();
+            };
+            History.Record(Finished(Work(), 1000, 100, 50));
+        });
+        await second!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var lines = File.ReadAllLines(Assert.Single(Directory.GetFiles(History.Dir, "*.jsonl")));
+        Assert.Equal(2, lines.Length);
+        Assert.Contains(lines, l => l.Contains("\"peakMemMb\":5000"));
     }
 
     [Fact]

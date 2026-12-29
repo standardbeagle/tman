@@ -20,7 +20,7 @@ static class AssumeAnIdleHost
         Environment.SetEnvironmentVariable(Host.LoadEnvVar, "off");
         // and no scope of an outer tman: a suite run under a tman that holds its runs to a limit (a machine's `limits`) is told the scope
         // it is in, and every test that drives `tman run` would read it as its own parent's
-        foreach (var v in new[] { Confinement.MemScopeEnvVar, Confinement.MemLimitEnvVar, Confinement.MemBookedEnvVar })
+        foreach (var v in new[] { Confinement.MemScopeEnvVar, Confinement.MemLimitEnvVar, Confinement.MemBookedEnvVar, Confinement.CpuLimitEnvVar })
             Environment.SetEnvironmentVariable(v, null);
         // and no run of an outer tman: its labels are inherited by every run a test starts, in this process and in every tman it
         // spawns, and a `prio` label among them moves that run up the line. fleet-run starts a job with `prio=1`, so a waiter a test

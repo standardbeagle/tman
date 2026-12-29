@@ -18,7 +18,7 @@
 // - `a-busy-exit-is-the-owners-only-when-declared`: an exit 75 is cancelled by its owner only with the hint, and a
 //   classified exit 75 without it is infra-failed (tempfail).
 // - `no-room-is-a-fault`: a hold released for no room is infra-failed, never passed.
-// Unprotected variant (models/unprotected/outcome-declared-timing.kdl): the classifier calls every 5-minute timeout
+// Unprotected variant (variant `timing`): the classifier calls every 5-minute timeout
 // retrying and every 100 s exit 75 busy, by their timing; `statewalk check` must report the violation.
 //
 // Check and TLC only: OutcomeTests drives the rule over outcome-vectors.json (shared with BeagleTerm's fleet stats and
@@ -171,3 +171,11 @@ invariant "a-retried-attempt-is-never-a-fault" "a is TimedOutRetry => not (va is
 invariant "the-give-up-is-a-fault" "(a is TimedOutLast and not (va is None)) => va is Fault"
 invariant "a-busy-exit-is-the-owners-only-when-declared" "(ve is Busy => e is BusyDeclared) and ((e is Exit75 and not (ve is None)) => ve is Tempfail)"
 invariant "no-room-is-a-fault" "h is ReleasedNoRoom => not (vh is Released)"
+
+variant "timing" expect="a-busy-exit-is-the-owners-only-when-declared the-give-up-is-a-fault" description="the classifier reads timing instead of what the caller declared. Every queue timeout of a 5-minute attempt is called retrying, the last attempt's included, and every exit 75 that came after about 100 s is called busy, tman's own stop included" {
+    change "AttemptOutcome.classifyDeclaredRetry" {
+        description "UNPROTECTED: a 5-minute queue timeout is called retrying, labelled or not"
+    }
+    change "AttemptOutcome.classifyDeclaredRetry" "requires" from="a is TimedOutRetry" to="a in (TimedOutRetry, TimedOutLast)"
+    change "ExitOutcome.classifyBusy" "requires" from="e is BusyDeclared" to="e in (BusyDeclared, Exit75)"
+}

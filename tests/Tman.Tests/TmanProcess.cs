@@ -16,7 +16,7 @@ static class TmanProcess
     /// read itself as nested and skip its queue. <see cref="AssumeAnIdleHost"/> clears them from the
     /// suite's own environment too, so a helper that forgets to remove them hands down nothing.
     /// </summary>
-    internal static readonly string[] Inherited = ["TMAN_RUN_ID", "TMAN_WRAPPER_RUN", "TMAN_LABELS", "TMAN_EXIT_HINT_FILE", "CLAUDE_CODE_SESSION_ID"];
+    internal static readonly string[] Inherited = ["TMAN_RUN_ID", "TMAN_WRAPPER_RUN", "TMAN_LABELS", "TMAN_EXIT_HINT_FILE", "TMAN_LIMIT_STRETCH", "CLAUDE_CODE_SESSION_ID"];
 
     public sealed record Result(int Exit, string Out, string Err);
 

@@ -153,7 +153,7 @@ public sealed record BookingLimits(
         var used = Math.Max(r.PeakMemMb, r.MemPeakMb ?? 0);
         r.LimitWouldKill = used > proposed;
         if (r.LimitWouldKill == true)
-            Console.Error.WriteLine($"tman: limits (record only): this run used {Canon.Mem(used)}; the proposed limit {Canon.Mem(proposed)} would have ended it ({note})");
+            Runner.Say($"tman: limits (record only): this run used {Canon.Mem(used)}; the proposed limit {Canon.Mem(proposed)} would have ended it ({note})");
     }
 
     /// <summary>The message of a run the limit ended: what it used, what it booked, what held it, and what to do.</summary>

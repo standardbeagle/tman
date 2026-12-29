@@ -90,6 +90,11 @@ public sealed class RunRecord
     public long? ChildStartTicks { get; set; }
     public DateTime HeartbeatUtc { get; set; }
     public DateTime LastOutputUtc { get; set; }
+    /// <summary>
+    /// When its own tman last saw a run do anything: the reading that starts `--stall`'s clock again (output, CPU or io past an idle runtime's
+    /// timers, its CPU quota holding it back). Null until it has, and in a record from a tman before this. Read through <see cref="HoldUsage.ActiveAt"/>.
+    /// </summary>
+    public DateTime? ActiveUtc { get; set; }
     public RunState State { get; set; } = RunState.Running;
     public int? ExitCode { get; set; }
     /// <summary>
@@ -154,6 +159,34 @@ public sealed class RunRecord
     /// <summary>The most it had needed by the time it had run <see cref="Measured.YoungChargeSettings.After"/>, MB: what E5a's charge was k times then (<see cref="RunSampler"/>).</summary>
     public long? MemNeedAtChargeMb { get; set; }
     public double? MemGrowthNowMbPerMin { get; set; }
+    /// <summary>What it held when it was asked for its room (<see cref="RoomFile"/>), MB: kept for it until it has that much again, or for <see cref="RoomFile.Rest"/> after <see cref="RoomBackUtc"/>. Null when nothing is kept.</summary>
+    public long? RoomHeldMb { get; set; }
+    /// <summary>When its own tman saw that it has its room back; null while it is without.</summary>
+    public DateTime? RoomBackUtc { get; set; }
+    /// <summary>How long it has been without room, all times together, in seconds: no part of its age (<see cref="Measured.WorkedFor"/>).</summary>
+    public double? RoomWaitedSeconds { get; set; }
+    /// <summary>Its tman ends a pause (<see cref="Pause"/>) when nobody else does. Null for a run of an older tman: it is never paused, for it would stand still for good.</summary>
+    public bool? EndsAPause { get; set; }
+    /// <summary>When it last went on after a pause: it is not paused again for <see cref="RoomFile.Rest"/>.</summary>
+    public DateTime? PauseEndedUtc { get; set; }
+    /// <summary>The grace its tman gives its command before a kill (<see cref="PoliteStop"/>). Null for a run of an older tman, which kills at once and is not waited for.</summary>
+    public double? StopGraceSeconds { get; set; }
+    /// <summary>When its command was asked to end, why, and what came of it: <c>ended</c> in its grace, or <c>killed</c>; null while that is open.</summary>
+    public DateTime? StopAskedUtc { get; set; }
+    public string? StopAskedFor { get; set; }
+    public string? StopOutcome { get; set; }
+    /// <summary>The processes that were asked, until they are gone: the command's first one may leave at once, and then nothing else names the others.</summary>
+    public List<AskedProcess>? StopAsked { get; set; }
+    /// <summary>How often it was stopped to give its room back and go on later (<see cref="StopOrder"/>). Null for never.</summary>
+    public int? Stops { get; set; }
+    /// <summary>Its tman takes it back into its line when it is stopped (<see cref="StopOrder"/>). Null for one that cannot, as every run of an older tman.</summary>
+    public bool? CanGoOnLater { get; set; }
+    /// <summary>How long its earlier starts ran, in seconds, without the waits: <c>max-time</c> counts all starts together. Null when it was never stopped.</summary>
+    public double? RanBeforeSeconds { get; set; }
+    /// <summary>When its command first started; <see cref="StartedUtc"/> is the latest start. Null when it was never stopped.</summary>
+    public DateTime? FirstStartUtc { get; set; }
+    /// <summary>What a service's own tman does when its command ends (<see cref="ServiceKeeper"/>). Null for any other run, and for one of an older tman.</summary>
+    public Supervised? Supervised { get; set; }
     /// <summary>
     /// The most memory it needed in each tenth of its life, MB (<see cref="RunSampler"/>): when a run's peak comes, so measured admission
     /// can tell a build whose peak is behind it from one whose peak is still to come. Null when not measured.
@@ -260,10 +293,12 @@ public sealed class RunRecord
     /// </summary>
     public void EndOnKillRequest(string reason)
     {
-        Cancelled = State == RunState.Queued;
+        Cancelled = State == RunState.Queued && Stops is null;
         State = RunState.Killed;
         KillReason = reason;
         KillRequested = true;
+        // in the one write that ends it: whoever released the hold puts its figures on the record next
+        Released = Hold && reason.StartsWith(Program.ReleasedReason, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -282,7 +317,8 @@ public sealed class RunRecord
     {
         State = RunState.Killed;
         KillReason = reason;
-        Cancelled = true;
+        // one that was stopped to go on later had started: it did not end before anything ran
+        Cancelled = Stops is null;
     }
 
     /// <summary>
@@ -352,6 +388,13 @@ public sealed class RunRecord
     /// stays stretched from this one, since the time it ran at it is spent (<see cref="Admission.Stretch"/>). Null for an uncapped run.
     /// </summary>
     public double? CappedAtCores { get; set; }
+
+    /// <summary>
+    /// How many times longer than asked its max-time and stall limits are, because it was admitted at fewer cores
+    /// (<see cref="Admission.LimitStretch"/>). It stays when the run is stopped and starts again at all its cores: the time it ran slowly
+    /// still counts toward max-time. Null for a run that was never capped.
+    /// </summary>
+    public double? LimitStretch { get; set; }
 
     /// <summary>
     /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,
@@ -426,8 +469,18 @@ public sealed class RunRecord
     /// pass charges it the same and its side file is read once. Never stored.
     /// </summary>
     internal (DateTime? Since, bool Judged) IdleJudged;
+    /// <summary>A virtual machine's hold: the process that ran the machine at <see cref="UsageAtUtc"/>, and the memory it had then.</summary>
+    public int? UsageVmPid { get; set; }
+    public long? UsageVmMemMb { get; set; }
+    /// <summary>The memory of that process when it was last seen to rise (<see cref="UsagePeakUtc"/>). It follows no smaller rise, or a machine that
+    /// grows a little between any two readings would count as level.</summary>
+    public long? UsageVmLevelMb { get; set; }
     /// <summary>When a sample last showed a hold's highest memory rising: what <see cref="HoldUsage.Level"/> reads.</summary>
     public DateTime? UsagePeakUtc { get; set; }
+    /// <summary>The most a hold's containers held in any sample, as reported beside it (<see cref="HoldUsage.ContainersFile"/>).</summary>
+    public long? ContainersPeakMb { get; set; }
+    /// <summary>How much of <see cref="ContainersPeakMb"/> the last sample found free again, so still to come (<see cref="HoldUsage.GoneMb"/>).</summary>
+    public long? ContainersGoneMb { get; set; }
     /// <summary>The owner's start, compared with <see cref="OwnerPid"/> so a reused pid is not the owner.</summary>
     public DateTime? OwnerStartUtc { get; set; }
     /// <summary>Linux: the owner's start in clock ticks after boot. See <see cref="ChildStartTicks"/>.</summary>
@@ -506,6 +559,9 @@ public sealed class RunRecord
     /// </summary>
     public bool Reserve { get; set; }
 
+    /// <summary>True when <see cref="Reserve"/> was not asked for but set for the run's size as it joined (<see cref="Admission.ReservesBySize"/>).</summary>
+    public bool ReservedBySize { get; set; }
+
     /// <summary>
     /// When this run became its queue's reservation holder; null while it has not. The reservation
     /// lapses <see cref="Admission.MaxReservationWait"/> after this, and the run then waits as a plain
@@ -522,7 +578,8 @@ public sealed class RunRecord
 
     /// <summary>
     /// How long the run waited in its queue before admission, or before its queue-timeout ended it;
-    /// null when it never queued.
+    /// null when it never queued. An admitted run that was moved here (`--line-since`) counts its wait elsewhere too; a queue-timeout is of
+    /// this queue, and counts here alone.
     /// </summary>
     public double? QueuedSeconds { get; set; }
 
@@ -535,6 +592,13 @@ public sealed class RunRecord
 
     /// <summary>Where the waiter stands, as the last arbiter pass saw it; null when no pass has.</summary>
     public Arbiter.WaitNote? Waiting { get; set; }
+
+    /// <summary>
+    /// What a newer tman wrote on this record and this one has no name for, written back as it was read: a record is rewritten by whichever
+    /// tman passes the line, sweeps or hands a hold over, and the older of two on one store would otherwise take the newer one's fields off it.
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; set; }
 
     /// <summary>Length of a run id: random hex, then the issuing store's <see cref="Store.Tag"/>.</summary>
     public const int IdLength = 16;
@@ -679,7 +743,7 @@ public static class Store
     /// space, a home that is not a directory — reported as <see cref="Unwritable"/>. Only IO faults
     /// map; anything else is a defect and propagates as it is.
     /// </summary>
-    static T Writing<T>(Func<T> write)
+    internal static T Writing<T>(Func<T> write)
     {
         try { return write(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw Unwritable(e); }
@@ -729,6 +793,13 @@ public static class Store
     /// <summary>A housekeeping stamp file in the store, named <paramref name="name"/>.</summary>
     internal static string MarkerPath(string name) => Path.Combine(RunsDir, name);
 
+    /// <summary>
+    /// Whether the lock file at <paramref name="path"/> is one a run keeps until it ends: its name (<see cref="LockPathFor"/>) or a slot of its
+    /// bucket. Every other lock of the store is held for a moment, and somebody may be waiting for it.
+    /// </summary>
+    internal static bool IsForARunsLife(string path) =>
+        System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path), @"-[0-9a-f]{8}(-slot\d+)?\.lock$");
+
     public static string LockPathFor(string runKey) =>
         Path.Combine(RunsDir, RunKey.LockStem(runKey) + ".lock");
 
@@ -750,17 +821,17 @@ public static class Store
         Path.Combine(RunsDir, $"{RunKey.LockStem(runKey)}-gate.lock");
 
     /// <summary>
-    /// The lock a detached hold's owner is changed under (`tman hold transfer`), and under which the
-    /// sweep ends a hold whose owner is gone after re-reading it, so the two never interleave. Store-wide
-    /// and claimed transiently: both sides hold it for one record read and one save.
+    /// The lock a detached hold's owner is changed under (`tman hold transfer`), and under which the hold is
+    /// ended after re-reading it (<see cref="Reaper.EndDetachedHold"/>: the sweep, `tman release`, `tman kill`),
+    /// so no two of them interleave. Store-wide and claimed transiently: each holds it for one record read and one save.
     /// </summary>
     internal static string HoldOwnerLockPath => Path.Combine(RunsDir, "hold-owner.lock");
 
     /// <summary>
     /// The lock a record is changed under by anyone who is not its own live runner: the sweep ending an
     /// orphan, `tman kill` ending a run whose runner is gone, the arbiter writing a waiter's admission, a
-    /// waiter ending itself while its queue's gate is held. Store-wide and claimed transiently: each holder
-    /// holds it for one record read and one save (<see cref="ChangeIfStill"/>).
+    /// waiter ending itself while its queue's gate is held, a container sweep marking an ended run. Store-wide
+    /// and claimed transiently: each holder holds it for one record read and one save (<see cref="ChangeIfStill"/>).
     /// </summary>
     internal static string RecordLockPath => Path.Combine(RunsDir, "record.lock");
 
@@ -784,8 +855,10 @@ public static class Store
     /// <summary>
     /// Changes the record <paramref name="id"/> on another's behalf, judged on the record as it is NOW, not
     /// on a copy read earlier. THE RULE: <em>a record is changed by anyone but its own live runner only
-    /// under <see cref="RecordLockPath"/>, after reading it again there, and a finished record is never
-    /// changed so.</em> A copy read earlier is a guess: between the read and the save its runner can write
+    /// under <see cref="RecordLockPath"/>, after reading it again there, and the outcome of a finished one is
+    /// never changed so.</em> (A detached hold has no runner; it is ended, and its owner changed, under
+    /// <see cref="HoldOwnerLockPath"/> instead, by the same rule. <see cref="Containers"/> adds to a finished
+    /// record what it removed for the run.) A copy read earlier is a guess: between the read and the save its runner can write
     /// the outcome, archive it and exit (archiving deletes the kill request the outcome was made from), and a
     /// save of the copy then replaced a run killed on request (exit 75) with "child exit status unknown"
     /// (exit 130) — the run.kdl failures on beagle-ab, 2026-12-17. The lock orders this writer against every
@@ -978,10 +1051,25 @@ public static class Store
     /// <summary>The record for <paramref name="id"/>, live or archived; the live copy wins a duplicate.</summary>
     public static RunRecord? Load(string id) => ReadFile(PathFor(id)) ?? ReadFile(ArchivePathFor(id));
 
+    /// <summary>
+    /// As <see cref="Load"/>, for a caller to whom "there is none" and "it cannot be read just now" are different answers:
+    /// false when a file is there and stayed unreadable (another program has it open, no file handle was to be had).
+    /// </summary>
+    internal static bool TryLoad(string id, out RunRecord? record)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            record = Load(id);
+            if (record is not null || !(File.Exists(PathFor(id)) || File.Exists(ArchivePathFor(id)))) return true;
+            if (attempt == 20) return false;
+            Thread.Sleep(10);
+        }
+    }
+
     /// <summary>The record in the store file at <paramref name="path"/>, or null when it cannot be read.</summary>
     internal static RunRecord? LoadPath(string path) => ReadFile(path);
 
-    static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
+    internal static string KillRequestPathFor(string id) => Path.Combine(RunsDir, id + ".kill");
 
     static string StartingPathFor(string id) => Path.Combine(RunsDir, id + ".starting");
 
@@ -1000,6 +1088,23 @@ public static class Store
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { if (required) throw Unwritable(e); }
     }
 
+    /// <summary>
+    /// Says in the starting mark that the command runs, as <paramref name="pid"/>: until the record is saved the mark is all that
+    /// knows of it, and should the runner die there, the next sweep ends the process it names (<see cref="SweepStartingMarks"/>,
+    /// <see cref="Reaper.ReapOrphans(bool)"/>) rather than leave it running with nothing that lists it, kills it or books it.
+    /// What is left is the moment between the process's start and this, and the sweep of an older tman, which drops the mark
+    /// unread. Best effort, as an optional <see cref="MarkStarting"/> is.
+    /// </summary>
+    internal static void MarkStarted(string id, string? parentId, string? outerId, int pid, DateTime startUtc, long? startTicks)
+    {
+        try
+        {
+            WriteMark(StartingPathFor(id), RunnerLines() + $"parent={parentId ?? ""}\nouter={outerId ?? ""}\n" +
+                $"child={pid}\nchildstart={startUtc.Ticks}\nchildticks={startTicks?.ToString(CultureInfo.InvariantCulture) ?? ""}\n");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     /// <summary>The lines that name this process as a mark's writer: its pid and its start, which a reader checks it still is.</summary>
     static string RunnerLines()
     {
@@ -1011,7 +1116,7 @@ public static class Store
     /// Writes a mark whole or not at all: to a temporary file, then renamed over the mark. A reader never finds it empty or half
     /// written, which a rewrite in place (truncate, then write) showed it between the two, read as a mark naming nothing.
     /// </summary>
-    static void WriteMark(string path, string text)
+    internal static void WriteMark(string path, string text)
     {
         var tmp = $"{path}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
         try
@@ -1039,12 +1144,22 @@ public static class Store
     /// </summary>
     internal static TimeSpan UnnamedMarkLife = TimeSpan.FromSeconds(60);
 
-    /// <summary>What a starting mark says: its runner, and the runs the starting run is the work of.</summary>
+    /// <summary>
+    /// What a starting mark says: its runner, the runs the starting run is the work of, and the command's process once it runs
+    /// (<see cref="MarkStarted"/>; <see cref="ChildPid"/> is 0 before that).
+    /// </summary>
     internal sealed record StartingMark(string Id, int Pid, DateTime? RunnerStartUtc, long? RunnerStartTicks, string? ParentId, string? OuterId,
-        DateTime WrittenUtc);
+        DateTime WrittenUtc, int ChildPid, DateTime? ChildStartUtc, long? ChildStartTicks);
 
     /// <summary>The starting mark of run <paramref name="id"/>, or null when there is none (or it cannot be read).</summary>
     internal static StartingMark? ReadStarting(string id) => ReadStartingAt(StartingPathFor(id), id);
+
+    /// <summary>As <see cref="ReadStarting"/>, but false where a mark is there and cannot be read just now.</summary>
+    internal static bool TryReadStarting(string id, out StartingMark? mark)
+    {
+        mark = ReadStarting(id);
+        return mark is not null || !File.Exists(StartingPathFor(id));
+    }
 
     static StartingMark? ReadStartingAt(string path, string id)
     {
@@ -1053,9 +1168,9 @@ public static class Store
             var written = File.GetLastWriteTimeUtc(path);
             // shared as every store reader is, so a runner renaming its mark over this one is never refused by the read
             var text = ReadShared(path);
-            int pid = 0;
-            DateTime? start = null;
-            long? ticks = null;
+            int pid = 0, childPid = 0;
+            DateTime? start = null, childStart = null;
+            long? ticks = null, childTicks = null;
             string? parent = null, outer = null;
             foreach (var line in text.Split('\n'))
             {
@@ -1065,15 +1180,21 @@ public static class Store
                 switch (key)
                 {
                     case "pid": int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out pid); break;
-                    case "start" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var t)
-                                      && t is >= 0 && t <= DateTime.MaxValue.Ticks:
-                        start = new DateTime(t, DateTimeKind.Utc); break;
-                    case "ticks" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var k): ticks = k; break;
+                    case "child": int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out childPid); break;
+                    case "start" or "childstart" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var t)
+                                                      && t is >= 0 && t <= DateTime.MaxValue.Ticks:
+                        if (key == "start") start = new DateTime(t, DateTimeKind.Utc);
+                        else childStart = new DateTime(t, DateTimeKind.Utc);
+                        break;
+                    case "ticks" or "childticks" when long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var k):
+                        if (key == "ticks") ticks = k;
+                        else childTicks = k;
+                        break;
                     case "parent" when value.Length > 0: parent = value; break;
                     case "outer" when value.Length > 0: outer = value; break;
                 }
             }
-            return new StartingMark(id, pid, start, ticks, parent, outer, written);
+            return new StartingMark(id, pid, start, ticks, parent, outer, written, childPid, childStart, childTicks);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -1111,16 +1232,28 @@ public static class Store
 
     /// <summary>
     /// Removes the starting marks no start is behind any more: the runner died before it could take its mark back, so nothing
-    /// will. A run whose record is saved never needed its mark, and loses it too. Returns how many went.
+    /// will. A command such a mark names is ended first; where part of it could not be, the mark stays, for the next sweep.
+    /// While an unfinished record of the run is there the mark stays too: a live runner may be about to write its command into
+    /// it, and with the runner gone it is <see cref="Reaper.ReapOrphans(bool)"/> that ends the command and says so in the
+    /// record. A live runner's mark goes once its record names the command: past the queue, and for a service past its next start. Returns how many went.
     /// </summary>
-    internal static int SweepStartingMarks()
+    internal static int SweepStartingMarks(bool quiet = true)
     {
         var removed = 0;
         foreach (var path in StartingMarkPaths())
         {
             var id = Path.GetFileNameWithoutExtension(path);
-            if (ReadStartingAt(path, id) is not { } m) continue;
-            if (StartUnderWay(m) && !File.Exists(Path.Combine(RunsDir, id + ".json"))) continue;
+            if (ReadStartingAt(path, id) is not { } m || !TryLoad(id, out var record)) continue;
+            if (StartUnderWay(m))
+            {
+                if (record is null or { State: RunState.Queued } or { Supervised: not null, Pid: 0, IsFinished: false }) continue;
+            }
+            else if (record is { IsFinished: false }) continue;
+            else if (m.ChildPid > 0 && ProcUtil.Identify(m.ChildPid, m.ChildStartUtc, m.ChildStartTicks) == ProcessIdentity.Mine)
+            {
+                if (!quiet) Console.Error.WriteLine($"tman: reaping orphan pid {m.ChildPid} (id {id}): its tman died before it recorded it");
+                if (!ProcUtil.KillTree(m.ChildPid, m.ChildStartUtc, m.ChildStartTicks)) continue;
+            }
             if (Delete(path)) removed++;
         }
         return removed;
@@ -1192,7 +1325,7 @@ public static class Store
         try { writtenUtc = File.Exists(ExitHintPathFor(id)) ? File.GetLastWriteTimeUtc(ExitHintPathFor(id)) : null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { writtenUtc = null; }
         var hint = TakeExitHint(id, out string? refused);
-        if (refused is not null) Console.Error.WriteLine($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
+        if (refused is not null) Runner.Say($"tman: exit hint ignored: {refused}; a hint is one word, such as busy");
         return hint;
     }
 
@@ -1224,16 +1357,30 @@ public static class Store
     /// copy it holds — so whoever kills a run leaves this beside the record first and lets the
     /// runner write the outcome from it. Written whole by a rename, like the record.
     /// </summary>
-    public static void RequestKill(string id, string reason) => Writing(() =>
+    /// <param name="now">Without the grace the run's tman would give its command (<see cref="KillsNow"/>).</param>
+    public static void RequestKill(string id, string reason, bool now = false) => Writing(() =>
     {
         EnsureDirs();
         var tmp = $"{KillRequestPathFor(id)}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
-        File.WriteAllText(tmp, reason);
+        // a later request without it does not take an earlier `--now` back
+        File.WriteAllText(tmp, now || KillsNow(id) ? reason + NowMark : reason);
         StoreRename.Replace(tmp, KillRequestPathFor(id));
     });
 
+    const string NowMark = "\n--now";
+
     /// <summary>The reason a kill was requested for, or null when none was.</summary>
-    public static string? ReadKillRequest(string id)
+    public static string? ReadKillRequest(string id) =>
+        ReadRequest(id) is not { } text ? null : text.EndsWith(NowMark, StringComparison.Ordinal) ? text[..^NowMark.Length] : text;
+
+    /// <summary>Whether the kill was requested with `--now`. A request that cannot be read says nothing: the stop goes on with its grace, and then kills.</summary>
+    internal static bool KillsNow(string id)
+    {
+        try { return ReadRequest(id)?.EndsWith(NowMark, StringComparison.Ordinal) == true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    static string? ReadRequest(string id)
     {
         try { return ReadShared(KillRequestPathFor(id)); }
         catch (FileNotFoundException) { return null; }
@@ -1511,6 +1658,7 @@ public static class Store
             Retention.AfterCompactionSummaryForTest?.Invoke(id);
             if (Delete(live)) Retention.CountCompacted(text.Length);
             Delete(KillRequestPathFor(id));
+            ServiceKeeper.Forget(id);
             Delete(ExitHintPathFor(id));
             Delete(StartingPathFor(id));
             foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
@@ -1530,6 +1678,7 @@ public static class Store
         catch (DirectoryNotFoundException) { }
         // a kill request (or an exit hint) for a run that has ended is moot
         Delete(KillRequestPathFor(id));
+        ServiceKeeper.Forget(id);
         Delete(ExitHintPathFor(id));
         Delete(StartingPathFor(id));
         foreach (var mark in ReleasingMarkPaths(id)) Delete(mark);
@@ -1572,6 +1721,7 @@ public static class Store
         Delete(PathFor(id));
         Delete(ArchivePathFor(id));
         Delete(KillRequestPathFor(id));
+        ServiceKeeper.Forget(id);
         Delete(ExitHintPathFor(id));
     }
 
@@ -1580,7 +1730,7 @@ public static class Store
     /// a delete that lost a race or was refused must not be counted as one — a housekeeping figure
     /// that reports work it did not do is the one number nobody ever checks.
     /// </summary>
-    static bool Delete(string path)
+    internal static bool Delete(string path)
     {
         try { if (File.Exists(path)) { File.Delete(path); return true; } }
         catch (IOException) { }

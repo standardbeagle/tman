@@ -8,6 +8,7 @@ namespace Tman.Tests;
 /// and each run's identity, scope, lifecycle and outcome named outright, so a supervisor never
 /// matches runs by directory and time or decodes a state number out of tman's own record file.
 /// </summary>
+[Trait("Tier", "long")]
 public class ListJsonTests : IDisposable
 {
     readonly TempDir _home = new();

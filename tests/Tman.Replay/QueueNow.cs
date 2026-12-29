@@ -31,6 +31,8 @@ static class QueueNow
         double inUse = m.GetProperty("inUseMb").GetDouble(), margin = m.GetProperty("marginMb").GetDouble();
         double toCome = m.GetProperty("toComeMb").GetDouble(), freeMem = m.GetProperty("freeMemMb").GetDouble();
         double freeCores = m.GetProperty("freeCores").GetDouble();
+        if (m.TryGetProperty("growthIsShared", out var shared) && shared.GetBoolean())
+            throw new FormatException("this queue keeps one reserve for the growth of all (growth-reserve); this comparison adds up what each run may still take");
         var budgetMem = freeMem + inUse + toCome + margin;
 
         Item Read(JsonElement e, bool admitted)

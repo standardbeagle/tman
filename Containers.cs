@@ -128,8 +128,11 @@ public static class Containers
         : run.OuterId is { Length: > 0 } outer && !outer.StartsWith(Nesting.PeerPrefix, StringComparison.Ordinal) ? outer
         : null;
 
-    /// <summary>A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything.</summary>
-    static bool HadAChild(RunRecord r) => r.Pid != 0 && !r.Hold;
+    /// <summary>
+    /// A run that started a child; a waiter that never ran, and a hold, cannot have labelled anything. One that ended between
+    /// two starts has no pid any more, and may have left something up (<see cref="AfterStop"/>).
+    /// </summary>
+    static bool HadAChild(RunRecord r) => (r.Pid != 0 || r.FirstStartUtc is not null) && !r.Hold;
 
     /// <summary>An ended run whose containers have not yet been looked for.</summary>
     internal static bool Unswept(RunRecord r) => r.IsFinished && !r.ContainersSwept && HadAChild(r);
@@ -242,11 +245,44 @@ public static class Containers
             if (kept.Count == 0) return;
             if (owed) SayDeferred(own, BackoffEnds(PendingBackoff), kept);
             else if (OutermostLive(own, byId) is { } outer)
-                Console.Error.WriteLine(
+                Runner.Say(
                     $"tman: {Count(kept.Count)} labelled {Label}={own.Id} {(kept.Count == 1 ? "stays" : "stay")} up until outer run {outer.Id} ends: " +
                     string.Join(", ", kept.Select(c => c.Name)));
         }
         catch (KnownError) { }
+    }
+
+    /// <summary>
+    /// The part of a run that was stopped to go on later (<see cref="StopOrder"/>), before it is back in line: what its command left up holds
+    /// memory, which the stop was for, and would meet the next start's own. Only containers labelled with this run or with one nested in it: its
+    /// processes are gone, so nobody uses them. What docker does not remove now goes with the run's end, as ever.
+    /// </summary>
+    internal static void AfterStop(RunRecord record)
+    {
+        if (FindEngine() is not { } engine) return;
+        if (engine.ListLabelled() is not { } found)
+        {
+            Touch(BackoffStampPath);
+            Runner.Say($"tman: docker did not answer; containers labelled {Label}={record.Id} stay up until the run ends");
+            return;
+        }
+        var own = found.Where(c => PartOf(c.RunId, record.Id)).ToList();
+        if (own.Count == 0) return;
+        var gone = engine.Remove(own);
+        if (gone.Count > 0) Runner.Say($"tman: removed {Count(gone.Count)} of the stopped command: " + string.Join(", ", own.Where(c => gone.Contains(c.Id)).Select(c => c.Name)));
+        if (gone.Count < own.Count) Runner.Say($"tman: docker did not remove {string.Join(", ", own.Where(c => !gone.Contains(c.Id)).Select(c => c.Name))}; they stay up until the run ends");
+    }
+
+    /// <summary>Whether <paramref name="id"/> is <paramref name="run"/> or nested in it. Not one it only wraps (<see cref="RunRecord.OuterId"/>), which has a booking and a life of its own.</summary>
+    static bool PartOf(string id, string run)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var at = id; !string.IsNullOrWhiteSpace(at) && seen.Add(at); at = Store.Load(at)?.ParentId)
+        {
+            if (at == run) return true;
+            if (!Store.Issued(at)) return false;
+        }
+        return false;
     }
 
     /// <summary>
@@ -257,7 +293,7 @@ public static class Containers
     static void SayDeferred(RunRecord run, DateTime? untilUtc, IReadOnlyList<LabelledContainer> kept)
     {
         var until = untilUtc is { } u ? $"backoff until {Clock(u)}" : "docker failed";
-        Console.Error.WriteLine(kept.Count == 0
+        Runner.Say(kept.Count == 0
             ? $"tman: docker cleanup deferred ({until}); containers labelled {Label}={run.Id} are removed by the first tman command after it"
             : $"tman: docker cleanup deferred ({until}); {Count(kept.Count)} labelled {Label}={run.Id} {(kept.Count == 1 ? "is" : "are")} removed by the first tman command after it: " +
               string.Join(", ", kept.Select(c => c.Name)));
@@ -305,7 +341,7 @@ public static class Containers
             // no docker to ask: nothing can be removed, now or on the next command, so the records
             // stop asking. Should docker appear later, the hourly look still finds their containers
             // by their records.
-            foreach (var r in records.Where(Unswept)) MarkSwept(r, []);
+            MarkSwept(records.Where(Unswept).Select(r => (r, Array.Empty<string>())));
             Touch(CheckedStampPath);
             return new PassResult([], []);
         }
@@ -324,16 +360,13 @@ public static class Containers
         if (removed.Count < doomed.Count) Touch(BackoffStampPath);
         var remaining = found.Where(c => !gone.Contains(c.Id)).ToList();
 
-        foreach (var r in records.Where(Unswept))
-        {
-            if (remaining.Any(c => c.RunId == r.Id)) continue;
-            MarkSwept(r, removed.Where(c => c.RunId == r.Id).Select(c => c.Name));
-        }
+        MarkSwept(records.Where(r => Unswept(r) && !remaining.Any(c => c.RunId == r.Id))
+            .Select(r => (r, removed.Where(c => c.RunId == r.Id).Select(c => c.Name).ToArray())));
         Touch(CheckedStampPath);
 
         if (!quiet)
             foreach (var run in removed.GroupBy(c => c.RunId))
-                Console.Error.WriteLine(
+                Runner.Say(
                     $"tman: removed {Count(run.Count())} labelled {Label}={run.Key}: " +
                     string.Join(", ", run.Select(c => c.Name)));
         return new PassResult(removed, remaining);
@@ -341,12 +374,38 @@ public static class Containers
 
     static string Count(int n) => n == 1 ? "1 container" : $"{n} containers";
 
-    static void MarkSwept(RunRecord r, IEnumerable<string> removed)
+    /// <summary>
+    /// How long a run's end of its containers waits for the record lock when it has names to record: this pass alone knows
+    /// them, and docker no longer does. Then they go in without it, as an end that must land does (<see cref="Arbiter.SaveOwn"/>).
+    /// </summary>
+    internal static TimeSpan NamesWait = Store.SaveBudget;
+
+    /// <summary>
+    /// Marks ended runs swept, each with what was removed for it, on the record as it is now: another pass can have marked
+    /// it, with the names of what it removed, since this one read it, and a save of the copy lost them. With no name to
+    /// record, a lock that stays held leaves the run, and the rest like it, unswept for the next sweep.
+    /// </summary>
+    static void MarkSwept(IEnumerable<(RunRecord Run, string[] Removed)> runs)
     {
-        r.ContainersSwept = true;
-        var names = (r.RemovedContainers ?? []).Concat(removed).Distinct().ToArray();
-        r.RemovedContainers = names.Length == 0 ? null : names;
-        Store.Save(r);
+        var busy = false;
+        foreach (var (r, removed) in runs)
+        {
+            var named = removed.Length > 0;
+            if (busy && !named) continue;
+            using var held = Store.ClaimRecordLock(named ? NamesWait : Store.RecordLockWait);
+            busy |= held is null;
+            if ((held is null && !named) || (Store.Load(r.Id) ?? (named ? r : null)) is not { } now) continue;
+            var before = now.RemovedContainers ?? [];
+            var names = before.Concat(removed).Distinct().ToArray();
+            if (!now.ContainersSwept || names.Length > before.Length)
+            {
+                now.ContainersSwept = true;
+                now.RemovedContainers = names.Length == 0 ? null : names;
+                Store.Save(now);
+            }
+            // the caller goes on with its copy: this sweep's prune asks it
+            (r.ContainersSwept, r.RemovedContainers) = (true, now.RemovedContainers);
+        }
     }
 
     /// <summary>

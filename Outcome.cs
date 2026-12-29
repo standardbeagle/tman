@@ -123,6 +123,8 @@ public static class RunOutcome
             case "max-time": return new(InfraFailed, "limit-max-time", null);
             case "stall": return new(InfraFailed, "limit-stall", null);
             case "culled": return new(InfraFailed, "limit-culled", null);
+            // the service's own program does not stay up: the machine did what it was asked
+            case "crash-loop": return new(FailedVerdict, "crash-loop", null);
         }
         if (endReason == "reaped" || kr.Contains("orphan reaped", StringComparison.Ordinal)
             || kr.Contains("can no longer record", StringComparison.Ordinal))

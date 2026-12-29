@@ -754,17 +754,22 @@ static class FleetSim
                     }
                     return need.MemMb <= m0 && need.Cores <= c0 + 1e-9 ? at : null;
                 };
+                var view = new LineView(queue, live, admitted)
+                {
+                    Room = !s.Measured ? null : new() { FreeCores = freeCores, LastingCores = freeCores, FreeMemMb = freeMem },
+                    RoomAdmits = s.Measured, StartInRoom = starts,
+                };
                 bool ok;
                 if (s.Big > 0 && s.Both)
                     ok = Promises.Keeps(Claim(j), promised, standing ?? Standing(side, null), Room(side), now)
-                        && Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts);
+                        && view.Decide(w, cost).Door != Door.None;
                 else if (s.Big > 0 && s.Lead == TimeSpan.Zero)
                 {
                     // promises replace the line's drain: a waiter starts when it fits and no promise is in its way
                     ok = (Admission.Fits(cost, admitted.Select(Admission.ChargeOf), queue) || fits?.Invoke(cost, false) == true)
                         && Promises.Keeps(Claim(j), promised, standing ?? Standing(side, null), Room(side), now);
                 }
-                else ok = Admission.Admits(w, queue, cost, w.Exclusive, live, admitted, null, fits, starts)
+                else ok = view.Decide(w, cost).Door != Door.None
                     && (!s.Guard || standing is null || LeavesThePromises(j, promised, standing, Room(side)));
                 if (!ok) { if (guest) live.Remove(w); continue; }
                 if (guest) { sides[j.On].Live.Remove(j); j.On = sides.IndexOf(side); side.Live.Add(j); w.CutoffSeconds = null; }

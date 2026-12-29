@@ -88,34 +88,51 @@ public static class Host
             : null;
 
     /// <summary>
-    /// CPUs the host offers this tman: the CPUs its affinity mask allows, so a tman confined to four
-    /// CPUs (taskset, a cpuset) budgets four. Never <see cref="Environment.ProcessorCount"/>, which a
-    /// cgroup CPU quota and <c>DOTNET_PROCESSOR_COUNT</c> also narrow: fleet-run exported that variable
-    /// for its runs' tools and launched tman in the same environment, so tman judged build3's 31-core
-    /// queue to be 4 cores, and every run beside two 4-core holds waited out the starvation bound
-    /// (2026-12-05). The variable sizes a run's worker pools; it says nothing about the machine.
+    /// CPUs the host offers every tman on it: the online CPUs, or fewer where a container's cpuset gives fewer. A queue
+    /// is one for the whole machine, and any waiter's pass admits for all of them, so every tman must read the same number here. Never what
+    /// the caller alone is held to: not <see cref="Environment.ProcessorCount"/>, which a cgroup CPU quota and <c>DOTNET_PROCESSOR_COUNT</c>
+    /// narrow (build queues of 31 cores read as 4, 2026-12-05), and not its affinity mask, which a run under <c>limit-cpus</c> hands down
+    /// to every tman started in it: held to 2 CPUs of 8 with 6 reserved for the user, such a tman read a budget of 0 cores and started
+    /// nobody (2026-12-25). Whoever wants a smaller budget declares it: a queue's <c>cores</c>, or <c>user-reserve</c>.
     /// </summary>
     public static double Cores => cores.Value;
-    static readonly Lazy<int> cores = new(() => AffinityCpus() ?? MachineCpus);
+    static readonly Lazy<int> cores = new(() => Math.Min(MachineCpus, SystemCpus(ReadOrNull("/proc/1/status"), ReadOrNull("/sys/fs/cgroup/cpuset.cpus.effective")) ?? MachineCpus));
+
+    static string? ReadOrNull(string path)
+    {
+        try { return OperatingSystem.IsLinux() ? File.ReadAllText(path) : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     /// <summary>
-    /// The CPUs this process's affinity mask allows, where the OS reports one (Linux, Windows); null
-    /// elsewhere (macOS has no affinity masks) or when it cannot be read.
+    /// The CPUs this system may use, the same for every tman beside it: those both PID 1's status and the cgroup root's effective cpuset
+    /// name. Each covers most of what the other misses. PID 1 has a container's cpuset on cgroup v1 or in the host's cgroup namespace, and leaves
+    /// isolated CPUs out; the root has it where PID 1 is the host's, and leaves offline CPUs out. Neither is this process's own, which a
+    /// run's <c>limit-cpus</c> or a service's AllowedCPUs narrows. A container that shares both with its host, or its PID namespace on cgroup v1,
+    /// still reads the host's. Null where neither can be read.
     /// </summary>
-    internal static int? AffinityCpus()
+    internal static int? SystemCpus(string? pid1Status, string? cgroupRoot)
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) return null;
-        try
+        const string key = "Cpus_allowed_list:";
+        var line = pid1Status?.Split('\n').FirstOrDefault(l => l.StartsWith(key, StringComparison.Ordinal));
+        var allowed = line is null ? null : CpuList(line[key.Length..]);
+        var root = cgroupRoot is null ? null : CpuList(cgroupRoot);
+        if (allowed is null || root is null) return (allowed ?? root)?.Count;
+        allowed.IntersectWith(root);
+        return allowed.Count > 0 ? allowed.Count : null;
+    }
+
+    /// <summary>The CPUs a kernel list such as <c>0-3,8</c> names; null when it names none or cannot be read.</summary>
+    internal static HashSet<int>? CpuList(string list)
+    {
+        var cpus = new HashSet<int>();
+        foreach (var part in list.Trim().Split(','))
         {
-            var n = System.Numerics.BitOperations.PopCount((ulong)System.Diagnostics.Process.GetCurrentProcess().ProcessorAffinity);
-            // the mask is one machine word: past 64 CPUs it cannot name them all, so trust the online count
-            if (n <= 0 || (n == 64 && MachineCpus > 64)) return null;
-            return n;
+            var ends = part.Split('-');
+            if (ends.Length > 2 || !int.TryParse(ends[0], out var from) || !int.TryParse(ends[^1], out var to) || to < from) return null;
+            for (var cpu = from; cpu <= to; cpu++) cpus.Add(cpu);
         }
-        catch (Exception e) when (e is InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
-        {
-            return null;
-        }
+        return cpus;
     }
 
     /// <summary>
@@ -130,8 +147,26 @@ public static class Host
     {
         try { if (OperatingSystem.IsLinux()) return CountProcStatCpus(File.ReadAllText("/proc/stat")) ?? Environment.ProcessorCount; }
         catch (IOException) { } catch (UnauthorizedAccessException) { }
+        // ProcessorCount is what this process's affinity (a limit-cpus job's) leaves it
+        if (OperatingSystem.IsWindows() && GetActiveProcessorCount(AllProcessorGroups) is > 0 and var active) return active;
+        // macOS has no affinity, but DOTNET_PROCESSOR_COUNT narrows ProcessorCount there too
+        if (OperatingSystem.IsMacOS() && MacCpus() is { } mac) return mac;
         return Environment.ProcessorCount;
     });
+
+    const ushort AllProcessorGroups = 0xFFFF;
+
+    [DllImport("kernel32.dll")]
+    static extern int GetActiveProcessorCount(ushort groupNumber);
+
+    static int? MacCpus()
+    {
+        nuint size = sizeof(int);
+        return sysctlbyname("hw.logicalcpu", out var cpus, ref size, IntPtr.Zero, 0) == 0 && size == sizeof(int) && cpus > 0 ? cpus : null;
+    }
+
+    [DllImport("/usr/lib/libSystem.dylib")]
+    static extern int sysctlbyname([MarshalAs(UnmanagedType.LPUTF8Str)] string name, out int value, ref nuint size, IntPtr newValue, nuint newSize);
 
     /// <summary>The per-CPU lines (<c>cpu0</c>, <c>cpu1</c>, …) of /proc/stat: one per online CPU.</summary>
     internal static int? CountProcStatCpus(string procStat)
@@ -152,6 +187,8 @@ public static class Host
         get
         {
             if (OperatingSystem.IsLinux() && LinuxMeminfoMb("MemTotal:") is { } linux) return linux;
+            // the runtime's view is a run's own under limit-mem: its job object's limit, not the machine's memory
+            if (OperatingSystem.IsWindows() && WindowsMemory() is { } windows) return windows.TotalMb;
             return Math.Max(1, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024));
         }
     }
@@ -182,7 +219,7 @@ public static class Host
     {
         if (!GetSystemTimes(out var idle, out var kernel, out var user)) return null;
         var total = kernel + user;
-        return new CpuJiffies(total - idle, total, Environment.ProcessorCount);
+        return new CpuJiffies(total - idle, total, MachineCpus);   // the times are the whole machine's, so its CPUs too
     }
 
     [StructLayout(LayoutKind.Sequential)]

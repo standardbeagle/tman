@@ -21,6 +21,10 @@ curl -fsSL https://raw.githubusercontent.com/standardbeagle/tman/main/install.sh
 
 <span class="c"># Windows (PowerShell)</span>
 irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex</pre>
+  <p>
+    Updating needs no idle machine: run the installer again. Runs end with the tman they began with, the next one has the new
+    one.
+  </p>
 
   <h2>commands</h2>
   <table>
@@ -36,6 +40,7 @@ irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex
     <tr><td><code>tman status [id|name|id-prefix] [--json]</code></td><td>summary counts, or one run's detail</td></tr>
     <tr><td><code>tman init [--shims] [--gitignore]</code></td><td>scaffold <code>.tman.kdl</code> (+ repo-root shims)</td></tr>
     <tr><td><code>tman hold [--cores N] [--mem M] [--slots N] [--pid &lt;pid&gt;] [--queue &lt;name&gt;] [--label K=V]... [--wait [--queue-timeout T] [--json]]</code></td><td>book the cost of work another program started into a machine queue, for as long as it lives, so a client such as an agent runner reserves admission without tman knowing what the work is. Without <code>--pid</code>, the hold lasts until it is killed (Ctrl+C). With <code>--wait</code> it returns once admitted, printing its id, and the hold lasts until its owner (<code>--pid</code>, else the calling process) exits or it is released. The queue defaults to the machine's <code>default</code>. Labels work as on <code>tman run</code></td></tr>
+    <tr><td><code>tman swap &lt;file&gt; [--at &lt;path&gt;] [--windows &lt;file.exe&gt; --windows-at &lt;path.exe&gt;]</code></td><td>put another tman in place while runs go on, on the Windows side of the same machine too. It is checked against the live store, and the old one is put back when the check fails (exit 1); exit 75, with nothing changed, when the two versions cannot share a store and runs are under way</td></tr>
     <tr><td><code>tman release &lt;hold-id&gt;... [--reason &lt;text&gt;]</code></td><td>give a hold's booking back; it ends <code>released</code>, not killed</td></tr>
     <tr><td><code>tman watch --json [--queue &lt;name&gt;] [--label K=V]...</code></td><td>NDJSON stream of admissions, waits, exits, holds and budget changes, each line with a monotonic <code>rev</code>, until Ctrl+C</td></tr>
     <tr><td><code>tman hook pretooluse</code></td><td>Claude Code PreToolUse hook: route bare test/build commands through tman</td></tr>
@@ -47,7 +52,7 @@ irm https://raw.githubusercontent.com/standardbeagle/tman/main/install.ps1 | iex
     <tr><td><code>--name N</code></td><td>—</td><td>dedup lock; refuses to start if a live run has the same name <strong>in this directory</strong></td></tr>
     <tr><td><code>--replace</code></td><td>off</td><td>with <code>--name</code>: kill the existing run, then wait for its runner to release the name (up to <code>--queue-timeout</code>); refuses to start if it is still held</td></tr>
     <tr><td><code>--max-time T</code></td><td>—</td><td>wall-clock limit → kill, exit 124</td></tr>
-    <tr><td><code>--stall T</code></td><td>30m</td><td>no output <strong>and</strong> no cpu/io/kernel-io-wait activity for T → kill, exit 125</td></tr>
+    <tr><td><code>--stall T</code></td><td>30m</td><td>no output <strong>and</strong> no cpu (1% of a core), io (16 bytes/s) or kernel-io-wait activity for T → kill, exit 125</td></tr>
     <tr><td><code>--max-mem M</code></td><td>—</td><td>RSS above M (MB, or <code>2g</code>) → cull, exit 126</td></tr>
     <tr><td><code>--max-cpu P</code></td><td>—</td><td>process-tree CPU above P% for 3 consecutive seconds → cull, exit 126</td></tr>
     <tr><td><code>--limit-cpus N</code></td><td>—</td><td>run the whole tree on N CPUs through an affinity mask the kernel enforces, so <code>nproc</code> sees N; Linux and Windows, refused on macOS</td></tr>

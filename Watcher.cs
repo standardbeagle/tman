@@ -91,9 +91,22 @@ public sealed class PressureState
     /// <summary>Memory in use with a minute of every run's growth added, and what it may reach; MB.</summary>
     public long? ExpectedMb { get; set; }
     public long? LimitMb { get; set; }
+    /// <summary>How far the memory in use now is over <see cref="TakeBack.StopLine"/>, MB; null where it is not.</summary>
+    public long? OverStopLineMb { get; set; }
     /// <summary>What every admission books, beside <see cref="LimitMb"/>. A reading only: bookings above the limit close nothing.</summary>
     public long? BookedMb { get; set; }
     public List<Span> Holds { get; set; } = [];
+    /// <summary>What <see cref="TakeBack"/> has worked out for the shortage of memory going on now; null when there is none.</summary>
+    public Shortage? Shortage { get; set; }
+    /// <summary>The runs that stand still now (<see cref="Pause"/>), read anew at each look. While there is one nothing starts by measured room (INV-T1).</summary>
+    public List<string> Paused { get; set; } = [];
+
+    /// <summary>
+    /// The share of the budget that is enough for the growth of all running work, because this watcher holds a run still when memory gets short
+    /// (`growth-reserve`); null where it does not. Said by whoever would do it: an older watcher, or none, leaves it out, and then the whole
+    /// growth is kept.
+    /// </summary>
+    public double? GrowthReserve { get; set; }
 
     /// <summary>The cores that were busy, as one reading said.</summary>
     public sealed record BusyAt(DateTime AtUtc, double Cores);
@@ -238,7 +251,7 @@ internal partial class PressureJson : JsonSerializerContext;
 /// Watches one side of one computer for trouble, so that nothing new is started into it. There is no daemon: every `tman
 /// run`, while it waits and while it runs, and every `tman watch` offers to be the watcher; one holds a lock, and the
 /// kernel hands it on when that one dies. It samples every <see cref="Every"/> and writes <see cref="PressureState"/>, which
-/// each admission pass reads. It ends nothing, pauses nothing, and changes no booking or size.
+/// each admission pass reads. It ends nothing and changes no booking or size; with `take-back "ask"` it asks a run for its room (<see cref="TakeBack"/>).
 /// <para>
 /// WHOSE TROUBLE. Memory is split between Windows and WSL, so a WSL distro short of memory closes only itself. Windows short
 /// of memory closes both sides, because the distro's memory comes out of the same machine. The CPU is shared, so trouble
@@ -325,6 +338,7 @@ public sealed class Watcher : IDisposable
                     }
                     if (held is not null && !Wanted(switches))
                     {
+                        TakeBack.GiveAllBack(Store.LoadLive(), state, "this machine's memory is no longer watched", Clock.UtcNow);
                         PressureState.Write(new PressureState { AtUtc = Clock.UtcNow, Holds = Close(state.Holds, Clock.UtcNow) });
                         Wake();
                         held.Dispose();
@@ -333,8 +347,11 @@ public sealed class Watcher : IDisposable
                     if (held is not null && PressureSource.Take() is { } sample && judge!.Add(sample))
                     {
                         var now = Clock.UtcNow;
-                        var (expected, limit, booked) = MemoryAhead(Store.LoadLive(), now);
+                        var live = Store.LoadLive();
+                        var (used, expected, limit, booked) = MemoryAhead(live, now);
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
+                        state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
+                        TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
                         HostLoad.PublishPressure(state);
                         if (opened) Wake();
@@ -380,6 +397,7 @@ public sealed class Watcher : IDisposable
         if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
+        s.GrowthReserve = TakeBack.HoldsRuns(switches) ? switches.GrowthReserve : null;
 
         var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
         var cpu = s.Cpu ? "this machine is switching between threads more than it works" : peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
@@ -415,11 +433,12 @@ public sealed class Watcher : IDisposable
     static List<PressureState.Span> Close(List<PressureState.Span> holds, DateTime now) =>
         [.. holds.Select(h => h.ToUtc is null ? h with { ToUtc = now } : h)];
 
-    static (long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
+    static (long? Used, long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now)
     {
         var reserve = Config.MachineUserReserve()?.MemMb ?? 0;
         var limit = LimitOf(Host.MemMb, reserve);
-        return (Host.MemoryInUseMb() is { } used ? Expected(used, all, now) : null, limit,
+        var used = Host.MemoryInUseMb();
+        return (used, used is { } u ? Expected(u, all, now) : null, limit,
             all.Where(r => r.AdmittedUtc is not null && !r.IsFinished && !Capacity.RunsOnPeer(r)).Sum(r => r.AdmittedMemMb ?? 0));
     }
 
@@ -440,7 +459,7 @@ public sealed class Watcher : IDisposable
         double ahead = 0;
         foreach (var r in all)
         {
-            if (r.AdmittedUtc is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
+            if (ServiceKeeper.AtWorkSince(r) is not { } admitted || r.IsFinished || r.Hold || r.IsNested || Capacity.RunsOnPeer(r)) continue;
             var growth = Math.Max(0, r.MemGrowthNowMbPerMin ?? 0) * Ahead.TotalMinutes;
             // a new run may take what it is predicted to need (Measured.FreshClaim), not a floor booked over it
             var toCome = now - admitted < Ahead ? Measured.FreshClaim(r) - (r.MemNeedNowMb ?? 0) : 0;
@@ -460,7 +479,8 @@ public sealed class Watcher : IDisposable
     /// One line per change in <c>pressure.jsonl</c>, cut to its newest half past <see cref="LogCapBytes"/>. A pass adds a line
     /// for each run a gate that only observes would have kept waiting (<see cref="Arbiter.Pass"/>).
     /// </summary>
-    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null)
+    internal static void Log(string gate, string what, string why, bool enforced, PressureState s, DateTime now, RunRecord? run = null,
+        Action<JsonObject>? more = null)
     {
         var line = new JsonObject
         {
@@ -468,6 +488,7 @@ public sealed class Watcher : IDisposable
             ["reading"] = s.Reading?.Describe(), ["expectedMb"] = s.ExpectedMb, ["limitMb"] = s.LimitMb, ["bookedMb"] = s.BookedMb,
         };
         if (run is not null) (line["run"], line["name"]) = (run.Id, run.Name);
+        more?.Invoke(line);
         try
         {
             File.AppendAllText(LogPath, line.ToJsonString() + "\n");

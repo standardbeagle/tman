@@ -54,11 +54,14 @@ sealed class MemPressure
     internal static string? OwnCgroupOf(int pid)
     {
         var mine = V2Path(File.ReadAllLines("/proc/self/cgroup"));
-        var its = V2Path(File.ReadAllLines($"/proc/{pid}/cgroup"));
+        var its = CgroupOf(pid);
         if (its is null || mine is null || its == mine) return null;
         var dir = "/sys/fs/cgroup" + its.TrimEnd('/');
         return File.Exists(Path.Combine(dir, "memory.events")) ? dir : null;
     }
+
+    /// <summary>The cgroup v2 path of <paramref name="pid"/> below the mount; null where it has none.</summary>
+    internal static string? CgroupOf(int pid) => V2Path(File.ReadAllLines($"/proc/{pid}/cgroup"));
 
     static string? V2Path(string[] lines) => lines.FirstOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal))?[3..];
 

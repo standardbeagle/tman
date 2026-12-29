@@ -12,6 +12,7 @@ namespace Tman.Tests;
 /// start: their runner is this test process, so the queue sees them live.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class ReservationTests : IDisposable
 {
     readonly TempDir _home = new();
@@ -261,6 +262,118 @@ public class ReservationTests : IDisposable
         Assert.Contains("reservation in 'q' lapsed after", said);
     }
 
+    // ---- a large run reserves without asking (`promise-share`, scheduling.md §15) ----
+
+    static History.Prediction Needs(double cores, long memMb, string source = "key") =>
+        new() { Key = "k", Source = source, Runs = 5, Cores = cores, MemMb = memMb, MedianWallSeconds = 300, WallSeconds = 450 };
+
+    [Theory]
+    [InlineData("key", 1, 3000, 1, 3000, true)]         // a third of 8g is 2703 MB
+    [InlineData("shape", 3, 500, 3, 500, true)]         // by cores alone
+    [InlineData("key", 1, 2700, 1, 2700, false)]
+    [InlineData("work", 1, 3000, 1, 3000, true)]        // the same command in its repository, no labels
+    [InlineData("pooled", 6, 6000, 6, 6000, false)]     // other work's history
+    [InlineData("few", 6, 6000, 6, 6000, false)]
+    [InlineData("key", 1, 1000, 6, 6000, false)]        // a large ask over a small history
+    [InlineData("key", 6, 6000, 1, 1000, false)]        // booked smaller than its history
+    public void ARun_ReservesForItsSize_ByItsOwnHistoryAndWhatItBooks(string source, double needCores, long needMb, double cores, long memMb, bool reserves)
+    {
+        var q = _q with { PromiseShare = 0.33 };
+        var run = Small("suite");
+        run.Prediction = Needs(needCores, needMb, source);
+        var cost = new Admission.AdmissionCost(cores, memMb);
+        Assert.Equal(reserves, Admission.ReservesBySize(run, cost, q));
+        Assert.False(Admission.ReservesBySize(run, cost, _q), "without the setting nothing reserves by itself");
+        Assert.False(Admission.ReservesBySize(run, cost with { Slots = 1 }, q));
+        foreach (var set in new Action<RunRecord>[] { r => r.Hold = true, r => r.Service = true, r => r.Exclusive = true, r => r.Prediction = null })
+        {
+            var other = Small("other");
+            other.Prediction = Needs(needCores, needMb, source);
+            set(other);
+            Assert.False(Admission.ReservesBySize(other, cost, q));
+        }
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ALargeRun_ThatDidNotAsk_DrainsItsQueueFromTheMomentItJoins()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        var big = Small("suite");
+        big.Prediction = Needs(8, 8000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(8, 8000), false, null, null, default));
+        Assert.True(big is { Reserve: true, ReservedBySize: true, ReservedUtc: not null });
+
+        // the same run, waiting still; it leaves no room for another beside it
+        Wait("large0000001", cores: 8, memMb: 8000, joinedAgo: TimeSpan.FromSeconds(1), reserve: big.Reserve);
+        Assert.False(await Claim(Small("later")), "a run of no history passed a large run a second in line");
+        Assert.True(await Claim(Small("lint", p90: TimeSpan.FromSeconds(10))), "a ten-second run waited behind a drain of ten minutes");
+    }
+
+    /// <summary>A reservation holds only runs that joined after its holder, and only until the holder is past backfill-until, when it drains anyway: large
+    /// runs in a row add at most that to a small run's wait (tests/Statewalk/models/reservers-in-turn.kdl).</summary>
+    [UnixFact("writes records this process's runner owns")]
+    public void LargeRunsInARow_HoldASmallOneOnlyWhileOneThatJoinedBeforeItIsYoung()
+    {
+        Occupy("admitted0001", cores: 2, memMb: 5000);
+        bool SmallStarts(int firstAgo, int secondAgo, bool reserve, long largeMb = 8000)
+        {
+            foreach (var (id, ago) in new[] { ("large0000001", firstAgo), ("large0000002", secondAgo) })
+                Wait(id, cores: 2, memMb: largeMb, joinedAgo: TimeSpan.FromMinutes(ago), reserve: reserve);
+            Wait("small0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+            return AdmitsNow("small0000001");
+        }
+        Assert.True(SmallStarts(2, 1, reserve: true), "held by reservations of runs that joined after it");
+        Assert.False(SmallStarts(5, 4, reserve: true));
+        Assert.True(SmallStarts(5, 4, reserve: false));
+        Assert.True(SmallStarts(5, 4, reserve: true, largeMb: 6000), "it fits beside the reserver, which starts no later for it");
+        // the first is past backfill-until: the reservations no longer make a difference
+        Assert.False(SmallStarts(16, 4, reserve: true));
+        Assert.False(SmallStarts(16, 4, reserve: false));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void AnExclusiveRun_WaitsForAReservationMadeForSize_UpToTheStarvationBound()
+    {
+        Occupy("agenthold001", cores: 1, memMb: 512, hold: true);
+        bool ExclusiveStarts(int minutes, bool bySize)
+        {
+            var big = Wait("large0000001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(minutes + 1), reserve: true);
+            big.ReservedBySize = bySize;
+            Store.Save(big);
+            Wait("audit0000001", cores: 1, memMb: 512, joinedAgo: TimeSpan.FromMinutes(minutes), exclusive: true);
+            var all = Store.LoadLive();
+            return Admission.Admits(all.Single(r => r.Id == "audit0000001"), _q, CostOf("audit0000001"), true, all, Admission.AdmittedRuns("q", all), null);
+        }
+        Assert.False(ExclusiveStarts(4, bySize: true));
+        Assert.True(ExclusiveStarts(6, bySize: true));
+        Assert.False(ExclusiveStarts(6, bySize: false), "a reservation somebody asked for holds it to its end");
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatAsked_IsNotMarkedAsReservedForItsSize()
+    {
+        Occupy("finite000001", cores: 4, memMb: 4096);
+        var big = Small("suite");
+        big.Prediction = Needs(6, 6000);
+        Assert.False(await Admission.ClaimAdmission(big, _q with { PromiseShare = 0.33 }, new Admission.AdmissionCost(6, 6000), false, null, null, default, reserve: true));
+        Assert.True(big is { Reserve: true, ReservedBySize: false });
+    }
+
+    [Theory]
+    [InlineData("0.33", 0.33)]
+    [InlineData("0.2", 0.2)]
+    [InlineData("off", null)]
+    [InlineData("0.1", -1.0)]
+    [InlineData("1", -1.0)]
+    [InlineData("NaN", -1.0)]
+    [InlineData("33%", -1.0)]
+    public void APromiseShare_IsAShareOfTheBudget_OrOff(string value, double? share)
+    {
+        _home.WriteFile("tman.kdl", $"queue \"q\" {{ cores 8; mem \"8g\" }}\nscheduler {{ promise-share \"{value}\" }}\n");
+        if (share < 0) Assert.Contains("promise-share", Assert.Throws<FormatException>(() => Config.MachineQueues()).Message);
+        else Assert.Equal(share, Config.Queue("q").PromiseShare);
+    }
+
     // ---- one reservation per queue ----
 
     [UnixFact("writes records this process's runner owns")]
@@ -288,6 +401,86 @@ public class ReservationTests : IDisposable
         Occupy("agenthold001", cores: 1, memMb: 512, hold: true);
         Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
         Assert.False(await Claim(Small("audit"), exclusive: true), "an exclusive run started ahead of a reservation");
+    }
+
+    static (string?, string?) Head(JsonElement q) =>
+        (q.GetProperty("drainingFor").GetProperty("id").GetString(), q.GetProperty("drainingFor").GetProperty("reason").GetString());
+
+    [Fact]
+    public void AQueueThatDrainsForARunPastBackfillUntil_NamesTheFirstOfThem_AndOneThatDoesNotDrainNamesNobody()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        Wait("youngwait001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(1));
+        Assert.Equal(JsonValueKind.Null, Report(out var quiet).GetProperty("drainingFor").ValueKind);
+        Assert.DoesNotContain("draining for", quiet);
+
+        Wait("oldwait00001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(31));
+        Wait("oldwait00002", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(20));
+        var q = Report(out var text);
+        Assert.True(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(("oldwait00001", "past-backfill-until"), Head(q));
+        Assert.InRange(q.GetProperty("drainingFor").GetProperty("inLineSeconds").GetDouble(), 1860, 1920);
+        Assert.Contains("draining for oldwait00001 (oldwait00001): in line for 31m", text);
+    }
+
+    [Fact]
+    public void AnEarlierDrainer_IsNamedBeforeTheReservation_ThatDoesNotPassIt()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        Wait("oldwait00001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(31));
+        Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        Assert.Equal(("oldwait00001", "past-backfill-until"), Head(Report(out var text)));
+        Assert.Contains("draining for oldwait00001 (oldwait00001)", text);
+        Assert.Contains("draining for a reservation by reserver0001", text);
+    }
+
+    [Fact]
+    public void AWaiterThatHoldsNobodyBackHere_IsNotNamed()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        var other = Wait("otherqueue01", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(40));
+        (other.Queue, other.AlsoQueues) = ("elsewhere", [new() { Name = "q", Slots = 1 }]);
+        Store.Save(other);
+        var held = Wait("classheld001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(35));
+        held.Waiting = new() { Class = "heavy" };
+        Store.Save(held);
+        var q = Report(out var text);
+        Assert.Equal(JsonValueKind.Null, q.GetProperty("drainingFor").ValueKind);
+        Assert.False(q.GetProperty("draining").GetBoolean());
+        Assert.DoesNotContain("draining for", text);
+
+        Wait("exclusive001", cores: 1, memMb: 1024, joinedAgo: TimeSpan.FromMinutes(7), exclusive: true);
+        Assert.Equal(("exclusive001", "past-starvation-bound"), Head(Report(out text)));
+        Assert.Contains("past the starvation bound (", text);
+    }
+
+    [Fact]
+    public void AReservationItsClassHolds_PassesToTheNextReserver_AndDrainsNothingAlone()
+    {
+        Occupy("finite000001", cores: 8, memMb: 8192, median: TimeSpan.FromMinutes(10));
+        var held = Wait("classheld001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(3), reserve: true);
+        held.Waiting = new() { Class = "heavy" };
+        Store.Save(held);
+        Wait("reserver0002", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(2), reserve: true);
+        var q = Report(out var text);
+        Assert.True(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(("reserver0002", "reservation"), Head(q));
+        Assert.Contains("draining for a reservation by reserver0002", text);
+
+        Clear("reserver0002");
+        q = Report(out text);
+        Assert.False(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, q.GetProperty("reservation").ValueKind);
+        Assert.DoesNotContain("draining for", text);
+    }
+
+    static JsonElement Report(out string said)
+    {
+        var now = DateTime.UtcNow;
+        var snap = QueueReport.Take(Config.Queue("q"), Store.LoadAll(), null, null, now, surface: Capacity.Compute(null, null));
+        said = QueueReport.Text([snap], new Dictionary<string, string>(), now);
+        using var doc = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), now));
+        return doc.RootElement.GetProperty("queues")[0].Clone();
     }
 
     // ---- backfill: a later run passes a draining waiter only if it ends first ----
@@ -321,6 +514,27 @@ public class ReservationTests : IDisposable
         Assert.Equal(passed.DrainerStartUtc, drainer.ProjectedStartUtc);
         // about ten minutes off, when the admitted run is due to end
         Assert.InRange(drainer.ProjectedStartUtc!.Value, before.AddMinutes(9), DateTime.UtcNow.AddMinutes(11));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task TheNoteOfAPass_IsStillThere_OnceBothRunsHaveSavedTheirOwnRecords()
+    {
+        // each run goes on to save its own copy, which it read before the arbiter wrote the note
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        var drainer = Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true);
+        var lint = Small("lint", p90: TimeSpan.FromMinutes(2));
+        Assert.True(await Claim(lint));
+        var projected = Store.Load(drainer.Id)!.ProjectedStartUtc;
+        Assert.NotNull(projected);
+
+        lint.HeartbeatUtc = DateTime.UtcNow;
+        Store.Save(lint);
+        Arbiter.SaveOwn(drainer, own => own.HeartbeatUtc = DateTime.UtcNow, mustLand: true);
+
+        var passed = Store.Load(lint.Id)!.Passed;
+        Assert.Equal("reserver0001", passed?.Drainer);
+        Assert.Equal("ends-first", passed?.Rule);
+        Assert.Equal(projected, Store.Load(drainer.Id)!.ProjectedStartUtc);
     }
 
     [Fact]
@@ -454,6 +668,7 @@ public class ReservationTests : IDisposable
         Assert.True(q.GetProperty("waiting")[1].TryGetProperty("predictedStartInSeconds", out _));
         Assert.True(q.GetProperty("probe").TryGetProperty("expectedStartInSeconds", out _));
         Assert.True(q.GetProperty("draining").GetBoolean());
+        Assert.Equal(("reserver0001", "reservation"), Head(q));
         var res = q.GetProperty("reservation");
         Assert.Equal("reserver0001", res.GetProperty("holderId").GetString());
         Assert.Equal("finite000001", res.GetProperty("waitingOn")[0].GetString());
@@ -480,6 +695,133 @@ public class ReservationTests : IDisposable
         try { Assert.False(await Claim(Small("unknown"))); }
         finally { Console.SetError(prevErr); }
         Assert.Contains("tman: queued behind reservation by reserver0001 (reserver0001) (draining, ~10 min)", stderr.ToString());
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task AWaiterAheadOfTheReservation_IsNotSaidToBeBehindIt()
+    {
+        // a CI hold 37 minutes in line was told it waited for a reservation that had just been made behind it (2026-12-25)
+        Occupy("finite000001", cores: 4, memMb: 4096, median: TimeSpan.FromMinutes(10));
+        // judged by the pass, as every waiter of this tman is; one that is not gets no note
+        void Judged(RunRecord r) { r.Arbitrated = true; Store.Save(r); }
+        Judged(Wait("reserver0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromSeconds(1), reserve: true));
+        var older = Small("unknown");
+        older.QueuedUtc = DateTime.UtcNow - TimeSpan.FromMinutes(5);
+        var info = Admission.ReservationOf(_q, Store.LoadLive(), null, null, DateTime.UtcNow)!;
+        Assert.False(Admission.Concerns(info, older));
+        Assert.True(Admission.Concerns(info, info.Holder));
+
+        Judged(Wait("bigolder0001", cores: 8, memMb: 8192, joinedAgo: TimeSpan.FromMinutes(5)));
+        Assert.False(await Claim(Small("newest")));   // a pass over the whole line writes every waiter's note
+        Assert.Null(Store.Load("bigolder0001")!.Waiting?.Reservation);
+        Assert.NotNull(Store.Load("reserver0001")!.Waiting?.Reservation);
+        using var list = JsonDocument.Parse(JsonReport.Runs(Store.LoadAll(), Store.LoadAll()));
+        JsonElement Of(string id) => list.RootElement.GetProperty("runs").EnumerateArray().Single(r => r.GetProperty("id").GetString() == id).GetProperty("reservation");
+        Assert.Equal(JsonValueKind.Null, Of("bigolder0001").ValueKind);
+        Assert.True(Of("reserver0001").GetProperty("holdsIt").GetBoolean());
+    }
+
+    // ---- --line-since: a run that waited in another machine's line first ----
+
+    DateTime Place(TimeSpan waited, string? prio = null, IReadOnlyList<DateTime>? keptElsewhere = null)
+    {
+        var r = Small("moved");
+        r.QueuedUtc = DateTime.UtcNow;
+        if (prio is not null) r.Labels = new(StringComparer.Ordinal) { ["prio"] = prio };
+        return Admission.PlaceSince(r, DateTime.UtcNow - waited, _q, Store.LoadLive(), keptElsewhere ?? [], DateTime.UtcNow);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public async Task ARunThatWaitedElsewhere_IsAheadOfThoseThatJoinedAfterIt()
+    {
+        Occupy("admitted0001", cores: 8, memMb: 1000);
+        Wait("early0000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(12));
+        Wait("late00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+        var moved = Small("moved");
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(8);
+
+        Assert.False(await Admission.ClaimAdmission(moved, _q, new Admission.AdmissionCost(8, 500), false, null, null, default, lineSince: since));
+
+        Assert.Equal(since, moved.QueuedUtc);
+        Assert.Equal(2, moved.Waiting!.Position);
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void TheRunThisMachineIsKeptFor_IsNotOvertakenByOneThatWaitedLongerElsewhere()
+    {
+        Occupy("admitted0001", cores: 6, memMb: 1000, median: TimeSpan.FromMinutes(10));
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(20));
+        var moved = Wait("moved0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.FromMinutes(40));
+        Assert.True(AdmitsNow("moved0000001"));   // with its own time it would start, and hold the kept one up for as long as it runs
+
+        moved.QueuedUtc = null;
+        Store.Save(moved);
+        moved.QueuedUtc = Place(TimeSpan.FromMinutes(40));
+        Store.Save(moved);
+        // right behind it, before anyone younger
+        Assert.Equal(kept.QueuedUtc!.Value.AddMilliseconds(1), moved.QueuedUtc);
+        Assert.False(AdmitsNow("moved0000001"));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void AReservation_IsNotOvertakenEither_HoweverYoung()
+    {
+        Occupy("admitted0001", cores: 6, memMb: 1000, median: TimeSpan.FromMinutes(10));
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(1), reserve: true);
+        Assert.True(Place(TimeSpan.FromMinutes(40)) > kept.QueuedUtc);
+    }
+
+    [Fact]
+    public void ATimeAheadOrFarBack_IsCut()
+    {
+        var now = DateTime.UtcNow;
+        var r = Small("moved");
+        r.QueuedUtc = now;
+        Assert.Equal(now, Admission.PlaceSince(r, now.AddMinutes(5), _q, [], [], now));
+        Assert.Equal(now - Admission.MaxLineSince, Admission.PlaceSince(r, now.AddYears(-1), _q, [], [], now));
+        // and with nobody able to say whom this machine is kept for, it comes last
+        Assert.Equal(now, Admission.PlaceSince(r, now.AddMinutes(-40), _q, [], null, now));
+    }
+
+    [UnixFact("writes records this process's runner owns")]
+    public void APriorityBroughtAlong_DoesNotPassTheRunThisMachineIsKeptFor()
+    {
+        Occupy("admitted0001", cores: 6, memMb: 1000, median: TimeSpan.FromMinutes(10));
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(20));
+        var moved = Wait("moved0000001", cores: 1, memMb: 500, joinedAgo: TimeSpan.Zero);
+        moved.Labels = new(StringComparer.Ordinal) { ["prio"] = "2" };
+        moved.QueuedUtc = Place(TimeSpan.FromMinutes(40), prio: "2");
+        Store.Save(moved);
+        Assert.Equal(TimeSpan.FromMilliseconds(1), Admission.LineTime(moved) - Admission.LineTime(kept));
+        Assert.False(AdmitsNow("moved0000001"));
+    }
+
+    [Fact]
+    public void TheRoomKeptByAnotherQueue_OrTheOtherSide_IsRespectedToo()
+    {
+        var line = DateTime.UtcNow.AddMinutes(-18);
+        Assert.Equal(line.AddMilliseconds(1), Place(TimeSpan.FromMinutes(40), keptElsewhere: [line]));
+    }
+
+    [Fact]
+    public void LineSince_TakesATimeWithItsZone()
+    {
+        var at = new DateTime(2026, 12, 28, 19, 5, 0, DateTimeKind.Utc);
+        Assert.Equal(at, Program.ParseLineSince("2026-12-28T19:05:00Z"));
+        Assert.Equal(at, Program.ParseLineSince("2026-12-28T13:05:00-06:00"));
+        foreach (var bad in new[] { "2026-12-28T19:05:00", "19:05", "soon", "" }) Assert.Throws<FormatException>(() => Program.ParseLineSince(bad));
+    }
+
+    [UnixFact("runs a command")]
+    public async Task TheFlag_ReachesTheRecord()
+    {
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(7);
+        Assert.Equal(0, await Program.Main(["run", "--queue", "q", "--name", "moved", "--line-since", since.ToString("o"), "--", "true"]));
+        Assert.Equal(since, Store.LoadAll().Single(r => r.Name == "moved").QueuedUtc);
+        using var json = JsonDocument.Parse(JsonReport.Runs([], []));
+        Assert.Contains("line-since", json.RootElement.GetProperty("features").EnumerateArray().Select(f => f.GetString()));
+        foreach (var not in new[] { new[] { "--no-queue" }, ["--queue", "q", "--exclusive"], [] })   // the last: this machine has no default queue
+            Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--line-since", since.ToString("o"), .. not, "--", "true"]));
     }
 
     [Fact]

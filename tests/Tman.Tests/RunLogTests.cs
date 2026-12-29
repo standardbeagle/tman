@@ -9,6 +9,7 @@ namespace Tman.Tests;
 /// whole feature would otherwise introduce — it reads exactly like a real one.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class RunLogTests : IDisposable
 {
     readonly TempDir _home = new();
@@ -65,6 +66,16 @@ public class RunLogTests : IDisposable
         Assert.Equal(0, exit);
         Assert.False(File.Exists(DigestPath("test")),
             "a digest surviving a passing run reports a failure that is already fixed");
+    }
+
+    [Fact]
+    public void ALiveRunsLog_HoldsWhatItHasPrintedSoFar()
+    {
+        using var log = RunLog.Open(_repo.Path, "test", "test", "sh")!;
+        log.Write("the last line before the hang");
+
+        using var reader = new StreamReader(new FileStream(LogPath("test"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+        Assert.Equal("the last line before the hang", reader.ReadToEnd());
     }
 
     [UnixFact("drives a real child through sh -c")]

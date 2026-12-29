@@ -81,6 +81,7 @@ public sealed class RunSummary
     public int? AdmittedSlots { get; set; }
     public bool Exclusive { get; set; }
     public bool Reserve { get; set; }
+    public bool ReservedBySize { get; set; }
     public DateTime? ReservedUtc { get; set; }
     public double? CutoffSeconds { get; set; }
     public bool Detached { get; set; }
@@ -112,6 +113,9 @@ public sealed class RunSummary
     public bool? CpuClean { get; set; }
     public long? AskedMemMb { get; set; }
     public long? SizedMemMb { get; set; }
+    public int? Stops { get; set; }
+    public DateTime? FirstStartUtc { get; set; }
+    public Supervised? Supervised { get; set; }
 
     public static RunSummary From(RunRecord r)
     {
@@ -172,6 +176,7 @@ public sealed class RunSummary
             AdmittedSlots = r.AdmittedSlots,
             Exclusive = r.Exclusive,
             Reserve = r.Reserve,
+            ReservedBySize = r.ReservedBySize,
             ReservedUtc = r.ReservedUtc,
             CutoffSeconds = r.CutoffSeconds,
             Detached = r.Detached,
@@ -203,6 +208,9 @@ public sealed class RunSummary
             CpuClean = r.CpuClean,
             AskedMemMb = r.AskedMemMb,
             SizedMemMb = r.SizedMemMb,
+            Stops = r.Stops,
+            FirstStartUtc = r.FirstStartUtc,
+            Supervised = r.Supervised,
         };
     }
 
@@ -265,6 +273,7 @@ public sealed class RunSummary
         AdmittedSlots = AdmittedSlots,
         Exclusive = Exclusive,
         Reserve = Reserve,
+        ReservedBySize = ReservedBySize,
         ReservedUtc = ReservedUtc,
         CutoffSeconds = CutoffSeconds,
         Detached = Detached,
@@ -296,6 +305,9 @@ public sealed class RunSummary
         CpuClean = CpuClean,
         AskedMemMb = AskedMemMb,
         SizedMemMb = SizedMemMb,
+        Stops = Stops,
+        FirstStartUtc = FirstStartUtc,
+        Supervised = Supervised,
         // nothing is owed for a run that reached the archive (Store.Archivable)
         ContainersSwept = true,
     };

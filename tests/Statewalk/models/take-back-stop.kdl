@@ -1,0 +1,178 @@
+// What a run's own tman does when the run is stopped to take its room back and is to go on later (docs/design/scheduling.md §20,
+// the second step). take-back.kdl has whom to stop and what the stop keeps; this has the order of the steps inside one supervisor,
+// and what may come between them: a kill, the command's own end, the end of tman itself.
+// Built and off: StopOrder.cs, Runner.Supervise, `take-back "stop"`; driven against the real tman by StopOrderTests.cs.
+//
+// The rules, each needed (take-back-stop-unprotected.sh takes one away at a time, and the check must then fail):
+//   the record goes from running to queued in one save; it never says "ended" in between, or who waits for the run (fleet-run)
+//   takes it for over
+//   the run is back in line only when its command's processes are gone: else it holds room while it waits, and runs twice later
+//   what outlives the kill of the tree is ended too, and when it can't be, the run ends and does not start again
+//   a kill wins over the stop, whenever it comes: a run somebody ended does not start again
+//   a command that came to its own end before the stop reached it has a result, and that result stands
+//   it keeps its project's slot (max-parallel) from its first start to its end: given back, it would run without one, or wait for it
+//   while it holds the room that the slot's new owner waits for
+//   it keeps its old place in line
+//   the order to stop is used up by the stop, or the next start is stopped at once
+// Not modelled: the choice of the run, the larger booking and the limit of two stops (take-back.kdl), the clocks, and the files a
+// killed wrapper leaves behind.
+model "take-back-stop"
+fixture "a-run-that-is-stopped-to-go-on"
+actor "tman" role="tman"
+actor "world" role="world"
+
+machine "Record" {
+    state "Running" initial=#true
+    state "Queued" observe="state queued again, with the first queuedUtc, no pid, no admittedUtc"
+    state "Exited" terminal=#true observe="the command's own end, with its exit code"
+    state "Killed" terminal=#true observe="somebody ended it"
+    state "Lost" terminal=#true observe="its tman died; the next sweep ended it"
+    state "EndedInBetween" terminal=#true observe="witness: a final state on disk for a run that is to go on"
+    state "StartedAfterAKill" terminal=#true observe="witness"
+    state "ResultThrownAway" terminal=#true observe="witness: the command had ended by itself, and is run again"
+    instance "r"
+    action "backInLine" description="one save: queued, the old place, no pid" {
+        requires "sup is Up and order is Given and cmd is Stopped and not (kill is Asked)"
+        move from="Running" to="Queued" {
+            effect machine="Order" from="Given" to="Used"
+        }
+        roles "tman"
+    }
+    action "endsForAPartLives" description="what is left could not be ended: said, and the run ends with tman's own reason" {
+        requires "sup is Up and order is Given and cmd is PartLives and not (kill is Asked)"
+        move from="Running" to="Killed" {
+            effect machine="Bucket" from="Held" to="Free"
+        }
+        roles "tman"
+    }
+    action "startsAgain" {
+        requires "sup is Up and not (kill is Asked)"
+        move from="Queued" to="Running" {
+            effect machine="Command" from="Stopped" to="Runs"
+        }
+        roles "tman"
+    }
+    action "exited" {
+        requires "sup is Up and cmd is EndedItself"
+        move from="Running" to="Exited" {
+            effect machine="Bucket" from="Held" to="Free"
+        }
+        roles "tman"
+    }
+    action "killed" description="the command's tree first, then the record" {
+        requires "sup is Up and kill is Asked and not (cmd is EndedItself)"
+        move from="Running" to="Killed" {
+            effect machine="Command" from="Runs" to="Stopped"
+            effect machine="Command" from="PartLives" to="Stopped"
+            effect machine="Bucket" from="Held" to="Free"
+        }
+        move from="Queued" to="Killed" {
+            effect machine="Bucket" from="Held" to="Free"
+        }
+        roles "tman"
+    }
+    action "swept" description="another tman finds the owner gone: what is left of the command is reaped, the record ended" {
+        requires "sup is Gone"
+        move from="Running" to="Lost" {
+            effect machine="Command" from="Runs" to="Stopped"
+            effect machine="Command" from="PartLives" to="Stopped"
+            effect machine="Bucket" from="Held" to="Free"
+        }
+        move from="Queued" to="Lost" {
+            effect machine="Bucket" from="Held" to="Free"
+        }
+        roles "tman"
+    }
+    action "startsAfterAKill" description="witness: only a stop that does not look for a kill enables this" {
+        requires "sup is Up and not (kill is Asked) and kill is Asked"
+        move from="Queued" to="StartedAfterAKill"
+        roles "tman"
+    }
+    action "throwsTheResultAway" description="witness: only a stop that does not look how the command ended enables this" {
+        requires "sup is Up and order is Given and cmd is Stopped and cmd is EndedItself"
+        move from="Running" to="ResultThrownAway"
+        roles "tman"
+    }
+}
+
+machine "Command" {
+    state "Runs" initial=#true terminal=#true
+    state "Stopped" terminal=#true observe="its whole tree is gone, by tman's hand"
+    state "PartLives" terminal=#true observe="the tree is gone, and a process that had left it (setsid) is not"
+    state "EndedItself" terminal=#true observe="it has an exit code of its own"
+    instance "cmd"
+    action "stopTheTree" {
+        requires "sup is Up and r is Running and order is Given"
+        move from="Runs" to="Stopped"
+        roles "tman"
+    }
+    action "stopLeavesAPart" environment=#true {
+        requires "sup is Up and r is Running and order is Given"
+        move from="Runs" to="PartLives"
+        roles "tman"
+    }
+    action "endWhatIsLeft" description="the run's own cgroup is emptied" {
+        requires "sup is Up and r is Running"
+        move from="PartLives" to="Stopped"
+        roles "tman"
+    }
+    action "endsItself" environment=#true {
+        requires "r is Running"
+        move from="Runs" to="EndedItself"
+        roles "world"
+    }
+}
+
+machine "Order" {
+    state "None" initial=#true terminal=#true
+    state "Given" terminal=#true observe="the watcher asks the run's tman to stop it, in a file of its own: not the kill's"
+    state "Used" terminal=#true
+    instance "order"
+    action "ordered" {
+        requires "r is Running and cmd is Runs"
+        move from="None" to="Given"
+        roles "world"
+    }
+}
+
+machine "Kill" {
+    state "None" initial=#true terminal=#true
+    state "Asked" terminal=#true observe="tman kill, Ctrl+C or SIGTERM"
+    instance "kill"
+    action "killAsked" environment=#true {
+        requires "r is Running or r is Queued"
+        move from="None" to="Asked"
+        roles "world"
+    }
+}
+
+machine "Bucket" {
+    state "Held" initial=#true terminal=#true observe="one of the project's max-parallel"
+    state "Free" terminal=#true
+    instance "bucket"
+}
+
+machine "Place" {
+    state "Old" initial=#true terminal=#true observe="queuedUtc of the first start"
+    state "New" terminal=#true observe="witness: at the end of the line"
+    instance "place"
+}
+
+machine "Supervisor" {
+    state "Up" initial=#true terminal=#true
+    state "Gone" terminal=#true
+    instance "sup"
+    action "dies" environment=#true {
+        requires "r is Running or r is Queued"
+        move from="Up" to="Gone"
+        roles "world"
+    }
+}
+
+invariant "no-end-before-the-end" "not (r is EndedInBetween)"
+invariant "in-line-with-no-process" "r is Queued => cmd is Stopped"
+invariant "a-kill-is-the-end" "not (r is StartedAfterAKill)"
+invariant "a-result-stands" "not (r is ResultThrownAway)"
+invariant "never-without-its-slot" "r is Running => bucket is Held"
+invariant "keeps-its-place" "place is Old"
+invariant "an-order-stops-once" "r is Queued => order is Used"

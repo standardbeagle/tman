@@ -286,8 +286,22 @@ public static class ProcUtil
     internal static int? ParentOf(int pid)
     {
         if (!OperatingSystem.IsLinux()) return null;
-        try { return ReadStat(pid).Ppid; }
+        try { return ParentIn(ReadStat(pid)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+
+    /// <summary>
+    /// The parent a stat line names, or null when its process is gone: for one that is being collected at this moment the kernel still gives a
+    /// line, with parent 0 (1108 of 731,028 reads of short processes, each ended, each gone when asked again). A live one has 0 only as the
+    /// first process there is, or when its parent is outside this container.
+    /// </summary>
+    internal static int? ParentIn(ProcStat stat) => stat is { Ppid: 0, State: 'Z' or 'X' } ? null : stat.Ppid;
+
+    /// <summary>Linux: whether <paramref name="pid"/> is gone, or has ended and only waits for its parent to collect it.</summary>
+    internal static bool HasEnded(int pid)
+    {
+        try { return ReadStat(pid).State is 'Z' or 'X'; }
+        catch (Exception e) when (VerdictFor(e) is ProcessIdentity.Gone) { return true; }
     }
 
     static ProcStat ReadStat(int pid) =>

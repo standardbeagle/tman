@@ -239,9 +239,20 @@ public static class Arbiter
 
     static string? s_saidFailure;
 
-    static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
+    internal static async Task<Outcome> RunPass(string queue, IReadOnlyList<string>? also, CancellationToken ct)
     {
-        if (PassHost() is not { } host) return Pass(queue, live: null, PassGateWait, also);
+        if (PassHost() is { } host)
+        {
+            var outcome = await StartPass(host, queue, also, ct);
+            // a pass that failed because the program was replaced between the look and the start is made here after all: it may be the
+            // waiter's last before its timeout
+            if (outcome != Outcome.Failed || ct.IsCancellationRequested || PassHost() is not null) return outcome;
+        }
+        return InProcess(queue, () => Pass(queue, live: null, PassGateWait, also));
+    }
+
+    static async Task<Outcome> StartPass(string[] host, string queue, IReadOnlyList<string>? also, CancellationToken ct)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = host[0],
@@ -290,10 +301,6 @@ public static class Arbiter
             {
                 case 0: return Outcome.Done;
                 case ExitGateBusy: return Outcome.GateBusy;
-                // the executable at this path no longer knows `_arbitrate`: a rollback replaced it while
-                // this run waited. No older tman admits an arbitrated waiter, so the pass is made here,
-                // heap and all, rather than leaving the line to its queue-timeouts
-                case Runner.ExitNotFound: return Pass(queue, live: null, PassGateWait, also);
                 default:
                     // said once per distinct failure: a store the pass cannot write is the waiter's
                     // problem too, but a line per wake would bury the run's own output
@@ -304,26 +311,60 @@ public static class Arbiter
             }
         }
 
-        static void Say(string line)
+    }
+
+    /// <summary>
+    /// A waiter's pass in its own process, which must cost it no more than one in another would: whatever goes wrong while the line is passed
+    /// (another run's record that cannot be written) is said and tried again at the next wake, and does not end the waiter.
+    /// </summary>
+    internal static Outcome InProcess(string queue, Func<Outcome> pass)
+    {
+        try { return pass(); }
+        catch (Exception e)
         {
-            if (line == s_saidFailure) return;
-            s_saidFailure = line;
-            Console.Error.WriteLine(line);
+            Say($"tman: the admission pass for queue '{queue}' failed: {e.Message.ReplaceLineEndings(" ")}");
+            return Outcome.Failed;
         }
+    }
+
+    static void Say(string line)
+    {
+        if (line == s_saidFailure) return;
+        s_saidFailure = line;
+        Console.Error.WriteLine(line);
     }
 
     /// <summary>
     /// This executable, when it can be started as tman: the published apphost, or the JIT host running
     /// tman's own dll as its entry point (`dotnet tman.dll`, as the suite's out-of-process tests run
     /// it). Anything else — the test host this suite runs in — passes in process.
+    /// <para>
+    /// THE INVARIANT: a waiter's pass is made by the program the waiter is. Another tman may be at its path by now (an update, or the way
+    /// back), or a file that is no program at all, and nothing says that one can make this waiter's pass; so a waiter whose file has been
+    /// replaced passes in process, heap and all. Those are the few that wait across a swap, and one of them passes at a time.
+    /// </para>
     /// </summary>
-    static string[]? DefaultPassHost()
+    static string[]? DefaultPassHost() => s_startedFrom is { } own && OwnProgram() is { } now && now.File == own.File && now.Stamp == own.Stamp ? now.Host : null;
+
+    static (string[] Host, string File, (DateTime, long) Stamp)? s_startedFrom;
+
+    /// <summary>Notes the file this process was started from, before anything can have replaced it (<see cref="DefaultPassHost"/>).</summary>
+    internal static void NoteOwnProgram() => s_startedFrom = OwnProgram();
+
+    static (string[] Host, string File, (DateTime, long) Stamp)? OwnProgram()
     {
         var path = Environment.ProcessPath;
-        if (Hook.IsProvenTmanExecutable(path)) return [path!];
-        if (path is null || System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name != "tman") return null;
-        var dll = Path.Combine(AppContext.BaseDirectory, "tman.dll");
-        return File.Exists(dll) ? [path, dll] : null;
+        string[] host;
+        if (Hook.IsProvenTmanExecutable(path)) host = [path!];
+        else if (path is not null && System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "tman")
+            host = [path, Path.Combine(AppContext.BaseDirectory, "tman.dll")];
+        else return null;
+        try
+        {
+            var file = new FileInfo(host[^1]);
+            return file.Exists ? (host, file.FullName, (file.LastWriteTimeUtc, file.Length)) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>`tman _arbitrate &lt;queue&gt;`: one pass, started by a waiter (<see cref="Request"/>).</summary>
@@ -467,7 +508,7 @@ public static class Arbiter
         var lightPrograms = LightPrograms();
         // CPU-capped admission (Admission.CoreCapped), where a CPU quota can hold the run to what it is granted
         var capping = Confinement.CanHoldCpuQuota ? CpuCapping(measuredMode) : Config.Switch.Off;
-        effective = effective with { CapsCpu = capping == Config.Switch.On, Slowed = pressure?.Slowed == true };
+        effective = effective with { CapsCpu = capping == Config.Switch.On, NeverCapped = NeverCapped(), Slowed = pressure?.Slowed == true };
         // design §5 I5: a capped run that blocks a waiter takes the cores that have freed up before anything new is admitted; this
         // pass then judges every waiter against the raised booking. Written under the record lock; its runner takes the grant up
         // (RaisedGrant) and raises its quota. A heartbeat that lands first overwrites it, and the next pass raises it again: the booking
@@ -487,6 +528,7 @@ public static class Arbiter
         }
         // the machine's account where it is only watched (machine-memory "observe"): what it would have said, beside what today's rule does
         var watching = surface.Machine is { Setting.Mode: Config.Switch.Observe };
+        var hasWatched = watching;
         var watched = Watch(() => Capacity.OnTheMachine(effective, queue, surface, surface.Machine!));
         var watchedRoom = Watch(() => watched is null || room is null ? null : Measured.RoomOf(watched, admitted, pressure, host, margin, now, reserveLoad));
         // watching never decides, so a fault in it must not end the pass that does: the rest of the pass goes on without it
@@ -509,6 +551,10 @@ public static class Arbiter
         effective = effective with { HoldsInFreeMemory = HoldsInFreeMemory };
         bool HoldsInFreeMemory(RunRecord hold) => HoldIsFree(hold, effective.Machine ?? watched?.Machine, machineTaken,
             () => room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad));
+        // A start past the bookings takes memory nobody booked, so it must fit what is free on the machine itself, whether the account decides or
+        // only watches (scheduling.md §7, A10): the room measured here is this kernel's, and says nothing of the other surface's memory
+        bool FreeOnTheMachine(Admission.AdmissionCost c, Admission.AdmissionCost? beside = null) =>
+            MachineMemory.HoldsUnbooked(c, effective.Machine ?? watched?.Machine, !hasWatched || watched is not null, machineTaken, beside);
         // the waiters that drain the queue get their cutoff before any later run is judged against it. Recorded only (scheduling.md §17.1), so a
         // fault here costs the record and never the pass
         try
@@ -554,9 +600,6 @@ public static class Arbiter
             // and start-now pass the draining waiters of their own queue, and this one as well
             var kept = working ? [] : machineGate.KeptFrom(w, queueName, all, now);
             var beyond = MachineGate.Less(effective, kept);
-            bool Enters(NamedQueue q, Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
-                Admission.Admits(w, q, cost, w.Exclusive, seen, admitted, outside, fits, start);
-            bool LeavesKeptRoom(Admission.AdmissionCost c) => kept.Count == 0 || MachineMemory.Block(c, beyond.Machine, machineTaken) is null;
             // an admitted exclusive run holds the queue until it exits: neither way past the line (the light lane, start-now) starts
             // a run beside it; a hold may start, as the line lets it
             var behindExclusive = !w.Hold && Admission.ExclusiveHeld(queueName, all);
@@ -576,10 +619,8 @@ public static class Arbiter
             }
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
-            Func<Admission.AdmissionCost, bool, bool>? fitsRoom = judged is null ? null : (c, past) => judged.Fits(c == cost ? real : c, past);
             // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
             Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
-            var starts = measuredMode == Config.Switch.On ? startOf : null;
             var byMeasure = false;
             // `tman start-now`: past the line and the bookings, on the room the machine really has, whatever the measured switch says;
             // trouble (shut, a closed room), another queue's slot and an exclusive run still hold it
@@ -602,7 +643,7 @@ public static class Arbiter
                     // the user asked, so nothing is refused and the delay is recorded only. A waiter its class holds could not start now
                     // anyway, so it is not asked for. A fault in judging it refuses nothing: the request is the one thing known
                     Admission.StartNowDelay? asked = null;
-                    try { asked = Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts); }
+                    try { asked = Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, measuredMode == Config.Switch.On ? startOf : null); }
                     catch (Exception e) { Measured.Fault("start-now-limit", e, now); }
                     if (asked is { } delay)
                     {
@@ -636,65 +677,57 @@ public static class Arbiter
             bool MachineWouldStart(NamedQueue machine, Measured.Room? open)
             {
                 if (MachineMemory.Block(cost, machine.Machine, machineTaken) is not null) return false;
-                Func<RunRecord, RunRecord?, DateTime?>? start = open is null ? null
-                    : (head, beside) => Measured.StartEta(open, head, beside, admitted, machine, now);
-                var on = measuredMode == Config.Switch.On;
-                return Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside, measuredStart: on ? start : null)
-                       || on && open is not null && Admission.Admits(w, machine, cost, w.Exclusive, seen, admitted, outside,
-                           (c, past) => open.Fits(c == cost ? real : c, past), start);
+                return new LineView(machine, seen, admitted, outside)
+                {
+                    Room = open, RoomAdmits = measuredMode == Config.Switch.On,
+                    StartInRoom = open is null ? null : (head, beside) => Measured.StartEta(open, head, beside, admitted, machine, now),
+                }.Decide(w, cost).Door != Door.None;
             }
-            var keptCores = kept.Sum(k => k.Cores);
-            // in the measured room only the kept cores are taken off here: its memory is the machine's, which Less has reduced
-            Func<Admission.AdmissionCost, bool, bool>? fitsBeyond = judged is null || kept.Count == 0 ? fitsRoom
-                : (c, past) => judged.Fits((c == cost ? real : c) with { Cores = (c == cost ? real : c).Cores + keptCores }, past);
             // A waiter ahead that only another line's kept room holds would start in every other respect, so judged without that room it would
             // hold everyone behind it, however small. It is left out there; judged with the kept room taken off it has its place as any
             // waiter that does not fit. One that drains the queue keeps its place in both: nothing says when the kept room comes back
             var ahead = kept.Count == 0 || keptOut.Count == 0 ? seen : seen.Where(o => o.Id == w.Id || !keptOut.Contains(o.Id)).ToList();
-            bool EntersHere(Func<Admission.AdmissionCost, bool, bool>? fits = null, Func<RunRecord, RunRecord?, DateTime?>? start = null) =>
-                Admission.Admits(w, effective, cost, w.Exclusive, ahead, admitted, outside, fits, start);
-            bool ByBookings() => EntersHere(start: starts) && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, start: starts));
-            bool ByRoom() => fitsRoom is not null && EntersHere(fitsRoom, startOf)
-                && (kept.Count == 0 || LeavesKeptRoom(cost) && Enters(beyond, fitsBeyond, startOf));
-            if (!forced && !light && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !ByBookings() && ByRoom())
+            var view = new LineView(effective, seen, admitted, outside)
             {
-                // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
-                if (measuredMode == Config.Switch.On) byMeasure = true;
-                else
+                Room = judged, RoomAdmits = measuredMode == Config.Switch.On, StartInRoom = startOf, FreeOnTheMachine = FreeOnTheMachine,
+                Kept = kept.Count == 0 ? null : new(beyond, kept.Sum(k => k.Cores), c => MachineMemory.Block(c, beyond.Machine, machineTaken) is null, ahead),
+            };
+            // past the line, or kept out before any room is asked for: nothing is left to decide
+            var open = shut is null && alsoBlock is null && classBlock is null && memBlock is null;
+            var decision = !open || light || forced ? default : view.Decide(w, cost, fewerCores: !behindExclusive && capping != Config.Switch.Off);
+            // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
+            byMeasure = decision.Door == Door.Room;
+            if (decision.RoomWould)
+            {
+                shadow!.Take(real);
+                if (w.MeasuredSinceUtc is null)
                 {
-                    shadow!.Take(real);
-                    if (w.MeasuredSinceUtc is null)
-                    {
-                        w.MeasuredSinceUtc = now;
-                        changed.Add(w);
-                        Measured.Log("would-start", w, measuredMode, shadow, now);
-                    }
+                    w.MeasuredSinceUtc = now;
+                    changed.Add(w);
+                    Measured.Log("would-start", w, measuredMode, shadow, now);
                 }
             }
-            var admit = shut is null && alsoBlock is null && classBlock is null && memBlock is null && (light || forced || byMeasure || ByBookings());
+            var admit = open && (light || forced || decision.Door is Door.Bookings or Door.Room);
             // the bookings keep it waiting, its memory fits and only cores are short: on, it starts at the cores that are free, held to
             // them; observing, it is logged once. The rule judges it at those cores, so the line and every reservation hold it as before
             string? wouldCap = null;
             double? cappedFrom = null;
-            if (!admit && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && capping != Config.Switch.Off
-                && Admission.CoreCapped(w, beyond, cost, seen, admitted, outside,
-                    measuredMode == Config.Switch.On && room is { Closed: null } open ? open.LastingCores - keptCores : null,
-                    measuredMode == Config.Switch.On && room is not null
-                        ? (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) : null,
-                    starts) is { } cap && LeavesKeptRoom(cap.Cost))
+            if (decision.Door == Door.FewerCores)
             {
                 if (capping == Config.Switch.On)
                 {
-                    (cappedFrom, cost, real, admit) = (cost.Cores, cap.Cost, Measured.CandidateCost(cap.Candidate, cap.Cost), true);
-                    (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cap.Cost.Cores, cap.Cost.Cores, cappedFrom);
+                    (cappedFrom, cost, real, admit) = (cost.Cores, decision.Cost, decision.Takes, true);
+                    (w.AdmittedCores, w.CappedAtCores, w.CappedFromCores) = (cost.Cores, cost.Cores, cappedFrom);
+                    w.LimitStretch = Admission.LimitStretch(cost.Cores, cappedFrom!.Value, w.LimitStretch);
                 }
                 else
                 {
-                    wouldCap = $"would start at {cap.Cost.Cores:0.#} of its {cost.Cores:0.#} cores, held to them (cpu-capped \"observe\")";
+                    wouldCap = $"would start at {decision.Cost.Cores:0.#} of its {cost.Cores:0.#} cores, held to them (cpu-capped \"observe\")";
                     if (w.Waiting?.WouldCap is null)
-                        Measured.Log("would-cap", w, measuredMode, room, now, l => (l["grantedCores"], l["predictedCores"]) = (cap.Cost.Cores, cost.Cores));
+                        Measured.Log("would-cap", w, measuredMode, room, now, l => (l["grantedCores"], l["predictedCores"]) = (decision.Cost.Cores, cost.Cores));
                 }
             }
+            var passWhy = forced ? "start-now" : light ? "a light run" : Admission.PassWhy;
             string? wouldMachine = null;
             if (machineSays is { } says && says != admit)
             {
@@ -727,7 +760,7 @@ public static class Arbiter
                 if (!working && !forced && !light)
                     try
                     {
-                        if (Admission.HeldByLimits(() => ByBookings() || byMeasure && ByRoom()) is { } limited)
+                        if (Admission.HeldByLimits(() => view.ByBookings(w, cost) || byMeasure && view.ByRoom(w, cost)) is { } limited)
                             Measured.Log("pass-would-wait", w, measuredMode, room, now, l =>
                             {
                                 (l["limits"], l["behind"], l["behindName"]) = (limited.Limits, limited.Waiter.Id, limited.Waiter.Name);
@@ -737,6 +770,9 @@ public static class Arbiter
                             });
                     }
                     catch (Exception e) { Measured.Fault("pass-limits", e, now); }
+                // every start that goes before earlier waiters says before whom and by which rule: read afterwards, it is the only word on why one
+                // waited. Asked before the admission changes the line, written once it is saved
+                List<RunRecord> passed = working ? [] : [.. Admission.EarlierWaiters(w, seen).OrderBy(o => Admission.LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)];
                 // how late a waiter that drained the queue starts: against the start first projected when a run passed it, and its cutoff
                 if (w.CutoffSeconds is not null || w.ProjectedStartUtc is not null)
                     Measured.Log("drainer-started", w, measuredMode, room, now, l =>
@@ -782,7 +818,7 @@ public static class Arbiter
                     BudgetMemMb = effective.MemMb,
                     Admitted = cappedFrom is { } predicted0
                         ? $"tman: admitted at {w.AdmittedCores:0.#} of its predicted {predicted0:0.#} cores, the cores free in '{queueName}' now; held to them, " +
-                          $"so it may take up to {Admission.Stretch(w):0.#}x as long (scheduler {{ cpu-capped \"off\" }} turns this off)"
+                          $"so it may take up to {Admission.Stretch(w):0.#}x as long, and its max-time and stall limits are {w.LimitStretch ?? 1:0.#}x as long (scheduler {{ cpu-capped \"off\" }} turns this off)"
                         : beside.Count == 0 ? null :
                         $"tman: exclusive run waited past the starvation bound ({Canon.Duration(Admission.StarvationBound)}) in queue " +
                         $"'{queueName}'; starting beside {beside.Count} admitted run(s) that did not end: " +
@@ -798,6 +834,19 @@ public static class Arbiter
                 // saved over that end brought a finished run back as admitted, booking a slot for a runner
                 // that had exited until a sweep ended it again, with its kill request gone
                 if (!Store.SaveIfStill(w, StillWaiting)) continue;
+                if (passed.Count > 0)
+                    try
+                    {
+                        Measured.Log("passed", w, measuredMode, null, now, l =>
+                        {
+                            (l["why"], l["behind"], l["behindName"], l["behindCount"]) = (passWhy, passed[0].Id, passed[0].Name, passed.Count);
+                            (l["behindCores"], l["behindMemMb"]) = (passed[0].AdmittedCores, passed[0].AdmittedMemMb);
+                            l["behindInLineSeconds"] = Math.Round(Admission.InLine(passed[0], now).TotalSeconds, 1);
+                            l["behindNote"] = passed[0].Waiting?.Gate;
+                            l["drainer"] = pass?.Drainer;   // the waiter the reason speaks of, where that is not the first
+                        });
+                    }
+                    catch (Exception e) { Measured.Fault("passed", e, now); }
                 if (passedByUser is not null)
                 {
                     passedByUser.PassedByUser = w.Id;
@@ -822,8 +871,8 @@ public static class Arbiter
             // the reservation as the line has it: a waiter its class holds does not hold it (C3), so it is neither named nor waited for
             var reservation = Admission.ReservationOf(effective, classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList(),
                 admitted, outside, now);
-            var keptHere = kept.Count > 0 && shut is null && alsoBlock is null && classBlock is null && memBlock is null
-                && (EntersHere(start: starts) || measuredMode == Config.Switch.On && fitsRoom is not null && EntersHere(fitsRoom, startOf));
+            if (reservation is not null && !Admission.Concerns(reservation, w)) reservation = null;
+            var keptHere = open && memBlock is null && view.OnlyKeptRoomHolds(w, cost);   // memBlock: the announcement may have failed since
             if (keptHere && Admission.ReservationHolder(queueName, seen, now)?.Id != w.Id && !Admission.PastBackfill(w, effective, now)) keptOut.Add(w.Id);
             // an exclusive run starts whatever the budget and the other surface book, except past the memory of the machine's one account. The runs
             // here it waits for anyway, so it is judged beside what does not end
@@ -903,6 +952,13 @@ public static class Arbiter
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return Config.Switch.Off; }
     }
 
+    /// <summary>The repositories whose runs are never capped (`cpu-capped-not`); none when the file cannot be read: then nothing is capped at all (<see cref="CpuCapping"/>).</summary>
+    internal static IReadOnlySet<string>? NeverCapped()
+    {
+        try { return Config.MachineSwitches().NeverCapped; }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>
     /// The grant a capped run's runner takes up from <paramref name="disk"/>, which a pass may have raised (<see cref="Admission.Uncaps"/>):
     /// only a higher one, never a lower; null for an uncapped run or no change.
@@ -954,12 +1010,11 @@ public static class Arbiter
         var pressure = PressureState.Current(now);
         var room = Measured.RoomOf(effective, admitted, pressure, host, margin, now, Admission.ReserveLoad(admitted, surface, host));
         // the rest of what the pass judges by: without it a CI hold that starts past the cores (S3b) had no projected start here
-        var account = effective.Machine ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, live.Queue, surface, m).Machine : null);
-        effective = effective with
+        effective = KnowingFreeMemory(effective, live.Queue, surface, room) with
         {
             CapsCpu = Confinement.CanHoldCpuQuota && CpuCapping(mode) == Config.Switch.On,
+            NeverCapped = NeverCapped(),
             Slowed = pressure?.Slowed == true,
-            HoldsInFreeMemory = h => HoldIsFree(h, account, 0, () => room),
         };
         Func<RunRecord, RunRecord?, DateTime?>? starts = mode == Config.Switch.On ? (head, beside) => Measured.StartEta(room, head, beside, admitted, effective, now) : null;
         // as the pass does: a waiter its class holds could not start now anyway
@@ -967,9 +1022,19 @@ public static class Arbiter
         var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => held[c], now, Admission.BackfillUntil(live.Queue));
         var unheld = classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList();
         if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is not { } delay) return null;
-        var waiting = all.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queueName);
-        return (delay, Measured.ExpectedStart(room, w, waiting, admitted, effective, now));
+        return (delay, Measured.ExpectedStart(room, w, Admission.EarlierWaiters(w, all), admitted, effective, now));
     }
+
+    /// <summary><paramref name="effective"/> as a pass judges it, able to say whether a hold's memory is really free: for what looks at the line outside a pass.</summary>
+    internal static NamedQueue KnowingFreeMemory(NamedQueue effective, NamedQueue declared, Capacity.Surface surface, Measured.Room room)
+    {
+        var account = MachineAccount(effective, declared, surface);
+        return effective with { HoldsInFreeMemory = h => HoldIsFree(h, account, 0, () => room) };
+    }
+
+    /// <summary>The machine's account a pass asks, where it decides and where it only watches; null where the machine keeps none.</summary>
+    internal static HostAccount? MachineAccount(NamedQueue effective, NamedQueue declared, Capacity.Surface surface) => effective.Machine
+        ?? (surface.Machine is { Setting.Mode: Config.Switch.Observe } m ? Capacity.OnTheMachine(effective, declared, surface, m).Machine : null);
 
     /// <summary>Whether a hold's memory is really free: on the machine's account where one is read, and here where its work runs here.</summary>
     static bool HoldIsFree(RunRecord hold, HostAccount? account, long machineTaken, Func<Measured.Room> roomNow)
@@ -1003,13 +1068,17 @@ public static class Arbiter
         mine.Priority = disk.Priority;
         (mine.StartNowUtc, mine.StartNowBy, mine.StartNowGranted) = (disk.StartNowUtc, disk.StartNowBy, disk.StartNowGranted);
         (mine.StartNowRefused, mine.PassedByUser) = (disk.StartNowRefused, disk.PassedByUser);
+        // whom it passed and by which rule, and when a passed drainer was first projected to start: without them the run's next save takes them off the record
+        (mine.Passed, mine.ProjectedStartUtc) = (disk.Passed, disk.ProjectedStartUtc);
         // the light lane's booking and mark are the arbiter's: without them the run books what it asked for, and is not counted in its lane
         if (disk.OnLightLane == true)
             (mine.OnLightLane, mine.AdmittedCores, mine.AdmittedMemMb) = (true, disk.AdmittedCores, disk.AdmittedMemMb);
         // so are a capped admission's cores: without them the run books, and is held to, what it asked for
         if (disk.CappedFromCores is not null)
-            (mine.CappedFromCores, mine.CappedAtCores, mine.AdmittedCores) = (disk.CappedFromCores, disk.CappedAtCores, disk.AdmittedCores);
+            (mine.CappedFromCores, mine.CappedAtCores, mine.AdmittedCores, mine.LimitStretch) = (disk.CappedFromCores, disk.CappedAtCores, disk.AdmittedCores, disk.LimitStretch);
         if (disk.HeartbeatUtc > mine.HeartbeatUtc) mine.HeartbeatUtc = disk.HeartbeatUtc;
+        // what a newer tman's pass wrote of this waiter goes on with it
+        foreach (var (name, value) in disk.Unknown ?? []) (mine.Unknown ??= [])[name] = value;
         return true;
     }
 

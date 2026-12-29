@@ -161,7 +161,8 @@ public sealed class RecentPeakTests : IDisposable
         var room = RoomWith(slowed, 2.9, suite);
         // not in 75 s: once the suite has ended, for then it fits the bookings
         Assert.True(Measured.ExpectedStart(room, Waits("w", 1, 3), [], [suite], Six, Now) > Now.AddMinutes(10));
-        Assert.Null(Measured.ExpectedStart(room, Waits("w", 1, 3), [], [CiHoldForGood(5)], Six, Now));
+        Assert.Null(Measured.ExpectedStart(room, Waits("w", 1, 3), [], [CiHoldForGood(5)], Six, Now, out var unknown));
+        Assert.Contains("slowed", unknown);
     }
 
     static RunRecord CiHoldForGood(double cores)

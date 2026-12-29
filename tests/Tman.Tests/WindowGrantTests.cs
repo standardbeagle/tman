@@ -161,6 +161,26 @@ public sealed class WindowGrantTests : IDisposable
         Assert.Null(Store.Load(Asked)!.StartNowUtc);
     }
 
+    /// <summary>Beside a 5-core run on 8 cores: who is counted as ahead when the report and the refusal say when a run is expected to start.</summary>
+    [UnixFact("identifies runners through /proc and ps")]
+    public void AnExpectedStart_CountsOnlyWhoIsAhead()
+    {
+        InstallKey();
+        SaveLine();
+        // a hold that would take the machine for good, joined last: it is behind the run that asks
+        var last = Rec("last00000001", 7, 0.1);
+        last.Hold = true;
+        Store.Save(last);
+        Assert.NotNull(Arbiter.StartNowWouldDelay(Asked, "q", DateTime.UtcNow)?.FitsUtc);
+
+        // a run that arrives now is behind it, and ahead of it once it has given up its place (prio -3)
+        DateTime? Arriving(DateTime now) => QueueReport.Take(Config.Queue("q"), [Rec("running00001", 5, 10, admitted: true), last], 1, 256, now).ProbeStart;
+        var at = DateTime.UtcNow;
+        Assert.Null(Arriving(at));
+        last.Priority = -3;
+        Assert.Equal(at, Arriving(at));
+    }
+
     /// <summary>A CI hold that starts past the cores beside a service (S3b) had no projected start at the command, which let what the pass then refused.</summary>
     [UnixFact("identifies runners through /proc and ps")]
     public void TheCommandJudgesAsThePassDoes_AlsoForACiHoldBesideWorkThatNeverEnds()

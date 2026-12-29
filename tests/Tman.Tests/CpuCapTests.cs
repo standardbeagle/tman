@@ -355,6 +355,7 @@ public sealed class CpuCapTests : IDisposable
         Assert.Equal(2.5, after.AdmittedCores!.Value, 2);
         Assert.Equal(4, after.CappedFromCores!.Value, 2);
         Assert.Equal(2.5, after.CappedAtCores!.Value, 2);
+        Assert.Equal(1.6, after.LimitStretch!.Value, 2);
         Assert.Equal(6144, after.AdmittedMemMb);
         Assert.Contains("\"event\":\"capped\"", File.ReadAllText(Path.Combine(_home.Path, Measured.LogName)));
     }

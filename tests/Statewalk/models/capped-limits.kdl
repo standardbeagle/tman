@@ -1,0 +1,106 @@
+// The time limits (max-time, stall) of a run admitted at fewer cores than it asked for (Admission.CoreCapped, `cpu-capped "on"`). It is slower
+// by tman's choice, so its limits are as much longer (RunRecord.LimitStretch), and a run that would have ended within them at its own
+// cores is never ended by them. A run that says it takes no fewer cores (label cores=whole, or its repository in `cpu-capped-not`) is not
+// capped at all.
+//
+// The hard part is a stop (take-back "stop"): the run goes back in line, may start again at all its cores, and max-time counts the time of
+// its first, slow start too. So the longer limit stays with the run, not with the start.
+//
+// Checked: one run "w"; whether it takes fewer cores ("says"); whether its work fits its limit at the cores it asked for ("len"); "limit", the
+// limit it is judged by; "slow", whether any of the time counted so far was spent at fewer cores.
+// Not modelled: the arithmetic and the runs nested in a capped one (CappedLimitsTests.cs), a grant raised later (the limit never shrinks).
+// Each protection taken out is a variant at the end, and must fail.
+model "capped-limits"
+fixture "cores-short"
+actor "pass" role="pass"
+actor "work" role="work"
+actor "watcher" role="watcher"
+
+machine "Says" {
+    state "Any" initial=#true terminal=#true observe="it starts at fewer cores where runs are capped"
+    state "Whole" terminal=#true observe="cores=whole, or its repository is never capped"
+    instance "says"
+    action "saysWhole" environment=#true description="said before it joins, so before any start" {
+        requires "w is Waits and slow is No"
+        move from="Any" to="Whole"
+        roles "work"
+    }
+}
+
+machine "Length" {
+    state "Within" initial=#true terminal=#true observe="at its own cores it ends within its limit"
+    state "Over" terminal=#true observe="it would not"
+    instance "len"
+    action "isOver" environment=#true {
+        requires "w is Waits and slow is No"
+        move from="Within" to="Over"
+        roles "work"
+    }
+}
+
+machine "Limit" {
+    state "Plain" initial=#true terminal=#true observe="as asked"
+    state "Longer" terminal=#true observe="times predicted ÷ granted cores"
+    instance "limit"
+}
+
+machine "Slow" {
+    state "No" initial=#true terminal=#true observe="all its counted time was at the cores it asked for"
+    state "Yes" terminal=#true observe="some of it was at fewer"
+    instance "slow"
+}
+
+machine "Run" {
+    state "Waits" initial=#true observe="in line"
+    state "Full" observe="runs at the cores it asked for"
+    state "Capped" observe="runs at fewer, held to them"
+    state "Ended" terminal=#true observe="its command ended by itself"
+    state "TimedOut" terminal=#true observe="ended by max-time or stall"
+    instance "w"
+    action "startsFull" {
+        move from="Waits" to="Full"
+        roles "pass"
+    }
+    action "startsCapped" {
+        requires "says is Any and limit is Plain"
+        move from="Waits" to="Capped"
+        effect instance="limit" from="Plain" to="Longer"
+        effect instance="slow" from="No" to="Yes"
+        roles "pass"
+    }
+    action "startsCappedAgain" description="the longer of the two limits stays" {
+        requires "says is Any and limit is Longer"
+        move from="Waits" to="Capped"
+        roles "pass"
+    }
+    action "isStopped" description="take-back: back in line; its time so far still counts" {
+        move from="Full" to="Waits"
+        move from="Capped" to="Waits"
+        roles "watcher"
+    }
+    action "ends" environment=#true {
+        requires "len is Within"
+        move from="Full" to="Ended"
+        move from="Capped" to="Ended"
+        roles "work"
+    }
+    action "limitEnds" description="its counted time is over the limit it is judged by" {
+        requires "len is Over or (slow is Yes and limit is Plain)"
+        move from="Full" to="TimedOut"
+        move from="Capped" to="TimedOut"
+        roles "watcher"
+    }
+}
+
+invariant "never-ended-for-being-held-slow" "not (w is TimedOut and len is Within)"
+invariant "whole-cores-or-none" "not (w is Capped and says is Whole)"
+
+variant "limit-as-asked" expect="never-ended-for-being-held-slow" description="until now: the limit counts as if the run had all its cores" {
+    remove "Run.startsCapped" "effect" instance="limit"
+}
+variant "longer-only-for-the-start" expect="never-ended-for-being-held-slow" description="the longer limit goes with the grant when the run is stopped, though max-time still counts the slow start" {
+    add "Run.isStopped" { effect instance="limit" from="Longer" to="Plain"; }
+}
+variant "nobody-asks" expect="whole-cores-or-none" description="nobody asks whether the run takes fewer cores" {
+    change "Run.startsCapped" "requires" from="says is Any and limit is Plain" to="limit is Plain"
+}

@@ -325,6 +325,46 @@ public class ContainerSweepTests : IDisposable
         Assert.Equal(2, _docker.Lists);
     }
 
+    /// <summary>The second sweep reads the run, and lists docker only once the first has removed its container and said so.</summary>
+    [Fact]
+    public void ASweepThatFindsNoneLeft_KeepsTheNamesAnotherHasRecorded()
+    {
+        Reaper.Sweep(Retain, quiet: true);
+        var run = Ended();
+        List<LabelledContainer> present = [ContainerOwnershipTests.Box(run.Id, "worktrack2-testpg")];
+        var asked = 0;
+        _docker.ListsFor = () =>
+        {
+            if (asked++ == 0) Reaper.Sweep(Retain, quiet: true, containersNow: true);
+            return present;
+        };
+
+        Reaper.Sweep(Retain, quiet: true, containersNow: true);
+
+        Assert.Equal(2, asked);
+        Assert.Equal(["id-worktrack2-testpg"], _docker.RemovedIds);
+        Assert.Equal(["worktrack2-testpg"], Store.Load(run.Id)!.RemovedContainers);
+    }
+
+    [Fact]
+    public void ASweepThatCannotTakeTheRecordLock_StillRecordsWhatItRemoved()
+    {
+        Reaper.Sweep(Retain, quiet: true);
+        var run = Ended();
+        _docker.ListsFor = () => [ContainerOwnershipTests.Box(run.Id, "worktrack2-testpg")];
+        var wait = Containers.NamesWait;
+        Containers.NamesWait = TimeSpan.Zero;
+        try
+        {
+            using var held = Store.ClaimRecordLock(TimeSpan.Zero);
+            Assert.NotNull(held);
+            Reaper.Sweep(Retain, quiet: true, containersNow: true);
+        }
+        finally { Containers.NamesWait = wait; }
+
+        Assert.Equal(["worktrack2-testpg"], Store.Load(run.Id)!.RemovedContainers);
+    }
+
     [Fact]
     public void ARunWhoseRunnerDied_HasItsContainersRemovedInTheSweepThatFindsIt()
     {

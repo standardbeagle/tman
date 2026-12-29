@@ -930,5 +930,19 @@
   "outcome": "infra-failed",
   "cause": "timeout",
   "cancelledBy": null
+ },
+ {
+  "name": "a service that does not stay up",
+  "input": {
+   "endReason": "crash-loop",
+   "started": true,
+   "exitCode": null,
+   "killReason": "crash loop: it ended 3 times within 10m, the last time with: exit 1",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "failed-verdict",
+  "cause": "crash-loop",
+  "cancelledBy": null
  }
 ]

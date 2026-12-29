@@ -11,6 +11,7 @@ namespace Tman.Tests;
 /// sizes a run; an alias's declared limits, then the queue's defaults, stand in when there is none.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class AdmissionBudgetTests : IDisposable
 {
     readonly TempDir _home = new();

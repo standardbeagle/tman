@@ -1,0 +1,128 @@
+// `scheduler { promise-share }`: every large run reserves its queue as it joins, without asking. The next one takes the reservation when the
+// holder starts or its 30 minutes are over, and large runs keep coming. What bounds the wait of a small run behind them?
+//
+// The rule (docs/design/scheduling.md, PM1; Admission.Admits). A reservation holds only runs that joined after its holder, and it says
+// something only while the holder is younger than backfill-until: past that the holder drains the queue as any waiter does. The large
+// runs ahead of a small one are a closed set and grow old side by side, so all their reservations together add one backfill-until to its wait.
+//
+// Checked: two large runs, each followed by the next for ever; `Way` watches: once nobody ahead of the small run is young, nobody ever is
+// again. The worst case is taken: every large run reserves at once and no reservation lapses.
+// Not modelled: who may pass a waiter past backfill-until (backfill.kdl, pass-cutoff.kdl), a large run that nothing lets start
+// (starving-beside-idle-run.kdl), a higher priority, which puts a later run ahead by its head start and no more, and the exclusive run
+// (ReservationTests.cs).
+model "reservers-in-turn"
+fixture "a-small-run-among-large-ones"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Small" {
+    state "NotThere" initial=#true
+    state "Waits" observe="in line; fits the room there is, and no history says it ends first"
+    state "Started" terminal=#true
+    state "HeldByALater" terminal=#true observe="witness: kept waiting for the reservation of a run that is not an earlier young one"
+    instance "s"
+    action "joins" environment=#true {
+        move from="NotThere" to="Waits"
+        roles "work"
+    }
+    action "starts" {
+        requires "not (l1 is AheadYoung or l2 is AheadYoung) and not (l1 is AheadOld or l2 is AheadOld)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "isHeld" description="only a rule that lets other reservations hold it enables this" {
+        requires "way is Clear and (l1 is AheadYoung or l2 is AheadYoung)"
+        move from="Waits" to="HeldByALater"
+        roles "pass"
+    }
+}
+
+machine "Way" {
+    state "Taken" initial=#true terminal=#true observe="a young large run may still be ahead of the small one"
+    state "Clear" terminal=#true observe="a moment came with none"
+    instance "way"
+    action "clears" environment=#true description="only watches" {
+        requires "s is Waits and not (l1 is AheadYoung) and not (l2 is AheadYoung)"
+        move from="Taken" to="Clear"
+        roles "work"
+    }
+}
+
+machine "Large1" {
+    state "Away" initial=#true terminal=#true observe="not in line"
+    state "AheadYoung" observe="joined before the small run, younger than backfill-until: only its reservation holds later runs"
+    state "AheadOld" observe="joined before it, past backfill-until: it drains with or without a reservation"
+    state "Behind" observe="joined after the small run, and reserves as well"
+    state "Runs"
+    instance "l1"
+    action "joinsAhead1" environment=#true {
+        requires "s is NotThere"
+        move from="Away" to="AheadYoung"
+        roles "work"
+    }
+    action "joinsBehind1" environment=#true {
+        requires "not (s is NotThere)"
+        move from="Away" to="Behind"
+        roles "work"
+    }
+    action "ages1" environment=#true description="time: the clocks of all that wait run side by side" {
+        move from="AheadYoung" to="AheadOld"
+        roles "work"
+    }
+    action "starts1" {
+        requires "not (l2 is Runs)"
+        move from="AheadYoung" to="Runs"
+        move from="AheadOld" to="Runs"
+        roles "pass"
+    }
+    action "startsFromBehind1" {
+        requires "not (l2 is Runs) and not (l2 is AheadYoung) and not (l2 is AheadOld)"
+        move from="Behind" to="Runs"
+        roles "pass"
+    }
+    action "ends1" environment=#true description="and the next large run joins, or the same one again" {
+        move from="Runs" to="Away"
+        roles "work"
+    }
+}
+
+machine "Large2" {
+    state "Away" initial=#true terminal=#true observe="not in line"
+    state "AheadYoung" observe="joined before the small run, younger than backfill-until: only its reservation holds later runs"
+    state "AheadOld" observe="joined before it, past backfill-until: it drains with or without a reservation"
+    state "Behind" observe="joined after the small run, and reserves as well"
+    state "Runs"
+    instance "l2"
+    action "joinsAhead2" environment=#true {
+        requires "s is NotThere"
+        move from="Away" to="AheadYoung"
+        roles "work"
+    }
+    action "joinsBehind2" environment=#true {
+        requires "not (s is NotThere)"
+        move from="Away" to="Behind"
+        roles "work"
+    }
+    action "ages2" environment=#true description="time: the clocks of all that wait run side by side" {
+        move from="AheadYoung" to="AheadOld"
+        roles "work"
+    }
+    action "starts2" {
+        requires "not (l1 is Runs)"
+        move from="AheadYoung" to="Runs"
+        move from="AheadOld" to="Runs"
+        roles "pass"
+    }
+    action "startsFromBehind2" {
+        requires "not (l1 is Runs) and not (l1 is AheadYoung) and not (l1 is AheadOld)"
+        move from="Behind" to="Runs"
+        roles "pass"
+    }
+    action "ends2" environment=#true description="and the next large run joins, or the same one again" {
+        move from="Runs" to="Away"
+        roles "work"
+    }
+}
+
+invariant "once-none-ahead-is-young-none-ever-is" "not (s is Waits and way is Clear) or (not (l1 is AheadYoung) and not (l2 is AheadYoung))"
+invariant "a-later-reservation-holds-nobody" "not (s is HeldByALater)"

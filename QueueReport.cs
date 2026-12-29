@@ -36,6 +36,7 @@ public static class QueueReport
         bool AdmitsProbe,
         NamedQueue Declared,
         Admission.ReservationInfo? Reservation = null,
+        (RunRecord Run, bool Reserved)? DrainingFor = null,
         Measured.Room? Room = null,
         bool MeasuredAdmitsProbe = false,
         bool BookedAdmitsProbe = false,
@@ -44,7 +45,8 @@ public static class QueueReport
         double? CappedProbeCores = null,
         HostAccount? Machine = null,
         Config.Switch MachineMode = Config.Switch.Off,
-        string? MachineAlone = null);
+        string? MachineAlone = null,
+        string? ProbeStartUnknown = null);
 
     /// <param name="probeCores">Cores to ask the verdict for; null for the queue's default cost.</param>
     /// <param name="surface">What this surface may book; null reads it from the machine config.</param>
@@ -90,31 +92,37 @@ public static class QueueReport
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
         var capsCpu = Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On;
-        queue = queue with { CapsCpu = capsCpu, Slowed = pressure?.Slowed == true };
+        queue = queue with { CapsCpu = capsCpu, NeverCapped = Arbiter.NeverCapped(), Slowed = pressure?.Slowed == true };
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
+        // as a pass judges it: without it a starved CI hold that starts past the cores keeps no place here, where such a hold drains for runs (S1)
+        queue = Arbiter.KnowingFreeMemory(queue, declared, surface, room);
+        var account = Arbiter.MachineAccount(queue, declared, surface);
         (arrival.AdmittedCores, arrival.AdmittedMemMb, arrival.AdmittedSlots) = (probe.Cores, probe.MemMb, probe.Slots);
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
-        var booked0 = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, measuredStart: mode == Config.Switch.On ? startOf : null);
-        var byRoom = Admission.Admits(arrival, queue, probe, exclusive: false, all, admitted, outside, room.Fits, startOf);
-        var admits = mode == Config.Switch.On ? byRoom : booked0;
+        var view = new LineView(queue, all, admitted, outside)
+        {
+            Room = room, RoomAdmits = mode == Config.Switch.On, StartInRoom = startOf,
+            // a start by the room also fits the machine itself (A10), asked as the pass asks it
+            FreeOnTheMachine = (c, beside) => MachineMemory.HoldsUnbooked(c, account, known: true, 0, beside),
+        };
+        var (booked0, byRoom) = (view.ByBookings(arrival, probe), view.ByRoom(arrival, probe));
+        // either door lets it in, as in the pass
+        var admits = booked0 || mode == Config.Switch.On && byRoom;
         // the reservation, judged as admission judges it: the effective budget, beside outside load
-        var reservation = Admission.ReservationOf(queue, all, admitted, outside, now);
+        var reservation = Admission.ReservationOf(queue, Admission.LineOnly(all), admitted, outside, now);
         // nor while the machine's state keeps new work out (Arbiter.Pass), so a scheduler asking is told so
         var refused = pressure?.Refusing(probe, all, now) is not null || MachineMemory.Block(probe, queue.Machine, 0) is not null;
         admits &= !refused;
         // not admitted at what it asks for: the cores a pass would admit it at, held to them (Admission.CoreCapped), as the arbiter judges it
         double? capped = null;
-        if (!admits && !refused && capsCpu
-            && Admission.CoreCapped(arrival, queue, probe, all, admitted, outside,
-                mode == Config.Switch.On && room.Closed is null ? room.LastingCores : null,
-                mode == Config.Switch.On ? (cand, c, past) => room.Fits(Measured.CandidateCost(cand, c), past) : null,
-                mode == Config.Switch.On ? startOf : null) is { } cap)
-            capped = cap.Cost.Cores;
+        if (!admits && !refused && capsCpu && view.Decide(arrival, probe, fewerCores: true) is { Door: Door.FewerCores } fewer)
+            capped = fewer.Cost.Cores;
+        var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now), admitted, queue, now, out var startUnknown);
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
-            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation,
-            room, byRoom && !refused, booked0 && !refused, mode, Measured.ExpectedStart(room, arrival, waiting, admitted, queue, now), capped,
+            Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
+            room, byRoom && !refused, booked0 && !refused, mode, probeStart, capped,
             surface.Machine is { } m ? MachineMemory.Account(m, queue.Name, now) : null, surface.Machine?.Setting.Mode ?? Config.Switch.Off,
-            MachineAlone(surface));
+            MachineAlone(surface), startUnknown);
     }
 
     // the lock and the kept room bind only a surface that takes part: said here, since the machine is oversubscribed without a trace otherwise
@@ -131,6 +139,7 @@ public static class QueueReport
         {
             // this machine's clock: every *At below is in it, and has an *InSeconds beside it relative to this (N5)
             JsonReport.Time(w, "now", now);
+            JsonReport.Features(w);
             w.WriteStartObject("host");
             // the name a window's grant for a run here must carry (WindowGrant), and whether this machine can check one
             w.WriteString("name", Environment.MachineName);
@@ -176,9 +185,25 @@ public static class QueueReport
                 else w.WriteNull("unattributed");
                 SlotCost(w, "free", q.Free.Cores, q.Free.MemMb, q.Queue.Slots is null ? null : q.Free.Slots);
                 w.WriteBoolean("exclusiveHeld", q.ExclusiveHeld);
+                // a run may start here at fewer cores than it asked for, with time limits as much longer; and the repositories whose runs never do.
+                // What places a run on several machines reads both before it sends one here for such a start.
+                w.WriteBoolean("capsCpu", q.Queue.CapsCpu);
+                w.WriteStartArray("neverCapped");
+                foreach (var repo in (q.Queue.NeverCapped ?? new HashSet<string>()).Order(StringComparer.Ordinal)) w.WriteStringValue(repo);
+                w.WriteEndArray();
                 // draining: a reservation, or a waiter past backfill-until, holds back later arrivals
-                w.WriteBoolean("draining", q.Reservation is not null
-                    || q.Waiting.Any(r => Admission.PastBackfill(r, q.Queue, now) && Admission.DrainsForRuns(r)));
+                // unless they end before the run it drains for could start, or fit beside it
+                w.WriteBoolean("draining", q.DrainingFor is not null);
+                if (q.DrainingFor is { } head)
+                {
+                    w.WriteStartObject("drainingFor");
+                    w.WriteString("id", head.Run.Id);
+                    w.WriteString("name", head.Run.Name ?? Path.GetFileName(head.Run.Command));
+                    w.WriteString("reason", DrainReason(head));
+                    w.WriteNumber("inLineSeconds", Math.Floor(Admission.InLine(head.Run, now).TotalSeconds));
+                    w.WriteEndObject();
+                }
+                else w.WriteNull("drainingFor");
                 if (q.Reservation is { } reservation) JsonReport.ReservationBody(w, "reservation", reservation, self: null);
                 else w.WriteNull("reservation");
                 w.WriteNumber("admittedCount", q.Admitted.Count);
@@ -191,8 +216,9 @@ public static class QueueReport
                 // the two verdicts apart: by bookings alone, and by the room the machine really has (whichever mode is set)
                 w.WriteBoolean("bookedAdmitsNow", q.BookedAdmitsProbe);
                 w.WriteBoolean("measuredAdmitsNow", q.MeasuredAdmitsProbe);
-                // when such a run is expected to start here, the waiters counted as ahead of it (Measured.ExpectedStart): what a scheduler over several machines compares
+                // when such a run is expected to start here, at the end of the line (Measured.ExpectedStart): what a scheduler over several machines compares
                 JsonReport.Time(w, "expectedStartAt", q.ProbeStart, now);
+                JsonReport.String(w, "expectedStartUnknown", q.ProbeStartUnknown);
                 // admitted now at fewer cores, held to them (cpu-capped); null when it is admitted in full, or would wait anyway
                 if (q.CappedProbeCores is { } cc) w.WriteNumber("cappedAdmitsAtCores", cc); else w.WriteNull("cappedAdmitsAtCores");
                 w.WriteEndObject();
@@ -237,6 +263,8 @@ public static class QueueReport
                     w.WriteEndObject();
                     // a run, or a hold's work, that has done nothing for hours: since when; its booked cores are charged to nobody
                     JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
+                    // when it was last seen to do anything, however lately; null when tman cannot tell
+                    JsonReport.Time(w, "activeAt", HoldUsage.ActiveAt(r, now));
                     if (Admission.OverBooking(r) is { } over)
                     {
                         w.WriteStartObject("overBooking");
@@ -256,7 +284,7 @@ public static class QueueReport
                     JsonReport.Time(w, "predictedEndAt", Admission.PredictedEnd(r, now), now);
                     w.WriteNumber("toComeMb", Measured.ToComeMb(r, now));
                     if (r.MemNeedCurve is not null || r.Prediction?.RestPeakMb is not null)
-                        JsonReport.Number(w, "restPeakMb", Measured.RestPeak(r, now - (r.AdmittedUtc ?? now)));
+                        JsonReport.Number(w, "restPeakMb", Measured.RestPeak(r, Measured.WorkedFor(r, now)));
                     Kind(w, r);
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
@@ -278,6 +306,7 @@ public static class QueueReport
                     Kind(w, r);
                     w.WriteBoolean("starving", Admission.InLine(r, now) >= Admission.StarvationBound);
                     w.WriteBoolean("reserve", r.Reserve);
+                    w.WriteBoolean("reservedBySize", r.ReservedBySize);
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
                     // the time in line from which a later run that passes it by ending first is recorded; null until it drains the queue
@@ -288,10 +317,13 @@ public static class QueueReport
                     // its place in line (tman prio) and an override asked for it (tman start-now)
                     // when it is predicted to start: when the admitted runs' predicted ends free room for it and for every waiter ahead of
                     // it together (an estimate for an ETA, never a promise; null when nothing ahead is predictable)
-                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Select(Admission.CostOf)
+                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).ToList();
+                    var withAhead = ahead.Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
-                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(ahead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, q.Waiting, q.Admitted, q.Queue, now) : null, now);
+                    JsonReport.Time(w, "predictedStartAt", Admission.StartEta(withAhead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
+                    string? startUnknown = null;
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, ahead, q.Admitted, q.Queue, now, out startUnknown) : null, now);
+                    JsonReport.String(w, "expectedStartUnknown", startUnknown);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));
                     JsonReport.Time(w, "startNowAt", r.StartNowUtc);
@@ -300,6 +332,8 @@ public static class QueueReport
                     JsonReport.String(w, "startNowRefused", r.StartNowRefused);
                     JsonReport.String(w, "passedByUser", r.PassedByUser);
                     JsonReport.String(w, "waitingOn", r.Waiting?.Gate);
+                    // the same for every waiter, room or line included, for people to read
+                    w.WriteString("waitReason", WaitReason.Of(q, r, surface, now));
                     JsonReport.WriteLabels(w, r.Labels);
                     w.WriteEndObject();
                 }
@@ -311,7 +345,7 @@ public static class QueueReport
 
     /// <summary>`tman queue`: one block per queue, the totals line first.</summary>
     public static string Text(IReadOnlyList<Snapshot> queues, IReadOnlyDictionary<string, string> filter, DateTime now,
-        IReadOnlyList<RunClass.Snapshot>? classes = null, IReadOnlyList<string>? configErrors = null)
+        IReadOnlyList<RunClass.Snapshot>? classes = null, IReadOnlyList<string>? configErrors = null, Capacity.Surface? surface = null)
     {
         var sb = new StringBuilder();
         foreach (var e in configErrors ?? []) sb.AppendLine($"config error: {e}");
@@ -345,6 +379,11 @@ public static class QueueReport
                         : res.WaitingOn.Count == 0 ? "waiting for room beside holds and outside load"
                         : $"waiting on {string.Join(", ", res.WaitingOn.Select(Admission.Who))}") +
                     $"; {Admission.DescribeEta(res.Eta, now)}; later runs wait unless predicted to end first");
+            if (q.DrainingFor is { Reserved: false } head)
+                sb.AppendLine(
+                    $"  draining for {Admission.Who(head.Run)}: in line for {Canon.Duration(Admission.InLine(head.Run, now))}, past " +
+                    (head.Run.Exclusive ? $"the starvation bound ({Canon.Duration(Admission.StarvationBound)})" : $"backfill-until ({Canon.Duration(Admission.BackfillUntil(q.Queue))})") +
+                    "; later runs start only if they end before it could, or fit beside it");
             var admitted = q.Admitted.Where(r => Labels.Match(r.Labels, filter)).ToList();
             var waiting = Line(q, filter).ToList();
             if (admitted.Count == 0 && waiting.Count == 0) continue;
@@ -364,9 +403,9 @@ public static class QueueReport
             {
                 Row(sb, $"#{position}", r, r.QueuedUtc!.Value, now);
                 PredictedLine(sb, r);
-                if (r.Waiting?.Gate is { } why) sb.AppendLine($"  {"",-4}{why}");
+                sb.AppendLine($"  {"",-4}{WaitReason.Of(q, r, surface, now)}");
                 if (q.Reservation?.Holder.Id == r.Id)
-                    sb.AppendLine($"  {"",-4}holds the queue's reservation" +
+                    sb.AppendLine($"  {"",-4}holds the queue's reservation{(r.ReservedBySize ? ", for its size" : "")}" +
                         (r.ReservedUtc is { } at ? $" (lapses in {Canon.Duration(at + Admission.MaxReservationWait - now)})" : ""));
                 else if (Admission.LapsedReserver(r, now))
                     sb.AppendLine($"  {"",-4}its reservation lapsed after {Canon.Duration(Admission.MaxReservationWait)}: it waits in normal order, and drains past backfill-until as any waiter does");
@@ -374,6 +413,10 @@ public static class QueueReport
         }
         return sb.ToString().TrimEnd();
     }
+
+    // an exclusive run waits for the queue to empty, not for room: it holds later runs back from the shorter bound (Admission.PastBackfill)
+    static string DrainReason((RunRecord Run, bool Reserved) d) =>
+        d.Reserved ? "reservation" : d.Run.Exclusive ? "past-starvation-bound" : "past-backfill-until";
 
     /// <summary>The waiters <paramref name="filter"/> keeps, each with its place in the whole line.</summary>
     static IEnumerable<(RunRecord Run, int Position)> Line(Snapshot q, IReadOnlyDictionary<string, string> filter) =>

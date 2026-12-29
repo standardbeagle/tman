@@ -284,6 +284,22 @@ public static class MachineMemory
     }
 
     /// <summary>
+    /// Whether a start past the bookings has its memory on the machine itself (scheduling.md §7, A10). Stricter than <see cref="Block"/>: nothing booked
+    /// that memory, so with no fresh figure there is no room, for work in the VM too. True where the machine keeps no account of this work.
+    /// </summary>
+    /// <param name="known">False where the machine has an account and reading it failed: that is no room either.</param>
+    /// <param name="beside">What else is taken to have started since the reading, beside <paramref name="takenMb"/>.</param>
+    internal static bool HoldsUnbooked(Admission.AdmissionCost cost, HostAccount? account, bool known, long takenMb, Admission.AdmissionCost? beside = null)
+    {
+        if (account is not { } a) return known;
+        if (!Counts(cost, a)) return true;
+        return a.Unreadable is null && Block(cost, a, takenMb + (beside is { } b && Counts(b, a) ? b.MemMb : 0)) is null;
+    }
+
+    /// <summary>Whether <paramref name="account"/> counts the memory of this work.</summary>
+    internal static bool Counts(Admission.AdmissionCost cost, HostAccount account) => cost.OnPeer || account.CountsAll;
+
+    /// <summary>
     /// The most this machine could ever give work that runs on Windows, booked on either side; null where bookings are cut to the queue
     /// alone: the account does not decide, the work runs in the VM, or the VM's size is not known.
     /// </summary>
@@ -466,6 +482,17 @@ internal sealed class MachineGate : IDisposable
     }
 
     /// <summary>
+    /// The places in line of the waiters room is kept for on this machine, on either side, for a run about to join. None where no lock is
+    /// shared; null when it could not be read in time.
+    /// </summary>
+    internal static IReadOnlyList<DateTime>? KeptLines(PhysicalHost? physical, DateTime now)
+    {
+        using var gate = Claim(physical, TimeSpan.FromSeconds(2));
+        if (gate.Busy || gate.Unreachable is not null) return null;
+        return [.. new[] { gate._keepMine, gate._keepTheirs }.OfType<Keep>().Where(k => (now - k.At).Duration() <= HostLoad.Fresh).Select(k => k.Line)];
+    }
+
+    /// <summary>
     /// <paramref name="queue"/> with <paramref name="kept"/> taken from the machine. Its own budget stays: that bounds what runs in the VM.
     /// The other surface counts as busy, so the lone-run rule does not start a run in the kept room.
     /// </summary>
@@ -505,15 +532,19 @@ internal sealed class MachineGate : IDisposable
     /// Takes the lock, waiting up to <paramref name="wait"/>. Nothing to take where the machine has one surface or its account does not
     /// decide: a pass that only watches must not be able to delay one.
     /// </summary>
-    internal static MachineGate Claim(PhysicalHost? physical, TimeSpan wait)
+    /// <param name="elapsed">How long the wait has lasted; null reads a clock started here (tests give their own).</param>
+    internal static MachineGate Claim(PhysicalHost? physical, TimeSpan wait, Func<TimeSpan>? elapsed = null)
     {
         if (physical?.Peer is not { } peer || MachineMemory.Settings().Mode != Config.Switch.On) return new(null, null);
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        elapsed ??= () => clock.Elapsed;
         if (Admission.ClaimGate(LocalGate, wait) is not { } local) return new(null, null, busy: true);
         var folder = MachineMemory.OnWindows() ? Store.Root : peer;
         var path = Path.Combine(folder, FileName);
         for (;;)
         {
+            // read once a round: a limit that passed between two readings gave the lock up as busy without asking whether the file's rights refuse it
+            var last = elapsed() >= wait;
             string? failed = null;
             try
             {
@@ -527,10 +558,10 @@ internal sealed class MachineGate : IDisposable
             catch (UnauthorizedAccessException e)
             {
                 // on Windows never the other side: the file's rights refuse this user. From WSL the two look the same
-                if (MachineMemory.OnWindows() || clock.Elapsed >= wait && NotTheOtherSide(path)) failed = e.Message;
+                if (MachineMemory.OnWindows() || last && NotTheOtherSide(path)) failed = e.Message;
             }
             if (failed is not null) return new(local, null, unreachable: $"the lock Windows and WSL share could not be opened ({failed})");
-            if (clock.Elapsed >= wait)
+            if (last)
             {
                 local.Dispose();
                 return new(null, null, busy: true);

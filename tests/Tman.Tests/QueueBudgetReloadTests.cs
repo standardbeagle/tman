@@ -162,6 +162,56 @@ public class QueueBudgetReloadTests : IDisposable
         Assert.NotNull(Store.Load(waiter.Id)!.AdmittedUtc);
     }
 
+    [Fact]
+    public void WhatANewerTmanKeepsAsGood_IsNotWhatThisOneFallsBackTo()
+    {
+        const string readable = "queue \"agents\" {\n    slots 3\n}\n", newer = "queue \"agents\" {\n    slots \"as-a-newer-tman-says\"\n}\n";
+        _home.WriteFile("tman.kdl", readable);
+        Store.EnsureDirs();
+        LiveQueue.RememberGood("agents");
+        Assert.NotEmpty(Directory.GetFiles(_home.Path, "*-gate*.kdl", SearchOption.AllDirectories));   // it kept one
+        // the newer tman reads its own setting, and keeps it as good: in its copy, and in the one file every version up to 0.29 shares
+        Deploy(newer);
+        var stem = RunKey.LockStem(Admission.QueueKey("agents")) + "-gate";
+        foreach (var kept in new[] { stem + ".kdl", stem + "-99.0.0.kdl" }) File.WriteAllText(Store.MarkerPath(kept), newer);
+
+        Assert.Equal(3, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+    }
+
+    [Fact]
+    public void OfTheKeptCopies_TheLatestReadableOneCounts_WhicheverVersionKeptIt()
+    {
+        static string Slots(int n) => $"queue \"agents\" {{\n    slots {n}\n}}\n";
+        _home.WriteFile("tman.kdl", Slots(4));
+        Store.EnsureDirs();
+        LiveQueue.RememberGood("agents");
+        var own = Directory.GetFiles(_home.Path, "*-gate-*.kdl", SearchOption.AllDirectories).Single();
+        File.SetLastWriteTimeUtc(own, DateTime.UtcNow.AddMinutes(-2));
+        var others = Store.MarkerPath(RunKey.LockStem(Admission.QueueKey("agents")) + "-gate-99.0.0.kdl");
+        File.WriteAllText(others, Slots(2));
+        File.SetLastWriteTimeUtc(others, DateTime.UtcNow.AddMinutes(-1));
+
+        // the budget was lowered since this version last passed, then the file was broken
+        Deploy("queue \"agents\" {\n    slots \"half an edit");
+        Assert.Equal(2, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+
+        // it was set back, this version passed, and the file was broken again
+        Deploy(Slots(4));
+        LiveQueue.RememberGood("agents");
+        Deploy("queue \"agents\" {\n    slots \"half an edit");
+        Assert.Equal(4, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+    }
+
+    [Fact]
+    public void ATmanJustSwappedIn_FallsBackToTheCopyAnOlderOneKept()
+    {
+        _home.WriteFile("tman.kdl", "queue \"agents\" {\n    slots \"half an edit");
+        Store.EnsureDirs();
+        File.WriteAllText(Store.MarkerPath(RunKey.LockStem(Admission.QueueKey("agents")) + "-gate.kdl"), "queue \"agents\" {\n    slots 3\n}\n");
+
+        Assert.Equal(3, LiveQueue.ForArbiter("agents")?.Queue.Slots);
+    }
+
     [UnixFact("writes records this process's runner owns")]
     public async Task AQueueRemovedMidWait_KeepsItsWaiter_AndADeclarationThatReturnsIsFollowed()
     {

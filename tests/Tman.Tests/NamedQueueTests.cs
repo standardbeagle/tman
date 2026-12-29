@@ -145,6 +145,7 @@ public class NamedQueueConfigTests : IDisposable
 /// because that is the whole point of a machine-wide queue.
 /// </summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class NamedQueueRunTests : IDisposable
 {
     readonly TempDir _home = new();

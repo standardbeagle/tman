@@ -100,6 +100,23 @@ public class StoreUnwritableTests : IDisposable
         Assert.False(ChildAlive(marker));
     }
 
+    [UnixFact("unix file modes")]
+    public void EndingADetachedHold_InAnUnwritableStore_IsTheKnownError()
+    {
+        var self = ProcUtil.OwnStart();
+        var hold = new RunRecord
+        {
+            Id = "hold00000001", Command = "hold", Args = [], Hold = true, Detached = true, State = RunState.Running,
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = self.Utc, RunnerStartTicks = self.Ticks,
+            StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
+        };
+        Store.Save(hold);
+        var runs = LockRunsDir();
+
+        var refused = Assert.Throws<KnownError>(() => Reaper.KillRun(hold, "killed via tman kill"));
+        Assert.Contains($"cannot write its run store {runs}", refused.Message);
+    }
+
     static bool ChildAlive(string marker) => Directory.EnumerateDirectories("/proc").Any(d =>
     {
         try { return File.ReadAllText(Path.Combine(d, "cmdline")).Contains(marker); }

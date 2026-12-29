@@ -50,6 +50,7 @@ public static class StorageReport
         rows.Add(Files("ceiling-overrides", "ceiling overrides", root, Path.GetFileName(RunCeiling.OverrideLogPath),
             p.OverridesCapBytes, "newest half kept past the cap"));
         rows.Add(Files("pressure-log", "pressure log", root, Watcher.LogName, Watcher.LogCapBytes, "newest half kept past the cap"));
+        rows.Add(Files("stop-log", "stop log", root, StopOrder.LogName, StopOrder.LogCapBytes, "newest half kept past the cap"));
         rows.Add(Files("other", "other", root, "*", null, "stamps, host readings, config", recurse: true));
 
         if (projectDir is not null)

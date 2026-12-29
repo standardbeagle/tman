@@ -73,67 +73,7 @@ public class TreeStatsTests
         }
     }
 
-    // A tick's progress verdict is pure, so it is exercised with synthetic samples rather than by
-    // manufacturing kernel states. TrySample_PopulatesStates_ForTheProgressVerdict keeps these
-    // honest by pinning that a real sample actually carries the States they read.
-    static TreeSample Tick(string states, long cpu = 100, long io = 500) =>
-        new(cpu, io, 8, 1, states);
-
-    [Fact]
-    public void ShowsProgress_UninterruptibleSleep_IsProgress()
-    {
-        // D = the kernel is servicing an io request for this process, so a quiet tick is not
-        // evidence of a hang and --stall must not kill for it. It is not evidence of health
-        // either: a process wedged in D forever (dead NFS server, failing disk) is a real hang
-        // that only --max-time bounds. See TreeStats.ShowsProgress for why that is accepted.
-        Assert.True(TreeStats.ShowsProgress(Tick("S"), Tick("D")));
-    }
-
-    [Fact]
-    public void ShowsProgress_UninterruptibleSleepAnywhereInTheTree_IsProgress()
-    {
-        Assert.True(TreeStats.ShowsProgress(Tick("SS"), Tick("DS")));
-    }
-
-    [Fact]
-    public void ShowsProgress_InterruptibleSleepAlone_IsNotProgress()
-    {
-        // `sleep 120` and a socket parked in recv() are both S. Reading S as activity would
-        // disable stall detection outright, so it stays a non-signal.
-        Assert.False(TreeStats.ShowsProgress(Tick("S"), Tick("S")));
-    }
-
-    [Fact]
-    public void ShowsProgress_RunnableAlone_IsNotProgress()
-    {
-        // R is already accounted for by the cpu counter; without counter movement it adds nothing.
-        Assert.False(TreeStats.ShowsProgress(Tick("S"), Tick("R")));
-    }
-
-    [Fact]
-    public void ShowsProgress_CountersAdvancing_IsProgress()
-    {
-        Assert.True(TreeStats.ShowsProgress(Tick("S", cpu: 100), Tick("S", cpu: 101)));
-        Assert.True(TreeStats.ShowsProgress(Tick("S", io: 500), Tick("S", io: 501)));
-    }
-
-    [Fact]
-    public void ShowsProgress_AProcessThatEnded_IsProgress()
-    {
-        // it takes its counters out of the sum: `yes` killed under a shell that has not reaped it yet
-        Assert.True(TreeStats.ShowsProgress(Tick("", cpu: 200), Tick("", cpu: 1)));
-        Assert.True(TreeStats.ShowsProgress(Tick("", io: 500), Tick("", io: 0)));
-    }
-
-    [Fact]
-    public void ShowsProgress_WithoutStates_FallsBackToCountersAlone()
-    {
-        // Off Linux a sample carries no states at all; the D signal must simply be unavailable
-        // there rather than silently reading as progress.
-        Assert.False(TreeStats.ShowsProgress(Tick(""), Tick("")));
-        Assert.True(TreeStats.ShowsProgress(Tick("", cpu: 100), Tick("", cpu: 101)));
-    }
-
+    // TreeActivityTests judge synthetic samples; this pins that a real one carries the States they read.
     [LinuxFact("process states are read out of /proc, and only there")]
     public void TrySample_PopulatesStates_ForTheProgressVerdict()
     {
@@ -162,15 +102,15 @@ public class TreeStatsTests
     /// </summary>
     static readonly string StableCwd = AppContext.BaseDirectory;
 
-    static TreeSample SampleOnceTheTreeHas(int rootPid, int procs)
+    static TreeSample SampleOnceTheTreeHas(int rootPid, int procs, string state = "")
     {
         for (var i = 0; i < 100; i++)
         {
             Assert.True(TreeStats.TrySample(rootPid, out var s), "the root vanished");
-            if (s.Procs >= procs) return s;
+            if (s.Procs >= procs && s.States.Contains(state)) return s;
             Thread.Sleep(50);
         }
-        throw new TimeoutException($"the tree under {rootPid} never reached {procs} processes");
+        throw new TimeoutException($"the tree under {rootPid} never reached {procs} processes{(state == "" ? "" : $" with one in state {state}")}");
     }
 
     [Fact]
@@ -179,10 +119,10 @@ public class TreeStatsTests
         using var shell = ShellWithBusyChild();
         try
         {
-            var s = SampleOnceTheTreeHas(shell.Id, procs: 2);
+            // the child is there a moment before the shell goes to sleep in its wait
+            var s = SampleOnceTheTreeHas(shell.Id, procs: 2, state: OperatingSystem.IsLinux() ? "S" : "");
             Assert.True(s.RssMb > 0, "tree rss should be reported alongside the child");
-            if (OperatingSystem.IsLinux()) Assert.Contains('S', s.States);
-            else Assert.Equal("", s.States);
+            if (!OperatingSystem.IsLinux()) Assert.Equal("", s.States);
         }
         finally
         {
@@ -256,6 +196,55 @@ public class TreeStatsTests
             }
             finally
             {
+                shell.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    /// <summary>A shell that prints the pids <paramref name="script"/> echoes, one a line, and then waits.</summary>
+    static (System.Diagnostics.Process Shell, int[] Pids) ShellAnnouncing(string script, int pids)
+    {
+        var shell = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh")
+        {
+            ArgumentList = { "-c", script }, WorkingDirectory = StableCwd, RedirectStandardOutput = true, RedirectStandardInput = true,
+        })!;
+        return (shell, Enumerable.Range(0, pids).Select(_ => int.Parse(shell.StandardOutput.ReadLine()!)).ToArray());
+    }
+
+    [LinuxFact("both walks read /proc")]
+    public void TheWalkDown_FindsTheTreeTheScanFinds()
+    {
+        // a child, a grandchild, and the shell itself, which a thread of this process other than its first has usually started
+        var (shell, pids) = ShellAnnouncing("sleep 60 & echo $!; sh -c 'sleep 60 & echo $!; wait' & wait", 2);
+        using (shell)
+        {
+            try
+            {
+                var walked = TreeStats.LinuxTreeByChildren(shell.Id);
+                Assert.Equal(TreeStats.LinuxTreeByScan(shell.Id).Order(), walked.Order());
+                Assert.Equal(4, walked.Count);
+                Assert.All(pids, pid => Assert.Contains(pid, walked));
+                Assert.Contains(shell.Id, TreeStats.LinuxTreeByChildren(Environment.ProcessId));
+            }
+            finally { shell.Kill(entireProcessTree: true); }
+        }
+    }
+
+    [LinuxFact("both walks read /proc")]
+    public void AChildWhoseParentEnded_HasLeftTheTree_ForBothWalks()
+    {
+        var (shell, pids) = ShellAnnouncing("sh -c 'sleep 60 >/dev/null & echo $!'; echo $$; read x", 2);
+        using (shell)
+        {
+            try
+            {
+                Assert.True(File.Exists($"/proc/{pids[0]}/stat"), "the orphan ended early");
+                Assert.Equal([shell.Id], TreeStats.LinuxTreeByChildren(shell.Id));
+                Assert.Equal([shell.Id], TreeStats.LinuxTreeByScan(shell.Id));
+            }
+            finally
+            {
+                using (var orphan = System.Diagnostics.Process.GetProcessById(pids[0])) orphan.Kill();
                 shell.Kill(entireProcessTree: true);
             }
         }

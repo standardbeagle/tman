@@ -47,6 +47,12 @@ public sealed partial class Confinement : IDisposable
     /// <summary>Set on a run's child: the memory ceiling (MB) its scope or leaf carries, so a wrapper that makes a scope of its own can hold the work to the same number.</summary>
     public const string MemLimitEnvVar = "TMAN_MEM_LIMIT_MB";
 
+    /// <summary>
+    /// Set on a run's child: the cores its scope or leaf is held to when it starts, for the same wrapper. Without it the work of a run started at
+    /// fewer cores left the quota behind and used more than was booked. A grant raised later is not told.
+    /// </summary>
+    public const string CpuLimitEnvVar = "TMAN_CPU_LIMIT_CORES";
+
     /// <summary>Set beside <see cref="MemLimitEnvVar"/> when the ceiling is the machine's limits: the run's booking (MB).</summary>
     public const string MemBookedEnvVar = "TMAN_MEM_BOOKED_MB";
 
@@ -410,13 +416,14 @@ public sealed partial class Confinement : IDisposable
     /// root is, and a leftover inside the cgroup is the run's by construction — as the scope's would
     /// be, which systemd ends with it.
     /// </summary>
-    static void RemoveMemLeaf(string leaf)
+    /// <returns>Whether it is gone.</returns>
+    static bool RemoveMemLeaf(string leaf)
     {
-        if (!Directory.Exists(leaf)) return;
+        if (!Directory.Exists(leaf)) return true;
         var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
         while (true)
         {
-            try { Directory.Delete(leaf); return; }
+            try { Directory.Delete(leaf); return true; }
             catch (IOException) when (Stopwatch.GetTimestamp() < deadline)
             {
                 try { File.WriteAllText(Path.Combine(leaf, "cgroup.kill"), "1"); }
@@ -425,8 +432,8 @@ public sealed partial class Confinement : IDisposable
             }
             catch (IOException e)
             {
-                Console.Error.WriteLine($"tman: cannot remove the run's cgroup {leaf}: {e.Message}");
-                return;
+                Runner.Say($"tman: cannot remove the run's cgroup {leaf}: {e.Message}");
+                return false;
             }
         }
     }
@@ -506,6 +513,8 @@ public sealed partial class Confinement : IDisposable
             psi.Environment[MemLimitEnvVar] = (ceilingBytes / (1024 * 1024)).ToString(CultureInfo.InvariantCulture);
             if (_bookedMb is { } booked) psi.Environment[MemBookedEnvVar] = booked.ToString(CultureInfo.InvariantCulture);
         }
+        if (_cpuHold is CpuHold.Scope or CpuHold.Cgroup && _cpuQuotaCores is { } quota)
+            psi.Environment[CpuLimitEnvVar] = quota.ToString("0.##", CultureInfo.InvariantCulture);
         if (_scope is not null) WrapInScope(psi, _scope, _memMaxBytes, _scopeQuotaCores, _ownsMemLimit, _memHighBytes);
         if (_leaf is not null) WrapInMemLeaf(psi, _leaf, _ownsMemLimit);
         if (OperatingSystem.IsWindows()) return StartInJob(psi);
@@ -601,7 +610,7 @@ public sealed partial class Confinement : IDisposable
         // unknown leaves the child's own status standing — after an OOM kill that is 137, a failure,
         // so not knowing who killed it can cost the label but never turn into a pass
         if (result is null)
-            Console.Error.WriteLine(
+            Runner.Say(
                 $"tman: cannot tell whether limit-mem ended the run: `systemctl --user show {_scope}` failed");
         return result == "oom-kill" ? OomVerdict() : null;
     }
@@ -622,10 +631,36 @@ public sealed partial class Confinement : IDisposable
         // as with the scope: not knowing leaves the child's own status, a SIGKILL's 137, standing
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"tman: cannot tell whether limit-mem ended the run: {events}: {e.Message}");
+            Runner.Say($"tman: cannot tell whether limit-mem ended the run: {events}: {e.Message}");
         }
         return false;
     }
+
+    /// <summary>
+    /// Ends whatever a stopped command left in the run's own cgroup, and waits until that is gone. The run starts again under the same
+    /// name, and systemd refuses a scope whose name is still loaded; a process that left the tree (setsid) keeps it so, and keeps its memory.
+    /// Null when the run has no cgroup of its own; false when something still lives in it, or systemd could not be asked. After
+    /// <see cref="Verdict"/>, which reads what the cgroup says.
+    /// </summary>
+    internal async Task<bool?> EndWhatIsLeft()
+    {
+        if (_leaf is not null) return RemoveMemLeaf(_leaf);
+        if (_scope is null) return null;
+        var since = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            var state = Systemctl("show", _scope, "-p", "LoadState", "-p", "ActiveState");
+            if (state is not null && state.Contains("LoadState=not-found", StringComparison.Ordinal)) return true;
+            if (Stopwatch.GetElapsedTime(since) >= ScopeEndTimeout) return false;
+            if (state is not null && state.Contains("ActiveState=failed", StringComparison.Ordinal)) Systemctl("reset-failed", _scope);
+            // not `stop`: it asks with SIGTERM first and waits up to 90 s
+            else if (state is not null) Systemctl("kill", "--kill-whom=all", "--signal=SIGKILL", _scope);
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>How long the processes of a stopped run get to be gone after SIGKILL.</summary>
+    static readonly TimeSpan ScopeEndTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>systemctl --user's trimmed stdout, or null when it could not be asked.</summary>
     static string? Systemctl(params string[] args)

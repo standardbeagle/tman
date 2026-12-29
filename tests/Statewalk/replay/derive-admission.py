@@ -56,7 +56,7 @@ def moments(d, budget, margin):
             taken = min(booked, pred) if pred else booked
         free = m["freeMemMb"] + taken
         # only moments judged by this budget: free = budget - in use - to come - margin
-        if abs(free + m["inUseMb"] + m["toComeMb"] + int(margin * budget) - budget) > 2: continue
+        if abs(free + m["inUseMb"] + m["toComeMb"] + m.get("marginMb", int(margin * budget)) - budget) > 2: continue
         out.append({"inUseMb": m["inUseMb"], "toComeMb": m["toComeMb"], "freeMemMb": free})
     return out
 

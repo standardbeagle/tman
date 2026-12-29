@@ -9,6 +9,156 @@ below 1.0, behavior changes land in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **With almost no memory left, a run is stopped at once to go on later,** without 2 minutes to give its room first. Over 96% in use, only with `take-back "stop"` or `"pause"`, and only a run that
+  could be stopped before.
+- **A machine that holds runs still can keep less memory free for growth.** `growth-reserve 0.05`, off by default: one reserve for all running work instead of the sum of what each
+  run may still take, for a start now; expected starts keep the whole. Only with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples.
+- **When memory is short, a run that still grows can be held still.** `take-back "pause"`, off by default, Linux only, for the repositories `take-back-repos` lists: it goes on when memory
+  is enough again, after 5 minutes at the latest, and is not ended for it. An older tman's runs are never held. README has who is held and who is not.
+- **`tman run --line-since <time>` keeps a run's place when it moves to another machine.** Its age counts in the new line as well. It stands behind the run the machine is
+  kept free for already, so no promised start moves back, and at most a day counts. Not with `--exclusive`.
+- **`tman swap <file> [--at <path>]` replaces tman while runs go on.** It puts the new program in place by a rename, with `--windows` the one on the Windows side of the same machine too,
+  checks it against the live store, and puts the old one back when it does not know the runs or queues the old one knew. Only versions that cannot share a store need the runs to end,
+  and that is said with nothing changed (exit 75). `install.sh` and `install.ps1` install through it, so an update needs no idle moment; on Windows a running `tman.exe` no longer stops an install.
+- **`tman queue --json` says why there is no expected start.** Where `expectedStartAt` is null, on `probe` and on each waiter, `expectedStartUnknown` names what
+  stands in the way: holds, services or idle runs without a known end, a closed or slowed machine, or load that is no run of tman's. The estimate is unchanged.
+- **A command that is stopped is asked first.** SIGTERM to its process tree, `--stop-grace` (10 s) to save and leave, then the kill as before: for `tman kill`,
+  `--replace`, max-time, stall, and SIGTERM or SIGHUP to tman itself. `tman kill --now` and `--stop-grace 0` kill at once, and so does memory over its limit.
+  A program that takes no notice of SIGTERM now ends up to 10 s later than it did, and whoever stops tman must give it longer than the grace. On
+  Windows it is a Ctrl+Break, for `--service` and for runs that name a grace. `list --json` has `stopGraceSeconds` and `stop`.
+- **A service is started again when it ends.** `tman run --service --restart always|on-failure` (in an alias: `restart "always"`), off by default. The run goes on
+  with its id, record and booking: after 5 s, 10 s, 20 s and so on up to 5 min; a command that ran for 10 min starts the waits over. Three ends nobody asked for within
+  10 min are a crash loop: the run ends with `endReason` `crash-loop`, and never with exit 0. What the ended command left running is ended before the next start: every process of it where the run has a memory scope, elsewhere those that
+  still hold its output (README).
+  `tman restart <id>` stops a service and starts it again, whatever its rule. `list --json` has `supervised`: its state, restarts, crashes and last exit
+  with the last lines it said. An alias named `restart` is now run with `tman run --alias restart`.
+- **A service is recycled before it does harm.** `--recycle-after`, `--recycle-mem`, `--recycle-growth`, `--recycle-stall` and `--health`, each off by default and for
+  `--service` only: tman stops it with its grace and starts it anew in the same run. Age and growth wait for a quiet moment, and for `--recycle-window` if one is set. It
+  is no crash, except for memory, stall or health within 10 min of the start. `list --json` has `recycles`, `lastRecycle` and `leak` in `supervised`.
+- **A run tells the terminal why it waits, and how a service comes back.** Only in a person's terminal, never in piped output: its status while it is queued or after a
+  crash loop (OSC 7501), and for `--service` tman's own command line as what resumes it (OSC 7577). A service's command no longer gets `OSC7577_TOKEN`.
+  `TMAN_NO_RESUME=1` turns the second off, for a caller that starts the service again itself.
+- **`tman list --json` and `tman queue --json` say what this tman can do.** `features` has a word per part, so a caller need not compare versions.
+- **A run that keeps its room when it is asked can be stopped, and goes on later.** `take-back "stop"`, off by default, and only where `pressure` and `floor` are
+  `on`: a run that was asked and gave no answer in 2 minutes, while jobs wait on memory, twice at most. `~/.tman/stops.jsonl` has a line before each stop and one after. Its own tman stops the command, removes the containers labelled with the run, takes the
+  run's old place in line again with 1.25 times the memory it had needed, and starts the same command with `TMAN_RESTART` set. `max-time` counts all
+  its starts together, without the waits; no `queue-timeout` ends it. `list --json` has `stops` and `restartedAt`; `startedAt` stays its first start.
+- **The memory of a job's containers can be reported for its hold.** They are not in the process tree a hold is measured by, so all of its booking stayed
+  "still to come". Whoever booked it may write what they hold now to `~/.tman/hold-use/<hold id>.json`; a report older than two minutes is left out, and what
+  the containers gave back counts as still to come again.
+- **A waiting run says why it does not start.** `tman queue`, `waitReason` in its `--json`, and the `still queued` line after five minutes: what it is short
+  of and how much is free, what the other side of the machine uses outside bookings, which run holds the most and when that should end, or which run the
+  queue is kept free for. Before, only a wait for the machine's state or a ceiling had a reason, and a plain lack of room said nothing.
+- **A booking above the cores there are right now is told so at once.** The budget follows what the other side of the machine uses, so it can fall below a
+  booking, also while it waits. The run is not refused, since the budget comes back, but its first line and its reason say it, so its owner can book less.
+- **A start that goes before an earlier waiter is recorded.** `measured.jsonl` gets `passed` with the waiter, how long it has waited and the rule that
+  allowed it.
+- **`tman queue --json` says when a run or a hold last did anything.** `activeAt` is null where tman cannot tell. It is a report: nothing is
+  decided by it.
+- **`tman queue` names the run its line drains for, and why.** `drainingFor` in `--json` gives its id, name, reason and time in line. `draining` is now
+  true only while such a run really holds later ones back; it also counted runs that nothing on the machine could start.
+- **A large run can reserve its queue without asking.** `scheduler { promise-share "0.33" }`: a run whose own history needs more than that share of the
+  queue's memory or cores holds the reservation from the moment it joins, as `--reserve` gives it. Off by default.
+- **A run can say that it takes no fewer cores.** `--label cores=whole`, or `scheduler { cpu-capped-not "mine" }` for a repository: such a run is never started at
+  fewer cores than it asked for (`cpu-capped`), it waits for them. `tman queue --json` has `capsCpu` and `neverCapped`.
+- **The time limits of a run started at fewer cores are as much longer.** `max-time` and `stall`, times predicted ÷ granted cores, for the runs inside
+  it too. Before, a run could be ended for being as slow as its grant made it. `limitStretch` in `--json`.
+- **A run's CPU quota is told to its child: `TMAN_CPU_LIMIT_CORES`**, as its memory ceiling is, for a wrapper that starts a scope of its own.
+- **When memory is short, `pressure.jsonl` says whose room would be taken back.** A `take-back` line names an agent's test run, what it holds and the CPU time
+  it has used. Nothing is asked, paused or stopped. `scheduler { take-back "off" }` ends it.
+- **When memory is short, a test run can be asked for its room and gets it back.** `scheduler { take-back "ask"; take-back-repos "mine" }`: an agent's test run
+  whose runner follows the file in `TMAN_ROOM_FILE` ends the tests it is in and waits, 10 minutes at most. Nothing is paused or ended. Off by default.
+
+### Changed
+
+- **A run no longer reads every process of the machine once a second (Linux).** Each `tman run` found its own processes by going through all of `/proc`, so
+  a machine with many runs spent part of a core on it all the time, also with idle runs. It now walks down from the run's own process, where the kernel
+  lists children; elsewhere it reads as before. What counts as part of a run is unchanged.
+- **Measured admission also looks at the memory of the machine both surfaces share.** The room it measures inside WSL says nothing of Windows' memory. A
+  start past the bookings now also has to fit what is free on the machine beyond the user's reserve, also where `machine-memory` only observes, and not
+  known is not free. Starts the bookings allow are unchanged. `tman queue` asks the same, and now says yes to a run the bookings let in where only the
+  measured room would not.
+- **A start by measured admission leaves a waiting CI job its place from the first minute**, on every machine, with one side or two. It passes the job's hold only
+  when it ends before the job is projected to start, or the job is projected to start no later beside it. A job the bookings can never let in keeps none.
+
+### Fixed
+
+- **A service no longer passes a waiting run on the length of its earlier runs.** One whose earlier runs were short counted as over before the
+  waiter could start, took the room and kept it. It now passes the first waiter in line only where that one starts
+  no later with the service beside it, and no longer enters the light lane by its history; a program named in `light` still does.
+- **A run past its memory peak is no longer charged that peak to its end.** The filed curve of what a run needs could only rise: each new stretch
+  started from the one before it. It falls now when the need does, so other runs may use the room. Curves filed before stay as they are.
+- **What a run may still add to its memory ends at its booking.** The measured room kept the predicted peak for it, which lies above a booking
+  sized from what the work needs, because it counts shared memory once per process.
+- **A run in its first minute no longer has its cores counted twice in the measured room.** Its whole booking was added to the host's busy
+  cores, which hold its use already: a build booked 6 cores and using 5 read as 11 taken. Now the rest of its booking is added, and
+  `tman queue` and `measured.jsonl` say how much of the cores still to come is kept for such runs (`startingCores`).
+- **A run in line outlasts an update of tman.** A waiting run started its admission passes from whatever lay at tman's path; a broken or refusing file there kept it
+  waiting until its queue-timeout. It now passes by itself once its own program is no longer there.
+- **An older and a newer tman no longer spoil each other's files.** Fields a tman does not know at the top of a waiting run's or a hold's record are written back as they were read, and
+  the last readable machine config is kept per version, so a config only the newer one reads no longer leaves the older one's waiting runs without a queue definition.
+- **The expected start of a waiting run no longer counts the runs behind it.** `expectedStartAt` in `tman queue --json` took every other waiter to start first, and
+  one without a history never to end, so it was often much too late or missing. It now counts the waiters ahead, one without a history for 5 minutes.
+  Who starts when is unchanged.
+- **A shared lock this user may not write is not taken for a busy one.** Where the wait for it ended between two readings of the clock, the pass gave up as if
+  the other side held the lock, named no reason and tried again later. The clock is read once a round now.
+- **A run keeps the note of whom it passed.** The first save by the run itself took off its record which draining waiter it had started before, by which
+  rule, and when that waiter was projected to start, so `tman predict --errors --projection` had nothing to report. No rule changes.
+- **A tman started inside a run under `limit-cpus` no longer takes the machine for as small as that run.** It read its queue's budget from the CPUs it was
+  itself held to, so on a machine with a `user-reserve` the budget could be 0 cores: a `tman hold --wait` or `tman run` there waited, and started nobody
+  else either, until a tman outside such a run looked at the queue. The budget is now the machine's online CPUs, or what a container's
+  cpuset gives, the same for every tman on it. An affinity mask set by hand (`taskset`, `start /affinity`) or a service's `AllowedCPUs` no longer
+  narrows it: declare a smaller budget with the queue's `cores` or `user-reserve`. On Windows the machine's load and, under `limit-mem`, its memory
+  were read too small there in the same way; on macOS `DOTNET_PROCESSOR_COUNT` no longer narrows the budget.
+  A tman of an earlier version, a waiter already running included, keeps the small reading until it ends.
+- **`max-mem` no longer kills a run for memory it does not hold.** The sum over a run's processes counts shared memory once per process, and a process just
+  forked shares all of its parent's: a test run that held 5.3 GB at most was ended at 8 GB. A sum over the limit is now checked against the kernel's figure
+  for the run's cgroup, or each process's proportional share at two samples in a row; on macOS and Windows the sum must be over twice in a row. A run
+  spared this way says so once. No run is ended that was not before.
+- **A waiter ahead of a reservation is no longer said to be behind it.** The waiting line and `reservation` in `--json` named the holder to every waiter,
+  also to one that had joined before it and that it does not hold back.
+- **A CI job's hold is no longer overtaken because of load nobody booked.** Such load kept a starving hold out although it fitted beside the bookings,
+  and a run queued later was then started past the budget beside the same load. The hold now starts there, if its memory is really free.
+- **A virtual machine's memory is no longer counted twice.** Its hold was read from the owner that waits for it, which has none of it, so all of the
+  machine's memory counted as in use and again as still to come. A hold labelled `kind=vm` and `vm=<name>` is now read from the machine's own process.
+- **`tman status` keeps the names of the containers tman removed when two commands clean up at once.** The second found none left and saved the run without them.
+- **A sweep no longer cuts or deletes the log of a run that failed while the sweep was looking at it.** It decided on the files as they were before it had
+  the log's lock, so a failure that landed in between was cut to its tail as a pass. It now looks again once it has the lock.
+- **The end of a run's output reaches its log when nothing reads tman's own output.** With tman's output going to a paused pager or a stalled ssh session,
+  the last lines a run wrote, usually its failure summary, were missing from the log and the digest, and the message blamed a process holding the
+  output. The log is now written first and to the end, and tman says that its output was not being read. The lines tman itself says while a command
+  runs and as it ends wait two seconds at most, so a stderr nobody reads no longer keeps a finished run off the record and its slot taken.
+- **A failed run's digest is there by the time the run reads as failed.** The record said the run had ended before its `.fail.log` was written, so a
+  `tman watch` reader that looked for the digest at once could find none, which reads as a pass. A record that could not be saved left no digest at all.
+- **A command whose tman is killed just as it starts it is ended like any other orphan.** Until the run's record was saved nothing named the command, so it
+  ran on where `tman list` and `tman kill` could not see it, its booking given back. The start is now noted beside the record, and the next tman command
+  ends what the note names and says so; a queued run's record then reads as an orphan reaped, or as `child exit status unknown` where the command had
+  already exited, no longer as cancelled while queued. A tman killed between the start and the note, or an older tman's sweep, still leaves it.
+- **A sweep that read a run while it was queued ends the command it has started since.** With its tman killed in between, the sweep recorded the run as over
+  and left the command running.
+- **A `tman hold` stopped with SIGTERM or by a closed terminal gives its booking back at once (Linux, macOS).** The signal ended tman where it stood, so the
+  booking stayed until a later command's sweep, which recorded a lost run. The hold now ends as it does on Ctrl+C, and its record says `terminated`, `its
+  terminal closed` or `interrupted` (`cancelled while queued: terminated` for one still waiting), which reads as the owner's cancel. A release or kill already
+  asked for still names the end. A `hold --wait` stopped just as it is admitted ends too, instead of detaching and exiting 0.
+- **A hold released or killed while it is being admitted really ends.** A `tman release` or `tman kill` that met a `hold --wait` just as it was admitted
+  exited 0 and left the hold booked until its owner exited. Both now look at the hold again until it has ended, and fail if it has not. Model
+  `tests/Statewalk/models/race-hold-detach.kdl`.
+- **`tman kill` lets a hold say how it ended.** It killed the hold's own process at once, so `hold --json` never printed its `ended` line and exited as
+  killed by a signal. The hold is now asked first, as `tman release` does, and exits 75; its process is killed only if it has not ended after 5 s, or
+  15 s for one still waiting in line. `tman kill` now returns once the hold has ended rather than at once.
+- **A released hold no longer comes back when it is transferred at the same moment.** `tman release` and `tman kill` ended a `hold --wait` hold from the
+  copy they had read when they looked for it. A `tman hold transfer` under way could then save the hold as live again, and one just completed was undone in
+  the ended record. An end by the sweep and a release could replace each other, with the figures the release reported. All of them now take the
+  hold's lock and read it again first; a release or kill that cannot, for 5 s, says so and exits 1. Model `tests/Statewalk/models/race-hold-end.kdl`.
+- **Two runs of the same work that end together both count towards its next booking.** Each read the history file and replaced it, so the second dropped the
+  first one's measurements; when that was the higher peak, the next run could be booked too small.
+- **`--stall` stops a hung test host.** Any CPU or io at all counted as activity, and an idle .NET runtime uses a little of both on its timers,
+  so a hung `dotnet test` ran until `--max-time`. A silent run now has to use 1% of a core or move 16 bytes a second, over a minute.
+- **A run's `.tman/<alias>.log` is current while the run goes on.** It was written in blocks and could be many minutes behind, and cut mid-line,
+  which is when a hung run's log is read.
+
 ## [0.29.0] - 2026-12-24
 
 ### Added

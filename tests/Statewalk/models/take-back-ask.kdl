@@ -1,0 +1,135 @@
+// `scheduler { take-back "ask" }`: when memory is short a test run is asked for its room, and gets it again (docs/design/scheduling.md §20;
+// TakeBack.cs, RoomFile.cs). Nothing is frozen or stopped. What could go wrong is on the run's side: that it waits for ever, that it is
+// ended for doing nothing, or that it is asked again and again.
+//
+// The rules, each needed (take-back-ask-unprotected.sh takes one away at a time, and the check must then fail):
+//   the run's own tman gives the room back after the longest wait, for the watcher may be gone, or an older one that knows nothing of it
+//   the time a run was asked to do nothing is no stall
+//   a run that got its room back is not asked again for a while
+//   what it held is kept for it until it holds that again, or its rest is over
+// The worst case is taken: a watcher that goes is never followed by one that knows the file.
+// Not modelled: whom of several to choose, how much is short, and a run that does not answer (it goes on, so nothing changes for it).
+model "take-back-ask"
+fixture "a-run-that-follows-its-room-file"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Memory" {
+    state "Enough" initial=#true terminal=#true
+    state "Short" terminal=#true
+    instance "mem"
+    action "runsShort" environment=#true {
+        requires "r is Runs"
+        move from="Enough" to="Short"
+        roles "work"
+    }
+    action "othersEnd" environment=#true {
+        move from="Short" to="Enough"
+        roles "work"
+    }
+}
+
+machine "Run" {
+    state "Runs" initial=#true
+    state "Asked" observe="its room file says 0: it ends the pieces it is in and holds nothing"
+    state "Done" terminal=#true
+    state "EndedAsStalled" terminal=#true observe="witness"
+    state "AskedWithoutRest" terminal=#true observe="witness"
+    instance "r"
+    action "asked" {
+        requires "mem is Short and watch is Here and not (rest is Resting)"
+        move from="Runs" to="Asked" {
+            effect machine="Wait" from="None" to="Young"
+        }
+        roles "pass"
+    }
+    action "roomBack" description="the watcher, in the look that finds the shortage over" {
+        requires "mem is Enough and watch is Here"
+        move from="Asked" to="Runs" {
+            effect machine="Wait" from="Young" to="None"
+            effect machine="Wait" from="Late" to="None"
+            effect machine="Rest" from="Over" to="Resting"
+            effect machine="Kept" from="None" to="Kept"
+        }
+        roles "pass"
+    }
+    action "roomBackFromItsOwnTman" {
+        requires "wait is Late"
+        move from="Asked" to="Runs" {
+            effect machine="Wait" from="Late" to="None"
+            effect machine="Rest" from="Over" to="Resting"
+            effect machine="Kept" from="None" to="Kept"
+        }
+        roles "pass"
+    }
+    action "ends" environment=#true {
+        move from="Runs" to="Done"
+        roles "work"
+    }
+    action "endedAsStalled" description="witness: only a rule that does not look at the room file enables this" {
+        requires "not (r is Asked) and r is Asked"
+        move from="Asked" to="EndedAsStalled"
+        roles "pass"
+    }
+    action "askedWithoutRest" description="witness: only a rule without a rest enables this" {
+        requires "mem is Short and watch is Here and not (rest is Resting) and rest is Resting"
+        move from="Runs" to="AskedWithoutRest"
+        roles "pass"
+    }
+}
+
+machine "Wait" {
+    state "None" initial=#true terminal=#true
+    state "Young" terminal=#true
+    state "Late" terminal=#true observe="the longest wait is over"
+    instance "wait"
+    action "getsLate" environment=#true {
+        requires "r is Asked"
+        move from="Young" to="Late"
+        roles "work"
+    }
+}
+
+machine "Rest" {
+    state "Over" initial=#true terminal=#true
+    state "Resting" terminal=#true observe="it got its room back a moment ago"
+    instance "rest"
+    action "restEnds" environment=#true {
+        move from="Resting" to="Over" {
+            effect machine="Kept" from="Kept" to="None"
+        }
+        roles "work"
+    }
+}
+
+machine "Kept" {
+    state "None" initial=#true terminal=#true
+    state "Kept" terminal=#true observe="it has its room back and does not hold it yet: it is charged what it held"
+    state "TakenByTheLine" terminal=#true observe="witness"
+    instance "kept"
+    action "holdsItAgain" environment=#true {
+        requires "r is Runs"
+        move from="Kept" to="None"
+        roles "work"
+    }
+    action "takenByTheLine" description="witness: only a rule that charges it what it uses now enables this" {
+        requires "mem is Enough and r is Runs and not (kept is Kept) and kept is Kept"
+        move from="Kept" to="TakenByTheLine"
+        roles "pass"
+    }
+}
+
+machine "Watch" {
+    state "Here" initial=#true terminal=#true
+    state "Gone" terminal=#true observe="nobody who knows the room file watches this machine"
+    instance "watch"
+    action "watcherGoes" environment=#true {
+        move from="Here" to="Gone"
+        roles "work"
+    }
+}
+
+invariant "not-ended-for-doing-as-asked" "not (r is EndedAsStalled)"
+invariant "not-asked-again-at-once" "not (r is AskedWithoutRest)"
+invariant "nobody-passes-the-run-that-gave-way" "not (kept is TakenByTheLine)"
+invariant "waits-only-when-asked" "not (r is Asked) => wait is None"

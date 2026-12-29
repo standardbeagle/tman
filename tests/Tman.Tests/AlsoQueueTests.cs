@@ -126,6 +126,19 @@ public sealed class AlsoQueueTests : IDisposable
         Assert.NotNull(Reload(plain).AdmittedUtc);   // pg being full holds back neither the cores nor the line of the default queue
     }
 
+    [Fact]
+    public void AServiceTakesNoSlotAYoungWaiterOfItsOtherQueueNeeds()
+    {
+        var admitted = Holder("holdera00001", "default", ["pg"]);
+        var both = Waiter("needsboth001", "pg", [], cores: 0, memMb: 0, joinedAgo: TimeSpan.FromMinutes(3));
+        both.AdmittedSlots = 2;   // it starts when the admitted run ends
+        Store.Save(both);
+        var joint = Waiter("joint0000001", "default", ["pg"]);
+        Assert.Null(Admission.AlsoBlocker(joint, [admitted, both, joint]));
+        joint.Service = true;
+        Assert.Equal("pg", Admission.AlsoBlocker(joint, [admitted, both, joint]));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

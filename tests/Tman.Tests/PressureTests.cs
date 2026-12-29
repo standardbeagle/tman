@@ -6,6 +6,7 @@ namespace Tman.Tests;
 
 /// <summary>When a side counts as struggling, what closes and how it opens again, and what an admission pass does about it.</summary>
 [Collection("cwd")]
+[Trait("Tier", "long")]
 public class PressureTests : IDisposable
 {
     static readonly DateTime T0 = new(2026, 12, 15, 12, 0, 0, DateTimeKind.Utc);

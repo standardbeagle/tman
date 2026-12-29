@@ -40,12 +40,171 @@ public sealed class MeasuredTests : IDisposable
 
     static PressureState Calm() => new() { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 0), new(T0, 0)] };
 
+    // ---- one reserve for the growth of all, where a run can be held still
+
+    static readonly History.Prediction Peaks4G = new() { MemMb = 4000, MedianWallSeconds = 1200, WallSeconds = 1500 };
+    static RunRecord Settled(string id, long need) => Admitted(id, 1, 5000, TimeSpan.FromMinutes(3), need: need, curCores: 1, p: Peaks4G);
+    static PressureState Pausing(double share = 0.05) { var s = Calm(); s.GrowthReserve = share; return s; }
+    static Measured.Room Room(PressureState p, params RunRecord[] admitted) => Measured.RoomOf(Box, admitted, p, new Host.Usage(4, 6000), 0.05, T0);
+
+    [Fact]
+    public void WhereARunCanBeHeld_TheGrowthOfAllIsOneReserve()
+    {
+        RunRecord[] four = [Settled("a", 1000), Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)];
+        var (whole, shared) = (Room(Calm(), four), Room(Pausing(), four));
+        Assert.Equal((12_000, false), (whole.ToComeMb, whole.GrowthIsShared));
+        Assert.Equal(((long)(0.05 * Box.MemMb), (long)(0.15 * Box.MemMb)), (shared.ToComeMb, shared.MarginMb));
+        Assert.Equal(Box.MemMb - 6000 - shared.ToComeMb - shared.MarginMb, shared.FreeMemMb);
+        Assert.Contains("for all together", shared.Describe());
+    }
+
+    [Fact]
+    public void RunsThatHaveJustStarted_CountWhole_AlsoWhereTheGrowthIsShared()
+    {
+        RunRecord Fresh(string id) => Admitted(id, 1, 3000, TimeSpan.FromSeconds(10), need: 100);
+        Assert.Equal(5800, Room(Pausing(), Fresh("a"), Fresh("b"), Settled("c", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void TheRoomARunGaveBack_StaysItsOwn_WhereTheGrowthIsShared()
+    {
+        var r = Settled("a", 200);
+        r.RoomHeldMb = 3000;
+        Assert.Equal(2800 + (long)(0.05 * Box.MemMb), Room(Pausing(), r, Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)).ToComeMb);
+    }
+
+    [Fact]
+    public void TheReserveNeverLeavesLessRoomThanTheWholeGrowth()
+    {
+        var past = Admitted("a", 1, 5000, TimeSpan.FromHours(1), need: 4000, curCores: 1, p: Peaks4G);
+        var (whole, shared) = (Room(Calm(), past), Room(Pausing(), past));
+        Assert.Equal((whole.FreeMemMb, whole.ToComeMb, whole.MarginMb, false), (shared.FreeMemMb, shared.ToComeMb, shared.MarginMb, shared.GrowthIsShared));
+    }
+
+    /// <summary>A holds 10 GB and ends in 10 minutes; B holds 1 GB, will take 8 and runs for hours. The head fits once A has ended, if nobody takes its room.</summary>
+    static (RunRecord[] Admitted, RunRecord Head, RunRecord Passer) AHeadBehindOneThatEnds()
+    {
+        RunRecord Of(string id, long need, long peak, double wall) =>
+            Admitted(id, 1, peak, TimeSpan.FromMinutes(2), need: need, curCores: 1, p: new() { MemMb = peak, MedianWallSeconds = wall, WallSeconds = wall });
+        RunRecord Waits(string id, long mem) => Waiter(id, 1, mem, p: new() { MemMb = mem, MedianWallSeconds = 9000, WallSeconds = 9000 });
+        return ([Of("a", 10_000, 10_000, 720), Of("b", 1000, 8000, 10_800)], Waits("head", 14_000), Waits("x", 5000));
+    }
+
+    [Fact]
+    public void AForecastKeepsTheWholeGrowth_SoOneLetPastDoesNotDelayTheHeadUnseen()
+    {
+        var (admitted, head, passer) = AHeadBehindOneThatEnds();
+        Measured.Room Now(PressureState p) => Measured.RoomOf(Box, admitted, p, new Host.Usage(4, 11_500), 0.05, T0);
+        var (whole, shared) = (Now(Calm()), Now(Pausing()));
+        Assert.True(shared.FreeMemMb > whole.FreeMemMb + 1000, "the case needs a reserve that leaves more room");
+        DateTime? Eta(Measured.Room room, RunRecord? beside) => Measured.StartEta(room, head, beside, admitted, Box, T0);
+        Assert.Equal(T0.AddMinutes(10), Eta(whole, null));
+        Assert.Equal((Eta(whole, null), Eta(whole, passer)), (Eta(shared, null), Eta(shared, passer)));
+        Assert.NotEqual(Eta(shared, null), Eta(shared, passer));
+        DateTime? Expected(Measured.Room room, params RunRecord[] ahead) => Measured.ExpectedStart(room, head, ahead, admitted, Box, T0);
+        Assert.Equal((Expected(whole), Expected(whole, passer)), (Expected(shared), Expected(shared, passer)));
+        Assert.NotEqual(Expected(shared), Expected(shared, passer));
+    }
+
+    [Fact]
+    public void WhatFitsNow_IsExpectedNow_AlsoWhereOnlyTheSharedReserveLeavesTheRoom()
+    {
+        RunRecord[] four = [Settled("a", 1000), Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)];
+        var w = Waiter("w", 1, 12_000);
+        Assert.NotEqual(T0, Measured.ExpectedStart(Room(Calm(), four), w, [], four, Box, T0));
+        Assert.Equal(T0, Measured.ExpectedStart(Room(Pausing(), four), w, [], four, Box, T0));
+    }
+
+    [Theory]
+    [InlineData("pause", "on", "on", "observe", true, true)]
+    [InlineData("stop", "on", "on", "observe", true, false)]
+    [InlineData("pause", "observe", "on", "observe", true, false)]
+    [InlineData("pause", "on", "observe", "observe", true, false)]
+    [InlineData("pause", "on", "on", "off", true, false)]        // nobody sees which run grows
+    [InlineData("pause", "on", "on", "observe", false, false)]   // no repository whose runs may be held
+    public void OnlyAWatcherThatHoldsRuns_SaysOneReserveIsEnough(string takeBack, string pressure, string floor, string samples, bool repos, bool says)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        _home.WriteFile("tman.kdl", $"scheduler {{\n    pressure \"{pressure}\"\n    floor \"{floor}\"\n    take-back \"{takeBack}\"\n    samples \"{samples}\"\n{(repos ? "    take-back-repos \"mine\"\n" : "")}    growth-reserve 0.07\n}}\n");
+        var s = new PressureState { GrowthReserve = 0.3 };   // what the last watcher said does not stay
+        Watcher.Decide(s, new PressureJudge(8, new Usual(), new Usual()), null, 100, 1000, 0, new Lasting(Gate.Step), 0, Config.MachineSwitches(), T0);
+        Assert.Equal(says ? 0.07 : null, s.GrowthReserve);
+        // and what is written is read
+        PressureState.Write(s);
+        Assert.Equal(s.GrowthReserve, PressureState.Read()!.GrowthReserve);
+    }
+
+    [Theory]
+    [InlineData("off", null)]
+    [InlineData("0.05", 0.05)]
+    [InlineData("0", -1.0)]
+    [InlineData("0.9", -1.0)]
+    [InlineData("some", -1.0)]
+    public void TheReserve_IsAShareOfTheBudget_OrOff(string value, double? expected)
+    {
+        _home.WriteFile("tman.kdl", $"scheduler {{\n    growth-reserve \"{value}\"\n}}\n");
+        if (expected == -1.0) Assert.Contains("growth-reserve", Assert.Throws<FormatException>(Config.MachineSwitches).Message);
+        else Assert.Equal(expected, Config.MachineSwitches().GrowthReserve);
+    }
+
     [Fact]
     public void AFreshRun_MayStillTakeItsWholeBooking()
     {
         var r = Admitted("a", 4, 6000, TimeSpan.FromSeconds(10), need: 500);
         Assert.Equal(5500, Measured.ToComeMb(r, T0));
         Assert.Equal(4, Measured.ToComeCores(r, T0));
+    }
+
+    [Fact]
+    public void AStartingRunsCores_AreCountedOnce_WhatItUsesAndTheRestOfItsBooking()
+    {
+        // a runner, 2026-12-25: a build booked 6 of 6 cores and using 5 read as -4.86 cores free
+        var build = Admitted("a", 6, 5632, TimeSpan.FromSeconds(50), curCores: 5);
+        var queue = new NamedQueue("q", Cores: 6, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
+        var room = Measured.RoomOf(queue, [build], Calm(), new Host.Usage(5, 2000), 0.1, T0);
+        Assert.Equal((1d, 1d, 0d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        Assert.Contains("1 cores (1 for runs in their first minute)", room.Describe());
+        // the host's sample is older than the run's: what it does not show yet is not free
+        room = Measured.RoomOf(queue, [build], Calm(), new Host.Usage(2, 2000), 0.1, T0);
+        Assert.Equal((4d, 4d, 0d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        // more than it booked is in the busy cores, and takes nothing off another run's booking
+        var wide = Admitted("b", 2, 1000, TimeSpan.FromSeconds(50), curCores: 5);
+        Assert.Equal(0, Measured.ToComeCores(wide, T0));
+        // past its first minute the host's busy cores say it all
+        var old = Admitted("c", 6, 5632, TimeSpan.FromSeconds(61), curCores: 1);
+        Assert.Equal((0d, 0d), (Measured.ToComeCores(old, T0), Measured.RoomOf(queue, [old], Calm(), new Host.Usage(1, 2000), 0.1, T0).StartingCores));
+    }
+
+    [Fact]
+    public void WhatTheHostDoesNotShowYetOfAStartingRun_IsNotFree_BesideASettledRunEither()
+    {
+        // four of the nine cores in use are the settled run's; the host's sample is from before the build used its five
+        var settled = Admitted("s", 4, 1000, TimeSpan.FromMinutes(10), curCores: 4);
+        var build = Admitted("b", 6, 1000, TimeSpan.FromSeconds(50), curCores: 5);
+        var hold = Admitted("h", 0, 0, TimeSpan.FromSeconds(50), curCores: 3);
+        hold.Hold = true;   // never sampled for its cores: whatever stands there counts as nobody's
+        var queue = new NamedQueue("q", Cores: 12, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
+        Measured.Room RoomAt(double busy) => Measured.RoomOf(queue, [settled, build, hold], Calm(), new Host.Usage(busy, 2000), 0.1, T0);
+        Assert.Equal((6d, 6d, 2d), (RoomAt(4).ToComeCores, RoomAt(4).StartingCores, RoomAt(4).FreeCores));
+        Assert.Equal((1d, 2d), (RoomAt(9).ToComeCores, RoomAt(9).FreeCores));
+        // the busiest moment lately had the build's five in it, so nothing is hidden there: 12 - 9 busy - 1 to come
+        var lately = new PressureState { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 9), new(T0, 9)] };
+        Assert.Equal(2, Measured.RoomOf(queue, [settled, build, hold], lately, new Host.Usage(4, 2000), 0.1, T0).LastingCores);
+        // nor does a starting run that uses more than it booked hide another's: 12 - 5 busy - 1 to come - 3 not shown
+        var (wide, late) = (Admitted("w", 2, 1000, TimeSpan.FromSeconds(40), curCores: 5), Admitted("l", 4, 1000, TimeSpan.FromSeconds(15), curCores: 3));
+        Assert.Equal(3, Measured.RoomOf(queue, [wide, late], Calm(), new Host.Usage(5, 2000), 0.1, T0).FreeCores);
+        // a settled run that uses more than the host shows is not charged for it: only what is starting is
+        Assert.Equal(6, RoomAt(0).ToComeCores);
+    }
+
+    [Fact]
+    public void AServiceStartedAgain_IsChargedItsCoresLikeANewRun()
+    {
+        var service = Admitted("s", 4, 1000, TimeSpan.FromHours(1), curCores: 0.5);
+        service.Service = true;
+        Assert.Equal(0, Measured.ToComeCores(service, T0));
+        (service.StartedUtc, service.Supervised) = (T0.AddSeconds(-20), new Supervised { Restart = ServiceKeeper.Always, Restarts = 1 });
+        Assert.Equal(3.5, Measured.ToComeCores(service, T0));
     }
 
     [Fact]
@@ -357,6 +516,60 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal([5, 5, 9, 9, 9, 2, 2, 2, 2, 2], RunSampler.Tenths([5, 9, 2, 2], 25, 100));
         var t = RunSampler.Tenths([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], 1, 20);
         Assert.Equal([2, 4, 6, 8, 10, 12, 14, 16, 18, 20], t);
+    }
+
+    /// <summary>A booking sized below the predicted peak bounds the charge; a run that has outgrown it is charged its growth alone.</summary>
+    [Fact]
+    public void WhatARunMayStillAdd_IsNeverPastItsBooking()
+    {
+        var p = new History.Prediction { MemMb = 5800, MedianWallSeconds = 600 };
+        var r = Admitted("a", 2, 2816, TimeSpan.FromMinutes(2), need: 2293);
+        r.Prediction = p;
+        Assert.Equal(2816 - 2293, Measured.ToComeMb(r, T0));
+        r.MemNeedNowMb = 3000;
+        Assert.Equal(0, Measured.ToComeMb(r, T0));
+        // one that booked nothing has no booking to end at
+        r.AdmittedMemMb = 0;
+        Assert.Equal(5800 - 3000, Measured.ToComeMb(r, T0));
+    }
+
+    [Fact]
+    public void AGapInReading_TakesTheLastNeedRead()
+    {
+        // read until 45 s at the peak, then not until 55 s: the peak may have gone on
+        Assert.Equal([4000, 4000, 4000, 4000, 4000, 4000, 400, 400, 400, 400], CurveOf(100, t => t < 45 ? 4000 : t < 55 ? null : 400));
+        // the peak was over before the gap, although the stretch before it, widened since, holds the peak as well
+        Assert.Equal([4000, 4000, 4000, 4000, 400, 400, 400, 400, 400, 400], CurveOf(400, t => t < 127 ? 4000 : t is > 127 and < 200 ? null : 400));
+    }
+
+    static long[] CurveOf(int seconds, Func<int, long?> needAt)
+    {
+        long need = 0;
+        var s = new RunSampler(_ => new RunSampler.Look(need, From: "cgroup"));
+        var r = Admitted("a", 4, 5000, TimeSpan.Zero);
+        for (var t = 0; t < seconds; t++)
+            if (needAt(t) is { } n) { need = n; s.Tick(r, t); }
+        r.WallSeconds = seconds;
+        s.Finish(r);
+        return r.MemNeedCurve!;
+    }
+
+    [Fact]
+    public void TheCurve_KeepsTheMostOfEachStretch() =>   // the last sample of every stretch is a low one
+        Assert.Equal([400, 400, 400, 4000, 400, 400, 400, 400, 400, 400], CurveOf(1000, t => t is >= 320 and < 380 && t % 2 == 0 ? 4000 : 400));
+
+    /// <summary>Each new bin started from the one before it, so of 4,971 filed curves none ever fell, and nothing past its peak was charged less.</summary>
+    [Fact]
+    public void TheCurve_FallsWithTheNeed() =>
+        Assert.Equal([4000, 4000, 4000, 400, 400, 400, 400, 400, 400, 400], CurveOf(100, t => t < 30 ? 4000 : 400));
+
+    [Fact]
+    public void TheCurve_FallsToNothing_AndATenthNoSampleReachedTakesTheOneBefore()
+    {
+        Assert.Equal([4000, 4000, 4000, 0, 0, 0, 0, 0, 0, 0], CurveOf(100, t => t < 30 ? 4000 : 0));
+        Assert.Equal([4000, 4000, 4000, 4000, 4000, 400, 400, 400, 400, 400], RunSampler.Tenths([4000, 400], 50, 100));
+        Assert.Equal([4000, 4000, 4000, 4000, 4000, 400, 400, 400, 400, 400], RunSampler.Tenths([4000, 400], 10, 20));
+        Assert.Equal([4000, 400, 400, 400, 400, 400, 400, 400, 400, 400], RunSampler.Tenths([4000, 400], 10, 100));
     }
 
     [Fact]
