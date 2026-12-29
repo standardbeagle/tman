@@ -213,6 +213,56 @@ public class PressureTests : IDisposable
         Assert.Equal(1000 + 60, Watcher.Expected(1000, [Run(5, 8000, 500, 60)], T0, sharedGrowth: true));
     }
 
+    [Theory]
+    // booked, predicted (0: nothing predicts it), needs now, growth in MB/min, what the forecast adds
+    [InlineData(3000, 0, 500, 6000, 2500)]       // no further than its booking
+    [InlineData(3000, 4500, 500, 6000, 4000)]    // or than its predicted peak, where that is higher
+    [InlineData(4500, 3000, 500, 6000, 4000)]
+    [InlineData(3000, 0, 500, 1000, 1000)]       // a growth that ends before counts as it is
+    [InlineData(3000, 0, 2699, 6000, 301)]
+    [InlineData(3000, 0, 2700, 6000, 6000)]      // at nine tenths of it, it may be one of those that need more: its whole growth
+    [InlineData(3000, 0, 3500, 6000, 6000)]
+    [InlineData(0, 0, 500, 6000, 6000)]          // nothing says how far it goes
+    [InlineData(3000, 0, 500, -900, 0)]
+    public void ARunsGrowth_IsCarriedOnNoFurtherThanItIsExpectedToReach_UntilItIsNearThat(long booked, long predicted, long need, double growth, long adds)
+    {
+        var r = new RunRecord
+        {
+            Id = "g", Command = "x", Args = [], State = RunState.Running, AdmittedUtc = T0.AddMinutes(-10), AdmittedMemMb = booked, MemNeedNowMb = need,
+            MemGrowthNowMbPerMin = growth, Prediction = predicted > 0 ? new History.Prediction { MemMb = predicted } : null,
+        };
+        Assert.Equal(1000 + adds, Watcher.Expected(1000, [r], T0));
+        Assert.Equal(1000 + adds, Watcher.Expected(1000, [r], T0, sharedGrowth: true));
+        Assert.Equal(adds, Measured.GrowthMb(r));
+    }
+
+    [Theory]
+    [InlineData(1000, 3000)]   // back to what it has needed already
+    [InlineData(3600, 6000)]   // near that, it may go past it again
+    public void ARunThatNeededMoreThanItsBooking_IsNotHeldToTheBookingAfterADip(long need, long adds)
+    {
+        var r = new RunRecord
+        {
+            Id = "g", Command = "x", Args = [], State = RunState.Running, AdmittedUtc = T0.AddMinutes(-10), AdmittedMemMb = 1500, MemNeedMb = 4000,
+            MemNeedNowMb = need, MemGrowthNowMbPerMin = 6000,
+        };
+        Assert.Equal(1000 + adds, Watcher.Expected(1000, [r], T0));
+        Assert.Equal(adds, Measured.ToComeMb(r, T0));
+    }
+
+    [Fact]
+    public void ManyRunsThatStartFast_DoNotShutTheFloorWithHalfTheMemoryFree()
+    {
+        // build3, 2026-12-29: 29.3 GB expected of the 28.2 there may be, with 14.5 in use and at most 12.7 seen in the minute after
+        var runs = Enumerable.Range(0, 4).Select(i => new RunRecord
+        {
+            Id = "r" + i, Command = "x", Args = [], State = RunState.Running, AdmittedUtc = T0.AddSeconds(-70), AdmittedMemMb = 1536, MemNeedNowMb = 700,
+            MemGrowthNowMbPerMin = 3700,
+        }).ToList();
+        Assert.Equal(14_500 + 4 * (1536 - 700), Watcher.Expected(14_500, runs, T0));
+        Assert.InRange(Watcher.Expected(14_500, runs, T0), 0, Watcher.LimitOf(29_732, 0));
+    }
+
     [Fact]
     public void SwitchedOff_AGateOpensAtOnce()
     {
