@@ -668,5 +668,5 @@ public class PressureTests : IDisposable
         Pass();
         Assert.False(Admitted("bigone000001"), Why("bigone000001"));
         Assert.Equal(starts, Admitted("smaller00001"));
-    });
+    }, bookGb: 30);     // more than there is, so the bookings alone would let the large one start
 }
