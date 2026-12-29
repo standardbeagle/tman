@@ -707,7 +707,7 @@ public class PressureTests : IDisposable
     // The work here may still grow by 2.9 GB, so one reserve is kept for all growth, with the wider margin:
     // 13 GB less 10 in use, the reserve and a margin of 15% (1996 MB) leave about 1 GB, and half the margin is about 1 GB more
     [Theory]
-    [InlineData(1700, 700, true, false)]     // it misses by less than half the margin, and what is left of that half is too little for the next one
+    [InlineData(1700, 100, true, false)]     // it misses by less than half the margin; what it leaves of that half is for nobody, however small
     [InlineData(2600, 1700, false, false)]   // it misses by more: nobody behind it gets what it could not use
     [InlineData(500, 1700, true, false)]     // it fits as it is; the next one is then the longest there is no memory for, and misses by more
     [InlineData(100, 1700, true, true)]      // and here by less
