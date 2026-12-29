@@ -367,7 +367,8 @@ public sealed class Watcher : IDisposable
                         var now = Clock.UtcNow;
                         var live = Store.LoadLive();
                         var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
-                        var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now, Capacity.OutsideCores());
+                        var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now,
+                            judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null);
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);

@@ -132,11 +132,12 @@ public static class Capacity
 
     /// <summary>
     /// The peer's unbooked load beyond its part of the reserve: the user's own load on that side eats the reserve there first, as this side's
-    /// does here (<see cref="BeyondReserve"/>). Null when the peer's reading is absent or too old.
+    /// does here (<see cref="BeyondReserve"/>). Null when the peer's reading is absent or too old. <paramref name="self"/> is this side's own use,
+    /// asked for only where the peer's figures contain it.
     /// </summary>
-    internal static Admission.AdmissionCost? OutsideOf(HostLoad.Reading? load, PhysicalHost physical, UserReserve reserve)
+    internal static Admission.AdmissionCost? OutsideOf(HostLoad.Reading? load, PhysicalHost physical, UserReserve reserve, Func<Host.Usage?> self)
     {
-        if (HostLoad.Unattributed(load, Clock.UtcNow, load is { Os: "windows" } && !OperatingSystem.IsWindows() ? MeasureSelfAsGuest() : null) is not { } u) return null;
+        if (HostLoad.Unattributed(load, Clock.UtcNow, load is { Os: "windows" } && !OperatingSystem.IsWindows() ? self() : null) is not { } u) return null;
         var peerShare = 1 - physical.Share;
         var outside = new Admission.AdmissionCost(Math.Max(0, u.Cores - reserve.Cores * peerShare), Math.Max(0, u.MemMb - (long)(reserve.MemMb * peerShare)));
         // Work this surface booked for the peer side (a hold labelled on=peer: the WSL broker's hold for a Windows CI job) is in the peer's host
@@ -147,13 +148,17 @@ public static class Capacity
             : outside;
     }
 
-    /// <summary>The cores of <see cref="OutsideOf"/> now, for a side with a peer store that says so; else null. Bounded, for the watcher.</summary>
-    internal static double? OutsideCores()
+    /// <summary>
+    /// The cores of <see cref="OutsideOf"/> now, for a side with a peer store that says so; else null. Bounded, for the watcher, which gives the
+    /// <paramref name="busyHere"/> it read itself: <see cref="MeasureSelfAsGuest"/> takes the CPU sample admission measures its window from.
+    /// </summary>
+    internal static double? OutsideCores(double busyHere)
     {
         if (Config.MachinePhysicalHost() is not { Peer: { } store } physical) return null;
         // a stopped distro behind \\wsl.localhost can hang an open; the watcher must not hang with it
         var read = Task.Run(() => HostLoad.Read(store));
-        return OutsideOf(read.Wait(TimeSpan.FromSeconds(1)) ? read.Result : null, physical, Config.MachineUserReserve() ?? new UserReserve(0, 0))?.Cores;
+        return OutsideOf(read.Wait(TimeSpan.FromSeconds(1)) ? read.Result : null, physical, Config.MachineUserReserve() ?? new UserReserve(0, 0),
+            () => new Host.Usage(busyHere, 0))?.Cores;
     }
 
     internal static Surface Compute(UserReserve? reserve, PhysicalHost? physical)
@@ -170,7 +175,7 @@ public static class Capacity
         long mem;
         if (peer is { Reachable: true })
         {
-            var outside = OutsideOf(peer.Load, physical, r);
+            var outside = OutsideOf(peer.Load, physical, r, MeasureSelfAsGuest);
             peer = peer with { Outside = outside };
             // Work the peer booked that runs HERE (on=peer). The peer charges it to itself and takes it off
             // what it charges as this host's outside load; this surface must book it as its own, or both
