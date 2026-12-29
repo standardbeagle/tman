@@ -112,6 +112,24 @@ public sealed class WorkIdentityTests : IDisposable
     }
 
     [Fact]
+    public void ANewCloneLearnsFromTheRunsSinceAChangeInEveryClone()
+    {
+        RunRecord Labelled(string clone, long peakMb)
+        {
+            var r = Run(clone, "suite", [], peakMb);
+            r.Labels = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["size.since"] = "smaller-pages" };
+            return r;
+        }
+        for (var i = 0; i < 3; i++) History.Record(Run(Arm("old" + i), "suite", [], 8000));
+        for (var i = 0; i < 5; i++) History.Record(Labelled(Arm("arm" + i), 3000));
+        var (next, before) = (Labelled(Arm("fresh"), 0), Run(Arm("fresh"), "suite", [], 0));
+        var p = History.Predict(next.Labels, next.Group, next)!;
+        Assert.Equal(("work", 5, 3328), (p.Source, p.Runs, p.MemMb));
+        p = History.Predict(before.Labels, before.Group, before)!;
+        Assert.Equal(("work", 3, 8960), (p.Source, p.Runs, p.MemMb));
+    }
+
+    [Fact]
     public void ABucketKeyWithFewRunsFallsBackOnTheSameCommandShapeInTheSameRepository_UnderAnyNameOrClone()
     {
         // hardset: each attempt its own name and clone, so each key has a run or two and booked the queue's default

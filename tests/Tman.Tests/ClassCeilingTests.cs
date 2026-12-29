@@ -412,6 +412,17 @@ public sealed class ClassCeilingTests : IDisposable
         Assert.NotNull(Reload(hold).AdmittedUtc);
     }
 
+    /// <summary>The word a project sizes its work by says nothing of whose work it is: a hold with it and a run without are still charged once.</summary>
+    [Fact]
+    public void AHoldAndItsWork_AreChargedTogether_WhenOnlyOneSaysSizeSince()
+    {
+        Labelled(Rec("jobhold00001", 2 * 1024, admitted: true, hold: true), ("agent", "ci:r1:acme/app:Checks/frontend"), ("size.since", "smaller-pages"));
+        var run = Labelled(Rec("jobrun000001", 1024, admitted: true), ("agent", "ci:r1:acme/app:Checks/frontend"));
+        run.CurrentMemMb = 7 * 1024;
+        Store.Save(run);
+        Assert.Equal(7 * 1024, Assert.Single(Config.MachineClasses()).HeldMb(Store.LoadLive()));
+    }
+
     /// <summary>
     /// A member that books no memory, and that no admitted run books, is held by a class already past its ceiling: a need of 0 was let
     /// through whatever the class held. Model: class-ceiling-charge.kdl, need-zero-exempt.
