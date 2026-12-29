@@ -137,7 +137,9 @@ public sealed class AlsoQueueTests : IDisposable
     public void WhatARunArrivingNowIsTold_IsWhatThePassDoes_BehindOneThatWaitsForAnotherQueuesSlot(int slotsHeld, double waiterCores, bool admits)
     {
         var measure = Admission.MeasureHost;
-        Admission.MeasureHost = () => new Host.Usage(0, 0);   // the tests know no load (AssumeAnIdleHost), and without one no start is expected
+        Admission.MeasureHost = () => new Host.Usage(0, 0);
+        // no start is expected where the load is unknown (AssumeAnIdleHost) or nobody watches the machine
+        PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), 0), new(DateTime.UtcNow, 0)] });
         try
         {
             for (var i = 0; i < slotsHeld; i++) Holder($"holder{i}00001", "default", ["pg"], cores: 0.5);
