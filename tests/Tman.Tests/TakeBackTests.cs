@@ -540,6 +540,17 @@ public class TakeBackTests : IDisposable
         Assert.Equal(["stopping still"], Stops());
     }
 
+    [Fact]
+    public void WhereMemoryIsAlmostFull_ASmallOneThatStandsStill_DoesNotGoBeforeALargeOne()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        File.WriteAllText(Store.MarkerPath("still" + Pause.Extension), T0.ToString("o"));
+        var still = Stoppable("still", 1);
+        still.MemNeedNowMb = 200;
+        TakeBack.See(AlmostFull(), [still, Stoppable("large", 900)], Pausing, T0);
+        Assert.Equal(["stopping large"], Stops());
+    }
+
     [Theory]
     [MemberData(nameof(NotStoppable))]
     public void WhereMemoryIsAlmostFull_NobodyIsStoppedWhoCouldNotGoOn(string what, Action<RunRecord> but)

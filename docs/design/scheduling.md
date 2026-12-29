@@ -3336,7 +3336,7 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
    beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
 2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after
    5 minutes paused, it is stopped, keeps what it proved, and is back at its old place with a larger booking; over the stop line with nobody paused or growing, one run is stopped all the same. The last clause is new:
-   without it a machine full of runs that no longer grow stays over its memory. (Built: `TakeBack.StopOne`, at 96% of the memory in use, one run at a time and 30 s apart, one that stands still first; only a run that
+   without it a machine full of runs that no longer grow stays over its memory. (Built: `TakeBack.StopOne`, at 96% of the memory in use, one run at a time and 30 s apart, first one that stands still, if it frees enough; only a run that
    goes on where it was, and as every stop only with `take-back "stop"` or `"pause"`.) While a run is paused the machine takes nothing new (INV-T1).
 3. **One line for the fleet.** A run has a place by the time it joined, and keeps it wherever it goes. The line gives the order and nothing else: whether a run starts on a machine is decided by that machine's own tman, from
    its own state. Of the machines with room it gets the one where it ends first.

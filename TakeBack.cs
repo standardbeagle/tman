@@ -231,7 +231,7 @@ static class TakeBack
 
     /// <summary>
     /// Stops one run at once where memory in use is over <see cref="StopLine"/>, also when nobody grows and so nobody was paused: the two minutes an
-    /// asked run has are more than the kernel may leave. One that stands still goes first, for it gets nothing done meanwhile.
+    /// asked run has are more than the kernel may leave. One that stands still and frees enough goes first, for it gets nothing done meanwhile.
     /// </summary>
     static bool StopOne(PressureState s, IReadOnlyCollection<RunRecord> all, Config.Switches switches, DateTime now)
     {
@@ -241,7 +241,7 @@ static class TakeBack
         var may = all.Where(r => GoesOnWhereItWas(r, all, switches)).ToList();
         // well below the line, not just under it: a small run would be stopped for nothing, and the next one after it
         var left = Math.Max(overMb, ShortMb(s));
-        return (Choose(may.Where(r => s.Paused.Contains(r.Id)), [], left) ?? Choose(may, [], left)) is { } c && Stop(s, c, "memory here is almost full", left, now);
+        return (Choose(may.Where(r => s.Paused.Contains(r.Id) && HeldMb(r) >= left), [], left) ?? Choose(may, [], left)) is { } c && Stop(s, c, "memory here is almost full", left, now);
     }
 
     /// <summary>
