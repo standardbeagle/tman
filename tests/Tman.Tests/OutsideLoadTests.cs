@@ -231,6 +231,18 @@ public class OutsideLoadTests : IDisposable
         Assert.Equal(lasting, Measured.RoomOf(budget, [], s, new Host.Usage(1, 1024), 0.1, now).LastingCores!.Value, precision: 6);
     }
 
+    /// <summary>Where the peer's store cannot be read, its reading in this store counts for the watcher as for admission.</summary>
+    [Fact]
+    public void ThePeersReadingInThisStore_CountsForTheWatcherToo()
+    {
+        var gone = Path.Combine(_peer.Path, "gone").Replace('\\', '/');
+        _home.WriteFile("tman.kdl", $"physical-host \"box\" {{ cores 6; mem 64g; share \"50%\"; peer \"{gone}\" }}\n");
+        // 3 cores busy there, 1 of them booked; 1 more booked for work that runs here; and it cannot see this side, which then keeps to its share
+        HostLoad.Write(Store.Root, new HostLoad.Reading(DateTime.UtcNow, "linux", 3, 1024, 1, 0, ForPeerCores: 1, SeesPeer: false), HostLoad.PeerFileName);
+        Assert.Equal(2, Capacity.OutsideCores(1));
+        Assert.Equal((4, Math.Min(Host.Cores, 3)), Capacity.Current().BeforeOutside);
+    }
+
     [Fact]
     public void AStaleOrAbsentReading_IsUnknown_AndLeavesThisSurfaceItsShare()
     {
