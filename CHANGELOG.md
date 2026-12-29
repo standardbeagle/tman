@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **What runs inside a hold no longer takes the whole machine.** `scheduler { hold-cores "on" }`, off by default, Linux: while cores are short, each run started directly in a hold is held to 1.5 times
+  the hold's cores, 2 at least. Such a run books nothing, so nothing limited it. While cores are free it takes what it finds. CI's holds are left out.
 - **A project can say from which change on its work needs less memory.** Label `size.since=<word>` on the runs, set in the same commit as the change: once five runs with that word have ended well,
   only those with it size the next one. Before, the older peaks did until newer runs had pushed them out. A checkout without the change learns from runs without the word while there are enough, and a run name with older runs needs five of its own,
   counted in every checkout of the repository for a named run without labels.

@@ -109,6 +109,13 @@ public sealed partial class Confinement : IDisposable
         // going over it, since the runner culls on the run's own caps alone, so where no quota can be set the run is only slower than planned
         caps = WithAdmissionCap(caps, record, Host.MachineCpus);
         var limitsCpu = caps.MaxCpuPct is not null && !caps.KillsOnCpu();
+        if (OperatingSystem.IsLinux() && caps.LimitCpus is null && caps.LimitMemMb is null && caps.MaxCpuPct is null && HoldCores.On()
+            && HoldCores.For(record, Store.Load) is { } share && share < Host.MachineCpus)
+        {
+            var own = new Confinement(caps, null) { HoldLimitCores = share };
+            own.PlaceLinux(record, null, forHold: true);
+            return own;
+        }
         if (caps.LimitCpus is null && caps.LimitMemMb is null && !limitsCpu)
             return new Confinement(caps, null) { _cpuHold = caps.MaxCpuPct is null ? CpuHold.None : CpuHold.Sampled };
         if (Refusal(caps) is { } refusal) throw new FormatException(refusal);
@@ -164,6 +171,31 @@ public sealed partial class Confinement : IDisposable
         if (_enclosingCpus is { } outer) cores = Math.Min(cores, outer);
         if (ownCeiling is { } own) cores = Math.Min(cores, own);
         if (cores <= held + 1e-9) return null;
+        if (!SetQuota(cores)) return null;
+        _cpuQuotaCores = cores;
+        if (_scope is not null) _scopeQuotaCores = cores;
+        return cores;
+    }
+
+    /// <summary>What a run in a hold is held to while cores are short (<see cref="HoldCores"/>), or null when it is not one, or has no scope to hold.</summary>
+    internal double? HoldLimitCores { get; private set; }
+
+    /// <summary>
+    /// Holds the run to <see cref="HoldLimitCores"/>, or lets it go to what the cgroup it left allowed. False when the scope or file refused
+    /// it: the run goes on as it was.
+    /// </summary>
+    internal bool HoldTo(bool held)
+    {
+        if (HoldLimitCores is not { } cores || !SetQuota(held ? cores : _scopeQuotaCores ?? Host.MachineCpus)) return false;
+        (_cpuHold, _cpuQuotaCores) = held ? (_scope is not null ? CpuHold.Scope : CpuHold.Cgroup, cores) : (CpuHold.None, (double?)null);
+        if (_leaf is not null) _cpuStatDir = _leaf;
+        _cpuStatBase ??= new CpuStat(0, 0);
+        return true;
+    }
+
+    /// <summary>Writes the quota of this run's own scope, leaf or job; the whole machine is no quota.</summary>
+    bool SetQuota(double cores)
+    {
         var whole = cores >= Host.MachineCpus;
         var ok = false;
         if (_scope is not null)
@@ -178,10 +210,7 @@ public sealed partial class Confinement : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         else if (OperatingSystem.IsWindows()) ok = RaiseJobCpuRate(cores);
-        if (!ok) return null;
-        _cpuQuotaCores = cores;
-        if (_scope is not null) _scopeQuotaCores = cores;
-        return cores;
+        return ok;
     }
 
     /// <summary>
@@ -209,7 +238,8 @@ public sealed partial class Confinement : IDisposable
     /// make a scope or leaf leaves the cgroup it is in, so the new one carries every CPU quota and
     /// memory ceiling it would leave behind — a nested run is never less bounded than its outer one.
     /// </summary>
-    void PlaceLinux(RunRecord record, double? cores)
+    /// <param name="forHold">A scope of its own even with no limit yet: <see cref="HoldTo"/> sets one while cores are short.</param>
+    void PlaceLinux(RunRecord record, double? cores, bool forHold = false)
     {
         var memMb = _caps.LimitMemMb;
         var inParentMemScope = Environment.GetEnvironmentVariable(MemScopeEnvVar) is { Length: > 0 } parentScope ? parentScope : null;
@@ -220,9 +250,12 @@ public sealed partial class Confinement : IDisposable
                 $"its own limit-mem {Canon.Mem(mb)} is not applied separately");
             memMb = null;
         }
-        if (memMb is null && cores is null) return;
+        // in a scope that bounds its memory it stays, and so does a run in a hold: the scope is its outer run's to hold
+        if (forHold && inParentMemScope is not null) { HoldLimitCores = null; return; }
+        if (memMb is null && cores is null && !forHold) return;
 
         var enclosing = ReadEnclosing();
+        if (forHold && enclosing.Cpus <= HoldLimitCores) { HoldLimitCores = null; return; }
         if (cores is { } c && enclosing.Cpus is { } outer && outer <= c)
         {
             _cpuHold = CpuHold.Enclosing;
@@ -238,7 +271,7 @@ public sealed partial class Confinement : IDisposable
                       "and a scope cannot be made inside another");
             cores = null;
         }
-        if (memMb is null && cores is null) return;
+        if (memMb is null && cores is null && !forHold) return;
 
         var name = $"tman-{record.Id}";
         // the CPU this scope carries is its own quota, else the one it leaves, which it must not escape
@@ -248,6 +281,7 @@ public sealed partial class Confinement : IDisposable
         {
             var own = OwnCgroupDir();
             var cpuRefusal = MemCgroupRefusal(root, own, "cpu");
+            if (forHold && cpuRefusal is not null) { HoldLimitCores = null; return; }
             if (cores is not null && cpuRefusal is not null)
             {
                 SayUnheld(cpuRefusal);
@@ -264,6 +298,7 @@ public sealed partial class Confinement : IDisposable
         }
         else
         {
+            if (forHold && SystemdScopeRefusal("cpu") is not null) { HoldLimitCores = null; return; }
             if (cores is not null && SystemdScopeRefusal("cpu") is { } why)
             {
                 SayUnheld(why);
