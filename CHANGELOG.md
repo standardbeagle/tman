@@ -93,6 +93,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A queue no longer says it is full because a run waits for a slot of another queue.** `tman queue` judged a run arriving now behind such a waiter, which an admission leaves out of the line, so
+  a scheduler that asks before it sends work sent none to a machine with most of its cores and memory free. The answer and the expected start now go by the line an admission sees.
 - **A run that waited long for a slot of its second queue gets it in turn.** With `--also-queue`, later runs of the same main queue that needed the same slot took it whenever the older one still lacked cores or memory.
   Past `backfill-until`, its time in wait for the slot included, only a run that ends before it could start goes first. Runs that need no such slot pass as before.
 - **Work that grows fast as it starts no longer shuts the memory floor with half the memory free.** A run's growth was carried on for a whole minute. It now goes no further than the largest of its
