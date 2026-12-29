@@ -126,6 +126,30 @@ public sealed class AlsoQueueTests : IDisposable
         Assert.NotNull(Reload(plain).AdmittedUtc);   // pg being full holds back neither the cores nor the line of the default queue
     }
 
+    /// <summary>
+    /// A scheduler asks before it sends a run. build3 told it "full" with 24 of 32 cores free for as long as one run waited for a slot, while
+    /// runs started there directly went in at once (2026-12-29). So the answer is held to what the pass then does.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 1, true)]    // no slot is left: the waiter is in no line here
+    [InlineData(2, 3, true)]    // nor does it keep the room it would need
+    [InlineData(1, 1, false)]   // a slot is left: it starts first, and the answer is that of a line with a waiter that fits
+    public void WhatARunArrivingNowIsTold_IsWhatThePassDoes_BehindOneThatWaitsForAnotherQueuesSlot(int slotsHeld, double waiterCores, bool admits)
+    {
+        for (var i = 0; i < slotsHeld; i++) Holder($"holder{i}00001", "default", ["pg"], cores: 0.5);
+        var ahead = Waiter("joint0000001", "default", ["pg"], waiterCores, joinedAgo: TimeSpan.FromMinutes(20));
+
+        var told = QueueReport.Take(Config.Queue("default"), Store.LoadLive(), 1, 256, DateTime.UtcNow);
+
+        Assert.Equal(admits, told.AdmitsProbe);
+        if (!admits) return;
+        Assert.InRange(told.ProbeStart!.Value, DateTime.UtcNow.AddSeconds(-5), DateTime.UtcNow.AddSeconds(5));
+        var arrival = Waiter("later0000001", "default", []);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.NotNull(Reload(arrival).AdmittedUtc);
+        Assert.Null(Reload(ahead).AdmittedUtc);
+    }
+
     [Fact]
     public void AServiceTakesNoSlotAYoungWaiterOfItsOtherQueueNeeds()
     {
