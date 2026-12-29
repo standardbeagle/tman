@@ -749,6 +749,20 @@ public class PressureTests : IDisposable
         if (waitingMb is null) Assert.Equal(admits, Admitted("arrives00001"));
     });
 
+    [Theory]
+    [InlineData("mine", 1700, true)]
+    [InlineData("mine", 2600, false)]      // the bookings have room for it, the memory does not
+    [InlineData("client", 2600, true)]     // work that gives way to nobody starts by its booking
+    public void ARunThatArrives_IsNotToldToCome_WhereOnlyTheBookingsHaveRoom(string repo, long probeMb, bool admits) => WithThreeGbFree(() =>
+    {
+        Working(3000, nowMb: 100);
+        Assert.Equal(admits, QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow,
+            probeLabels: new(Mine) { ["repo"] = repo }).AdmitsProbe);
+        Labelled("arrives00001", 0, "agent", repo, memMb: probeMb);
+        Pass();
+        Assert.Equal(admits, Admitted("arrives00001"));
+    });
+
     [Fact]
     public void NoMarginIsLent_WhereTheWholeGrowthIsKept_OrOneStandsStill()
     {
