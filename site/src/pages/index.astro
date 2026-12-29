@@ -5,8 +5,8 @@ import { AGENTS } from "../data/agents";
 import { TOOLS } from "../data/tools";
 ---
 <Base
-  title="tman — supervise runaway AI agent test processes"
-  description="A NativeAOT binary that caps, culls, and reaps runaway test runs: wall-clock and stall kills, memory limits, orphan reaping, and dedup locks."
+  title="tman — lets your AI coding agents share one machine"
+  description="A NativeAOT binary that makes AI agents' test and build runs take turns: no duplicate runs, one queue for the machine, a record of every run, and limits for the run that hangs or leaks."
   path="/"
 >
   <style>
@@ -38,12 +38,11 @@ import { TOOLS } from "../data/tools";
   </style>
 
   <section class="hero">
-    <h1>your test agents <em>will</em> run away.<br />tman won't let them.</h1>
+    <h1>your agents share one machine.<br />tman makes them take <em>turns</em>.</h1>
     <p>
-      A single NativeAOT binary that supervises every process it launches — killing runs that
-      have genuinely hung, capping time, memory, and CPU when you ask it to, and automatically
-      reaping the orphans your LLM agents leave behind when they hang, get distracted, or your
-      machine suspends.
+      A single NativeAOT binary that every test and build run goes through. It refuses a second copy
+      of a run that is already going, queues what does not fit yet, and leaves a record of each run.
+      Behind that stands a backstop for the rare run that hangs or leaks.
     </p>
     <div class="ctas">
       <a class="cta" href={href("/docs")}>get started</a>
@@ -53,31 +52,27 @@ import { TOOLS } from "../data/tools";
 
   <img src="https://raw.githubusercontent.com/standardbeagle/tman/main/assets/demo.gif" alt="tman demo: init, supervised test run, hang kill, dedup refusal" style="width:100%;border-radius:10px;border:1px solid var(--border);" />
 
-  <pre><span class="p">$</span> tman run --max-time 10m --max-mem 2g -- npm test
-<span class="c"># hangs? killed. leaks? culled. runner dies? orphan reaped next invocation.</span></pre>
+  <pre><span class="p">$</span> tman run --name test -- npm test
+<span class="c"># already running here? refused. no free slot? queued. every run that starts is recorded.</span></pre>
 
-  <h2 id="what-it-does">what it does</h2>
+  <h2 id="what-it-does">what it does on every run</h2>
 
   <div class="grid">
     <div class="card">
-      <h3>--max-time / --stall</h3>
-      <p>Wall-clock limits, plus stall detection that needs silence <em>and</em> an idle process tree — so quiet-but-working runs like <code>go test</code> survive. Exit 124 or 125.</p>
-    </div>
-    <div class="card">
-      <h3>--max-mem / --max-cpu</h3>
-      <p>Opt-in resource culling. Breach the memory or CPU ceiling, both measured across the whole process tree, and the tree is killed — exit 126.</p>
-    </div>
-    <div class="card">
-      <h3>orphan reaper</h3>
-      <p>Machine suspended? Agent crashed? Every tman command reaps children whose runner died and prunes expired records — and a bucket held by a dead runner is free the moment the kernel drops its lock. Nothing drains your system overnight.</p>
+      <h3>--name dedup</h3>
+      <p>A second copy does not start. Runs of the same name in the same directory refuse by default, or <code>--replace</code> kills the old one and waits for it to hand the name back.</p>
     </div>
     <div class="card">
       <h3>--max-parallel</h3>
       <p>Resource-gated multi-process runs, scoped per name-and-directory bucket. Each run holds a slot file exclusively, so excess runs queue instead of stampeding your cores even when they launch at the same instant — and one repo never starves another.</p>
     </div>
     <div class="card">
-      <h3>--name dedup</h3>
-      <p>Duplicate processes never start. Same-name runs in the same directory refuse by default, or <code>--replace</code> kills the old one and waits for it to hand the name back.</p>
+      <h3>one line for the machine</h3>
+      <p>Declare a queue once in <code>~/.tman/tman.kdl</code>, and runs from every project wait in it until the cores and memory they need are free. <code>tman queue</code> shows who runs, who waits, and why.</p>
+    </div>
+    <div class="card">
+      <h3>run records</h3>
+      <p>Command, directory, exit code, peak memory, start and end of each run. <code>tman list --all</code> and <code>tman status --json</code> read them back, so you can find out afterwards what your agents ran.</p>
     </div>
     <div class="card">
       <h3>.tman.kdl aliases</h3>
@@ -86,6 +81,31 @@ import { TOOLS } from "../data/tools";
     <div class="card">
       <h3>Claude Code hook</h3>
       <p>An agent that runs <code>npm test</code> directly bypasses your shims. Registered as a PreToolUse hook, tman rewrites those bare commands to run supervised — and never blocks one: anything uncertain passes through untouched.</p>
+    </div>
+    <div class="card">
+      <h3>orphan reaper</h3>
+      <p>Machine suspended? Agent crashed? Every tman command reaps children whose runner died and prunes expired records — and a bucket held by a dead runner is free the moment the kernel drops its lock. Nothing drains your system overnight.</p>
+    </div>
+  </div>
+
+  <h2 id="backstop">the backstop, for the run that misbehaves</h2>
+  <p>
+    Size these as backstops, not as budgets: a limit tight enough to fire often mostly kills runs that
+    were working.
+  </p>
+
+  <div class="grid">
+    <div class="card">
+      <h3>--max-time / --stall</h3>
+      <p>Wall-clock limits, plus stall detection that needs silence <em>and</em> an idle process tree — so quiet-but-working runs like <code>go test</code> survive. Exit 124 or 125.</p>
+    </div>
+    <div class="card">
+      <h3>--max-mem</h3>
+      <p>Off unless you ask for it. When the whole process tree together goes over the limit, the tree is killed — exit 126.</p>
+    </div>
+    <div class="card">
+      <h3>--max-cpu</h3>
+      <p>Off unless you ask for it. Holds the tree to a share of the machine with a kernel quota on Linux and Windows: a build that uses its cores is slowed down and finishes.</p>
     </div>
   </div>
 
@@ -101,7 +121,7 @@ import { TOOLS } from "../data/tools";
   <h2>adopt in a project</h2>
   <pre><span class="p">$</span> cd your-project
 <span class="p">$</span> tman init --shims --gitignore   <span class="c"># auto-detects npm / pytest / go / make</span>
-<span class="p">$</span> ./test                          <span class="c"># now supervised: 30m stall backstop, dedup + parallel gating</span></pre>
+<span class="p">$</span> ./test                          <span class="c"># one at a time in this project, recorded, 30m stall backstop</span></pre>
 
   <p><span class="badge">~3.8 MB native binary · no dependencies · cross-platform</span></p>
 
