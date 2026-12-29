@@ -488,6 +488,7 @@ public static class Runner
         var longer = stretch > 1 ? $" ({stretch:0.#}x what it asked for: it was started on fewer cores)" : "";
         var activity = new TreeActivity(stall);
         var lastGrantLook = DateTime.MinValue;
+        DateTime? heldSince = null;   // since when a run in a hold is held to its hold's cores (HoldCores)
         var prevOutputBytes = 0L;
         var haveSample = TrySample(sampler, record.Pid, out var prevSample);
         var lastJiffies = haveSample ? prevSample.CpuJiffies : -1;
@@ -651,6 +652,18 @@ public static class Runner
                         var own = caps.MaxCpuPct is { } pct && !caps.KillsOnCpu() ? pct / 100.0 * Host.MachineCpus : (double?)null;
                         if (confinement.RaiseCpuQuota(grant, own) is { } heldNow) record.CpuLimitCores = Math.Round(heldNow, 2);
                         Say($"tman: raised to {grant:0.#} of its predicted {capFrom:0.#} cores: a waiter needs what it holds");
+                    }
+                }
+                if (confinement.HoldLimitCores is { } share && nowUtc - lastGrantLook >= GrantLookEvery)
+                {
+                    lastGrantLook = nowUtc;
+                    var hold = HoldCores.Holds(heldSince, PressureState.Current(nowUtc)?.Reading?.QueuePerCpu, nowUtc);
+                    if (hold != (heldSince is not null) && confinement.HoldTo(hold))
+                    {
+                        heldSince = hold ? nowUtc : null;
+                        (record.CpuLimitCores, record.CpuLimitedBy) = hold ? (share, "hold") : (null, null);
+                        Say(hold ? $"tman: cores are short on this machine: held to {share:0.#} while they are, as its hold books no more"
+                            : "tman: cores are free again: no longer held to its hold's");
                     }
                 }
                 if (memPressure.Sample(record.Pid) is { } held)
