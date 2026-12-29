@@ -443,6 +443,13 @@ public sealed class RunRecord
     /// </summary>
     public DateTime? AlsoFreeUtc { get; set; }
 
+    /// <summary>
+    /// The seconds such a run waited in its own queue's line before its other queues last filled up again: they count on from there
+    /// (<see cref="Admission.LeaveLine"/>). A slot of a busy queue comes and goes many times while a large run waits for room, and a wait that
+    /// began anew each time never reached the bound that keeps later runs from passing it.
+    /// </summary>
+    public double? AlsoLineSeconds { get; set; }
+
     /// <summary>The label that carries <see cref="AlsoQueues"/>.</summary>
     public const string AlsoLabel = "tman.also-queues";
 
