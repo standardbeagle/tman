@@ -574,8 +574,10 @@ public static class Arbiter
         HashSet<string> NotAheadOf(RunRecord w) => givesWay.Count == 0 ? []
             : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && (Admission.StartedInsideAnAdmittedHere(w, all) || o.Id != keepsTheRoom && !Admission.PastBackfill(o, effective, now))).Select(o => o.Id)]
             : [.. givesWay.Where(o => noMemory.Contains(o.Id) || pressure.Refusing(Admission.CostOf(o), all, now) is not null).Select(o => o.Id)];
+        var marginAsked = false;
         foreach (var w in line)
         {
+            room?.EndLoan();     // it was the last waiter's
             // an older tman's waiter admits itself, and a waiter told to stop must not start on the way out
             if (!w.Arbitrated || Store.ReadKillRequest(w.Id) is not null) continue;
             // A waiter that also books another queue is admitted only by a pass that holds that queue's gate as well (this one's key
@@ -632,6 +634,12 @@ public static class Arbiter
             // with one reserve for the growth of all, what gives way for memory starts by the bookings too only into memory that is there: the floor
             // no longer counts what a new run is to take. With no work running here that ends, it starts as ever, or it might never
             var givesWayHere = !working && pressure is { KeepsOut: not null } && pressure.Reaches(w);
+            // the longest waiter there is no memory for may take half the margin, and nobody else in this pass, whether it does or not
+            if (givesWayHere && !light && !marginAsked && shut is null && alsoBlock is null && classBlock is null && memBlock is null && room?.HasMemoryFor(real) == false)
+            {
+                marginAsked = true;
+                room.Lend(real);
+            }
             var noRoom = givesWayHere && !light && pressure!.GrowthReserve is not null && room?.HasMemoryFor(real) == false
                 && admitted.Any(r => !Admission.Undrainable(r) && !Admission.IdleRun(r, now));
             // with no such reserve the bookings may still start it; while they do not, others do not wait behind it for a room that is shut to it alone

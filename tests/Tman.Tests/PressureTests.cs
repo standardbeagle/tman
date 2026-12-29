@@ -704,6 +704,39 @@ public class PressureTests : IDisposable
         also?.Invoke(r);
     });
 
+    // 13 GB less 10 in use, the reserve and a margin of 15% (1996 MB) leave about 1 GB, and half the margin is about 1 GB more
+    [Theory]
+    [InlineData(1700, 100, true, false)]     // it misses by less than half the margin, and the next one finds nothing left of it
+    [InlineData(2600, 1700, false, false)]   // it misses by more: nobody behind it gets what it could not use
+    [InlineData(500, 1700, true, false)]     // it fits as it is; the next one is then the longest there is no memory for, and misses by more
+    [InlineData(100, 1700, true, true)]      // and here by less
+    public void TheLongestWaiterThereIsNoMemoryFor_MayTakeHalfTheMargin_AndNobodyElse(long firstMb, long secondMb, bool first, bool second) => WithThreeGbFree(() =>
+    {
+        Working(100);
+        Labelled("longest00001", 60, "agent", "mine", memMb: firstMb);
+        Labelled("nextone00001", 30, "agent", "mine", memMb: secondMb);
+        Pass();
+        Assert.Equal(first, Admitted("longest00001"));
+        Assert.Equal(second, Admitted("nextone00001"));
+    });
+
+    [Fact]
+    public void NoMarginIsLent_WhereTheWholeGrowthIsKept_OrOneStandsStill()
+    {
+        Measured.Room Of(double? reserve, params string[] paused) => Measured.RoomOf(Config.Queue("q") with { MemMb = 10_000 }, [],
+            new PressureState { AtUtc = T0, KeepsOut = ["mine"], GrowthReserve = reserve, Paused = [.. paused] }, new(1, 5000), 0.05, T0);
+        var room = Of(0.02);
+        Assert.False(room.HasMemoryFor(new(1, 4000)));
+        Assert.True(room.Lend(new(1, 4000)));
+        Assert.True(room.HasMemoryFor(new(1, 4000)) && room.Fits(new(1, 4000)));
+        room.EndLoan();
+        Assert.False(room.HasMemoryFor(new(1, 4000)) || room.Fits(new(1, 4000)));
+        Assert.False(room.Lend(new(1, 4300)));                     // more than half
+        Assert.False(room.Lend(new(1, 100)));                      // it needs none
+        Assert.False(Of(null).Lend(new(1, 4600)));
+        Assert.False(Of(0.02, "p").Lend(new(1, 4000)));
+    }
+
     [Theory]
     [InlineData(600, "mine", "mine")]
     [InlineData(1200, "mine", "mine")]      // also once the large one is past `backfill-until`: it ends first, by its history
