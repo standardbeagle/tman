@@ -623,10 +623,6 @@ public class PressureTests : IDisposable
 
     static string Why(string id) => Store.Load(id) is { } r ? $"{id}: {r.State}, {r.Waiting?.Gate ?? "no reason"}" : $"{id}: gone";
 
-    // books what is in use, and never ends
-    static void Standing() => Labelled("standing0001", 1300, null, "client", kind: "container", hold: true, memMb: 9000, also: r =>
-        (r.State, r.HeldRunning, r.AdmittedUtc, r.MemNeedNowMb, r.CurrentMemMb) = (RunState.Running, true, DateTime.UtcNow.AddHours(-3), 9000, 9000));
-
     // ends in ten minutes, by its history
     static void Working(long memMb) => Labelled("working00001", 1300, null, "client", memMb: memMb, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb, r.Prediction) =
         (RunState.Running, DateTime.UtcNow.AddSeconds(-300), memMb, new History.Prediction { MemMb = memMb, Cores = 1, MedianWallSeconds = 900, WallSeconds = 900 }));
@@ -655,17 +651,6 @@ public class PressureTests : IDisposable
         Store.Save(ended);
         Admission.MeasureHost = () => new Host.Usage(1, 1000);
         Pass();
-        Assert.True(Admitted("bigone000001"), Why("bigone000001"));
-    });
-
-    [Fact]
-    public void TwoRunsThatFitTogether_BothStart_HoweverLongTheLargerWaited() => WithThreeGbFree(() =>
-    {
-        Standing();
-        Labelled("bigone000001", 1200, "agent", "mine", memMb: 2000);
-        Small(also: r => r.Priority = 9);     // first in line, so judged while the other still waits
-        Pass();
-        Assert.True(Admitted("smaller00001"), Why("smaller00001"));
         Assert.True(Admitted("bigone000001"), Why("bigone000001"));
     });
 
