@@ -26,7 +26,7 @@ internal static class HoldCores
     internal static double? For(RunRecord record, Func<string, RunRecord?> load) =>
         record.ParentId is { } id && load(id) is { Hold: true, IsFinished: false, AdmittedCores: > 0 and var cores } hold
             && !(hold.Labels is { } l && l.TryGetValue("kind", out var kind) && kind == "ci")
-            ? Limit(cores.Value) : null;
+            ? Limit(cores) : null;
 
     /// <summary>
     /// Whether the run is held now. <paramref name="since"/> is when it was last held (null: it is not), <paramref name="queuedPerCpu"/> the
