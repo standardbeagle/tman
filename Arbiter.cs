@@ -566,10 +566,11 @@ public static class Arbiter
         // the waiters this pass found held by nothing but room another line keeps, and that do not drain this queue
         var keptOut = new HashSet<string>(StringComparer.Ordinal);
         // Where the gates keep only some runs out (PressureState.KeepsOut), those they do are not ahead of the others: a CI job would wait for the
-        // memory they wait for. Theirs is still the place before each other
+        // memory they wait for. Before each other they keep their place, but one there is no memory for lets smaller ones past until the line drains for it
         var givesWay = pressure?.KeepsOut is null ? [] : line.Where(pressure.Reaches).ToList();
         var noMemory = new HashSet<string>(StringComparer.Ordinal);
-        HashSet<string> NotAheadOf(RunRecord w) => givesWay.Count == 0 || pressure!.Reaches(w) ? []
+        HashSet<string> NotAheadOf(RunRecord w) => givesWay.Count == 0 ? []
+            : pressure!.Reaches(w) ? [.. givesWay.Where(o => noMemory.Contains(o.Id) && !o.Reserve && !Admission.PastBackfill(o, effective, now)).Select(o => o.Id)]
             : [.. givesWay.Where(o => noMemory.Contains(o.Id) || pressure.Refusing(Admission.CostOf(o), all, now) is not null).Select(o => o.Id)];
         foreach (var w in line)
         {
@@ -626,6 +627,12 @@ public static class Arbiter
             }
             var real = Measured.CandidateCost(w, cost);
             var judged = shadow ?? room;
+            // with one reserve for the growth of all, what gives way for memory starts by the bookings too only into memory that is there: the floor
+            // no longer counts what a new run is to take. With no work running here that ends, it starts as ever, or it might never
+            var givesWayHere = !working && pressure is { KeepsOut: not null } && pressure.Reaches(w);
+            var noRoom = givesWayHere && !light && pressure!.GrowthReserve is not null && room?.HasMemoryFor(real) == false
+                && admitted.Any(r => !Admission.Undrainable(r) && !Admission.IdleRun(r, now));
+            if (noRoom) noMemory.Add(w.Id);
             // when a waiter ahead would fit that room, for the runs that may pass it (Admission.KeepsTheHeadsStart)
             Func<RunRecord, RunRecord?, DateTime?>? startOf = judged is null ? null : (head, beside) => Measured.StartEta(judged, head, beside, admitted, effective, now);
             var byMeasure = false;
@@ -636,7 +643,7 @@ public static class Arbiter
             // to end (past the starvation bound the line itself starts it beside them, and names them)
             var waitsToRunAlone = w.Exclusive && admitted.Any(r => !Admission.Undrainable(r));
             RunRecord? passedByUser = null;
-            if (!light && w.StartNowUtc is not null && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && !waitsToRunAlone)
+            if (!light && !noRoom && w.StartNowUtc is not null && shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && !waitsToRunAlone)
             {
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
@@ -696,15 +703,11 @@ public static class Arbiter
             var ahead = kept.Count == 0 || keptOut.Count == 0 ? seen : seen.Where(o => o.Id == w.Id || !keptOut.Contains(o.Id)).ToList();
             var view = new LineView(effective, seen, admitted, outside)
             {
-                Room = judged, RoomAdmits = measuredMode == Config.Switch.On, StartInRoom = startOf, FreeOnTheMachine = FreeOnTheMachine,
+                Room = judged, StartInRoom = startOf, FreeOnTheMachine = FreeOnTheMachine,
+                RoomAdmits = measuredMode == Config.Switch.On && !(givesWayHere && judged?.ClosedToGiving is not null),
                 Kept = kept.Count == 0 ? null : new(beyond, kept.Sum(k => k.Cores), c => MachineMemory.Block(c, beyond.Machine, machineTaken) is null, ahead),
             };
             // past the line, or kept out before any room is asked for: nothing is left to decide
-            // with one reserve for the growth of all, what gives way for memory starts by the bookings too only into memory that is there: the floor
-            // no longer counts what a new run is to take. With nothing running here that ends, it starts as ever, or it might never
-            var noRoom = !working && pressure is { KeepsOut: not null, GrowthReserve: not null } && pressure.Reaches(w) && room?.HasMemoryFor(real) == false
-                && admitted.Any(r => !Admission.Undrainable(r));
-            if (noRoom) noMemory.Add(w.Id);
             var open = shut is null && alsoBlock is null && classBlock is null && memBlock is null && !noRoom;
             var decision = !open || light || forced ? default : view.Decide(w, cost, fewerCores: !behindExclusive && capping != Config.Switch.Off);
             // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once

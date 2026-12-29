@@ -360,7 +360,7 @@ public sealed class Watcher : IDisposable
                     {
                         var now = Clock.UtcNow;
                         var live = Store.LoadLive();
-                        var (used, expected, limit, booked) = MemoryAhead(live, now, TakeBack.HoldsRuns(switches) && switches.GrowthReserve is not null);
+                        var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now);
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
@@ -409,7 +409,7 @@ public sealed class Watcher : IDisposable
         if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
-        s.GrowthReserve = TakeBack.HoldsRuns(switches) ? switches.GrowthReserve : null;
+        s.GrowthReserve = SharesGrowth(switches) ? switches.GrowthReserve : null;
         s.KeepsOut = switches is { TakeBack: Config.Switch.On, TakeBackRepos: { Count: > 0 } repos } ? [.. repos.Order(StringComparer.Ordinal)] : null;
 
         var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
@@ -445,6 +445,13 @@ public sealed class Watcher : IDisposable
 
     static List<PressureState.Span> Close(List<PressureState.Span> holds, DateTime now) =>
         [.. holds.Select(h => h.ToUtc is null ? h with { ToUtc = now } : h)];
+
+    /// <summary>
+    /// Whether one reserve stands for the growth of all here: set, where runs are held still when memory gets short, and where starts are judged by the
+    /// memory there is, since the floor then leaves the first minute of a run to them.
+    /// </summary>
+    internal static bool SharesGrowth(Config.Switches on) =>
+        on.GrowthReserve is not null && TakeBack.HoldsRuns(on) && Measured.Settings().Mode == Config.Switch.On;
 
     static (long? Used, long? Expected, long? Limit, long Booked) MemoryAhead(List<RunRecord> all, DateTime now, bool sharedGrowth)
     {

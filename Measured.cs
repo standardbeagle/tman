@@ -265,13 +265,14 @@ public static class Measured
             : pressure is null ? "no fresh judgement of this machine's pressure (no watcher, or pressure and floor are off)"
             : pressure.Memory ? "jobs here are waiting on memory"
             : pressure.Cpu ? "this machine is switching between threads more than it works"
-            : pressure.KeepsOut is null ? ShortOfMemory(pressure)
+            : pressure.KeepsOut is null ? ShortOfMemory(pressure, pressure.Floor.State != Gate.Phase.Open)
             : null;
-        room.ClosedToGiving = pressure is { KeepsOut: not null } ? ShortOfMemory(pressure) : null;
+        // a reopening gate lets them in a few at a time, each into memory that is there
+        room.ClosedToGiving = pressure is { KeepsOut: not null } ? ShortOfMemory(pressure, pressure.Floor.State == Gate.Phase.Closed) : null;
         return room;
 
-        static string? ShortOfMemory(PressureState s) =>
-            s.Floor.State != Gate.Phase.Open ? "the memory floor is not open"
+        static string? ShortOfMemory(PressureState s, bool floorShut) =>
+            floorShut ? "the memory floor is not open"
             : s.Paused.Count > 0 ? "a run stands still here until there is memory for it"
             : null;
     }

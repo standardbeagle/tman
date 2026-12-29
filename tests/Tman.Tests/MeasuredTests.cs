@@ -122,8 +122,10 @@ public sealed class MeasuredTests : IDisposable
     [InlineData("pause", "on", "observe", "observe", true, false)]
     [InlineData("pause", "on", "on", "off", true, false)]        // nobody sees which run grows
     [InlineData("pause", "on", "on", "observe", false, false)]   // no repository whose runs may be held
-    public void OnlyAWatcherThatHoldsRuns_SaysOneReserveIsEnough(string takeBack, string pressure, string floor, string samples, bool repos, bool says)
+    [InlineData("pause", "on", "on", "observe", true, false, "observe")]   // starts are not judged by the memory there is
+    public void OnlyAWatcherThatHoldsRuns_SaysOneReserveIsEnough(string takeBack, string pressure, string floor, string samples, bool repos, bool says, string measured = "on")
     {
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), $"{{\"measured\": \"{measured}\"}}");
         if (!OperatingSystem.IsLinux()) return;
         _home.WriteFile("tman.kdl", $"scheduler {{\n    pressure \"{pressure}\"\n    floor \"{floor}\"\n    take-back \"{takeBack}\"\n    samples \"{samples}\"\n{(repos ? "    take-back-repos \"mine\"\n" : "")}    growth-reserve 0.07\n}}\n");
         var s = new PressureState { GrowthReserve = 0.3 };   // what the last watcher said does not stay

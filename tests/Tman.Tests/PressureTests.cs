@@ -415,8 +415,46 @@ public class PressureTests : IDisposable
         if (starts) return;
         Assert.Contains("no memory for it", Store.Load("agentsrun001")!.Waiting!.Gate);
         Labelled("cihold000001", 5, null, "mine", "ci", hold: true);
+        Labelled("smaller00001", 4, "agent", "mine", memMb: 10);
         Pass();
         Assert.True(Admitted("cihold000001"));
+        Assert.False(Admitted("smaller00001"));   // nobody of them while one stands still
+    }
+
+    [Theory]
+    [InlineData(1, 40, true)]        // the first of them has no memory: a small one that has it does not wait for it
+    [InlineData(1200, 40, false)]    // until it has waited so long that the line drains for it
+    public void OneThereIsNoMemoryFor_LetsSmallerOnesPast_ForAWhile(double waited, long smallMb, bool past)
+    {
+        var (load, bound) = (Environment.GetEnvironmentVariable(Host.LoadEnvVar), Admission.StarvationBound);
+        if (!OperatingSystem.IsLinux()) return;   // the memory in use is read from this machine
+        Admission.StarvationBound = TimeSpan.FromMinutes(5);
+        Environment.SetEnvironmentVariable(Host.LoadEnvVar, null);
+        try
+        {
+            var used = Host.MemoryInUseMb()!.Value;
+            _home.WriteFile("tman.kdl", "queue \"q\" {\n    cores 4000\n    mem 4000g\n}\n");
+            _home.WriteFile(Measured.TuningName, "{\"measured\": \"on\"}");
+            // a machine with 3 GB more than what is in use now, and a little for the reserve and the margin
+            PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, KeepsOut = ["mine"], GrowthReserve = 0.02, LimitMb = (long)((used + 3000) / 0.93) });
+            Labelled("working00001", 60, null, "client", memMb: 100, also: r => (r.State, r.AdmittedUtc, r.MemNeedNowMb) = (RunState.Running, DateTime.UtcNow.AddSeconds(-300), 100));
+            Labelled("bigone000001", waited, "agent", "mine", memMb: 500_000);
+            Labelled("smaller00001", 0.5, "agent", "mine", memMb: smallMb);
+            Pass();
+            Assert.False(Admitted("bigone000001"));
+            Assert.Equal(past, Admitted("smaller00001"));
+        }
+        finally { Environment.SetEnvironmentVariable(Host.LoadEnvVar, load); Admission.StarvationBound = bound; }
+    }
+
+    [Theory]
+    [InlineData(Gate.Phase.Closed, false)]
+    [InlineData(Gate.Phase.Reopening, true)]
+    public void WhileTheFloorReopens_WhatGivesWayHasTheRoomAgain(Gate.Phase floor, bool room)
+    {
+        var s = new PressureState { AtUtc = T0, KeepsOut = ["mine"] };
+        s.Floor.State = floor;
+        Assert.Equal(room, Measured.RoomOf(Config.Queue("q"), [], s, new(1, 1000), 0.05, T0).HasMemoryFor(new(1, 100)));
     }
 
     [Fact]
