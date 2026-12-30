@@ -53,7 +53,7 @@ public sealed class MeasuredTests : IDisposable
         RunRecord[] four = [Settled("a", 1000), Settled("b", 1000), Settled("c", 1000), Settled("d", 1000)];
         var (whole, shared) = (Room(Calm(), four), Room(Pausing(), four));
         Assert.Equal((12_000, false), (whole.ToComeMb, whole.GrowthIsShared));
-        Assert.Equal(((long)(0.05 * Box.MemMb), (long)(0.15 * Box.MemMb)), (shared.ToComeMb, shared.MarginMb));
+        Assert.Equal(((long)(0.05 * Box.MemMb), (long)(0.10 * Box.MemMb)), (shared.ToComeMb, shared.MarginMb));
         Assert.Equal(Box.MemMb - 6000 - shared.ToComeMb - shared.MarginMb, shared.FreeMemMb);
         Assert.Contains("for all together", shared.Describe());
     }
@@ -95,8 +95,8 @@ public sealed class MeasuredTests : IDisposable
     {
         var runs = new List<RunRecord>();
         while (Room(Pausing(), [.. runs]).FreeMemMb >= 1000 && runs.Count < 100) runs.Add(Fresh("r" + runs.Count, 1100));
-        Assert.Equal(21, runs.Count);   // 1000 MB each into 16,631 MB
-        Assert.InRange(1000 * runs.Count, 0, (Box.MemMb - 6000 - 0.15 * Box.MemMb) / Measured.StartingShare);
+        Assert.Equal(23, runs.Count);   // 1000 MB each into 17,962 MB
+        Assert.InRange(1000 * runs.Count, 0, (Box.MemMb - 6000 - 0.10 * Box.MemMb) / Measured.StartingShare);
     }
 
     [Fact]
