@@ -523,7 +523,7 @@ Every policy below applies one of these.
   `start-now`, running hold), if a joined more than the shift spread before b, a is ahead of b in line. The spread is the largest possible difference between two runs' total
   shifts: 90 min of `prio` (−9 against +9), 15 min of fair-share penalty, and the head starts a single
   run can carry (the CI head start, 10 min where configured, plus up to 20 min front-of-line), so
-  135 min at the configured head start (a head start set to its 2 h maximum adds 110 min). Nearly all of
+  135 min at the configured head start (a head start set to its 2 h maximum adds 110 min; `short-first` adds its own time, 10 min where it is on). Nearly all of
   it is the user's `prio`, which only the user can set (§14 O4). Among agents' runs, which may only
   lower their own `prio` (to −9, 45 min), which carry no CI head start, it is 45 + 15 + 20 = 80 min.
 - `INV-S5 every-waiter-starts` (liveness, TLC, with the queue timeout disabled in the model).
@@ -632,6 +632,11 @@ see the user's precedence below.
   *Built first, smaller:* `fair-turns` places an agent's run 2 min behind its join time for each other run of that agent waiting or running in
   the queue, at most 10 min, stamped once when it joins (`TurnBackSeconds`). No clock, no hysteresis: the order of two waiters never changes. By agent, not
   by repository; the label is the caller's word. The bound stays inside F2's 15 min, so INV-S4 holds as written. F2 itself is not built.
+  *Built beside it:* `short-first "10m"` places a run that is over soon (`ShortHead`: a median of 3 min at most over three or more runs like it) that much ahead of
+  its join time, by the same stamp. On one runner on 29 December 579 of 900 runs took under 3 min, used 16% of the core time and waited 40 h. Replayed on
+  recorded days, short runs waited 7.2 → 5.2 h on that runner and 6.7 → 4.5 h on the next, runs over 10 min 1.6 → 2.0 and 3.3 → 3.3 h, CI 0.4 → 0.8 and 1.2 → 0.9 h; on
+  two small runners all runs together gained nothing. The replay waits less than the runners do, so it shows the direction only. Not above
+  the CI head start, or a short run passes a CI job that came first. It adds itself to the spread of INV-S4: a run waits for the short ones of that time and no later ones.
 - **F3. Backpressure, not refusal: a soft cap.** fleet-run counts an owner's (repository's) waiting
   runs across the fleet from the probes it already makes. Above 16 waiting runs per repository, a new
   submission waits on the client side, holding nothing anywhere (P3), until the count falls. It is a

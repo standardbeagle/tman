@@ -986,6 +986,10 @@ document carries `now`, this machine's clock: a placer comparing machines compar
 queue when it joins, 10 minutes at most. It changes the order only: with room for all nobody waits for it, and a run is passed only by those that join within that time after it. Holds, CI and the
 user's own runs are never moved.
 
+`scheduler { short-first "10m" }` (off by default, an hour at most) puts a run that is over soon that much further forward in line: one like which at least three earlier runs took 3 minutes or less
+(their median). A longer run is passed only by short ones that join within that time after it, never by a stream of them. Holds are never moved. Set it no higher than the `head-start` of
+`priority`, or short runs pass CI jobs that came first.
+
 `scheduler { hold-cores "on" }` (off by default, Linux) holds what runs inside a hold to about the hold's cores while the machine is short of them. A run nested in a
 hold books nothing, so 30 threads can work in a hold of 2 cores. With it, each run started directly in a hold that books cores gets a scope of its own; from 1.5 threads
 queued or running per CPU on it is held to 1.5 times the hold's cores, 2 at least, for a minute at least, until fewer than 1 per CPU are left. CI's holds are left out.
