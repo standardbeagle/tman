@@ -21,6 +21,13 @@ public class WatchTests : IDisposable
     // Watch.Follow, not Run: Run also ends when stdin closes, and a CI job's test host has a closed one
     static readonly IReadOnlyDictionary<string, string> NoLabels = new Dictionary<string, string>();
 
+    /// <summary>Windows refuses it for a file the watch has open at that moment; the next round has other files.</summary>
+    static void UnlessRead(Action change)
+    {
+        try { change(); }
+        catch (Exception e) when (OperatingSystem.IsWindows() && (e is IOException or UnauthorizedAccessException)) { }
+    }
+
     [Fact]
     public async Task RecordsThatComeAndGoWhileItLooks_DoNotEndIt()
     {
@@ -33,8 +40,8 @@ public class WatchTests : IDisposable
             for (var i = 0; !stop.IsCancellationRequested; i++)
             {
                 var files = Enumerable.Range(0, 40).Select(n => Store.RecordPathFor($"gone{t}x{i}x{n}")).ToList();
-                foreach (var f in files) File.WriteAllText(f, "not a record");
-                foreach (var f in files) File.Delete(f);
+                foreach (var f in files) UnlessRead(() => File.WriteAllText(f, "not a record"));
+                foreach (var f in files) UnlessRead(() => File.Delete(f));
             }
         })).ToArray();
         var ended = await Task.WhenAny(watch, Task.Delay(TimeSpan.FromSeconds(6)));
