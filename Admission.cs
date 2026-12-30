@@ -1737,6 +1737,17 @@ public static class Admission
         !r.Hold && !r.IsNested && r.Labels is { } l && l.TryGetValue("by", out var by) && by == "agent" && !(l.TryGetValue("kind", out var kind) && kind == "ci")
             && l.TryGetValue("agent", out var agent) && agent.Length > 0 ? agent : null;
 
+    /// <summary>How long a run may be expected to take and still stand further forward in line (`short-first`).</summary>
+    internal static readonly TimeSpan ShortRun = TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// How far ahead of its join time <paramref name="run"/> is placed because it is over soon (`short-first`): <paramref name="head"/> for one whose
+    /// earlier runs took <see cref="ShortRun"/> at most (their median), zero for any other. A place in line, never a lane: a longer run is passed
+    /// only by those that join within that time after it. Never a hold, whose length its owner decides, and nothing without a history of three runs.
+    /// </summary>
+    internal static TimeSpan ShortHead(RunRecord run, TimeSpan head) =>
+        !run.Hold && !run.IsNested && run.Prediction is { MedianWallSeconds: > 0, Source: not "few" } p && p.MedianWallSeconds <= ShortRun.TotalSeconds ? head : TimeSpan.Zero;
+
     /// <summary>The machine config's `fair-turns`; off when the file cannot be read, which never keeps a run from joining.</summary>
     static bool TakesTurns()
     {
