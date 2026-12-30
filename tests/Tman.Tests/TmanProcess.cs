@@ -47,7 +47,9 @@ static class TmanProcess
         catch (OperationCanceledException)
         {
             proc.Kill(entireProcessTree: true);
-            throw new TimeoutException($"tman {string.Join(' ', args)} did not exit within 60s");
+            // what it said until then tells what it was waiting for; a reader that stays open must not hide the timeout
+            string Said(Task<string> t) => t.Wait(TimeSpan.FromSeconds(5)) ? t.Result.Trim() : "(still open)";
+            throw new TimeoutException($"tman {string.Join(' ', args)} did not exit within 60s; it said: {Said(stdout)} {Said(stderr)}");
         }
         return new Result(proc.ExitCode, await stdout, await stderr);
     }
