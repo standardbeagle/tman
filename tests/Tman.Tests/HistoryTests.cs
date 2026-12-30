@@ -343,6 +343,24 @@ public sealed class HistoryTests : IDisposable
         Assert.Null(History.Predict(Work("dotnet format", repo: "third"), "g"));
     }
 
+    // files in a /tmp that is memory are in no process: the kernel's figure has them, the processes' peak does not
+    [Theory]
+    [InlineData(2, null, "few", 2560)]       // 2000 x 1.25
+    [InlineData(2, 4000L, "few", 5120)]      // 4000 x 1.25 = 5000 -> 5120
+    [InlineData(3, 4000L, "key", 4608)]      // 4000 x 1.1 = 4400 -> 4608
+    [InlineData(3, 500L, "key", 2304)]       // the processes held more: pages they share are counted for each, and the booking stays on the safe side
+    public void WhatARunCouldNotGiveBack_SizesTheNextOne_WhereItIsMoreThanItsProcessesHeld(int runs, long? needMb, string source, long books)
+    {
+        for (var i = 0; i < runs; i++)
+        {
+            var r = Finished(Work(), 2000, 100, 100);
+            r.MemNeedMb = needMb;
+            History.Record(r);
+        }
+        var p = History.Predict(Work(), "g")!;
+        Assert.Equal((source, books), (p.Source, p.MemMb));
+    }
+
     [Fact]
     public void ACommandWithTwoRunsAndNoPool_BooksItsHighestPeakPlusAQuarter_AndNoCores()
     {

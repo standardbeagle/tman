@@ -86,6 +86,11 @@ public static class History
         public string? RunId { get; set; }
         public DateTime EndedUtc { get; set; }
         public long PeakMemMb { get; set; }
+        /// <summary>
+        /// What sizes the next run: the most its processes held, or what the kernel says it could not give back where that is more. What a run writes
+        /// to a /tmp in memory is in no process, and the machine has as much less all the same (one that showed 8.3 GB needed 13.9, 2026-12-29).
+        /// </summary>
+        [JsonIgnore] public long NeededMb => Math.Max(PeakMemMb, MemNeedMb ?? 0);
         public double MeanCores { get; set; }
         public double PeakCores { get; set; }
         public double CpuSeconds { get; set; }
@@ -95,7 +100,7 @@ public static class History
         public int? Tests { get; set; }
         public bool Docs { get; set; }
         public int? ExitCode { get; set; }
-        /// <summary>What it needed and the conditions it ran under, as <see cref="RunRecord"/> has them. Kept, and used by nothing yet.</summary>
+        /// <summary>What it needed and the conditions it ran under, as <see cref="RunRecord"/> has them. Only the need is used (<see cref="NeededMb"/>).</summary>
         public long? MemNeedMb { get; set; }
         public long? ActiveCacheMb { get; set; }
         public long? MemPeakMb { get; set; }
@@ -237,7 +242,7 @@ public static class History
 
     /// <summary>The peak runs of one work say the next will reach: their p90, or the latest one's when that is higher; 0 for none.</summary>
     static long PeakOf(IReadOnlyList<Entry> runs) =>
-        runs.Count == 0 ? 0 : Math.Max((long)P90(runs.Select(e => (double)e.PeakMemMb)), runs.MaxBy(e => e.EndedUtc)!.PeakMemMb);
+        runs.Count == 0 ? 0 : Math.Max((long)P90(runs.Select(e => (double)e.NeededMb)), runs.MaxBy(e => e.EndedUtc)!.NeededMb);
 
     /// <summary>Whether a key is the bucket (<see cref="RunKey.For"/>) of runs named <paramref name="name"/>, in any checkout.</summary>
     static bool IsNamed(string key, string name)
@@ -628,7 +633,7 @@ public static class History
             if (SinceOf(labels) is null && same.Count < runs.Count)
             {
                 passedOver = true;
-                needed = Math.Max(needed, same.Select(e => e.PeakMemMb).DefaultIfEmpty().Max());
+                needed = Math.Max(needed, same.Select(e => e.NeededMb).DefaultIfEmpty().Max());
             }
             return same;
         });
@@ -711,7 +716,7 @@ public static class History
     {
         // the bucket's runs and the same work's in this repository can be the same lines, read twice
         var runs = own.DistinctBy(e => (e.EndedUtc, e.PeakMemMb, e.WallSeconds)).ToList();
-        if (runs.Count < FewRuns || runs.Max(e => e.PeakMemMb) is not (> 0 and var peak)) return null;
+        if (runs.Count < FewRuns || runs.Max(e => e.NeededMb) is not (> 0 and var peak)) return null;
         var memMb = (long)Math.Ceiling(peak * FewHeadroom / 256.0) * 256;
         var wall = runs.Max(e => e.WallSeconds);
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
@@ -749,9 +754,9 @@ public static class History
         // the p90 peak, not the highest: one outlier run no longer sizes every run after it. A pool is floored
         // by this command's own few peaks; a key or shape by its latest run's, so a run that has just grown
         // is never booked under what it last needed
-        var ownPeak = own is { Count: > 0 } ? own.Max(e => e.PeakMemMb) : 0;
-        var p90Peak = (long)P90(entries.Select(e => (double)e.PeakMemMb));
-        var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().PeakMemMb;
+        var ownPeak = own is { Count: > 0 } ? own.Max(e => e.NeededMb) : 0;
+        var p90Peak = (long)P90(entries.Select(e => (double)e.NeededMb));
+        var latestPeak = pooled ? 0 : entries.OrderBy(e => e.EndedUtc).Last().NeededMb;
         var peak = Math.Max(floorMb, Math.Max(p90Peak, pooled ? ownPeak : latestPeak));
         var memMb = (long)Math.Ceiling(peak * MemHeadroom / 256.0) * 256;
         var peakCores = entries.Max(e => e.PeakCores);

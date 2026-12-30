@@ -96,6 +96,8 @@ below 1.0, behavior changes land in minor releases.
 ### Fixed
 
 - **Cores that are free on average are free.** With `measured "on"`, a start past the booked cores had to fit what the busiest moment of the last 75 s left. Where many runs swing, that hid most of the free cores. It now has to fit their average, and what is free right now. `tman queue --json` says `busyLatelyCores` instead of `busiestCores`.
+- **What a run writes to a `/tmp` in memory counts in what the next one books.** Predictions knew only what its processes held: one that showed 8.3 GB took 13.9 GB from the machine. Where the kernel's figure for
+  the run is higher, that is used now, also for runs already recorded.
 - **Only a run whose need is known may take of the safety margin.** The one that has waited longest without memory could take half of it, also without any history: one booked 6 GB, used 8.3 and left the machine 2.2 GB. Now three or more
   earlier runs like it must show that it needs no more than it books.
 - **Many switches no longer close the `pressure` gate of a machine that is half idle.** Light work that talks to a database switches far more than usual without filling the CPUs. The gate now closes for it only while over 70% of them are busy, and opens after a minute with under half of them busy.
