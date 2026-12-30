@@ -276,11 +276,11 @@ public static class Measured
             room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
             else if (pressure.Slowed) (room.Slowed, room.NotLasting) = (true, "the pressure gate calls this machine slowed");
-            else if (pressure.BusiestLately(now, budget) is not { } busiest) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
+            else if (pressure.BusyLately(now, budget) is not { } lately) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
             else
             {
-                room.BusiestCores = Math.Round(Math.Max(0, Math.Max(h.Cores, busiest) - room.ReserveCores), 2);
-                room.LastingCores = Math.Round(budget.Cores - room.BusiestCores.Value - shown - Unseen(room.BusiestCores.Value), 2);
+                room.BusyLatelyCores = Math.Round(Math.Max(0, Math.Max(h.Cores, lately) - room.ReserveCores), 2);
+                room.LastingCores = Math.Round(budget.Cores - room.BusyLatelyCores.Value - shown - Unseen(room.BusyLatelyCores.Value), 2);
             }
         }
         room.Closed = host is null ? "this host's use is not measured here"
@@ -473,10 +473,10 @@ public static class Measured
         public double Margin { get; set; }
         public long FreeMemMb { get; set; }
         public double FreeCores { get; set; }
-        /// <summary>The most cores that were busy lately (<see cref="PressureState.Recent"/>), less the reserve's; null when not known.</summary>
-        public double? BusiestCores { get; set; }
+        /// <summary>The cores that were busy on average lately (<see cref="PressureState.Recent"/>), or are now if those are more, less the reserve's; null when not known.</summary>
+        public double? BusyLatelyCores { get; set; }
         /// <summary>
-        /// The cores free judged by <see cref="BusiestCores"/>: what a start that takes the booked cores past the limit has to fit, for a
+        /// The cores free judged by <see cref="BusyLatelyCores"/>: what a start that takes the booked cores past the limit has to fit, for a
         /// quiet moment is not free room (A9). Null when there are none to give: see <see cref="NotLasting"/>.
         /// </summary>
         public double? LastingCores { get; set; }
@@ -572,7 +572,7 @@ public static class Measured
               $"still to come {Canon.Mem(ToComeMb)}{(GrowthIsShared ? " for all together" : "")}, {ToComeCores.ToString("0.#", CultureInfo.InvariantCulture)} cores" +
               (StartingCores > 0 ? $" ({StartingCores.ToString("0.#", CultureInfo.InvariantCulture)} for runs in their first minute)" : "") + $"; margin {Canon.Mem(MarginMb)})" +
               (NotLasting is { } not ? $"; none past the booked cores: {not}"
-                  : LastingCores is { } lasting ? $"; past the booked cores {Math.Max(0, lasting).ToString("0.#", CultureInfo.InvariantCulture)}, for up to {(BusiestCores ?? 0).ToString("0.#", CultureInfo.InvariantCulture)} were busy lately" : "");
+                  : LastingCores is { } lasting ? $"; past the booked cores {Math.Max(0, lasting).ToString("0.#", CultureInfo.InvariantCulture)}, for {(BusyLatelyCores ?? 0).ToString("0.#", CultureInfo.InvariantCulture)} were busy on average lately" : "");
 
         public void Write(System.Text.Json.Utf8JsonWriter w)
         {
@@ -580,7 +580,7 @@ public static class Measured
             w.WriteNumber("freeMemMb", FreeMemMb);
             w.WriteNumber("inUseMb", InUseMb);
             w.WriteNumber("busyCores", BusyCores);
-            if (BusiestCores is { } busiest) w.WriteNumber("busiestCores", busiest); else w.WriteNull("busiestCores");
+            if (BusyLatelyCores is { } lately) w.WriteNumber("busyLatelyCores", lately); else w.WriteNull("busyLatelyCores");
             if (LastingCores is { } lasting) w.WriteNumber("lastingCores", lasting); else w.WriteNull("lastingCores");
             w.WriteNumber("reserveMb", ReserveMb);
             w.WriteNumber("reserveCores", ReserveCores);
@@ -615,7 +615,7 @@ public static class Measured
         (line["freeMemMb"], line["freeCores"], line["inUseMb"], line["toComeMb"], line["closed"]) =
             (room.FreeMemMb, room.FreeCores, room.InUseMb, room.ToComeMb, room.Closed);
         (line["busyCores"], line["toComeCores"], line["startingCores"], line["budgetCores"]) = (room.BusyCores, room.ToComeCores, room.StartingCores, room.BudgetCores);
-        (line["busiestCores"], line["lastingCores"]) = (room.BusiestCores, room.LastingCores);
+        (line["busyLatelyCores"], line["lastingCores"]) = (room.BusyLatelyCores, room.LastingCores);
         (line["reserveMb"], line["reserveCores"]) = (room.ReserveMb, room.ReserveCores);
         if (room.GrowthIsShared) (line["growthIsShared"], line["marginMb"]) = (true, room.MarginMb);
         if (room.LentMb > 0) line["lentMb"] = room.LentMb;

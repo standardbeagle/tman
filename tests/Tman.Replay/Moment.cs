@@ -7,7 +7,7 @@ namespace Tman.Replay;
 /// tman-replay moment &lt;store-copy&gt; --from T --to T [--queue default]: one machine's queue from the state it was in at a recorded moment.
 /// Runs admitted before then keep their admission and end when they ended; the waiters stay in line with their recorded places; later
 /// arrivals join when they joined. The real rules (Admission.Admits and CoreCapped, by the bookings and by the measured room) then decide who
-/// starts, without and with what a start past the booked cores has to fit (A9: the busiest of the last 75 seconds, at most a quarter past for a starving run). The measured room is the recorded sample nearest in time, corrected by what
+/// starts, without and with what a start past the booked cores has to fit (A9: the average of the last 75 seconds, at most a quarter past for a starving run). The measured room is the recorded sample nearest in time, corrected by what
 /// the runs admitted in the replay need against what the runs really admitted then needed; while the samples say it was closed nothing starts
 /// by it, and with --gate-holds (a machine whose pressure gate is enforced) nothing but holds of work already running starts at all. Printed beside the record: who starts when. The first check is that the rule of the day reproduces the record.
 /// The baseline lines say how far the unchanged rules, replayed, are from what happened: a difference between two rules smaller than that is no

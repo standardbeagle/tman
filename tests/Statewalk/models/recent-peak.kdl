@@ -1,5 +1,5 @@
 // Starts that take the booked cores past the queue's budget (docs/design/scheduling.md §7 A9, INV-A9): on the measured room, or by the
-// starvation rule beside holds. Free cores are what the busiest of the last 75 s left, nothing starts past the cores while the pressure
+// starvation rule beside holds. Free cores are what was left on average over the last 75 s, and is now, nothing starts past the cores while the pressure
 // gate says slowed, and the starvation rule goes at most a quarter past them. All of it holds a starving waiter only until backfill-until
 // (15 min): what would hold it longer is a wait that never ends here, so a deadlock.
 //
@@ -20,8 +20,8 @@ actor "work" role="work"
 
 machine "Suite" {
     state "Busy" initial=#true observe="an admitted run that uses its cores"
-    state "Gap" observe="between two of its phases: quiet now, busy within the last 75 s"
-    state "Quiet" observe="quiet for the whole of the last 75 s"
+    state "Gap" observe="between two of its phases: quiet now, but busy on average over the last 75 s"
+    state "Quiet" observe="quiet now and on average over the last 75 s"
     state "Ended" terminal=#true
     instance "suite"
     action "phaseEnds" environment=#true {
