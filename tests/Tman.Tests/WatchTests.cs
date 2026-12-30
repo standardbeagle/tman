@@ -44,6 +44,19 @@ public class WatchTests : IDisposable
         Assert.False(early, "the watch ended by itself while its reader was there");
     }
 
+    [Fact]
+    public void AFileGoneSinceItWasListed_HasNoFingerprint()
+    {
+        Store.EnsureDirs();
+        var path = Store.RecordPathFor("gone");
+        File.WriteAllText(path, "12345");
+        var dir = new DirectoryInfo(Path.GetDirectoryName(path)!);
+        Assert.Equal(5, Watch.Fingerprint(dir.EnumerateFiles("*.json").Single())?.Length);
+        var listed = dir.EnumerateFiles("*.json").Single();
+        File.Delete(path);
+        Assert.Null(Watch.Fingerprint(listed));
+    }
+
     sealed class ClosedPipe : StringWriter
     {
         public override void WriteLine(string? value) => throw new IOException("Broken pipe");

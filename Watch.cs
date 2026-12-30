@@ -113,8 +113,12 @@ public static class Watch
 
         void Emit(string line)
         {
-            output.WriteLine(line);
-            output.Flush();
+            try
+            {
+                output.WriteLine(line);
+                output.Flush();
+            }
+            catch (IOException e) { throw new ReaderGone(e); }
         }
 
         bool Wanted(RunRecord r) =>
@@ -138,11 +142,11 @@ public static class Watch
                 var changed = new List<string>();
                 foreach (var f in SafeEnumerate(runsDir))
                 {
+                    if (Fingerprint(f) is not { } print) continue; // it ended since the listing: gone, like one the listing missed
                     present.Add(f.FullName);
-                    if (seen.TryGetValue(f.FullName, out var s) && s.WriteUtc == f.LastWriteTimeUtc && s.Length == f.Length) continue;
+                    if (seen.TryGetValue(f.FullName, out var s) && (s.WriteUtc, s.Length) == print) continue;
                     if (s is null) seen[f.FullName] = s = new Seen();
-                    s.WriteUtc = f.LastWriteTimeUtc;
-                    s.Length = f.Length;
+                    (s.WriteUtc, s.Length) = print;
                     changed.Add(f.FullName);
                 }
 
@@ -220,9 +224,9 @@ public static class Watch
                 catch (OperationCanceledException) { break; }
             }
         }
-        catch (IOException)
+        catch (ReaderGone)
         {
-            // the reader went away (a closed pipe): the watch is over, and that is not a failure
+            // a closed pipe: the watch is over, and that is not a failure. Any other error is one, and is reported as such
         }
         finally
         {
@@ -319,6 +323,16 @@ public static class Watch
                 w.WriteNumber("admittedCount", admitted.Count);
             });
         }
+    }
+
+    /// <summary>The reader of the stream closed its end.</summary>
+    sealed class ReaderGone(IOException why) : Exception(why.Message, why);
+
+    /// <summary>What tells whether a record file changed; null when it is there no longer. A listed file is first looked at here.</summary>
+    internal static (DateTime WriteUtc, long Length)? Fingerprint(FileInfo f)
+    {
+        try { return (f.LastWriteTimeUtc, f.Length); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
     }
 
     static IEnumerable<FileInfo> SafeEnumerate(string dir)
