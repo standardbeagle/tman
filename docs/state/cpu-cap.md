@@ -147,6 +147,7 @@ stateDiagram-v2
 
 ```
 contract: cpu-cap (fixture cores-short)
+kind: application
 actors: pass (pass), work (work)
 
 machine Admitted (instances a)

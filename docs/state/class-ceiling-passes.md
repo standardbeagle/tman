@@ -65,6 +65,7 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling-passes (fixture ci-class-passes)
+kind: application
 actors: pass (pass), work (work)
 
 machine Member (instances d, s1, s2, k, j, r)

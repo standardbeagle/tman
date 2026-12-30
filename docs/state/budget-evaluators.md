@@ -64,6 +64,7 @@ stateDiagram-v2
 
 ```
 contract: tman-budget-evaluators (fixture none)
+kind: application
 actors: pass (pass), work (work)
 
 machine Mask (instances mask)
