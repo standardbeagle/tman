@@ -103,7 +103,8 @@ public static class QueueReport
         Func<RunRecord, RunRecord?, DateTime?> startOf = (head, beside) => Measured.StartEta(room, head, beside, admitted, queue, now);
         // the line as a pass sees it: a run that only waits for another queue's slot, or for its class, keeps nobody here from starting
         var line = Admission.LineOnly(all);
-        // the part of the margin a pass lends to the longest waiter there is no memory for (Arbiter.Pass): to a run that arrives when nobody waits so
+        // the part of the margin a pass lends to the longest waiter there is no memory for (Arbiter.Pass): to a run that arrives when nobody waits so.
+        // Who asks does not say what runs like it needed, so the answer holds for one whose need is known (Measured.NeedIsKnown)
         bool GivesWay(RunRecord r) => pressure is { KeepsOut: not null } && r is not { Hold: true, HeldRunning: true } && pressure.Reaches(r);
         var lends = room.MayLend && !line.Any(w => w is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && w.Queue == queue.Name && Reaper.RunnerAlive(w)
             && GivesWay(w) && !room.HasMemoryFor(Measured.CandidateCost(w, Admission.CostOf(w))));

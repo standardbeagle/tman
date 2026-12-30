@@ -634,11 +634,11 @@ public static class Arbiter
             // with one reserve for the growth of all, what gives way for memory starts by the bookings too only into memory that is there: the floor
             // no longer counts what a new run is to take. With no work running here that ends, it starts as ever, or it might never
             var givesWayHere = !working && pressure is { KeepsOut: not null } && pressure.Reaches(w);
-            // the longest waiter there is no memory for may take half the margin, and nobody else in this pass, whether it does or not
+            // the longest waiter there is no memory for may take half the margin, if its need is known, and nobody else in this pass, whether it does or not
             if (givesWayHere && !light && !marginAsked && shut is null && alsoBlock is null && classBlock is null && memBlock is null && room?.HasMemoryFor(real) == false)
             {
                 marginAsked = true;
-                room.Lend(real);
+                if (Measured.NeedIsKnown(w, real)) room.Lend(real);
             }
             var noRoom = givesWayHere && !light && pressure!.GrowthReserve is not null && room?.HasMemoryFor(real) == false
                 && admitted.Any(r => !Admission.Undrainable(r) && !Admission.IdleRun(r, now));

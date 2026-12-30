@@ -725,11 +725,32 @@ public class PressureTests : IDisposable
     public void TheLongestWaiterThereIsNoMemoryFor_MayTakeHalfTheMargin_AndNobodyElse(long firstMb, long secondMb, bool first, bool second) => WithThreeGbFree(() =>
     {
         Working(3000, nowMb: 100);
-        Labelled("longest00001", 60, "agent", "mine", memMb: firstMb);
-        Labelled("nextone00001", 30, "agent", "mine", memMb: secondMb);
+        Labelled("longest00001", 60, "agent", "mine", memMb: firstMb, also: Known);
+        Labelled("nextone00001", 30, "agent", "mine", memMb: secondMb, also: Known);
         Pass();
         Assert.Equal(first, Admitted("longest00001"));
         Assert.Equal(second, Admitted("nextone00001"));
+    });
+
+    static void Known(RunRecord r) => r.Prediction = new History.Prediction { Source = "key", MemMb = r.AdmittedMemMb ?? 0, Cores = 1, MedianWallSeconds = 60, WallSeconds = 60 };
+
+    // the margin is for what nobody foresaw, and what a run without a history needs is not foreseen
+    [Theory]
+    [InlineData("key", 1700, 1700, true)]
+    [InlineData("pooled", 1500, 1700, true)]
+    [InlineData(null, 0, 1700, false)]        // no history
+    [InlineData("few", 1700, 1700, false)]    // two runs prove nothing
+    [InlineData("key", 1701, 1700, false)]    // it books less than such runs needed
+    [InlineData(null, 0, 500, true)]          // what fits without the margin starts all the same
+    public void TheMarginIsLent_OnlyToARunWhoseNeedIsKnown(string? source, long predictedMb, long bookedMb, bool admits) => WithThreeGbFree(() =>
+    {
+        Working(3000, nowMb: 100);
+        Labelled("longest00001", 60, "agent", "mine", memMb: bookedMb, also: r =>
+        {
+            if (source is not null) r.Prediction = new History.Prediction { Source = source, MemMb = predictedMb, Cores = 1, MedianWallSeconds = 60, WallSeconds = 60 };
+        });
+        Pass();
+        Assert.Equal(admits, Admitted("longest00001"));
     });
 
     static readonly SortedDictionary<string, string> Mine = new(StringComparer.Ordinal) { ["by"] = "agent", ["repo"] = "mine", ["kind"] = "test" };
@@ -755,7 +776,7 @@ public class PressureTests : IDisposable
         Assert.InRange(lends.GetProperty("memMb").GetInt64(), 990, 1005);
         Assert.Equal("mine", Assert.Single(lends.GetProperty("repos").EnumerateArray().ToList()).GetString());
         // and the pass does as it was told
-        Labelled("arrives00001", 0, "agent", "mine", memMb: probeMb);
+        Labelled("arrives00001", 0, "agent", "mine", memMb: probeMb, also: Known);
         Pass();
         if (waitingMb is null) Assert.Equal(admits, Admitted("arrives00001"));
     });
@@ -769,7 +790,7 @@ public class PressureTests : IDisposable
         Working(3000, nowMb: 100);
         Assert.Equal(admits, QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow,
             probeLabels: new(Mine) { ["repo"] = repo }).AdmitsProbe);
-        Labelled("arrives00001", 0, "agent", repo, memMb: probeMb);
+        Labelled("arrives00001", 0, "agent", repo, memMb: probeMb, also: Known);
         Pass();
         Assert.Equal(admits, Admitted("arrives00001"));
     });
