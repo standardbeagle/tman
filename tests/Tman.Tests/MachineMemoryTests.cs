@@ -532,24 +532,25 @@ public sealed class MachineMemoryTests : IDisposable
     }
 
     /// <summary>
-    /// A machine of 4 cores, 2.7 of them booked by work that uses <paramref name="busy"/>. In line: a run of 3 cores and 900 MB, one of 2.7 cores and
-    /// 200 MB, and a hold that reserves the queue. No run has a history. No booking fits, at fewer cores neither: 1.3 cores are under each one's half.
+    /// A machine of 3 cores, 2.2 of them booked by work that uses <paramref name="busy"/>. In line: a run of 2 cores and 900 MB, one of 1.8 cores and
+    /// 200 MB, and a hold that reserves the queue. No run has a history. No booking fits, at fewer cores neither: 0.8 cores are under each one's half.
+    /// Three cores, because the queue is never larger than the machine and the smallest one CI tests on (macOS on arm64) has three.
     /// </summary>
     (RunRecord Head, RunRecord Small, RunRecord Reserver) ALineBesideIdleCores(double busy, long machineFreeMb)
     {
-        var small = ARoomWithoutBookings(cores: 4);
+        var small = ARoomWithoutBookings(cores: 3);
         Admission.MeasureHost = () => new Host.Usage(busy, 500);
         PressureState.Write(new PressureState { AtUtc = DateTime.UtcNow, Busy = [new(DateTime.UtcNow.AddSeconds(-80), busy), new(DateTime.UtcNow, busy)] });
         var first = Store.Load("a001")!;
-        (first.AdmittedCores, first.CurrentCores, first.AdmittedMemMb) = (2.7, busy, 1000);
+        (first.AdmittedCores, first.CurrentCores, first.AdmittedMemMb) = (2.2, busy, 1000);
         Store.Save(first);
         var head = Run("a002", 900, onPeer: false, ago: TimeSpan.FromMinutes(2));
-        (head.Hold, head.AdmittedCores) = (false, 3);
+        (head.Hold, head.AdmittedCores) = (false, 2);
         Store.Save(head);
-        (small.AdmittedCores, small.AdmittedMemMb) = (2.7, 200);
+        (small.AdmittedCores, small.AdmittedMemMb) = (1.8, 200);
         Store.Save(small);
         var reserver = Run("c001", 2900, onPeer: false, ago: TimeSpan.FromSeconds(30));
-        (reserver.AdmittedCores, reserver.Reserve) = (3, true);
+        (reserver.AdmittedCores, reserver.Reserve) = (2, true);
         Store.Save(reserver);
         WindowsSays(freeMb: 20 * Gb);
         WindowsSays(freeMb: 20 * Gb - Report().Machine!.FreeMb + machineFreeMb);
@@ -564,8 +565,8 @@ public sealed class MachineMemoryTests : IDisposable
     /// With that memory the head starts, at fewer cores where some are missing, with no history and a reservation behind it: neither keeps it waiting.
     /// </summary>
     [LinuxTheory("nothing is admitted capped on macOS, and the pass identifies runners through /proc")]
-    [InlineData(0.4, 4000, 3.0, false)]                    // all its cores last
-    [InlineData(1.2, 4000, 2.8, false)]                    // 0.2 cores short
+    [InlineData(0.4, 4000, 2.0, false)]                    // all its cores last
+    [InlineData(1.2, 4000, 1.8, false)]                    // 0.2 cores short
     [InlineData(0.4, 500, null, true)]                     // Windows' memory holds the small one only
     [InlineData(1.2, 500, null, true)]
     [InlineData(0.4, 100, null, false)]                    // and neither of them
@@ -580,7 +581,7 @@ public sealed class MachineMemoryTests : IDisposable
 
     [Theory]
     [InlineData(0.4, "needs 900MB of this machine's memory; ")]
-    [InlineData(1.2, "short of cores: needs 3, 2.8 of 4 free; ")]
+    [InlineData(1.2, "short of cores: needs 2, 1.8 of 3 free; ")]
     public void ARunTheMachinesMemoryKeepsWaiting_IsToldSo(double busy, string starts)
     {
         var (head, _, _) = ALineBesideIdleCores(busy, machineFreeMb: 100);
