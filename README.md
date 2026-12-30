@@ -545,6 +545,9 @@ queue is the only limit they all share. A machine that declares no `default` que
   `tman: admitted to 'compile' after 3m05s` (the wait as `42s`, `3m05s`, `1h02m` or `2d03h`); a run
   admitted at once writes neither line. It gives up after the queue's `queue-timeout`;
   `--queue-timeout` on the command line overrides it.
+  A run that gave up and is asked for again within 5 minutes (the same name or program, from the same
+  directory, in the same queue) finds its old place: it has been waiting since its first try. It never
+  passes a run the machine is already kept free for. A hold or an `--exclusive` run keeps no place.
 - **Editing `tman.kdl` reaches runs already waiting.** A waiter re-reads the machine config before
   every attempt (parsing it only when its bytes changed) and watches it, so raising a queue's
   `cores`, `mem` or `slots` admits a waiter that now fits within moments — not at the next release or

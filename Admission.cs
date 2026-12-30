@@ -571,7 +571,7 @@ public static class Admission
     /// The run was stopped to give its room back (<see cref="StopOrder"/>): it takes its old place in line, and no queue-timeout ends it,
     /// or it would lose its place for having made room.
     /// </param>
-    /// <param name="lineSince">`--line-since`: when it began to wait, on another machine (<see cref="PlaceSince"/>); null when that is now.</param>
+    /// <param name="lineSince">`--line-since`: when it began to wait, on another machine (<see cref="PlaceSince"/>); null when that is now, or when an earlier try gave up here (<see cref="KeptPlace"/>).</param>
     public static async Task<bool> ClaimAdmission(
         RunRecord record, NamedQueue queue, AdmissionCost cost, bool exclusive,
         double? aliasCores, long? aliasMemMb, CancellationToken ct, Action<int?, NamedQueue>? waiting = null,
@@ -591,8 +591,10 @@ public static class Admission
             cost = WithinBudget(cost, queue);
         }
         record.Queue = queue.Name;
+        record.Exclusive = exclusive;
         if (!again || record.QueuedUtc is null)
         {
+            lineSince ??= KeptPlace.Take(record, Clock.UtcNow);
             record.QueuedUtc = Clock.UtcNow;
             // before the place it brings along, which is behind a promised start in the line's own order
             record.TurnBackSeconds = PlaceInLine(record) is { Ticks: not 0 } back ? back.TotalSeconds : null;
@@ -602,7 +604,6 @@ public static class Admission
         record.AdmittedCores = cost.Cores;
         record.AdmittedMemMb = cost.MemMb;
         record.AdmittedSlots = cost.Slots > 0 ? cost.Slots : null;
-        record.Exclusive = exclusive;
         record.Arbitrated = true;
         record.Waiting = null;
 
@@ -688,6 +689,7 @@ public static class Admission
                 // a pass may have admitted it as the timeout ran out; LeaveQueue says so rather than
                 // ending a run the queue has just booked
                 if (LeaveQueue(record, $"queue timeout waiting for queue '{queue.Name}'", timedOutAfter: elapsed)) return true;
+                KeptPlace.Keep(record, Clock.UtcNow);
                 return false;
             }
             var remaining = timeout - elapsed;

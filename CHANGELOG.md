@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A run that gave up waiting finds its place again.** An agent whose tool call is stopped after two minutes gives up and asks again, and each try began at the end of the line. Asked for again
+  within 5 minutes, from the same directory in the same queue, a run now waits since its first try. It passes no run the machine is already kept free for. Not for holds or `--exclusive` runs.
 - **What runs inside a hold no longer takes the whole machine.** `scheduler { hold-cores "on" }`, off by default, Linux: while cores are short, each run started directly in a hold is held to 1.5 times
   the hold's cores, 2 at least. Such a run books nothing, so nothing limited it. While cores are free it takes what it finds. CI's holds are left out.
 - **A project can say from which change on its work needs less memory.** Label `size.since=<word>` on the runs, set in the same commit as the change: once five runs with that word have ended well,
