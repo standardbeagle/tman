@@ -716,12 +716,12 @@ public class PressureTests : IDisposable
     });
 
     // The work here may still grow by 2.9 GB, so one reserve is kept for all growth, with the wider margin:
-    // 13 GB less 10 in use, the reserve and a margin of 15% (1996 MB) leave about 1 GB, and half the margin is about 1 GB more
+    // 13 GB less 10 in use, the reserve and a margin of 10% (1331 MB) leave about 1.7 GB, and half the margin is about 0.7 GB more
     [Theory]
-    [InlineData(1700, 100, true, false)]     // it misses by less than half the margin; what it leaves of that half is for nobody, however small
-    [InlineData(2600, 1700, false, false)]   // it misses by more: nobody behind it gets what it could not use
-    [InlineData(500, 1700, true, false)]     // it fits as it is; the next one is then the longest there is no memory for, and misses by more
-    [InlineData(100, 1700, true, true)]      // and here by less
+    [InlineData(2100, 100, true, false)]     // it misses by less than half the margin; what it leaves of that half is for nobody, however small
+    [InlineData(2600, 2100, false, false)]   // it misses by more: nobody behind it gets what it could not use
+    [InlineData(500, 2100, true, false)]     // it fits as it is; the next one is then the longest there is no memory for, and misses by more
+    [InlineData(100, 2100, true, true)]      // and here by less
     public void TheLongestWaiterThereIsNoMemoryFor_MayTakeHalfTheMargin_AndNobodyElse(long firstMb, long secondMb, bool first, bool second) => WithThreeGbFree(() =>
     {
         Working(3000, nowMb: 100);
@@ -736,11 +736,11 @@ public class PressureTests : IDisposable
 
     // the margin is for what nobody foresaw, and what a run without a history needs is not foreseen
     [Theory]
-    [InlineData("key", 1700, 1700, true)]
-    [InlineData("pooled", 1500, 1700, true)]
-    [InlineData(null, 0, 1700, false)]        // no history
-    [InlineData("few", 1700, 1700, false)]    // two runs prove nothing
-    [InlineData("key", 1701, 1700, false)]    // it books less than such runs needed
+    [InlineData("key", 2100, 2100, true)]
+    [InlineData("pooled", 1500, 2100, true)]
+    [InlineData(null, 0, 2100, false)]        // no history
+    [InlineData("few", 2100, 2100, false)]    // two runs prove nothing
+    [InlineData("key", 2101, 2100, false)]    // it books less than such runs needed
     [InlineData(null, 0, 500, true)]          // what fits without the margin starts all the same
     public void TheMarginIsLent_OnlyToARunWhoseNeedIsKnown(string? source, long predictedMb, long bookedMb, bool admits) => WithThreeGbFree(() =>
     {
@@ -756,10 +756,10 @@ public class PressureTests : IDisposable
     static readonly SortedDictionary<string, string> Mine = new(StringComparer.Ordinal) { ["by"] = "agent", ["repo"] = "mine", ["kind"] = "test" };
 
     [Theory]
-    [InlineData(null, 1700, true)]     // nobody waits for memory: the run that arrives is the longest there is none for
+    [InlineData(null, 2100, true)]     // nobody waits for memory: the run that arrives is the longest there is none for
     [InlineData(null, 2600, false)]    // more than half the margin
-    [InlineData(3000L, 1700, false)]   // one that waits for memory already has it
-    [InlineData(500L, 1700, false)]    // that one takes its room first, and with it the arrival misses by more than half
+    [InlineData(3000L, 2100, false)]   // one that waits for memory already has it
+    [InlineData(500L, 2100, false)]    // that one takes its room first, and with it the arrival misses by more than half
     public void ARunThatArrives_IsToldWhatThePassWouldLendIt(long? waitingMb, long probeMb, bool admits) => WithThreeGbFree(() =>
     {
         Working(12_000, nowMb: 100);     // the bookings are full, so only the memory that is there decides
@@ -773,7 +773,7 @@ public class PressureTests : IDisposable
         var measured = doc.RootElement.GetProperty("queues")[0].GetProperty("measured");
         Assert.Equal(waitingMb is not 3000, measured.TryGetProperty("lends", out var lends));
         if (waitingMb is 3000) return;
-        Assert.InRange(lends.GetProperty("memMb").GetInt64(), 990, 1005);
+        Assert.InRange(lends.GetProperty("memMb").GetInt64(), 660, 670);
         Assert.Equal("mine", Assert.Single(lends.GetProperty("repos").EnumerateArray().ToList()).GetString());
         // and the pass does as it was told
         Labelled("arrives00001", 0, "agent", "mine", memMb: probeMb, also: Known);
@@ -782,7 +782,7 @@ public class PressureTests : IDisposable
     });
 
     [Theory]
-    [InlineData("mine", 1700, true)]
+    [InlineData("mine", 2100, true)]
     [InlineData("mine", 2600, false)]      // the bookings have room for it, the memory does not
     [InlineData("client", 2600, true)]     // work that gives way to nobody starts by its booking
     public void ARunThatArrives_IsNotToldToCome_WhereOnlyTheBookingsHaveRoom(string repo, long probeMb, bool admits) => WithThreeGbFree(() =>

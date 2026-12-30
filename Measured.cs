@@ -41,10 +41,11 @@ public static class Measured
     public const double DefaultMargin = 0.10;
     public const double MinMargin = 0.02, MaxMargin = 0.5;
     /// <summary>
-    /// The least margin beside a shared growth reserve: the design was replayed with pauses beginning at 85% of a machine's memory, and what
-    /// starts has to stay below that, or it is started to be held.
+    /// The least margin beside a shared growth reserve. It was 15% while pauses were to begin at 85% of a machine's memory; the memory floor
+    /// holds runs from 95% on. In five hours of one runner of 29 GB (2026-12-30, 1713 looks) 5.3 GB or more was available throughout, while
+    /// 15% kept a run of 4.2 GB waiting beside two free cores in 36% of the looks.
     /// </summary>
-    public const double SharedGrowthMargin = 0.15;
+    public const double SharedGrowthMargin = 0.10;
     /// <summary>
     /// The part of what runs in their first minute may still take that is kept for them together where runs can be held still. Few reach
     /// all of it, and not at once: on one runner (2026-12-29, 321 looks) they added 30% of it (median), 71% at the 95th percentile.

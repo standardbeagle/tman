@@ -3355,7 +3355,7 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
    could take a third more than is kept for them, and what comes of that is ended by the pause;
    and the memory floor carries a growth on for 30 s, not 60 (`AheadWhereRunsAreHeld`). A booking is that expectation and the ceiling of a run, no longer a claim on room.
    (Replaces the sum of growth still to come in §7; T1.) *Where* means the machine, not the run: CI jobs and the user's own runs are never taken back, and are covered by the same reserve, for something else is. (`growth-reserve`,
-   beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
+   beside a margin of 10%; 15% until 30 December, when five hours on the 29 GB machine never had less than 5.3 GB available.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
    The longest waiter there is no memory for may take half the margin, one a pass and nobody else (`Room.Lend`): the margin is for what nobody
    foresaw, and kept whole against the head of the line it left that one waiting beside memory in no use. More than half is never lent, however many
    start one after the other, for each is judged by what is free then. Nor to a run without a history, or one that books less than such runs
