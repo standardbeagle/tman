@@ -81,7 +81,12 @@ public static class Watch
                 stdinGone.Cancel();
             });
         }
-        ct = stdinGone.Token;
+        return await Follow(queueFilter, labels, output, stdinGone.Token);
+    }
+
+    /// <summary>The stream itself, until <paramref name="ct"/> or until <paramref name="output"/>'s reader has gone; this process's stdin has no part in it.</summary>
+    internal static async Task<int> Follow(string? queueFilter, IReadOnlyDictionary<string, string> labels, TextWriter output, CancellationToken ct)
+    {
         Store.EnsureDirs();
         var runsDir = Path.GetDirectoryName(Store.RecordPathFor("x"))!;
         long rev = 0;

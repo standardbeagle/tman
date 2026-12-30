@@ -18,6 +18,7 @@ public class WatchTests : IDisposable
         _home.Dispose();
     }
 
+    // Watch.Follow, not Run: Run also ends when stdin closes, and a CI job's test host has a closed one
     static readonly IReadOnlyDictionary<string, string> NoLabels = new Dictionary<string, string>();
 
     [Fact]
@@ -25,7 +26,7 @@ public class WatchTests : IDisposable
     {
         Store.EnsureDirs();
         using var stop = new CancellationTokenSource();
-        var watch = Task.Run(() => Watch.Run(null, NoLabels, TextWriter.Null, stop.Token));
+        var watch = Task.Run(() => Watch.Follow(null, NoLabels, TextWriter.Null, stop.Token));
         // each record is there for a moment only, so some are gone between their name and their size being read
         var churn = Enumerable.Range(0, 2).Select(t => Task.Run(() =>
         {
@@ -62,5 +63,5 @@ public class WatchTests : IDisposable
 
     [Fact]
     public async Task AReaderThatWentAway_EndsIt_WithoutAFailure() =>
-        Assert.Equal(0, await Watch.Run(null, NoLabels, new ClosedPipe(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, await Watch.Follow(null, NoLabels, new ClosedPipe(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
 }
