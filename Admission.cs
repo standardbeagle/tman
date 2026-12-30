@@ -595,7 +595,7 @@ public static class Admission
         {
             record.QueuedUtc = Clock.UtcNow;
             // before the place it brings along, which is behind a promised start in the line's own order
-            record.TurnBackSeconds = TakesTurns() && TurnBack(record, Store.LoadLive()) is { Ticks: > 0 } back ? back.TotalSeconds : null;
+            record.TurnBackSeconds = PlaceInLine(record) is { Ticks: not 0 } back ? back.TotalSeconds : null;
             if (lineSince is { } waitsSince)
                 record.QueuedUtc = PlaceSince(record, waitsSince, queue, Store.LoadLive(), MachineGate.KeptLines(live.Physical, record.QueuedUtc.Value), record.QueuedUtc.Value);
         }
@@ -1748,11 +1748,16 @@ public static class Admission
     internal static TimeSpan ShortHead(RunRecord run, TimeSpan head) =>
         !run.Hold && !run.IsNested && run.Prediction is { MedianWallSeconds: > 0, Source: not "few" } p && p.MedianWallSeconds <= ShortRun.TotalSeconds ? head : TimeSpan.Zero;
 
-    /// <summary>The machine config's `fair-turns`; off when the file cannot be read, which never keeps a run from joining.</summary>
-    static bool TakesTurns()
+    /// <summary>
+    /// How far behind its join time (ahead of it, below zero) a run that joins now is placed: `fair-turns` and `short-first` together. By the join time
+    /// alone when the machine config cannot be read, which never keeps a run from joining.
+    /// </summary>
+    static TimeSpan PlaceInLine(RunRecord run)
     {
-        try { return Config.MachineSwitches().FairTurns; }
-        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return false; }
+        Config.Switches switches;
+        try { switches = Config.MachineSwitches(); }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return TimeSpan.Zero; }
+        return (switches.FairTurns ? TurnBack(run, Store.LoadLive()) : TimeSpan.Zero) - ShortHead(run, switches.ShortFirst ?? TimeSpan.Zero);
     }
 
     /// <summary>

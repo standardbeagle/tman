@@ -586,7 +586,7 @@ public sealed class RunRecord
 
     /// <summary>
     /// How far behind the time it joined this run stands, because its agent had other runs here already (<see cref="Admission.TurnBack"/>);
-    /// null for none. Set once, when it joins.
+    /// below zero, how far ahead of it, because it is over soon (<see cref="Admission.ShortHead"/>). Null for none. Set once, when it joins.
     /// </summary>
     public double? TurnBackSeconds { get; set; }
 
