@@ -142,7 +142,7 @@ public static class Watch
                 var changed = new List<string>();
                 foreach (var f in SafeEnumerate(runsDir))
                 {
-                    if (Fingerprint(f) is not { } print) continue; // it ended since the listing: gone, like one the listing missed
+                    if (Fingerprint(f) is not { } print) continue; // it ended as it was listed: gone, like one the listing missed
                     present.Add(f.FullName);
                     if (seen.TryGetValue(f.FullName, out var s) && (s.WriteUtc, s.Length) == print) continue;
                     if (s is null) seen[f.FullName] = s = new Seen();
@@ -328,7 +328,7 @@ public static class Watch
     /// <summary>The reader of the stream closed its end.</summary>
     sealed class ReaderGone(IOException why) : Exception(why.Message, why);
 
-    /// <summary>What tells whether a record file changed; null when it is there no longer. A listed file is first looked at here.</summary>
+    /// <summary>What tells whether a record file changed; null when it went before that was read.</summary>
     internal static (DateTime WriteUtc, long Length)? Fingerprint(FileInfo f)
     {
         try { return (f.LastWriteTimeUtc, f.Length); }

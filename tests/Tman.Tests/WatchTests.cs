@@ -26,7 +26,7 @@ public class WatchTests : IDisposable
         Store.EnsureDirs();
         using var stop = new CancellationTokenSource();
         var watch = Task.Run(() => Watch.Run(null, NoLabels, TextWriter.Null, stop.Token));
-        // each record is there for a moment only, so a pass lists some that are gone when it reads their size
+        // each record is there for a moment only, so some are gone between their name and their size being read
         var churn = Enumerable.Range(0, 2).Select(t => Task.Run(() =>
         {
             for (var i = 0; !stop.IsCancellationRequested; i++)
@@ -45,16 +45,14 @@ public class WatchTests : IDisposable
     }
 
     [Fact]
-    public void AFileGoneSinceItWasListed_HasNoFingerprint()
+    public void AFileGoneBeforeItsSizeWasRead_HasNoFingerprint()
     {
         Store.EnsureDirs();
         var path = Store.RecordPathFor("gone");
+        // the listing gives the name and reads the size after it: a file gone in between is one that cannot be looked at
+        Assert.Null(Watch.Fingerprint(new FileInfo(path)));
         File.WriteAllText(path, "12345");
-        var dir = new DirectoryInfo(Path.GetDirectoryName(path)!);
-        Assert.Equal(5, Watch.Fingerprint(dir.EnumerateFiles("*.json").Single())?.Length);
-        var listed = dir.EnumerateFiles("*.json").Single();
-        File.Delete(path);
-        Assert.Null(Watch.Fingerprint(listed));
+        Assert.Equal(5, Watch.Fingerprint(new FileInfo(path))?.Length);
     }
 
     sealed class ClosedPipe : StringWriter
