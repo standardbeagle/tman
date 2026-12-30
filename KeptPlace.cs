@@ -47,16 +47,28 @@ static class KeptPlace
         if (!Applies(r)) return null;
         var path = PathFor(r);
         if (!File.Exists(path)) return null;
-        // by a rename, so that of two that ask at once one gets it
-        var mine = $"{path}.{r.Id}.taken";
         try
         {
-            File.Move(path, mine);
-            var lines = File.ReadAllLines(mine);
+            // under a lock, so that of two that ask at once one gets it. Not by a rename: Windows renames the file a handle is open on, whatever
+            // its name is by then, so the second of two renames takes the file from the first
+            using var alone = Alone();
+            if (alone is null || !File.Exists(path)) return null;
+            var lines = Store.ReadShared(path).Split('\n');
+            Store.Delete(path);
             return lines.Length == 2 && Time(lines[0]) is { } since && Time(lines[1]) is { } gaveUp && gaveUp <= now && now - gaveUp <= For ? since : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
-        finally { Store.Delete(mine); }
+    }
+
+    /// <summary>Held for one read and one delete. Null when it is not free within a second: the run then begins at the end of the line.</summary>
+    static FileStream? Alone()
+    {
+        for (var i = 0; ; i++)
+        {
+            if (Store.TryClaimLock(Store.MarkerPath("place.lock")) is { } held) return held;
+            if (i == 100) return null;
+            Thread.Sleep(10);
+        }
     }
 
     static string Stamp(DateTime at) => at.ToString("o", CultureInfo.InvariantCulture);
