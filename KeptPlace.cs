@@ -10,7 +10,7 @@ namespace Tman;
 /// last however long it had really waited. On one runner (28 to 30 Dec 2026) 108 runs got in after 1 to 3 tries given up: they had waited
 /// 427 s (median) and their last try 84. Three in four were back within 71 s, nine in ten within 253.
 /// <para>
-/// The place is that of the same run name from the same directory in the same queue, for <see cref="For"/> after it gave up. It goes to the
+/// The place is that of the same run (its group: name, or program, and project) from the same directory in the same queue, for <see cref="For"/> after it gave up. It goes to the
 /// first that asks, once, and is worth what a place from another machine is (<see cref="Admission.PlaceSince"/>): never ahead of a start
 /// already promised. So giving up and coming back gains nothing over having stayed.
 /// </para>
@@ -26,7 +26,7 @@ static class KeptPlace
     static bool Applies(RunRecord r) => r is { Hold: false, Exclusive: false, Queue: not null } && r.Cwd is { Length: > 0 };
 
     static string PathFor(RunRecord r) => Store.MarkerPath(
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{r.Queue}\n{r.Cwd}\n{r.Name}")))[..16].ToLowerInvariant() + Extension);
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{r.Queue}\n{r.Cwd}\n{r.Group}")))[..16].ToLowerInvariant() + Extension);
 
     /// <summary>Keeps the place of a run that has just given up waiting. A mark that cannot be written costs the place, never the run's end.</summary>
     internal static void Keep(RunRecord r, DateTime now)
