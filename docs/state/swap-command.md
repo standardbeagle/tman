@@ -76,6 +76,7 @@ stateDiagram-v2
 
 ```
 contract: swap-command (fixture two-sides-one-swap)
+kind: application
 actors: installer (installer), work (work)
 
 machine Versions (instances versions)

@@ -92,6 +92,7 @@ stateDiagram-v2
 
 ```
 contract: max-mem-cull (fixture one-run-one-child)
+kind: application
 actors: tman (tman), work (work)
 
 machine Place (instances place)

@@ -70,6 +70,7 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling-tree (fixture ci-class-tree)
+kind: application
 actors: pass (pass), work (work)
 
 machine TreeChild (instances b)

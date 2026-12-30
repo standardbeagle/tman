@@ -136,6 +136,7 @@ stateDiagram-v2
 
 ```
 contract: max-cpu-hold (fixture one-nested-run)
+kind: application
 actors: tman (tman), work (work)
 
 machine Action (instances act)

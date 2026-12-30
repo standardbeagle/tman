@@ -153,6 +153,7 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling-children (fixture ci-class-children)
+kind: application
 actors: pass (pass), work (work)
 
 machine Hold (instances p)

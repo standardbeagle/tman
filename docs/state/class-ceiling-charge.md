@@ -141,6 +141,7 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling-charge (fixture ci-class-charge)
+kind: application
 actors: pass (pass), work (work)
 
 machine TaskHold (instances t1, t2, t3)

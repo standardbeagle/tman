@@ -185,6 +185,7 @@ stateDiagram-v2
 
 ```
 contract: starving-beside-holds (fixture starving-past-backfill-until)
+kind: application
 actors: pass (pass), work (work)
 
 machine Waiter (instances w)

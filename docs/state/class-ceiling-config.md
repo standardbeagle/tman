@@ -52,6 +52,7 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling-config (fixture machine-config)
+kind: application
 actors: reader (reader), user (user)
 
 machine MainFile (instances main)

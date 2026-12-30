@@ -156,6 +156,7 @@ stateDiagram-v2
 
 ```
 contract: hold-starvation-bound (fixture hold-past-backfill-until)
+kind: application
 actors: pass (pass), work (work)
 
 machine Waiting (instances h)

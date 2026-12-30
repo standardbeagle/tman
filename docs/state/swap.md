@@ -117,6 +117,7 @@ stateDiagram-v2
 
 ```
 contract: swap (fixture two-tmans-one-store)
+kind: application
 actors: installer (installer), work (work), tman (tman)
 
 machine Path (instances path)

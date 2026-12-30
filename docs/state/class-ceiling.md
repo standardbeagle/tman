@@ -78,6 +78,7 @@ stateDiagram-v2
 
 ```
 contract: class-ceiling (fixture ci-class-two-units)
+kind: application
 actors: pass (pass), work (work)
 
 machine Small1 (instances m1)
