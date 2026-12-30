@@ -750,6 +750,7 @@ public static class Config
     /// what all running work may still take, not the whole of what each may (<see cref="PressureState.GrowthReserve"/>). Null (`off`, or no line): the whole.</param>
     /// <param name="TakeBackRepos">`take-back-repos "mine" "other"`: the `repo` labels whose runs may be asked. Null (no line): none.</param>
     /// <param name="FairTurns">`fair-turns "on"`: each run an agent already has in the queue moves its next one back in line a little (<see cref="Admission.TurnBack"/>).</param>
+    /// <param name="ShortFirst">`short-first "10m"`: a run that is over soon stands that much further forward in line (<see cref="Admission.ShortHead"/>). Null (`off`, or no line): not at all.</param>
     /// <param name="HoldCores">`hold-cores "on"`: while cores are short, a run inside a hold is held to about the hold's cores (<see cref="Tman.HoldCores"/>).</param>
     public sealed record Switches(Switch Samples = Switch.Observe, Switch Pressure = Switch.Observe, Switch Floor = Switch.Observe,
         Switch Sizes = Switch.Observe, TimeSpan? BackfillUntil = null, IReadOnlySet<string>? SizesKinds = null,
@@ -758,7 +759,7 @@ public static class Config
         Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false, TimeSpan? SlipBudget = null,
         double? PromiseShare = null, Switch TakeBack = Switch.Observe, IReadOnlySet<string>? TakeBackRepos = null,
         bool TakeBackStops = false, bool TakeBackPauses = false, IReadOnlySet<string>? NeverCapped = null, double? GrowthReserve = null,
-        bool FairTurns = false, bool HoldCores = false);
+        bool FairTurns = false, bool HoldCores = false, TimeSpan? ShortFirst = null);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -782,8 +783,8 @@ public static class Config
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
             if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "promise-share" or "measured" or "measured-margin" or "growth-reserve" or "light"
-                    or "cpu-capped" or "cpu-capped-not" or "hold-cores" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos" or "fair-turns"))
-            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, growth-reserve, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back, take-back-repos and fair-turns"); continue; }
+                    or "cpu-capped" or "cpu-capped-not" or "hold-cores" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos" or "fair-turns" or "short-first"))
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, growth-reserve, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back, take-back-repos, fair-turns and short-first"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -895,6 +896,15 @@ public static class Config
                 {
                     YoungChargeAfter = Caps.ParseDuration(value) is { } t && t >= Tman.Measured.Warmup ? t
                         : throw new FormatException($"{where}: bad young-charge-after \"{value}\": expected a duration of at least 1m such as 5m"),
+                };
+                continue;
+            }
+            if (child.Name == "short-first")
+            {
+                switches = switches with
+                {
+                    ShortFirst = value == "off" ? null : Caps.ParseDuration(value) is { } t && t > TimeSpan.Zero && t <= TimeSpan.FromHours(1) ? t
+                        : throw new FormatException($"{where}: bad short-first \"{value}\": expected a duration above 0 and up to an hour such as 10m, or off"),
                 };
                 continue;
             }

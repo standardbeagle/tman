@@ -16,6 +16,8 @@ below 1.0, behavior changes land in minor releases.
 - **A project can say from which change on its work needs less memory.** Label `size.since=<word>` on the runs, set in the same commit as the change: once five runs with that word have ended well,
   only those with it size the next one. Before, the older peaks did until newer runs had pushed them out. A checkout without the change learns from runs without the word while there are enough, and a run name with older runs needs five of its own,
   counted in every checkout of the repository for a named run without labels.
+- **Runs that are over soon can stand further forward in line.** `scheduler { short-first "10m" }`, off by default: a run whose earlier runs took 3 minutes or less joins the line that much ahead. On one runner such runs were
+  two thirds of all, used 16% of the core time and waited 40 hours in a day. A longer run is passed only by those that join within that time after it.
 - **Agents take turns in the line.** `scheduler { fair-turns "on" }`, off by default: each run an agent already has in the queue places its next one 2 minutes further back, 10 at most, so ten runs
   started at once no longer keep another agent's first behind all ten. An order, not a wait. Never for holds, CI or runs without `by=agent` and an `agent` label.
 - **With almost no memory left, a run is stopped at once to go on later,** without 2 minutes to give its room first. Over 96% in use, only with `take-back "stop"` or `"pause"`, and only a run that
@@ -96,6 +98,8 @@ below 1.0, behavior changes land in minor releases.
 ### Fixed
 
 - **Cores that are free on average are free.** With `measured "on"`, a start past the booked cores had to fit what the busiest moment of the last 75 s left. Where many runs swing, that hid most of the free cores. It now has to fit their average, and what is free right now. `tman queue --json` says `busyLatelyCores` instead of `busiestCores`.
+- **What a run writes to a `/tmp` in memory counts in what the next one books.** Predictions knew only what its processes held: one that showed 8.3 GB took 13.9 GB from the machine. Where the kernel's figure for
+  the run is higher, that is used now, also for runs already recorded.
 - **Only a run whose need is known may take of the safety margin.** The one that has waited longest without memory could take half of it, also without any history: one booked 6 GB, used 8.3 and left the machine 2.2 GB. Now three or more
   earlier runs like it must show that it needs no more than it books.
 - **Many switches no longer close the `pressure` gate of a machine that is half idle.** Light work that talks to a database switches far more than usual without filling the CPUs. The gate now closes for it only while over 70% of them are busy, and opens after a minute with under half of them busy.

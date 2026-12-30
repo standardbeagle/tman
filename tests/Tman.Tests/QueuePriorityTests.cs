@@ -174,6 +174,63 @@ public class QueuePriorityTests : IDisposable
         Assert.Equal(stamped, Store.LoadAll().Single(r => r.Id == "second").TurnBackSeconds);
     }
 
+    static RunRecord Lasting(string id, double minutes, double? seconds, string source = "key", bool hold = false)
+    {
+        var r = OfAgent(id, minutes, id, hold: hold);
+        if (seconds is { } s) r.Prediction = new History.Prediction { Source = source, MemMb = 64, Cores = 1, MedianWallSeconds = s, WallSeconds = 10 * s };
+        return r;
+    }
+
+    [Theory]
+    [InlineData(12.0, "key", false, true)]
+    [InlineData(180.0, "pooled", false, true)]
+    [InlineData(181.0, "key", false, false)]
+    [InlineData(12.0, "few", false, false)]    // two runs say too little
+    [InlineData(12.0, "job", true, false)]     // a hold lasts as long as its owner likes
+    [InlineData(null, "key", false, false)]
+    public void OnlyARunKnownToBeOverSoon_StandsFurtherForward(double? seconds, string source, bool hold, bool ahead) =>
+        Assert.Equal(ahead ? TimeSpan.FromMinutes(10) : TimeSpan.Zero, Admission.ShortHead(Lasting("me", 0, seconds, source, hold), TimeSpan.FromMinutes(10)));
+
+    // the bound: a long run is passed by the short ones of the ten minutes after it, and by no later one, however many there are
+    [Fact]
+    public void ALongRun_IsPassedOnlyByShortOnesThatJoinWithinTheBoundAfterIt()
+    {
+        Config("");
+        var line = new[] { Lasting("long", 0, 3000) }.Concat(Enumerable.Range(1, 40).Select(m => Lasting($"s{m:00}", m - 0.5, 20))).ToArray();
+        foreach (var r in line) if (Admission.ShortHead(r, TimeSpan.FromMinutes(10)) is { Ticks: > 0 } head) r.TurnBackSeconds = -head.TotalSeconds;
+        Assert.Equal(10, Order(line).IndexOf("long"));
+    }
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("scheduler { short-first \"off\" }", null)]
+    [InlineData("scheduler { short-first \"10m\" }", -600.0)]
+    [InlineData("scheduler { short-first \"10m\"; fair-turns \"on\" }", -480.0)]   // its agent's second run: one takes from the other
+    public async Task AShortRunThatJoins_IsStampedOnlyWhereTheMachineSaysSo(string scheduler, double? stamped)
+    {
+        Config(scheduler);
+        var first = OfAgent("first", 0, "a");
+        first.AdmittedCores = 1;
+        Store.Save(first);
+        var run = OfAgent("second", 0, "a");
+        run.Prediction = Lasting("p", 0, 20).Prediction;
+        (run.QueuedUtc, run.Cwd) = (null, "/tmp");
+        using var over = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await Admission.ClaimAdmission(run, global::Tman.Config.Queue("q"), new Admission.AdmissionCost(1, 64), false, null, null, over.Token, (_, _) => over.Cancel()); }
+        catch (OperationCanceledException) { }
+        Assert.Equal(stamped, Store.LoadAll().Single(r => r.Id == "second").TurnBackSeconds);
+    }
+
+    [Theory]
+    [InlineData("on")]
+    [InlineData("0m")]
+    [InlineData("61m")]
+    public void AWrongTimeForShortRuns_IsRefused(string value)
+    {
+        Config($"scheduler {{ short-first \"{value}\" }}");
+        Assert.Contains("short-first", Assert.Throws<FormatException>(global::Tman.Config.MachineSwitches).Message);
+    }
+
     [Fact]
     public void AWrongWord_IsRefused()
     {

@@ -595,7 +595,7 @@ public static class Admission
         {
             record.QueuedUtc = Clock.UtcNow;
             // before the place it brings along, which is behind a promised start in the line's own order
-            record.TurnBackSeconds = TakesTurns() && TurnBack(record, Store.LoadLive()) is { Ticks: > 0 } back ? back.TotalSeconds : null;
+            record.TurnBackSeconds = PlaceInLine(record) is { Ticks: not 0 } back ? back.TotalSeconds : null;
             if (lineSince is { } waitsSince)
                 record.QueuedUtc = PlaceSince(record, waitsSince, queue, Store.LoadLive(), MachineGate.KeptLines(live.Physical, record.QueuedUtc.Value), record.QueuedUtc.Value);
         }
@@ -1737,11 +1737,27 @@ public static class Admission
         !r.Hold && !r.IsNested && r.Labels is { } l && l.TryGetValue("by", out var by) && by == "agent" && !(l.TryGetValue("kind", out var kind) && kind == "ci")
             && l.TryGetValue("agent", out var agent) && agent.Length > 0 ? agent : null;
 
-    /// <summary>The machine config's `fair-turns`; off when the file cannot be read, which never keeps a run from joining.</summary>
-    static bool TakesTurns()
+    /// <summary>How long a run may be expected to take and still stand further forward in line (`short-first`).</summary>
+    internal static readonly TimeSpan ShortRun = TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// How far ahead of its join time <paramref name="run"/> is placed because it is over soon (`short-first`): <paramref name="head"/> for one whose
+    /// earlier runs took <see cref="ShortRun"/> at most (their median), zero for any other. A place in line, never a lane: a longer run is passed
+    /// only by those that join within that time after it. Never a hold, whose length its owner decides, and nothing without a history of three runs.
+    /// </summary>
+    internal static TimeSpan ShortHead(RunRecord run, TimeSpan head) =>
+        !run.Hold && !run.IsNested && run.Prediction is { MedianWallSeconds: > 0, Source: not "few" } p && p.MedianWallSeconds <= ShortRun.TotalSeconds ? head : TimeSpan.Zero;
+
+    /// <summary>
+    /// How far behind its join time (ahead of it, below zero) a run that joins now is placed: `fair-turns` and `short-first` together. By the join time
+    /// alone when the machine config cannot be read, which never keeps a run from joining.
+    /// </summary>
+    static TimeSpan PlaceInLine(RunRecord run)
     {
-        try { return Config.MachineSwitches().FairTurns; }
-        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return false; }
+        Config.Switches switches;
+        try { switches = Config.MachineSwitches(); }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return TimeSpan.Zero; }
+        return (switches.FairTurns ? TurnBack(run, Store.LoadLive()) : TimeSpan.Zero) - ShortHead(run, switches.ShortFirst ?? TimeSpan.Zero);
     }
 
     /// <summary>

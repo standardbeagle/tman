@@ -41,6 +41,7 @@ for (var i = 0; i < args.Length; i++)
             Simulator.CpuCapped = true;
             (Admission.CapFloorCores, Admission.CapFloorShare) = (double.Parse(floor[0], CultureInfo.InvariantCulture), double.Parse(floor[1], CultureInfo.InvariantCulture));
             break;
+        case "--short-first": Simulator.ShortFirst = TimeSpan.FromMinutes(double.Parse(args[++i], CultureInfo.InvariantCulture)); break;
         case "--rules": rules = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal); break;
         case "--cap-mem":
             var cap = args[++i].Split('=', ':');
@@ -85,6 +86,8 @@ foreach (var line in lines)
                  ("small", w => !IsCi(w.Run) && !IsBig(w.Run)), ("big", w => !IsCi(w.Run) && IsBig(w.Run)), ("ci", w => IsCi(w.Run)),
                  // short: not CI, predicted to run 3 minutes or less (median), booked 2G or less: such a run should start within about a minute
                  ("short", w => !IsCi(w.Run) && w.Run.Prediction is { MedianWallSeconds: > 0 and <= 180 } && (w.Run.AdmittedMemMb ?? 0) <= 2048),
+                 // by what they really took, whatever was predicted
+                 ("ran<3m", w => !IsCi(w.Run) && Took(w.Run) < 180), ("3-10m", w => !IsCi(w.Run) && Took(w.Run) is >= 180 and < 600), ("10m+", w => !IsCi(w.Run) && Took(w.Run) >= 600),
              })
     {
         var some = waits.Where(pick).ToList();
@@ -97,6 +100,7 @@ foreach (var line in lines)
 }
 
 static bool IsCi(RunRecord r) => r.Hold && r.Labels is { } l && l.TryGetValue("kind", out var k) && k == "ci";
+static double Took(RunRecord r) => r.IsFinished && r.AdmittedUtc is { } at ? (r.HeartbeatUtc - at).TotalSeconds : 0;
 static bool IsBig(RunRecord r) => (r.AdmittedCores ?? 0) >= 4 || (r.AdmittedMemMb ?? 0) >= 5120;
 if (lines.Count > 1) ok &= Report("all", everyone, judged: true);
 Console.WriteLine(ok ? $"reproduced within {Tolerance:P0}" : $"NOT reproduced within {Tolerance:P0}");

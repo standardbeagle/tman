@@ -127,7 +127,7 @@ public static class Simulator
                         waits.Add(new Wait(item.Recorded, item.Recorded.AdmittedUtc!.Value - item.Recorded.QueuedUtc!.Value,
                             now - r.QueuedUtc!.Value, now));
                 }
-                var firstNow = live.Where(r => r.AdmittedUtc is null && !r.Hold).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault()?.Id;
+                var firstNow = live.Where(r => r.AdmittedUtc is null && !r.Hold).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault()?.Id;
                 if (firstNow != front.Id)
                 {
                     if (front.Id is not null && now >= from) HeadWaits.Add((now - front.Since).TotalHours);
@@ -181,7 +181,7 @@ public static class Simulator
                 return need.MemMb <= m0 && need.Cores <= c0 + 1e-9 ? at : null;
             },
         };
-        foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
+        foreach (var w in live.Where(r => r.AdmittedUtc is null).OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).ToList())
         {
             var cost = Admission.CostOf(w);
             var decision = view.Decide(w, cost, fewerCores: CpuCapped);
@@ -287,9 +287,13 @@ public static class Simulator
                 Reserve = r.Reserve, Prediction = r.Prediction, AdmittedCores = cores, AdmittedMemMb = mem,
                 // alive to the rules that ask
                 RunnerPid = Environment.ProcessId,
+                TurnBackSeconds = Admission.ShortHead(r, ShortFirst) is { Ticks: > 0 } ahead ? -ahead.TotalSeconds : null,
             },
         };
     }
+
+    /// <summary>How far a short run is placed ahead of its join time (--short-first, minutes); zero: not at all.</summary>
+    public static TimeSpan ShortFirst;
 
     /// <summary>Links each job to the one of its chain it followed; returns those that followed none.</summary>
     static List<Item> Chain(List<Item> items)

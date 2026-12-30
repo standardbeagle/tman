@@ -408,7 +408,7 @@ queue "compile" {
 
 A run is admitted when the cost it is **expected** to bear fits beside what is already admitted, so
 a 5 GB / 3-core full suite and a 120 MB single test are not the same claim on the machine. Expected
-cost is a high percentile of the run's bucket's recent `PeakMemMb` and of each run's mean cores (`CpuSeconds` over
+cost is a high percentile of the run's bucket's recent memory (`PeakMemMb`, or what the kernel says a run could not give back where that is more: files in a `/tmp` in memory are in no process) and of each run's mean cores (`CpuSeconds` over
 its own wall time, its `PeakCores` when it has neither); with no history
 yet, the queue's `cores-default`/`mem-default`. An alias's declared `cores`/`mem` (or the project's,
 in `defaults`) is a **floor** under that estimate: tman measures a run's own process tree, and work
@@ -985,6 +985,10 @@ document carries `now`, this machine's clock: a placer comparing machines compar
 `scheduler { fair-turns "on" }` (off by default) lets agents take turns: a run labelled `by=agent` with an `agent` stands 2 minutes further back in line for each other run of that agent in the
 queue when it joins, 10 minutes at most. It changes the order only: with room for all nobody waits for it, and a run is passed only by those that join within that time after it. Holds, CI and the
 user's own runs are never moved.
+
+`scheduler { short-first "10m" }` (off by default, an hour at most) puts a run that is over soon that much further forward in line: one like which at least three earlier runs took 3 minutes or less
+(their median). A longer run is passed only by short ones that join within that time after it, never by a stream of them. Holds are never moved. Set it no higher than the `head-start` of
+`priority`, or short runs pass CI jobs that came first.
 
 `scheduler { hold-cores "on" }` (off by default, Linux) holds what runs inside a hold to about the hold's cores while the machine is short of them. A run nested in a
 hold books nothing, so 30 threads can work in a hold of 2 cores. With it, each run started directly in a hold that books cores gets a scope of its own; from 1.5 threads
