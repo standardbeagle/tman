@@ -1,0 +1,55 @@
+using Tman;
+using Xunit;
+
+namespace Tman.Tests;
+
+/// <summary>A watch outlives the runs it reports: what ends it is its reader, never a run that ended while it looked.</summary>
+[Collection("cwd")] // changes TMAN_HOME
+public class WatchTests : IDisposable
+{
+    readonly TempDir _home = new();
+    readonly string? _before = Environment.GetEnvironmentVariable("TMAN_HOME");
+
+    public WatchTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _before);
+        _home.Dispose();
+    }
+
+    static readonly IReadOnlyDictionary<string, string> NoLabels = new Dictionary<string, string>();
+
+    [Fact]
+    public async Task RecordsThatComeAndGoWhileItLooks_DoNotEndIt()
+    {
+        Store.EnsureDirs();
+        using var stop = new CancellationTokenSource();
+        var watch = Task.Run(() => Watch.Run(null, NoLabels, TextWriter.Null, stop.Token));
+        // each record is there for a moment only, so a pass lists some that are gone when it reads their size
+        var churn = Enumerable.Range(0, 2).Select(t => Task.Run(() =>
+        {
+            for (var i = 0; !stop.IsCancellationRequested; i++)
+            {
+                var files = Enumerable.Range(0, 40).Select(n => Store.RecordPathFor($"gone{t}x{i}x{n}")).ToList();
+                foreach (var f in files) File.WriteAllText(f, "not a record");
+                foreach (var f in files) File.Delete(f);
+            }
+        })).ToArray();
+        var ended = await Task.WhenAny(watch, Task.Delay(TimeSpan.FromSeconds(6)));
+        var early = ended == watch;
+        stop.Cancel();
+        await Task.WhenAll(churn);
+        Assert.Equal(0, await watch.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.False(early, "the watch ended by itself while its reader was there");
+    }
+
+    sealed class ClosedPipe : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new IOException("Broken pipe");
+    }
+
+    [Fact]
+    public async Task AReaderThatWentAway_EndsIt_WithoutAFailure() =>
+        Assert.Equal(0, await Watch.Run(null, NoLabels, new ClosedPipe(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+}
