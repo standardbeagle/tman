@@ -237,6 +237,14 @@ public static class Measured
             ? booked with { MemMb = Math.Min(booked.MemMb, p.MemMb), Cores = p.Cores > 0 ? Math.Min(booked.Cores, p.Cores) : booked.Cores }
             : booked;
 
+    /// <summary>
+    /// Whether runs like <paramref name="w"/> have shown that it needs no more memory than the <paramref name="judged"/> cost it starts at. The
+    /// margin is for what nobody foresaw, and only such a run may take of it: what one without a history needs is itself not foreseen (a
+    /// runner, 2026-12-29: one that booked 6 GB unproven started on the margin, used 8.3 GB and left the machine 2.2 GB).
+    /// </summary>
+    internal static bool NeedIsKnown(RunRecord w, Admission.AdmissionCost judged) =>
+        w.Prediction is { MemMb: > 0, Source: not "few" } p && p.MemMb <= judged.MemMb;
+
     /// <summary>The room a pass judges by. Never null: a room that is closed says why.</summary>
     /// <param name="reserve">The host load the user's reserve covers (<see cref="Admission.ReserveLoad(List{RunRecord}, Capacity.Surface, Host.Usage?)"/>):
     /// the budget already leaves the reserve out, so this load is not the queue's. Charged as in use, it counted the user's own work twice: on the

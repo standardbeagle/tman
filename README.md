@@ -915,7 +915,7 @@ out. With `growth-reserve` as well, those runs start only into memory that is th
 
 `growth-reserve 0.05` works only on Linux, with `take-back "pause"`, `take-back-repos`, `pressure "on"`, `floor "on"` and samples. Without it the room is what is free less all that every running job may still take, though they
 seldom take it at once. A machine that holds a job still when memory gets short needs less for a start now: one reserve for all of them, and a margin of 15% at least, so that nothing is started only to be held. Jobs in their
-first minute count at three quarters of what they may still take, the largest of them and CI's in full, and the floor carries a growth on for half a minute instead of a whole one. It only ever adds room: where the whole growth is less, that is kept. The run that has waited longest without memory for it may take half of that margin, and nobody else. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
+first minute count at three quarters of what they may still take, the largest of them and CI's in full, and the floor carries a growth on for half a minute instead of a whole one. It only ever adds room: where the whole growth is less, that is kept. The run that has waited longest without memory for it may take half of that margin, if at least three earlier runs like it show that it needs no more than it books, and nobody else. And only for a start now: every expected or promised start is reckoned with the whole growth, for that comes in time. The
 watcher says in `pressure.json` that this machine holds jobs; where no watcher says so, the whole growth is kept, whatever the file has.
 
 ```

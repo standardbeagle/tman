@@ -3353,7 +3353,8 @@ what it does not name stays. It is judged as a whole, against a scheduler that k
    beside a margin of 15%.) It is room for a start now and for no forecast: both projections of a waiting head's start keep every growth whole (INV-S2, §21), for by then it has come. Where the whole growth is less, that is kept.
    The longest waiter there is no memory for may take half the margin, one a pass and nobody else (`Room.Lend`): the margin is for what nobody
    foresaw, and kept whole against the head of the line it left that one waiting beside memory in no use. More than half is never lent, however many
-   start one after the other, for each is judged by what is free then.
+   start one after the other, for each is judged by what is free then. Nor to a run without a history, or one that books less than such runs
+   needed (`Measured.NeedIsKnown`): what it takes is itself what nobody foresaw. It waits for room that is free without the margin.
 2. **Every run is safe to start, because it can be taken back.** Three steps, by how much memory is in use: over the *high mark* the run that has worked least and still grows is paused; over the *stop line*, or after
    5 minutes paused, it is stopped, keeps what it proved, and is back at its old place with a larger booking; over the stop line with nobody paused or growing, one run is stopped all the same. The last clause is new:
    without it a machine full of runs that no longer grow stays over its memory. (Built: `TakeBack.StopOne`, at 96% of the memory in use, one run at a time and 30 s apart, first one that stands still, if it frees enough; only a run that
