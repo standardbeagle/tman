@@ -790,7 +790,7 @@ public class PressureTests : IDisposable
         Working(3000, nowMb: 100);
         Assert.Equal(admits, QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, probeMb, DateTime.UtcNow,
             probeLabels: new(Mine) { ["repo"] = repo }).AdmitsProbe);
-        Labelled("arrives00001", 0, "agent", repo, memMb: probeMb);
+        Labelled("arrives00001", 0, "agent", repo, memMb: probeMb, also: Known);
         Pass();
         Assert.Equal(admits, Admitted("arrives00001"));
     });
