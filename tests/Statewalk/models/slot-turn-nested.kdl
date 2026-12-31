@@ -1,0 +1,78 @@
+// A run started inside an admitted run needs a slot its parent lacks: it books nothing but the slot, in the line of the queue that counts
+// it (NestedSlot). An older run stands in another queue's line, for cores and memory, and needs the same slot. slot-turn.kdl does not cover
+// the pair: work of an admitted run waits for nobody's turn there, since the older run may be waiting for that very run to end.
+// On a 32-core runner (2026-12-30) a run waited 84 minutes for one of two slots. One was free 8 times, 347 seconds in all; each time it
+// lacked memory, and work of agents' runs took the slot. The older run's clock in its own line runs only while the slot is free for it
+// (RunRecord.AlsoFreeUtc), so it stood at under 6 minutes and its line never drained for it.
+//
+// The rule (Admission.SlotOwedTo): the later run leaves the free slot to an older one that has waited past `backfill-until`, until it has
+// itself waited the starvation bound. Meanwhile the older run's clock runs, so three such waits are its `backfill-until`: its line drains
+// for it then. The later run never waits longer than its bound for this, so the two cannot wait on each other for ever.
+//
+// Checked: one slot; the older run lacks room that the later run's parent holds; later runs come without end until the line drains.
+// Not modelled: a later run that gives up before its bound (the clock then runs for as long as it waited), a second slot.
+model "slot-turn-nested"
+fixture "one-slot-older-lacks-the-parents-room"
+actor "pass" role="pass"
+actor "work" role="work"
+
+machine "Room" {
+    state "Taken" initial=#true observe="the later run's parent, and small runs after it, have the room the older run needs"
+    state "Free" terminal=#true observe="the older run's line drained for it, and the parent has ended"
+    instance "room"
+    action "comesFree" environment=#true description="a parent ends only once its own work has" {
+        requires "later is Absent and old.aged >= 3"
+        move from="Taken" to="Free"
+        roles "work"
+    }
+}
+
+machine "Older" {
+    state "Waits" initial=#true observe="queued past backfill-until; needs the slot and the room"
+    state "Started" terminal=#true observe="admitted in both queues in one step"
+    field "aged" type="int" initial=0 bound=3 observe="starvation bounds its clock has run in its own line; at 3 the line drains for it"
+    field "passed" type="int" initial=0 bound=4 observe="times the slot went to a later run"
+    instance "old"
+    action "starts" {
+        requires "room is Free and not (later is Holds)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+}
+
+machine "Later" {
+    state "Absent" initial=#true terminal=#true observe="no work of the parent needs the slot"
+    state "Waits" observe="queued for the slot, under the starvation bound"
+    state "WaitedItsBound" observe="queued for the slot past the starvation bound"
+    state "Holds" observe="has the slot"
+    instance "later"
+    action "asks" environment=#true {
+        requires "old is Waits and room is Taken and old.passed < 4"
+        move from="Absent" to="Waits"
+        roles "work"
+    }
+    action "leavesTheSlot" environment=#true description="the slot stays free, and the older run's clock runs" {
+        requires "old is Waits and old.aged < 3"
+        move from="Waits" to="WaitedItsBound"
+        roles "work"
+        add "old.aged" "1"
+    }
+    action "leavesTheSlotToTheDrain" environment=#true {
+        requires "old is Waits and old.aged >= 3"
+        move from="Waits" to="WaitedItsBound"
+        roles "work"
+    }
+    action "takes" {
+        requires "later is WaitedItsBound and old.passed < 4"
+        move from="WaitedItsBound" to="Holds"
+        roles "pass"
+        add "old.passed" "1"
+    }
+    action "ends" environment=#true {
+        move from="Holds" to="Absent"
+        roles "work"
+    }
+}
+
+invariant "the-line-drains-before-a-fourth-passes" "old.passed <= old.aged or old.aged >= 3"
+invariant "nobody-takes-the-slot-from-one-that-can-start" "not (later is Holds and room is Free)"

@@ -609,6 +609,61 @@ public sealed class AlsoQueueTests : IDisposable
         Assert.NotNull(Reload(small).AdmittedUtc);
     }
 
+    // ---- work inside an admitted run, in the line of the queue with the slots (tests/Statewalk/models/slot-turn-nested.kdl)
+
+    /// <summary>A run started inside `busy00000001` that books nothing but a slot of pg, as the runner queues it (NestedSlot).</summary>
+    RunRecord Nested(TimeSpan joinedAgo)
+    {
+        var r = Waiter("nested000001", "pg", [], cores: 0, memMb: 0, joinedAgo: joinedAgo);
+        r.AdmittedSlots = 1;
+        r.ParentId = "busy00000001";
+        Store.Save(r);
+        return r;
+    }
+
+    [Theory]
+    [InlineData(20, 1, 1, false)]    // the older run has waited past backfill-until: the slot is left to it
+    [InlineData(20, 1, 6, true)]     // only until the nested run has waited the starvation bound: its parent may hold the room the older one lacks
+    [InlineData(20, 2, 1, true)]     // there is a slot for each
+    [InlineData(5, 1, 1, true)]      // the older run has not waited long
+    public void NestedWork_LeavesAFreeSlotToAnOlderRunOfAnotherLine_UpToItsOwnBound(int olderMinutes, int left, int nestedMinutes, bool starts)
+    {
+        var big = BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(olderMinutes), left);
+        var nested = Nested(TimeSpan.FromMinutes(nestedMinutes));
+        Arbiter.Pass("pg", null, Gate);
+        Assert.Equal(starts, Reload(nested).AdmittedUtc is not null);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.Null(Reload(big).AdmittedUtc);                              // it lacks room, not only the slot
+        Assert.Equal(!starts || left == 2, Reload(big).AlsoFreeUtc is not null);   // while the slot is left to it, its own line counts its wait
+    }
+
+    [Fact]
+    public void NestedWork_IsNotHeld_ByAnOlderRunWhoseRunnerIsGone()
+    {
+        var big = BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(20));
+        var on = Reload(big);
+        on.RunnerPid = int.MaxValue;                                       // no such process
+        Store.SaveLive(on);
+        var nested = Nested(TimeSpan.FromMinutes(1));
+        Arbiter.Pass("pg", null, Gate);
+        Assert.NotNull(Reload(nested).AdmittedUtc);
+    }
+
+    [Fact]
+    public void TheSlotLeftToAnOlderRun_IsTakenByIt_OnceItHasItsRoom()
+    {
+        var big = BigWaitsForRoomAndASlot(TimeSpan.FromMinutes(20));
+        var nested = Nested(TimeSpan.FromMinutes(1));
+        Arbiter.Pass("pg", null, Gate);
+        var busy = Reload(new RunRecord { Id = "busy00000001", Command = "", Args = [] });
+        busy.State = RunState.Exited;
+        Store.Save(busy);
+        Arbiter.Pass("default", null, Gate, ["pg"]);
+        Assert.NotNull(Reload(big).AdmittedUtc);
+        Arbiter.Pass("pg", null, Gate);
+        Assert.Null(Reload(nested).AdmittedUtc);                           // now the slot is taken
+    }
+
     // ---- what else keeps the other queue from admitting it
 
     [Fact]

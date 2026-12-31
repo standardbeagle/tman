@@ -422,7 +422,10 @@ Every policy below applies one of these.
   Between runs that need the same slot the whole wait counts, the time the slot was taken included: past `B`, or once the queue
   drains for it, an older run is passed for it only by one that ends before it could start. The slots of all such older runs count
   together. For everyone else it stands in line only while the slot is free for it (`Admission.SlotTurn`; model `slot-turn.kdl`).
-  Not covered: runs of different main queues (also a run whose main queue is the one with the slots), holds, and `start-now`.
+  Nested work that books nothing but such a slot waits in the line of the queue with the slots. It leaves a free slot to an older run
+  that has waited past `B`, but only until it has itself waited `S0`, since that run may lack room the nested work's parent holds
+  (`Admission.SlotOwedTo`; model `slot-turn-nested.kdl`).
+  Not covered: other runs of different main queues, holds, and `start-now`.
 - **S2c. `exclusive strict`.** A run that needs the machine alone for correctness (ports, whole-machine
   E2E, benchmarks) declares `exclusive strict`: it never starts beside a finite run, only when none is
   admitted, and drains from joining. Plain `exclusive` keeps today's behaviour (checked: past `S0` it
