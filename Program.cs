@@ -677,7 +677,7 @@ public static partial class Program
         var all = args.Switches.Contains("--all");
         // finished runs are history, read from the archive only when they are asked for
         var records = all ? Store.LoadHistory() : Store.LoadLive();
-        using var look = Reaper.OneLook();
+        using var look = Look.Open();
         var runs = records
             .Where(r => (all || !r.IsFinished) && Labels.Match(r.Labels, args.Filter))
             .OrderByDescending(r => r.StartedUtc)
@@ -1300,7 +1300,7 @@ public static partial class Program
 
         Reaper.Sweep(Retention(), quiet: true);
         var all = Store.LoadLive();
-        using var look = Reaper.OneLook();
+        using var look = Look.Open();
         var now = DateTime.UtcNow;
         var surface = Capacity.Current();
         // A surface that shares its machine publishes its host's load here too, not only at an admission:

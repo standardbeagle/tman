@@ -90,7 +90,8 @@ internal static class HoldUsage
     /// </summary>
     static string SideFile(string id) => Store.MarkerPath(SidePrefix + id + SideSuffix);
 
-    internal static RunRecord? ReadSide(string id) => ReadSide(id, out _);
+    /// <summary>For a reader of the figures: once a look (<see cref="Look"/>). What writes the file reads it by the other one.</summary>
+    internal static RunRecord? ReadSide(string id) => Look.Side(id, () => ReadSide(id, out _));
 
     /// <param name="there">True when the side file is there and could not be read now: its record goes on, so nobody may start a new one.</param>
     internal static RunRecord? ReadSide(string id, out bool there)
@@ -133,6 +134,7 @@ internal static class HoldUsage
         File.WriteAllText(tmp, string.Create(inv,
             $"{{\"peakMemMb\":{u.PeakMemMb},\"peakCores\":{u.PeakCores},\"cpuSeconds\":{u.CpuSeconds},\"jiffies\":{(u.UsageJiffies is { } j ? j.ToString(inv) : "null")},\"at\":{Time(u.UsageAtUtc)},\"busyAt\":{Time(u.UsageBusyUtc)},\"peakAt\":{Time(u.UsagePeakUtc)},\"triedAt\":{Time(u.SampleTriedUtc)},\"vmPid\":{(u.UsageVmPid is { } vp ? vp.ToString(inv) : "null")},\"vmMemMb\":{(u.UsageVmMemMb is { } vm ? vm.ToString(inv) : "null")},\"vmLevelMb\":{(u.UsageVmLevelMb is { } vk ? vk.ToString(inv) : "null")},\"containersPeakMb\":{u.ContainersPeakMb ?? 0},\"containersGoneMb\":{u.ContainersGoneMb ?? 0}}}"));
         StoreRename.Replace(tmp, path);
+        Look.SideChanged(u.Id);
     }
 
     /// <summary>What a report says a hold used: what its owner reported at release, else its own record's figures, else its side file's
@@ -332,7 +334,7 @@ internal static class HoldUsage
     internal static void FoldOnEnd(RunRecord r)
     {
         if (!r.Hold || !r.IsFinished || r.PeakMemMb > 0 || r.CpuSeconds > 0 || !File.Exists(SideFile(r.Id))) return;
-        if (ReadSide(r.Id) is not { } u) return;
+        if (ReadSide(r.Id, out _) is not { } u) return;
         r.PeakMemMb = u.PeakMemMb; r.PeakCores = u.PeakCores; r.CpuSeconds = u.CpuSeconds;
     }
 
@@ -344,6 +346,7 @@ internal static class HoldUsage
         // record can be saved more than once (a release that reports figures saves it again), and RecordJob files each run once
         // (a run files its own history as it ends: nothing of its side file goes there)
         if (r.Hold && (File.Exists(SideFile(r.Id)) || Capacity.RunsOnPeer(r))) History.RecordJob(r);
+        Look.SideChanged(r.Id);
         try { File.Delete(SideFile(r.Id)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 

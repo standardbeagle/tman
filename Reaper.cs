@@ -177,43 +177,13 @@ public static class Reaper
         }) == HoldEnd.Ended;
     }
 
-    /// <summary>Whether the run's own tman lives, asked now: what every step that ends a run, or waits for one to end, must know.</summary>
+    /// <summary>Whether the run's own tman lives, asked now: what every step that ends a run, or waits for one to end, must know. A reader of the line asks <see cref="Look.Alive"/>.</summary>
     internal static bool RunnerAlive(RunRecord r)
     {
         if (r.RunnerPid == Environment.ProcessId) return true;
         LifeCheckForTest.Value?.Invoke(r);
         return ProcUtil.Identify(r.RunnerPid, r.RunnerStartUtc, r.RunnerStartTicks) == ProcessIdentity.Mine;
     }
-
-    /// <summary>
-    /// <see cref="RunnerAlive"/> for code that only reads the line: within <see cref="OneLook"/> each run is asked about once, however many
-    /// of its readers want to know. A place in line asks about every run ahead of it, so a look at a line cost its square in process reads:
-    /// 60 waiting runs took `tman queue --json` 0.9 s, and three watches over a core for as long as they ran (2026-12-31). Outside a look it
-    /// asks now.
-    /// </summary>
-    internal static bool SeenAlive(RunRecord r)
-    {
-        if (t_look is not { } look) return RunnerAlive(r);
-        if (!look.TryGetValue(r.Id, out var alive)) look[r.Id] = alive = RunnerAlive(r);
-        return alive;
-    }
-
-    /// <summary>
-    /// One look at the runs, until disposed, on this thread: no await within it. A look within a look is part of the outer one.
-    /// </summary>
-    internal static Look OneLook()
-    {
-        if (t_look is not null) return default;
-        t_look = new(StringComparer.Ordinal);
-        return new Look(true);
-    }
-
-    internal readonly struct Look(bool mine) : IDisposable
-    {
-        public void Dispose() { if (mine) t_look = null; }
-    }
-
-    [ThreadStatic] static Dictionary<string, bool>? t_look;
 
     /// <summary>Told of every process asked about, for the tests that count them.</summary>
     internal static readonly AsyncLocal<Action<RunRecord>?> LifeCheckForTest = new();

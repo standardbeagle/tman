@@ -538,7 +538,7 @@ public static class Admission
 
     /// <summary>True when <paramref name="queue"/> has a live admitted exclusive run holding it.</summary>
     public static bool ExclusiveHeld(string queue, IEnumerable<RunRecord> all) =>
-        AdmittedRuns(queue, all).Any(r => r.Exclusive && Reaper.SeenAlive(r));
+        AdmittedRuns(queue, all).Any(r => r.Exclusive && Look.Alive(r));
 
     /// <summary>
     /// Waits for admission to <paramref name="queue"/> by cost: saves the record as queued, then
@@ -1232,7 +1232,7 @@ public static class Admission
     internal static (RunRecord Run, bool Reserved)? DrainingFor(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, DateTime now)
     {
         var line = LineOnly(all).Where(r => r.Queue == queue.Name && r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
-            && Reaper.SeenAlive(r)).ToList();
+            && Look.Alive(r)).ToList();
         var holder = ReservationHolder(queue.Name, line, now)?.Id;
         var first = line.Where(r => (r.Id == holder || PastBackfill(r, queue, now) && DrainsForRuns(r))
                 && KeepsPlaceAgainstRuns(r, queue, admitted, w => StartReachable(w, queue, admitted, outside), Fits))
@@ -1376,7 +1376,7 @@ public static class Admission
         var at = since < now - MaxLineSince ? now - MaxLineSince : since;
         var ahead = run.QueuedUtc!.Value - LineTime(run);
         var drains = all.Where(o => o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && o.Queue == queue.Name
-                                    && PastBackfill(o, queue, now) && Reaper.SeenAlive(o))
+                                    && PastBackfill(o, queue, now) && Look.Alive(o))
             .OrderBy(LineTime).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault();
         foreach (var kept in (RunRecord?[])[ReservationHolder(queue.Name, all, now), drains])
             if (kept is not null) keptLines = [.. keptLines, LineTime(kept)];
@@ -1453,7 +1453,7 @@ public static class Admission
         var left = slots - admitted.Sum(r => r.AdmittedSlots ?? 0) - cost.Slots;
         // in line order: a slot beside the older ones that come first is not owed to them
         foreach (var o in all.Where(o => o is { State: RunState.Queued, Hold: false } && o.Queue != queue.Name && Needs(o) > 0 && SlotTurn(o, queue, now)
-                                         && LineTime(o) < LineTime(candidate) && Reaper.SeenAlive(o)).OrderBy(o => LineTime(o)))
+                                         && LineTime(o) < LineTime(candidate) && Look.Alive(o)).OrderBy(o => LineTime(o)))
             if ((left -= Needs(o)) < 0) return o;
         return null;
     }
@@ -1534,7 +1534,7 @@ public static class Admission
         var at = now ?? Clock.UtcNow;
         return all
             .Where(o => o is { State: RunState.Queued, AdmittedUtc: null, Reserve: true, QueuedUtc: not null }
-                        && o.Queue == queue && !LapsedReserver(o, at) && Reaper.SeenAlive(o))
+                        && o.Queue == queue && !LapsedReserver(o, at) && Look.Alive(o))
             .OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)
             .FirstOrDefault();
     }
@@ -1719,6 +1719,9 @@ public static class Admission
         t_passSet = true;
         return new PassPriorityScope();
     }
+
+    /// <summary>The machine's priority as it is now, for a <see cref="Look"/>: read once, not for every place in line. Null, and nothing changed, where a pass has set it.</summary>
+    internal static IDisposable? KeepPriority() => t_passSet ? null : UsePassPriority(PriorityNow());
 
     sealed class PassPriorityScope : IDisposable
     {
@@ -2198,7 +2201,7 @@ public static class Admission
             o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
             && o.Queue == run.Queue
             && LineTime(o) is var at && (at < joined || (at == joined && string.CompareOrdinal(o.Id, run.Id) < 0))
-            && Reaper.SeenAlive(o)).ToList();
+            && Look.Alive(o)).ToList();
     }
 
     /// <summary>The slot key a named queue's gate is claimed under, machine-wide.</summary>
@@ -2220,7 +2223,7 @@ public static class Admission
             o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
             && o.Queue == queue
             && LineTime(o) is var at && (at < joined || (at == joined && string.CompareOrdinal(o.Id, run.Id) < 0))
-            && Reaper.SeenAlive(o));
+            && Look.Alive(o));
     }
 
     /// <summary>

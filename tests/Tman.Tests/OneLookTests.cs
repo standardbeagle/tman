@@ -61,7 +61,7 @@ public class OneLookTests : IDisposable
 
         asked = Asked();
         List<int?> together;
-        using (Reaper.OneLook()) together = [.. all.Select(r => Admission.Position(r, all))];
+        using (Look.Open()) together = [.. all.Select(r => Admission.Position(r, all))];
         Assert.InRange(asked(), 1, Waiting);
         Assert.Equal(apart, together);
         Assert.Equal(Enumerable.Range(1, Waiting).Select(i => (int?)i), together);
@@ -72,17 +72,57 @@ public class OneLookTests : IDisposable
     {
         var tman = Another();
         var r = Line(1, tman)[0];
-        using (Reaper.OneLook())
+        using (Look.Open())
         {
-            Assert.True(Reaper.SeenAlive(r));
+            Assert.True(Look.Alive(r));
             tman.Kill();
             tman.WaitForExit();
-            using (Reaper.OneLook()) Assert.True(Reaper.SeenAlive(r)); // the outer look's answer
-            Assert.True(Reaper.SeenAlive(r));                          // which the inner one's end leaves
+            using (Look.Open()) Assert.True(Look.Alive(r)); // the outer look's answer
+            Assert.True(Look.Alive(r));                          // which the inner one's end leaves
             Assert.False(Reaper.RunnerAlive(r));
         }
-        Assert.False(Reaper.SeenAlive(r));
-        using (Reaper.OneLook()) Assert.False(Reaper.SeenAlive(r));
+        Assert.False(Look.Alive(r));
+        using (Look.Open()) Assert.False(Look.Alive(r));
+    }
+
+    [Fact]
+    public void AHoldsFigures_AreReadOnceALook_AndAgainOnceItWroteThem()
+    {
+        Store.EnsureDirs();
+        void Used(int mb) => File.WriteAllText(Store.MarkerPath("hold-usage.h1.use"), $"{{\"peakMemMb\":{mb},\"peakCores\":1,\"cpuSeconds\":1}}");
+        Used(100);
+        using (Look.Open())
+        {
+            Assert.Equal(100, HoldUsage.ReadSide("h1")?.PeakMemMb);
+            Used(200);
+            Assert.Equal(100, HoldUsage.ReadSide("h1")?.PeakMemMb);
+            Assert.Equal(200, HoldUsage.ReadSide("h1", out _)?.PeakMemMb); // what writes it never goes by the look
+            Look.SideChanged("h1");
+            Assert.Equal(200, HoldUsage.ReadSide("h1")?.PeakMemMb);
+            Used(300);
+        }
+        Assert.Equal(300, HoldUsage.ReadSide("h1")?.PeakMemMb);
+    }
+
+    [Fact]
+    public void TheMachinesPriority_IsOneForALook_AndReadAgainAfterIt()
+    {
+        var r = new RunRecord
+        {
+            Id = "ci1", Command = "x", Args = [], State = RunState.Queued, Queue = "compile", QueuedUtc = DateTime.UtcNow,
+            Labels = new() { ["kind"] = "ci" },
+        };
+        void HeadStart(string minutes) => _home.WriteFile("tman.kdl",
+            $"queue \"compile\" {{\n    cores 1\n    mem 1g\n}}\npriority kind=\"ci\" head-start=\"{minutes}\"\n");
+        TimeSpan Ahead() => r.QueuedUtc!.Value - Admission.LineTime(r);
+        HeadStart("5m");
+        Assert.Equal(TimeSpan.FromMinutes(5), Ahead());
+        using (Look.Open())
+        {
+            HeadStart("7m");
+            Assert.Equal(TimeSpan.FromMinutes(5), Ahead());
+        }
+        Assert.Equal(TimeSpan.FromMinutes(7), Ahead());
     }
 
     [UnixTheory("starts sleep as another tman")]

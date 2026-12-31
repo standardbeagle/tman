@@ -182,7 +182,7 @@ public static class Watch
                     else events.Add(("removed", r));
                 }
 
-                using (Reaper.OneLook())
+                using (Look.Open())
                 {
                     // the line moves without its waiters' files changing, so every waiter's place is re-read
                     var all = seen.Values.Select(v => v.Record).OfType<RunRecord>().ToList();
@@ -307,7 +307,7 @@ public static class Watch
         {
             if (queueFilter is not null && declared.Name != queueFilter) continue;
             var q = Capacity.Effective(declared, surface);
-            var admitted = Admission.AdmittedRuns(q.Name, all).Where(r => r.Detached ? Reaper.SeenAlive(r) : true).ToList();
+            var admitted = Admission.AdmittedRuns(q.Name, all).Where(r => r.Detached ? Look.Alive(r) : true).ToList();
             var bookedCores = admitted.Sum(r => r.AdmittedCores ?? 0);
             var bookedMem = admitted.Sum(r => r.AdmittedMemMb ?? 0);
             var bookedSlots = admitted.Sum(r => r.AdmittedSlots ?? 0);

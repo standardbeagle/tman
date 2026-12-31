@@ -209,7 +209,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
     /// A waiter a pass may hold for its class: waiting, its runner alive, and not a hold of work already running (a pass admits that as
     /// its queue does, its work being there already).
     /// </summary>
-    internal static bool Judged(RunRecord r) => IsWaiting(r) && r is not { Hold: true, HeldRunning: true } && Reaper.SeenAlive(r);
+    internal static bool Judged(RunRecord r) => IsWaiting(r) && r is not { Hold: true, HeldRunning: true } && Look.Alive(r);
 
     /// <summary>
     /// The waiters <paramref name="all"/> holds for their classes now, in every queue: what each pass leaves out of the line it judges
