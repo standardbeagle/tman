@@ -684,8 +684,10 @@ sealed partial class TmanDriver : IAsyncDisposable
         string? last = null;
         while (DateTime.UtcNow < deadline)
         {
+            // Asked before the record is read: a hold's tman books and exits, and one that did both after the look at the records would pass for refused.
+            var exited = tman.HasExited;
             var rec = await RecordAsync(inst);
-            if (tman.HasExited && (machine != "Hold" || rec == null))
+            if (exited && (machine != "Hold" || rec == null))
             {
                 if (rec == null)
                 {

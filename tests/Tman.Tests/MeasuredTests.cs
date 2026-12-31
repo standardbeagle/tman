@@ -318,8 +318,31 @@ public sealed class MeasuredTests : IDisposable
     [Fact]
     public void AHold_MayStillTakeTheCoresItBooked_ANewOneAllOfThem()
     {
-        Assert.Equal(2, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromMinutes(1), hold: true), T0));
+        Assert.Equal(2, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromSeconds(59), hold: true), T0));
         Assert.Equal(0.5, Measured.ToComeCores(Admitted("h2", 2, 5120, TimeSpan.FromHours(2), hold: true), T0));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]   // booked before its work began: the one whose job runs in a container it never sees
+    public void AHoldPastItsFirstMinute_KeepsAQuarterOfItsUnusedCores_ButAllOfItsMemory(bool running)
+    {
+        var h = Admitted("h1", 4, 5120, TimeSpan.FromMinutes(1), hold: true);
+        h.HeldRunning = running;
+        Assert.Equal(1, Measured.ToComeCores(h, T0));
+        Assert.Equal(5120, Measured.ToComeMb(h, T0));
+        h.PeakCores = 2;
+        Assert.Equal(0.5, Measured.ToComeCores(h, T0));
+    }
+
+    [Fact]
+    public void HoldsWhoseWorkIsNotSeenInThem_DoNotKeepAnIdleMachineFromTheNextRun()
+    {
+        // build3, 2026-12-31: five holds of 4 cores with their jobs in containers, 8 of 32 cores busy, and a run of 4 waited for cores
+        var queue = new NamedQueue("q", Cores: 32, MemMb: 64_000, TimeSpan.FromHours(1), 1, 1024);
+        var holds = Enumerable.Range(1, 5).Select(i => Admitted($"h{i}", 4, 1024, TimeSpan.FromMinutes(5), hold: true)).ToList();
+        var room = Measured.RoomOf(queue, holds, Calm(), new Host.Usage(8, 8_000), 0.1, T0);
+        Assert.Equal((5d, 19d), (room.ToComeCores, room.FreeCores));
     }
 
     [Fact]
