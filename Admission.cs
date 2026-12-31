@@ -859,6 +859,7 @@ public static class Admission
             t_passWhy = "work already running";
             return SlotsFit(cost, costs.Sum(c => c.Slots), queue);
         }
+        if (SlotOwedTo(candidate, queue, cost, all, admitted, now) is not null) return false;
         // what the admitted runs book, outside load aside: past the budget only through the lone-run
         // rule, one starvation pass beside undrainable work, or a running hold, and while it is past
         // it no admission adds to it — however long a waiter has waited
@@ -1434,6 +1435,27 @@ public static class Admission
                 && slots - AdmittedRuns(wanted.Name, all).Sum(r => r.AdmittedSlots ?? 0) < wanted.Slots + need.Sum(Needs)) lose.AddRange(need);
         }
         return lose;
+    }
+
+    /// <summary>
+    /// The older run that nested <paramref name="candidate"/>, which books nothing but a slot of <paramref name="queue"/> (<see cref="NestedSlot"/>),
+    /// leaves the free slot to; null when it may take it. The older one stands in another queue's line and has waited past <c>backfill-until</c>.
+    /// Only until the nested run has itself waited the starvation bound: the older one may lack room that the nested run's own parent holds.
+    /// Meanwhile the older one's clock in its line runs (<see cref="RunRecord.AlsoFreeUtc"/>), so that line drains for it after three such waits at
+    /// most. Until this rule nested work took every slot that came free (2026-12-30: 84 minutes in wait, a slot free 8 times).
+    /// Model: tests/Statewalk/models/slot-turn-nested.kdl.
+    /// </summary>
+    internal static RunRecord? SlotOwedTo(RunRecord candidate, NamedQueue queue, AdmissionCost cost, IReadOnlyCollection<RunRecord> all,
+        IReadOnlyCollection<RunRecord> admitted, DateTime now)
+    {
+        if (!candidate.IsNested || candidate.Hold || cost.Slots == 0 || queue.Slots is not { } slots || InLine(candidate, now) >= StarvationBound) return null;
+        int Needs(RunRecord o) => o.AlsoQueues?.Where(q => q.Name == queue.Name).Sum(q => q.Slots) ?? 0;
+        var left = slots - admitted.Sum(r => r.AdmittedSlots ?? 0) - cost.Slots;
+        // in line order: a slot beside the older ones that come first is not owed to them
+        foreach (var o in all.Where(o => o is { State: RunState.Queued, Hold: false } && o.Queue != queue.Name && Needs(o) > 0 && SlotTurn(o, queue, now)
+                                         && LineTime(o) < LineTime(candidate) && Reaper.RunnerAlive(o)).OrderBy(o => LineTime(o)))
+            if ((left -= Needs(o)) < 0) return o;
+        return null;
     }
 
     /// <summary>

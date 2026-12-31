@@ -119,11 +119,12 @@ tier "models-hold" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
-  build "rm" "-rf" ".statewalk/features/hold-models-hold" ".statewalk/features/singleton-models-hold" ".statewalk/features/deadline-models-hold"
+  build "rm" "-rf" ".statewalk/features/hold-models-hold" ".statewalk/features/singleton-models-hold" ".statewalk/features/deadline-models-hold" ".statewalk/features/slot-turn-nested-models-hold"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   statewalk "gen" "tests/Statewalk/models/hold.kdl" "--out" ".statewalk/features/hold-models-hold"
   statewalk "gen" "tests/Statewalk/models/singleton.kdl" "--out" ".statewalk/features/singleton-models-hold"
   statewalk "gen" "tests/Statewalk/models/deadline.kdl" "--out" ".statewalk/features/deadline-models-hold"
+  statewalk "gen" "tests/Statewalk/models/slot-turn-nested.kdl" "--out" ".statewalk/features/slot-turn-nested-models-hold"
   statewalk "check" "tests/Statewalk/models/hold.kdl"
   statewalk "check" "tests/Statewalk/models/singleton.kdl"
   statewalk "check" "tests/Statewalk/models/deadline.kdl"
@@ -132,6 +133,8 @@ tier "models-hold" {
   build "sh" "tests/Statewalk/models/backfill-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/slot-turn.kdl"
   build "sh" "tests/Statewalk/models/slot-turn-unprotected.sh"
+  statewalk "check" "tests/Statewalk/models/slot-turn-nested.kdl"
+  build "sh" "tests/Statewalk/models/slot-turn-nested-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/hold-cores.kdl"
   build "sh" "tests/Statewalk/models/hold-cores-unprotected.sh"
   // fewest-cores.kdl is check-only too: the head's start at the fewest cores it may start at
@@ -154,6 +157,7 @@ tier "models-hold" {
   statewalk "run" "tests/Statewalk/models/hold.kdl" ".statewalk/features/hold-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/singleton.kdl" ".statewalk/features/singleton-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/deadline.kdl" ".statewalk/features/deadline-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/slot-turn-nested.kdl" ".statewalk/features/slot-turn-nested-models-hold" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "180" "--jobs" "2"
 }
 
 // The race models (tests/Statewalk/models/race-*.kdl, README "Race models"): several tman processes racing for one

@@ -96,6 +96,8 @@ sealed partial class TmanDriver : IAsyncDisposable
         // the admission model's: written at reset from the replayed host's numbers (Admission.cs)
         [AdmissionFixture] = "",
         [LaneFixture] = "",
+        // slot-turn-nested's: an older run needs q's room and pg's slot (SlotTurn.cs)
+        [NestedSlotFixture] = "queue \"q\" { cores 4; mem \"4g\"; }\nqueue \"pg\" { slots 1; }\n",
     };
 
     /// <summary>The seams each fixture switches off for the whole scenario (a file `&lt;point&gt;.off` in the seams directory).</summary>
@@ -104,6 +106,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         ["q-slots-1-driver-passes"] = ["arbiter.request"],
         [AdmissionFixture] = ["arbiter.request"],
         [LaneFixture] = ["arbiter.request"],
+        [NestedSlotFixture] = ["arbiter.request"],
     };
 
     // An absolute path (testwalk.kdl's tier env names it from {repo}): each scenario runs tman in its own work dir.
@@ -139,6 +142,8 @@ sealed partial class TmanDriver : IAsyncDisposable
             await File.WriteAllTextAsync(Path.Combine(_seams, point + ".off"), "");
         await File.WriteAllTextAsync(Path.Combine(_home, "tman.kdl"), config);
         _replay = null;
+        _nestedSlot = false;
+        if (fixture == NestedSlotFixture) return await ResetNestedSlotAsync();
         if (fixture is AdmissionFixture or LaneFixture) return await ResetAdmissionAsync(lane: fixture == LaneFixture);
         return Reply.Ok();
     }
@@ -199,6 +204,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         var machine = r.Machine!; var action = r.Action!; var inst = r.Instance!;
         var expect = r.Expect ?? [];
         if (await AdmissionStepAsync(machine, action, inst, expect) is { } admission) return admission;
+        if (await NestedSlotStepAsync(machine, action) is { } nested) return nested;
         if (await RaceStepAsync(machine, action, inst, expect) is { } raced) return raced;
         switch (action)
         {
@@ -733,6 +739,7 @@ sealed partial class TmanDriver : IAsyncDisposable
     public async Task<Reply> ObserveAsync(string machine, string inst)
     {
         if (await ObserveAdmissionAsync(machine, inst) is { } admission) return admission;
+        if (await ObserveNestedSlotAsync(machine) is { } nested) return nested;
         if (machine == "Queue")
         {
             var res = await TmanAsync(["queue", inst, "--json"]);
@@ -853,6 +860,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         foreach (var a in args) psi.ArgumentList.Add(a);
         Isolate(psi.Environment);
         if (log != null) psi.Environment["SW_LOG"] = log;
+        psi.Environment["SW_TMAN"] = _tman;
         if (_seams.Length > 0) psi.Environment["TMAN_SEAMS_DIR"] = _seams;
         var p = Process.Start(psi)!;
         p.StandardInput.Close();
