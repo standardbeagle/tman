@@ -82,7 +82,7 @@ public static class MachineMemory
 
     /// <summary>This surface's live admitted runs; settable for tests.</summary>
     internal static Func<IReadOnlyList<RunRecord>> OwnAdmitted = () =>
-        Store.LoadLive().Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
+        Look.Runs().Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
 
     /// <summary>The VM's configured memory, MB, on WSL; null elsewhere. Settable for tests.</summary>
     internal static Func<long?> MeasureVmSizeMb = () => KeptVmSize(VmSizeOfThisKernel);

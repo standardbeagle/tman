@@ -13,15 +13,17 @@ internal sealed class Look : IDisposable
 
     readonly Dictionary<string, bool> _lives = new(StringComparer.Ordinal);
     readonly Dictionary<string, RunRecord?> _sides = new(StringComparer.Ordinal);
+    IReadOnlyList<RunRecord>? _runs;
     IDisposable? _priority;
 
     Look() { }
 
     /// <summary>Opens a look, to be disposed; null, which `using` takes, within one that is open.</summary>
-    internal static Look? Open()
+    /// <param name="runs">The live records this look goes by, for a report, which changes none of them; a pass that admits leaves it out.</param>
+    internal static Look? Open(IReadOnlyList<RunRecord>? runs = null)
     {
         if (t_open is not null) return null;
-        t_open = new Look();
+        t_open = new Look { _runs = runs };
         t_open._priority = Admission.KeepPriority();
         return t_open;
     }
@@ -31,6 +33,9 @@ internal sealed class Look : IDisposable
         t_open = null;
         _priority?.Dispose();
     }
+
+    /// <summary>The live records the open look goes by; read now where it was given none, and outside a look.</summary>
+    internal static IReadOnlyList<RunRecord> Runs() => t_open?._runs ?? Store.LoadLive();
 
     /// <summary>Whether the run's own tman lives, as this look first saw it; asked now outside a look.</summary>
     internal static bool Alive(RunRecord r) => Once(t_open?._lives, r.Id, () => Reaper.RunnerAlive(r));

@@ -1300,7 +1300,7 @@ public static partial class Program
 
         Reaper.Sweep(Retention(), quiet: true);
         var all = Store.LoadLive();
-        using var look = Look.Open();
+        using var look = Look.Open(all);
         var now = DateTime.UtcNow;
         var surface = Capacity.Current();
         // A surface that shares its machine publishes its host's load here too, not only at an admission:
