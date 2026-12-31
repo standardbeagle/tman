@@ -81,16 +81,16 @@ public class ExpectedStartTests
     [Fact]
     public void ARunTheMachinesMemoryDoesNotHold_IsExpectedOnceTheBookingsLetItIn()
     {
-        var queue = new NamedQueue("q", 8, 65536, TimeSpan.FromHours(8), 1, 1024);
-        var running = Run("a", 6, 4096, p90Minutes: 10, admittedMinutes: 4);
+        var queue = new NamedQueue("q", 32, 8192, TimeSpan.FromHours(8), 1, 1024);
+        var running = Run("a", 6, 6144, p90Minutes: 10, admittedMinutes: 4);
         double? At(bool holds, params RunRecord[] admitted) =>
-            Measured.ExpectedStart(Room(8, 65536), Run("r", 4, 4096), [], admitted, queue, Now, (_, _) => holds) is { } at ? (at - Now).TotalMinutes : null;
+            Measured.ExpectedStart(Room(32, 65536), Run("r", 4, 4096), [], admitted, queue, Now, (_, _) => holds) is { } at ? (at - Now).TotalMinutes : null;
         Assert.Equal(0, At(true, running));
         Assert.Equal(6, At(false, running));
         Assert.Equal(0, At(false));                        // it books what there is
-        var stays = Run("h", 6, 4096, admittedMinutes: 4, hold: true);
+        var stays = Run("h", 6, 6144, admittedMinutes: 4, hold: true);
         Assert.Null(At(false, stays));
-        Assert.Null(Measured.ExpectedStart(Room(8, 65536), Run("r", 4, 4096), [], [stays], queue, Now, out var why, (_, _) => false));
+        Assert.Null(Measured.ExpectedStart(Room(32, 65536), Run("r", 4, 4096), [], [stays], queue, Now, out var why, (_, _) => false));
         Assert.Contains("this machine's memory does not hold it", why);
     }
 
