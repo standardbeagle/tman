@@ -40,7 +40,7 @@ public class OneLookTests : IDisposable
     {
         Id = $"{prefix}{i:0000}", Command = "/bin/sh", Args = [], State = RunState.Queued, Queue = "compile", Cwd = "/",
         QueuedUtc = DateTime.UtcNow.AddSeconds(i - n), StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow,
-        AdmittedCores = 1, AdmittedMemMb = 512, RunnerPid = tman.Id, RunnerStartUtc = tman.StartTime.ToUniversalTime(),
+        AdmittedCores = 1, AdmittedMemMb = 512, Arbitrated = true, RunnerPid = tman.Id, RunnerStartUtc = tman.StartTime.ToUniversalTime(),
     })];
 
     /// <summary>Counts the questions from here on, in this test and what it starts.</summary>
@@ -151,7 +151,7 @@ public class OneLookTests : IDisposable
         Store.Save(full);
         foreach (var r in Line(Waiting, tman)) Store.Save(r);
         var asked = Asked();
-        Arbiter.Pass("compile", null, TimeSpan.FromSeconds(5));
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("compile", null, TimeSpan.FromSeconds(5)));
         var count = asked();
         Assert.Equal(Enumerable.Range(1, Waiting).Select(i => (int?)i),
             Store.LoadLive().Where(r => r.State == RunState.Queued).OrderBy(r => r.Id, StringComparer.Ordinal).Select(r => r.Waiting?.Position));
