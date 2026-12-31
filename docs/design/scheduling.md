@@ -634,7 +634,7 @@ see the user's precedence below.
   oscillate. The user's own runs (origin user, F5) carry no penalty, whatever repository they are in.
   *Built first, smaller:* `fair-turns` places an agent's run 2 min behind its join time for each other run of that agent waiting or running in
   the queue, at most 10 min, stamped once when it joins (`TurnBackSeconds`). No clock, no hysteresis: the order of two waiters never changes. By agent, not
-  by repository; the label is the caller's word. The bound stays inside F2's 15 min, so INV-S4 holds as written. F2 itself is not built.
+  by repository: by the `session` label, else `agent`, which fleet-run fills with the run's own name; the label is the caller's word. The bound stays inside F2's 15 min, so INV-S4 holds as written. F2 itself is not built.
   *Built beside it:* `short-first "10m"` places a run that is over soon (`ShortHead`: a median of 3 min at most over three or more runs like it) that much ahead of
   its join time, by the same stamp. On one runner on 29 December 579 of 900 runs took under 3 min, used 16% of the core time and waited 40 h. Replayed on
   recorded days, short runs waited 7.2 → 5.2 h on that runner and 6.7 → 4.5 h on the next, runs over 10 min 1.6 → 2.0 and 3.3 → 3.3 h, CI 0.4 → 0.8 and 1.2 → 0.9 h; on

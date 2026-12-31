@@ -147,6 +147,20 @@ public class QueuePriorityTests : IDisposable
         Assert.Equal(TimeSpan.Zero, Admission.TurnBack(me, [OfAgent("o", 0, "b")]));
     }
 
+    [Fact]
+    public void AnAgentsRunsUnderNamesOfTheirOwn_AreCountedByItsSession()
+    {
+        static RunRecord Named(string name, string? session)
+        {
+            var r = OfAgent(name, 0, name);
+            if (session is not null) r.Labels!["session"] = session;
+            return r;
+        }
+        Assert.Equal(TimeSpan.FromMinutes(4), Admission.TurnBack(Named("n3", "s1"), [Named("n1", "s1"), Named("n2", "s1"), Named("n4", "s2"), Named("n5", null)]));
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(Named("s1", null), [Named("n1", "s1")]));   // an agent called as a session is not that session
+        Assert.Equal(TimeSpan.Zero, Admission.TurnBack(Named("n1", ""), [Named("n2", "")]));      // an empty session is none
+    }
+
     [Theory]
     [InlineData("a", "user", null, false)]   // the user's own
     [InlineData("a", "agent", "ci", false)]
