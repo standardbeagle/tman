@@ -203,10 +203,11 @@ public static class Measured
     /// <summary>
     /// Cores an admitted run may still add. A run in its first minute: its booking, less what it is seen to use, for the host's busy cores hold
     /// that already (a runner, 2026-12-25: a 6-core build using 5 read as 11 of 6 cores taken for its first minute). A hold, which is never sampled for its current
-    /// cores: what it booked over the most it was seen to use, in full in its first minute like a run, then a quarter — a quiet hold whose job
+    /// cores: what it booked over the most it was seen to use, half in its first minute, then a quarter — a quiet hold whose job
     /// has not started computing yet is not idle cores (beagle-ab, 2026-12-20: five holds booked 15 cores, counted none, and measured admission
     /// started work into a load of 32 on 12 cores). No more than that: the host's busy cores show what it takes, and a job in a container is
-    /// never seen in its hold (build3, 2026-12-31: such holds kept up to 20 cores, 8 of 32 were busy and runs waited 20 minutes). Cores can be
+    /// never seen in its hold (build3, 2026-12-31: such holds kept up to 20 cores, 8 of 32 were busy and runs waited 20 minutes). In 173 moments of that day with new
+    /// holds of 4 cores and more, the use of the next 5 minutes rose by 2 to 3 cores in the median. Cores can be
     /// shared for a moment, memory cannot: that stays kept in full until <see cref="HoldSettle"/>. Otherwise none: the host's busy cores show it.
     /// </summary>
     internal static double ToComeCores(RunRecord r, DateTime now)
@@ -216,7 +217,7 @@ public static class Measured
         if (r.Hold)
         {
             var rest = Math.Max(0, booked - HoldUsage.Reported(r).PeakCores);
-            return HoldUsage.IdleSince(r, now) is not null ? 0 : age >= Warmup || Settled(r, age) ? rest / 4 : rest;
+            return HoldUsage.IdleSince(r, now) is not null ? 0 : age >= Warmup || Settled(r, age) ? rest / 4 : rest / 2;
         }
         // one that was asked for its room comes back to its cores too
         if (KeptMb(r, now) > 0) return Math.Max(0, booked - (r.CurrentCores ?? 0));

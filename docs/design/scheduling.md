@@ -172,7 +172,7 @@ Every policy below applies one of these.
 | Promises (`Earliest`, `Keeps`) | booked figures (bookings and predictions), not measured room | a promise must hold even if measured use grows to the booking |
 | Memory booked | p90 peak × 1.1, latest peak as a floor; sizes: 5 clean runs' highest × 1.25 | `History.MemHeadroom`, `Sizing` |
 | Memory still to come for an admitted run | the rest-of-run p90 peak per tenth of its life (`restPeakMb`), less what runs of its key had used by the same tenth (§13 E5) | `Measured.ToComeMb` |
-| Cores still to come for an admitted run | its booking less what it uses, in its first minute only (reported as `startingCores`); then none, for the host's busy cores show it. A hold: its booking less the most it used, a quarter of that once settled | `Measured.ToComeCores` |
+| Cores still to come for an admitted run | its booking less what it uses, in its first minute only (reported as `startingCores`); then none, for the host's busy cores show it. A hold: half of its booking less the most it used in its first minute, then a quarter | `Measured.ToComeCores` |
 
 ### 1.7 Index: concern → policy → invariant → check
 

@@ -940,7 +940,7 @@ two such runs booked 3 GB, used 200 MB and held 5 GB of the room for their whole
 runners' recorded need curves: of the runs still going at 5 minutes, under 1% later needed more than 2.5 times what they had by
 then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it ends (`needAtChargeMb`, `k`, `chargedMb`,
 `finalNeedMb`, `outgrown`), so how often a run outgrows it is measured; `observe` logs those lines and charges the booking. A hold of running work is in use already: after ten minutes it may grow by a
-quarter of the memory it booked over what it was measured to use (a new hold, all of it). For cores that quarter counts from its second minute, whether its work
+quarter of the memory it booked over what it was measured to use (a new hold, all of it). For cores it is half in its first minute and that quarter from then on, whether its work
 runs yet or not: the machine's busy cores show the rest, also of a job in a container, which its hold does not see. A hold is measured by its
 owner's process tree, which does not show a job's containers; whoever booked it can report their memory in `~/.tman/hold-use/<hold id>.json`
 (`{"at": "<time>", "memNowMb": 2100}`, written to another name and renamed into place at least once a minute, removed after the job).
