@@ -13,8 +13,8 @@
 // Not modelled: a later run that gives up before its bound (the clock then runs for as long as it waited), a second slot.
 model "slot-turn-nested"
 fixture "one-slot-older-lacks-the-parents-room"
-actor "pass" role="pass"
-actor "work" role="work"
+// tman has no roles; what the work does by itself is an environment action.
+actor "tman" role="tman"
 
 machine "Room" {
     state "Taken" initial=#true observe="the later run's parent, and small runs after it, have the room the older run needs"
@@ -23,7 +23,7 @@ machine "Room" {
     action "comesFree" environment=#true description="a parent ends only once its own work has" {
         requires "later is Absent and old.aged >= 3"
         move from="Taken" to="Free"
-        roles "work"
+        roles "tman"
     }
 }
 
@@ -36,7 +36,7 @@ machine "Older" {
     action "starts" {
         requires "room is Free and not (later is Holds)"
         move from="Waits" to="Started"
-        roles "pass"
+        roles "tman"
     }
 }
 
@@ -49,28 +49,28 @@ machine "Later" {
     action "asks" environment=#true {
         requires "old is Waits and room is Taken and old.passed < 4"
         move from="Absent" to="Waits"
-        roles "work"
+        roles "tman"
     }
     action "leavesTheSlot" environment=#true description="the slot stays free, and the older run's clock runs" {
         requires "old is Waits and old.aged < 3"
         move from="Waits" to="WaitedItsBound"
-        roles "work"
+        roles "tman"
         add "old.aged" "1"
     }
     action "leavesTheSlotToTheDrain" environment=#true {
         requires "old is Waits and old.aged >= 3"
         move from="Waits" to="WaitedItsBound"
-        roles "work"
+        roles "tman"
     }
     action "takes" {
         requires "later is WaitedItsBound and old.passed < 4"
         move from="WaitedItsBound" to="Holds"
-        roles "pass"
+        roles "tman"
         add "old.passed" "1"
     }
     action "ends" environment=#true {
         move from="Holds" to="Absent"
-        roles "work"
+        roles "tman"
     }
 }
 

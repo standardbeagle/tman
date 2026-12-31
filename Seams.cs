@@ -16,7 +16,7 @@ namespace Tman;
 /// </para>
 /// <para>
 /// One more stand-in, for the admission model: <c>host.usage</c> in the same directory is what the host has in use
-/// (<see cref="ReplayHostUsage"/>).
+/// (<see cref="ReplayHostUsage"/>), and <c>clock.ahead</c> is how far the clock admission judges by runs ahead (<see cref="RunAhead"/>).
 /// </para>
 /// </summary>
 static class Seams
@@ -76,6 +76,23 @@ static class Seams
             return f.Length == 2 && double.TryParse(f[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cores)
                    && long.TryParse(f[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var mem)
                 ? new Host.Usage(cores, mem) : measured();
+        };
+    }
+
+    /// <summary>
+    /// The clock admission judges by (<see cref="Clock"/>), as many seconds ahead as <c>clock.ahead</c> in the seams directory says: a model whose
+    /// rule counts in minutes moves on in no time. Read each time, so all of the scenario's processes move together.
+    /// </summary>
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void RunAhead()
+    {
+        if (Dir is not { } dir) return;
+        var file = Path.Combine(dir, "clock.ahead");
+        var real = Clock.Source;
+        Clock.Source = () =>
+        {
+            try { return File.Exists(file) ? real().AddSeconds(int.Parse(File.ReadAllText(file), System.Globalization.CultureInfo.InvariantCulture)) : real(); }
+            catch (IOException) { return real(); }
         };
     }
 }
