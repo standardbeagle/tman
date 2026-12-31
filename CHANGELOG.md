@@ -100,8 +100,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
-- **A long line no longer costs its square.** Each place in line asked the system anew about every run ahead of it, so with 60 runs waiting `tman queue --json` took 0.9 s
-  and a `tman watch` a good part of a core. A look now asks once about each run, and a watch looks at most four times a second.
+- **A long line no longer costs its square.** Every place, charge and start estimate in a line asked the system anew about every run beside it. With 70 runs waiting,
+  one `tman queue --json` opened ten small files 5,640 times and the machine config 1,464 times. A look now reads each once, and a watch looks at most four times a second:
+  0.84 cores became 0.07 for a `tman watch` there, and 1.3 s became 0.6 s for `tman queue --json`.
 - **`expectedStartAt` knows the machine's own memory.** On a machine that Windows and WSL share, a run that waits for Windows' memory was said to start now, for as long as it waited: on one runner 50 minutes with 22 runs in
   line, and what compares machines by that time sent it more. It is now expected when the bookings let it in, or `expectedStartUnknown` says that the machine's memory does not hold it.
 - **Holds no longer keep cores from others that nobody uses.** With `measured`, a hold kept every core it had booked and not been seen to use for its first ten minutes, and one booked before its work began for as long as it
