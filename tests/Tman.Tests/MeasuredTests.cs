@@ -184,25 +184,29 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
-    public void AFreshRun_MayStillTakeItsWholeBooking()
+    public void AFreshRun_MayStillTakeAllTheMemoryItBooked_AndHalfTheCores()
     {
         var r = Admitted("a", 4, 6000, TimeSpan.FromSeconds(10), need: 500);
         Assert.Equal(5500, Measured.ToComeMb(r, T0));
-        Assert.Equal(4, Measured.ToComeCores(r, T0));
+        Assert.Equal(2, Measured.ToComeCores(r, T0));
     }
 
     [Fact]
-    public void AStartingRunsCores_AreCountedOnce_WhatItUsesAndTheRestOfItsBooking()
+    public void AStartingRunsCores_AreCountedOnce_WhatItUsesAndTheRestOfHalfItsBooking()
     {
         // a runner, 2026-12-25: a build booked 6 of 6 cores and using 5 read as -4.86 cores free
         var build = Admitted("a", 6, 5632, TimeSpan.FromSeconds(50), curCores: 5);
         var queue = new NamedQueue("q", Cores: 6, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
         var room = Measured.RoomOf(queue, [build], Calm(), new Host.Usage(5, 2000), 0.1, T0);
-        Assert.Equal((1d, 1d, 0d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        Assert.Equal((0d, 0d, 1d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        // one that uses less than half of what it booked may still come to the half
+        var slow = Admitted("d", 6, 5632, TimeSpan.FromSeconds(50), curCores: 2);
+        room = Measured.RoomOf(queue, [slow], Calm(), new Host.Usage(2, 2000), 0.1, T0);
+        Assert.Equal((1d, 1d, 3d), (room.ToComeCores, room.StartingCores, room.FreeCores));
         Assert.Contains("1 cores (1 for runs in their first minute)", room.Describe());
         // the host's sample is older than the run's: what it does not show yet is not free
         room = Measured.RoomOf(queue, [build], Calm(), new Host.Usage(2, 2000), 0.1, T0);
-        Assert.Equal((4d, 4d, 0d), (room.ToComeCores, room.StartingCores, room.FreeCores));
+        Assert.Equal((3d, 3d, 1d), (room.ToComeCores, room.StartingCores, room.FreeCores));
         // more than it booked is in the busy cores, and takes nothing off another run's booking
         var wide = Admitted("b", 2, 1000, TimeSpan.FromSeconds(50), curCores: 5);
         Assert.Equal(0, Measured.ToComeCores(wide, T0));
@@ -221,16 +225,16 @@ public sealed class MeasuredTests : IDisposable
         hold.Hold = true;   // never sampled for its cores: whatever stands there counts as nobody's
         var queue = new NamedQueue("q", Cores: 12, MemMb: 16 * 1024, TimeSpan.FromHours(1), 1, 1024);
         Measured.Room RoomAt(double busy) => Measured.RoomOf(queue, [settled, build, hold], Calm(), new Host.Usage(busy, 2000), 0.1, T0);
-        Assert.Equal((6d, 6d, 2d), (RoomAt(4).ToComeCores, RoomAt(4).StartingCores, RoomAt(4).FreeCores));
-        Assert.Equal((1d, 2d), (RoomAt(9).ToComeCores, RoomAt(9).FreeCores));
-        // the last 75 s had the build's five in them, so nothing is hidden there: 12 - 9 busy - 1 to come
+        Assert.Equal((5d, 5d, 3d), (RoomAt(4).ToComeCores, RoomAt(4).StartingCores, RoomAt(4).FreeCores));
+        Assert.Equal((0d, 3d), (RoomAt(9).ToComeCores, RoomAt(9).FreeCores));
+        // the last 75 s had the build's five in them, so nothing is hidden there: 12 - 9 busy
         var lately = new PressureState { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 9), new(T0, 9)] };
-        Assert.Equal(2, Measured.RoomOf(queue, [settled, build, hold], lately, new Host.Usage(4, 2000), 0.1, T0).LastingCores);
-        // nor does a starting run that uses more than it booked hide another's: 12 - 5 busy - 1 to come - 3 not shown
+        Assert.Equal(3, Measured.RoomOf(queue, [settled, build, hold], lately, new Host.Usage(4, 2000), 0.1, T0).LastingCores);
+        // nor does a starting run that uses more than it booked hide another's: 12 - 5 busy - 3 not shown
         var (wide, late) = (Admitted("w", 2, 1000, TimeSpan.FromSeconds(40), curCores: 5), Admitted("l", 4, 1000, TimeSpan.FromSeconds(15), curCores: 3));
-        Assert.Equal(3, Measured.RoomOf(queue, [wide, late], Calm(), new Host.Usage(5, 2000), 0.1, T0).FreeCores);
+        Assert.Equal(4, Measured.RoomOf(queue, [wide, late], Calm(), new Host.Usage(5, 2000), 0.1, T0).FreeCores);
         // a settled run that uses more than the host shows is not charged for it: only what is starting is
-        Assert.Equal(6, RoomAt(0).ToComeCores);
+        Assert.Equal(5, RoomAt(0).ToComeCores);
     }
 
     [Fact]
@@ -240,7 +244,7 @@ public sealed class MeasuredTests : IDisposable
         service.Service = true;
         Assert.Equal(0, Measured.ToComeCores(service, T0));
         (service.StartedUtc, service.Supervised) = (T0.AddSeconds(-20), new Supervised { Restart = ServiceKeeper.Always, Restarts = 1 });
-        Assert.Equal(3.5, Measured.ToComeCores(service, T0));
+        Assert.Equal(1.5, Measured.ToComeCores(service, T0));
     }
 
     [Fact]
@@ -312,27 +316,28 @@ public sealed class MeasuredTests : IDisposable
         var c = Admitted("h1", 2, 2640, TimeSpan.FromSeconds(5), hold: true);
         c.Labels = new SortedDictionary<string, string> { ["kind"] = "container" };
         Assert.Equal(660, Measured.ToComeMb(c, T0));
-        Assert.Equal(0.5, Measured.ToComeCores(c, T0));
+        Assert.Equal(0, Measured.ToComeCores(c, T0));
     }
 
     [Fact]
-    public void AHold_MayStillTakeTheCoresItBooked_ANewOneHalfOfThem()
+    public void AHold_MayStillTakeHalfTheCoresItBooked_InItsFirstMinuteOnly()
     {
         Assert.Equal(1, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromSeconds(59), hold: true), T0));
-        Assert.Equal(0.5, Measured.ToComeCores(Admitted("h2", 2, 5120, TimeSpan.FromHours(2), hold: true), T0));
+        Assert.Equal(0, Measured.ToComeCores(Admitted("h2", 2, 5120, TimeSpan.FromHours(2), hold: true), T0));
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]   // booked before its work began: the one whose job runs in a container it never sees
-    public void AHoldPastItsFirstMinute_KeepsAQuarterOfItsUnusedCores_ButAllOfItsMemory(bool running)
+    public void AHoldPastItsFirstMinute_KeepsNoUnusedCores_ButAllOfItsMemory(bool running)
     {
         var h = Admitted("h1", 4, 5120, TimeSpan.FromMinutes(1), hold: true);
         h.HeldRunning = running;
-        Assert.Equal(1, Measured.ToComeCores(h, T0));
+        Assert.Equal(0, Measured.ToComeCores(h, T0));
         Assert.Equal(5120, Measured.ToComeMb(h, T0));
-        h.PeakCores = 2;
-        Assert.Equal(0.5, Measured.ToComeCores(h, T0));
+        var young = Admitted("h2", 4, 5120, TimeSpan.FromSeconds(59), hold: true);
+        (young.HeldRunning, young.PeakCores) = (running, 2);
+        Assert.Equal(1, Measured.ToComeCores(young, T0));
     }
 
     [Fact]
@@ -342,7 +347,7 @@ public sealed class MeasuredTests : IDisposable
         var queue = new NamedQueue("q", Cores: 32, MemMb: 64_000, TimeSpan.FromHours(1), 1, 1024);
         var holds = Enumerable.Range(1, 5).Select(i => Admitted($"h{i}", 4, 1024, TimeSpan.FromMinutes(5), hold: true)).ToList();
         var room = Measured.RoomOf(queue, holds, Calm(), new Host.Usage(8, 8_000), 0.1, T0);
-        Assert.Equal((5d, 19d), (room.ToComeCores, room.FreeCores));
+        Assert.Equal((0d, 24d), (room.ToComeCores, room.FreeCores));
     }
 
     [Fact]
@@ -362,9 +367,9 @@ public sealed class MeasuredTests : IDisposable
         var room = Measured.RoomOf(Box, admitted, Calm(), new Host.Usage(3, 9000), 0.1, T0);
         Assert.Null(room.Closed);
         Assert.Equal(26 * 1024 - 9000 - 6000 - (long)(0.1 * 26 * 1024), room.FreeMemMb);
-        Assert.Equal(31 - 3 - 4, room.FreeCores);
+        Assert.Equal(31 - 3 - 2, room.FreeCores);
         Assert.True(room.Fits(new Admission.AdmissionCost(4, 4096)));
-        room.Take(new Admission.AdmissionCost(20, 4096));
+        room.Take(new Admission.AdmissionCost(22, 4096));
         Assert.False(room.Fits(new Admission.AdmissionCost(5, 1024)), "the pass takes from the room as it admits");
     }
 
