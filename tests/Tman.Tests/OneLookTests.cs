@@ -113,7 +113,7 @@ public class OneLookTests : IDisposable
             Labels = new() { ["kind"] = "ci" },
         };
         void HeadStart(string minutes) => _home.WriteFile("tman.kdl",
-            $"queue \"compile\" {{\n    cores 1\n    mem 1g\n}}\npriority kind=\"ci\" head-start=\"{minutes}\"\n");
+            $"queue \"compile\" {{\n    cores 1\n    mem 1g\n}}\npriority {{ kind \"ci\"; head-start \"{minutes}\" }}\n");
         TimeSpan Ahead() => r.QueuedUtc!.Value - Admission.LineTime(r);
         HeadStart("5m");
         Assert.Equal(TimeSpan.FromMinutes(5), Ahead());
@@ -144,12 +144,18 @@ public class OneLookTests : IDisposable
     public void APassOfTheArbiter_AsksAboutEachRunAFewTimes()
     {
         Store.EnsureDirs();
-        // more than the queue has, so that each stays in line and is given its reason
-        foreach (var r in Line(Waiting, Another())) { r.AdmittedCores = 1; r.AdmittedMemMb = 4096; Store.Save(r); }
+        var tman = Another();
+        // the queue is full, so each stays in line and is given its place
+        var full = Line(1, tman, "holds")[0];
+        (full.State, full.AdmittedUtc, full.Hold, full.OwnerPid) = (RunState.Running, DateTime.UtcNow, true, tman.Id);
+        Store.Save(full);
+        foreach (var r in Line(Waiting, tman)) Store.Save(r);
         var asked = Asked();
         Arbiter.Pass("compile", null, TimeSpan.FromSeconds(5));
-        Assert.Equal(Waiting, Store.LoadLive().Count(r => r is { State: RunState.Queued, AdmittedUtc: null }));
-        Assert.InRange(asked(), Waiting, 4 * Waiting);
+        var count = asked();
+        Assert.Equal(Enumerable.Range(1, Waiting).Select(i => (int?)i),
+            Store.LoadLive().Where(r => r.State == RunState.Queued).OrderBy(r => r.Id, StringComparer.Ordinal).Select(r => r.Waiting?.Position));
+        Assert.InRange(count, Waiting, 4 * Waiting);
     }
 
     sealed class Told : StringWriter
