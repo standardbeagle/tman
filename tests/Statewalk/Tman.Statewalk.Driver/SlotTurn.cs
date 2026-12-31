@@ -17,10 +17,11 @@ sealed partial class TmanDriver
     const int BoundSeconds = 300, StepSeconds = BoundSeconds + 1;
     /// <summary>How long a run may take to get somewhere; below the runner's --deadline for a whole step.</summary>
     static readonly TimeSpan BusyMachine = TimeSpan.FromSeconds(40);
-    /// <summary>The parent: starts the later run it is told to, in the background, until it is told to end.</summary>
+    /// <summary>The parent: starts the later run it is told to, in the background, until it is told to end.
+    /// It holds its pipe open: one opened anew for each line ends at once when the last writer has not hung up yet.</summary>
     const string ParentScript =
-        "while read c < \"$0\"; do case $c in nested*) \"$SW_TMAN\" run --max-parallel 16 --label sw=$c --queue q --cores 1 --also-queue pg --queue-timeout 12h -- " +
-        "sh -c 'read x < \"$0\"; exit \"$x\"' \"$PWD/$c.ctl\" </dev/null >\"$PWD/$c.log\" 2>&1 & ;; *) wait; exit \"$c\" ;; esac; done";
+        "exec 3<>\"$0\"; while read c <&3; do case $c in nested*) \"$SW_TMAN\" run --max-parallel 16 --label sw=$c --queue q --cores 1 --also-queue pg --queue-timeout 12h -- " +
+        "sh -c 'read x < \"$0\"; exit \"$x\"' \"$PWD/$c.ctl\" </dev/null >\"$PWD/$c.log\" 2>&1 3<&- & ;; *) wait; exit \"$c\" ;; esac; done";
 
     bool _nestedSlot;
     int _aheadSeconds, _laterRuns, _aged;
