@@ -316,9 +316,9 @@ public sealed class MeasuredTests : IDisposable
     }
 
     [Fact]
-    public void AHold_MayStillTakeTheCoresItBooked_ANewOneAllOfThem()
+    public void AHold_MayStillTakeTheCoresItBooked_ANewOneHalfOfThem()
     {
-        Assert.Equal(2, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromSeconds(59), hold: true), T0));
+        Assert.Equal(1, Measured.ToComeCores(Admitted("h1", 2, 5120, TimeSpan.FromSeconds(59), hold: true), T0));
         Assert.Equal(0.5, Measured.ToComeCores(Admitted("h2", 2, 5120, TimeSpan.FromHours(2), hold: true), T0));
     }
 

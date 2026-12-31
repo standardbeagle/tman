@@ -940,7 +940,7 @@ two such runs booked 3 GB, used 200 MB and held 5 GB of the room for their whole
 runners' recorded need curves: of the runs still going at 5 minutes, under 1% later needed more than 2.5 times what they had by
 then. Each run it charged logs a `young-charge` line to `measured.jsonl` when it ends (`needAtChargeMb`, `k`, `chargedMb`,
 `finalNeedMb`, `outgrown`), so how often a run outgrows it is measured; `observe` logs those lines and charges the booking. A hold of running work is in use already: after ten minutes it may grow by a
-quarter of the memory it booked over what it was measured to use (a new hold, all of it). For cores that quarter counts from its second minute, whether its work
+quarter of the memory it booked over what it was measured to use (a new hold, all of it). For cores it is half in its first minute and that quarter from then on, whether its work
 runs yet or not: the machine's busy cores show the rest, also of a job in a container, which its hold does not see. A hold is measured by its
 owner's process tree, which does not show a job's containers; whoever booked it can report their memory in `~/.tman/hold-use/<hold id>.json`
 (`{"at": "<time>", "memNowMb": 2100}`, written to another name and renamed into place at least once a minute, removed after the job).
@@ -981,7 +981,8 @@ short of and who holds the most of it, or which run ahead the queue is kept free
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
 on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside the
 waiters ahead of it, each run taken to last its p90 and a waiter with no history 5 minutes; null when nothing can be said,
-and `expectedStartUnknown` then says why (the hold, service or idle run without a known end, a closed or slowed machine, or load outside tman). Every absolute time in `tman queue --json`
+and `expectedStartUnknown` then says why (the hold, service or idle run without a known end, a closed or slowed machine, a machine
+whose own memory does not hold it, or load outside tman). Every absolute time in `tman queue --json`
 (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
 document carries `now`, this machine's clock: a placer comparing machines compares the seconds, never two clocks
 (docs/design/scheduling.md §11, N5).

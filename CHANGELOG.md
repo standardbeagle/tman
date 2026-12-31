@@ -100,9 +100,11 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`expectedStartAt` knows the machine's own memory.** On a machine that Windows and WSL share, a run that waits for Windows' memory was said to start now, for as long as it waited: on one runner 50 minutes with 22 runs in
+  line, and what compares machines by that time sent it more. It is now expected when the bookings let it in, or `expectedStartUnknown` says that the machine's memory does not hold it.
 - **Holds no longer keep cores from others that nobody uses.** With `measured`, a hold kept every core it had booked and not been seen to use for its first ten minutes, and one booked before its work began for as long as it
-  lived. A job in a container is never seen in its hold, so its cores counted twice: on one runner such holds kept up to 20 cores while 8 of 32 were busy, and runs waited 20 minutes. After its first minute a hold now
-  keeps a quarter of them. Memory is kept as before.
+  lived. A job in a container is never seen in its hold, so its cores counted twice: on one runner such holds kept up to 20 cores while 8 of 32 were busy, and runs waited 20 minutes. A hold now keeps half of them in its
+  first minute and a quarter from then on. Memory is kept as before.
 - **`tman watch` no longer ends when a run ends while it looks.** Any file error was taken for a reader that had gone away, and the watch ended with exit 0. A record gone since the listing is a run that ended; an error other than a closed pipe is reported.
 - **Cores that are free on average are free.** With `measured "on"`, a start past the booked cores had to fit what the busiest moment of the last 75 s left. Where many runs swing, that hid most of the free cores. It now has to fit their average, and what is free right now. `tman queue --json` says `busyLatelyCores` instead of `busiestCores`.
 - **What a run writes to a `/tmp` in memory counts in what the next one books.** Predictions knew only what its processes held: one that showed 8.3 GB took 13.9 GB from the machine. Where the kernel's figure for

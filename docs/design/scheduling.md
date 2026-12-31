@@ -172,7 +172,7 @@ Every policy below applies one of these.
 | Promises (`Earliest`, `Keeps`) | booked figures (bookings and predictions), not measured room | a promise must hold even if measured use grows to the booking |
 | Memory booked | p90 peak × 1.1, latest peak as a floor; sizes: 5 clean runs' highest × 1.25 | `History.MemHeadroom`, `Sizing` |
 | Memory still to come for an admitted run | the rest-of-run p90 peak per tenth of its life (`restPeakMb`), less what runs of its key had used by the same tenth (§13 E5) | `Measured.ToComeMb` |
-| Cores still to come for an admitted run | its booking less what it uses, in its first minute only (reported as `startingCores`); then none, for the host's busy cores show it. A hold: its booking less the most it used, a quarter of that once settled | `Measured.ToComeCores` |
+| Cores still to come for an admitted run | its booking less what it uses, in its first minute only (reported as `startingCores`); then none, for the host's busy cores show it. A hold: half of its booking less the most it used in its first minute, then a quarter | `Measured.ToComeCores` |
 
 ### 1.7 Index: concern → policy → invariant → check
 
@@ -1360,7 +1360,8 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 - **A10. A start by the measured room fits the machine itself, and leaves a waiting CI job its start** (concern: admission / overcommit, line order).
   Two parts, both for starts the bookings refuse and measured admission would allow. A start the bookings allow is judged as before, and so is `start-now`: what
   may pass a waiter there still goes by the measured room's own projection. A start held to fewer cores (I5) is judged by the same two doors: by the measured room,
-  with both parts of this rule, and otherwise by the bookings, without them. `tman queue` gives the pass's answer, except for its expected start, which does not know this memory.
+  with both parts of this rule, and otherwise by the bookings, without them. `tman queue` gives the pass's answer. Its expected start
+  counts on no more of this memory than there is now: a run that it does not hold is expected once the bookings let it in, or without a time.
   - *The machine's own memory.* The measured room is this kernel's. Where the machine has another surface (A7), its memory is not in it: a WSL VM that
     has 5 GB to spare says nothing of Windows, which may have none. So the start also has to fit what A7 calls free now, whether A7's account
     decides there or only watches (`observe`, the default). No fresh figure is no room, and nor is an account that could not be reckoned; that is stricter than A7, which lets work

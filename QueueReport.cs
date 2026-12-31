@@ -130,7 +130,7 @@ public static class QueueReport
         if (!admits && !refused && capsCpu && view.Decide(arrival, probe, fewerCores: true) is { Door: Door.FewerCores } fewer)
             capped = fewer.Cost.Cores;
         var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now).Where(w => w.Queue != queue.Name || line.Contains(w)),
-            admitted, queue, now, out var startUnknown);
+            admitted, queue, now, out var startUnknown, (c, ahead) => MachineMemory.HoldsUnbooked(c, account, known: true, ahead));
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
             room, byRoom && !refused, booked0 && !refused, mode, probeStart, capped,
@@ -345,7 +345,8 @@ public static class QueueReport
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
                     JsonReport.Time(w, "predictedStartAt", Admission.StartEta(withAhead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
                     string? startUnknown = null;
-                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, ahead, q.Admitted, q.Queue, now, out startUnknown) : null, now);
+                    JsonReport.Time(w, "expectedStartAt", q.Room is { } here ? Measured.ExpectedStart(here, r, ahead, q.Admitted, q.Queue, now, out startUnknown,
+                        (c, before) => MachineMemory.HoldsUnbooked(c, q.Machine, known: true, before)) : null, now);
                     JsonReport.String(w, "expectedStartUnknown", startUnknown);
                     JsonReport.Number(w, "predictedWallSeconds", r.Prediction?.MedianWallSeconds is > 0 ? r.Prediction.MedianWallSeconds : r.Prediction?.WallSeconds);
                     w.WriteNumber("priority", Admission.PriorityOf(r));

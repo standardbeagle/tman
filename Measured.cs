@@ -203,10 +203,11 @@ public static class Measured
     /// <summary>
     /// Cores an admitted run may still add. A run in its first minute: its booking, less what it is seen to use, for the host's busy cores hold
     /// that already (a runner, 2026-12-25: a 6-core build using 5 read as 11 of 6 cores taken for its first minute). A hold, which is never sampled for its current
-    /// cores: what it booked over the most it was seen to use, in full in its first minute like a run, then a quarter — a quiet hold whose job
+    /// cores: what it booked over the most it was seen to use, half in its first minute, then a quarter — a quiet hold whose job
     /// has not started computing yet is not idle cores (beagle-ab, 2026-12-20: five holds booked 15 cores, counted none, and measured admission
     /// started work into a load of 32 on 12 cores). No more than that: the host's busy cores show what it takes, and a job in a container is
-    /// never seen in its hold (build3, 2026-12-31: such holds kept up to 20 cores, 8 of 32 were busy and runs waited 20 minutes). Cores can be
+    /// never seen in its hold (build3, 2026-12-31: such holds kept up to 20 cores, 8 of 32 were busy and runs waited 20 minutes). In 173 moments of that day with new
+    /// holds of 4 cores and more, the use of the next 5 minutes rose by 2 to 3 cores in the median. Cores can be
     /// shared for a moment, memory cannot: that stays kept in full until <see cref="HoldSettle"/>. Otherwise none: the host's busy cores show it.
     /// </summary>
     internal static double ToComeCores(RunRecord r, DateTime now)
@@ -216,7 +217,7 @@ public static class Measured
         if (r.Hold)
         {
             var rest = Math.Max(0, booked - HoldUsage.Reported(r).PeakCores);
-            return HoldUsage.IdleSince(r, now) is not null ? 0 : age >= Warmup || Settled(r, age) ? rest / 4 : rest;
+            return HoldUsage.IdleSince(r, now) is not null ? 0 : age >= Warmup || Settled(r, age) ? rest / 4 : rest / 2;
         }
         // one that was asked for its room comes back to its cores too
         if (KeptMb(r, now) > 0) return Math.Max(0, booked - (r.CurrentCores ?? 0));
@@ -387,13 +388,17 @@ public static class Measured
     /// compares, an estimate and never a promise: the line's own rules decide who starts. An admitted run past its p90, or with no history, is expected
     /// to take its age again, a waiter with no history <see cref="UnknownWaiterTakes"/>. Null when the room is closed or a hold, a service or an idle run
     /// the starvation rule starts it beside stands in its way for good; a CI job's hold ends as its job has (<see cref="Admission.Projected"/>).
+    /// A start past the bookings also has to fit the memory the machine itself has free (A10), and nothing says when more of that comes back:
+    /// a run it does not hold is expected only once the bookings let it in.
     /// </summary>
-    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now) =>
-        ExpectedStart(room, run, ahead, admitted, queue, now, out _);
+    /// <param name="onTheMachine">Whether the machine's own free memory holds the run beside those ahead; null where the machine keeps no account.</param>
+    internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now,
+        Func<Admission.AdmissionCost, long, bool>? onTheMachine = null) =>
+        ExpectedStart(room, run, ahead, admitted, queue, now, out _, onTheMachine);
 
     /// <summary>The same, and why there is no time when there is none (<paramref name="unknown"/>, null beside a time): what stands in its way for good.</summary>
     internal static DateTime? ExpectedStart(Room room, RunRecord run, IEnumerable<RunRecord> ahead, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now,
-        out string? unknown)
+        out string? unknown, Func<Admission.AdmissionCost, long, bool>? onTheMachine = null)
     {
         unknown = room.Closed is { } closed ? $"nothing starts here now: {closed}" : null;
         if (unknown is not null) return null;
@@ -402,6 +407,7 @@ public static class Measured
         var ends = new List<(DateTime At, double Cores, long MemMb, RunRecord Run)>();
         var here = admitted.ToList();
         var standing = here.ToList();
+        var aheadMb = 0L;
         var pastIdle = Admission.StartsBesideIdle(run, here.Where(r => Admission.IdleRun(r, now) || !Admission.EndsFor(run, r, now)), queue);
         foreach (var r in here.Where(r => Admission.EndsFor(run, r, now) && !(pastIdle && Admission.IdleRun(r, now))))
             ends.Add((EndOf(r, now), (r.CurrentCores ?? 0) + ToComeCores(r, now), room.GivesBackMb(r, now), r));
@@ -410,6 +416,7 @@ public static class Measured
             var c = CandidateCost(w, Admission.CostOf(w));
             (cores, lasting, mem) = (cores - c.Cores, lasting - c.Cores, mem - room.MemOf(c));
             standing.Add(w);
+            aheadMb += Admission.CostOf(w).MemMb;
             if (!Admission.Projected(w)) continue;
             var takes = w.Prediction is { WallSeconds: > 0 } p ? TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)) : UnknownWaiterTakes;
             ends.Add((now + takes, c.Cores, room.MemOf(c), w));
@@ -418,7 +425,9 @@ public static class Measured
         // the bookings has no time to give, or a scheduler would prefer this machine to one that is free in three minutes
         var forgotten = room.Slowed ? DateTime.MaxValue : now + PressureState.Recent;
         DateTime? once = null;
-        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9;
+        var held = onTheMachine?.Invoke(Admission.CostOf(run), aheadMb) != false;
+        bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9 && (held || ByBookings());
+        bool ByBookings() => Admission.Fits(Admission.CostOf(run), standing.Select(r => Admission.ChargeFor(run, r)), queue);
         bool Lasts() => !PastTheCores(run, standing, queue) || need.Cores <= lasting + 1e-9;
         mem += room.OnlyNowMb;
         if (Fits() && Lasts()) return now;
@@ -439,6 +448,7 @@ public static class Measured
         string Unknown()
         {
             if (Fits()) return "the machine is slowed, and nobody knows for how long";
+            if (!held) return "this machine's memory does not hold it now, and nothing says when more comes free";
             foreach (var r in standing)
             {
                 var waits = !here.Contains(r);

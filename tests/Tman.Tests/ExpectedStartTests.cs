@@ -74,6 +74,35 @@ public class ExpectedStartTests
         Assert.Null(Minutes(closed, Run("r", 4, 4096), []));
     }
 
+    /// <summary>
+    /// A WSL runner said "starts now" of runs that waited 50 minutes for Windows' memory (2026-12-31), and a scheduler sent it more. Past the bookings such a
+    /// run has no start while the machine's own memory does not hold it, whatever this kernel's room says; by the bookings it starts as it does.
+    /// </summary>
+    [Fact]
+    public void ARunTheMachinesMemoryDoesNotHold_IsExpectedOnceTheBookingsLetItIn()
+    {
+        var queue = new NamedQueue("q", 32, 8192, TimeSpan.FromHours(8), 1, 1024);
+        var running = Run("a", 6, 6144, p90Minutes: 10, admittedMinutes: 4);
+        double? At(bool holds, params RunRecord[] admitted) =>
+            Measured.ExpectedStart(Room(32, 65536), Run("r", 4, 4096), [], admitted, queue, Now, (_, _) => holds) is { } at ? (at - Now).TotalMinutes : null;
+        Assert.Equal(0, At(true, running));
+        Assert.Equal(6, At(false, running));
+        Assert.Equal(0, At(false));                        // it books what there is
+        var stays = Run("h", 6, 6144, admittedMinutes: 4, hold: true);
+        Assert.Null(At(false, stays));
+        Assert.Null(Measured.ExpectedStart(Room(32, 65536), Run("r", 4, 4096), [], [stays], queue, Now, out var why, (_, _) => false));
+        Assert.Contains("this machine's memory does not hold it", why);
+    }
+
+    [Fact]
+    public void TheWaitersAhead_TakeTheMachinesMemoryFirst()
+    {
+        var asked = new List<(long, long)>();
+        Measured.ExpectedStart(Room(32, 65536), Run("r", 4, 4096), [Run("w1", 1, 1000), Run("w2", 1, 500)], [], new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now,
+            (c, before) => { asked.Add((c.MemMb, before)); return true; });
+        Assert.Equal([(4096, 1500)], asked);
+    }
+
     static string? Unknown(Measured.Room room, RunRecord[] ahead, params RunRecord[] admitted)
     {
         var at = Measured.ExpectedStart(room, Run("r", 4, 4096), ahead, admitted, new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now, out var unknown);
