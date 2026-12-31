@@ -64,7 +64,7 @@ public static class QueueReport
         var waiting = all
             .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
                         && (r.Queue == queue.Name || r.AlsoQueues?.Any(a => a.Name == queue.Name) == true)
-                        && Reaper.RunnerAlive(r))
+                        && Reaper.SeenAlive(r))
             .OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var booked = new Admission.AdmissionCost(
@@ -106,7 +106,7 @@ public static class QueueReport
         // the part of the margin a pass lends to the longest waiter there is no memory for (Arbiter.Pass): to a run that arrives when nobody waits so.
         // Who asks does not say what runs like it needed, so the answer holds for one whose need is known (Measured.NeedIsKnown)
         bool GivesWay(RunRecord r) => pressure is { KeepsOut: not null } && r is not { Hold: true, HeldRunning: true } && pressure.Reaches(r);
-        var lends = room.MayLend && !line.Any(w => w is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && w.Queue == queue.Name && Reaper.RunnerAlive(w)
+        var lends = room.MayLend && !line.Any(w => w is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && w.Queue == queue.Name && Reaper.SeenAlive(w)
             && GivesWay(w) && !room.HasMemoryFor(Measured.CandidateCost(w, Admission.CostOf(w))));
         if (lends && GivesWay(arrival)) room.Lend(probe);
         var noRoom = GivesWay(arrival) && pressure!.GrowthReserve is not null && !room.HasMemoryFor(probe)

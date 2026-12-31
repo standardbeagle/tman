@@ -1977,7 +1977,7 @@ moved), `admitted`, `exited`, `killed` (a kill, cancel or queue timeout; `run.en
 `removed` (a live record's file went without an ending seen), `budget` (a queue's effective budget or
 booked total moved), and `ready`, which follows the lines describing what was live when the watch
 began. It scans the store every 2 s, woken sooner by a filesystem watcher (a wake-up, not the source
-of truth: a missed event costs one interval), parses only files that changed, keeps one fingerprint
+of truth: a missed event costs one interval) but at most four times a second, parses only files that changed, keeps one fingerprint
 per record file, and reaps dead runners every 5 s as every tman command does. `--queue` and `--label`
 narrow the records; `--queue` also narrows the budget lines. A watch ends when its stdin pipe reaches
 EOF or its parent exits, so one a supervisor starts with a stdin pipe it never writes ends when that

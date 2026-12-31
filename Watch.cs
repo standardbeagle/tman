@@ -137,6 +137,7 @@ public static class Watch
             var parent = ParentPid();
             while (!ct.IsCancellationRequested)
             {
+                var began = Stopwatch.GetTimestamp();
                 // A watch whose parent died is reparented and would run on with no reader: it learns of
                 // a closed pipe only by writing, and an idle store gives it nothing to write. BeagleTerm's
                 // session server restarting left 6-8 such watchers per host (2026-12-06), each re-scanning
@@ -181,34 +182,37 @@ public static class Watch
                     else events.Add(("removed", r));
                 }
 
-                // the line moves without its waiters' files changing, so every waiter's place is re-read
-                var all = seen.Values.Select(v => v.Record).OfType<RunRecord>().ToList();
-                foreach (var s in seen.Values)
+                using (Reaper.OneLook())
                 {
-                    if (s.Record is not { } r) continue;
-                    var position = s.Phase == "waiting" ? Admission.Position(r, all) : null;
-                    var moved = position != s.Position;
-                    s.Position = position;
-                    if (moved && position is not null && Wanted(r) && !events.Any(e => e.Record.Id == r.Id))
-                        events.Add((r.Hold ? "hold-waiting" : "waiting", r));
-                }
-
-                foreach (var (evt, r) in events
-                             .OrderBy(e => e.Record.HeartbeatUtc)
-                             .ThenBy(e => e.Record.Id, StringComparer.Ordinal))
-                    Emit(JsonReport.Event(evt, r, all, ++rev));
-
-                if (first || Stopwatch.GetElapsedTime(lastBudget) >= BudgetInterval || events.Count > 0)
-                {
-                    if (!first && Stopwatch.GetElapsedTime(lastBudget) >= BudgetInterval)
+                    // the line moves without its waiters' files changing, so every waiter's place is re-read
+                    var all = seen.Values.Select(v => v.Record).OfType<RunRecord>().ToList();
+                    foreach (var s in seen.Values)
                     {
-                        // a reap saves the records it ends, which the next pass reports as changes
-                        try { Reaper.ReapOrphans(quiet: true); }
-                        catch (KnownError) { }
-                        HoldUsage.SampleLive();
+                        if (s.Record is not { } r) continue;
+                        var position = s.Phase == "waiting" ? Admission.Position(r, all) : null;
+                        var moved = position != s.Position;
+                        s.Position = position;
+                        if (moved && position is not null && Wanted(r) && !events.Any(e => e.Record.Id == r.Id))
+                            events.Add((r.Hold ? "hold-waiting" : "waiting", r));
                     }
-                    lastBudget = Stopwatch.GetTimestamp();
-                    foreach (var line in BudgetLines(queueFilter, all, budgets, () => ++rev)) Emit(line);
+
+                    foreach (var (evt, r) in events
+                                 .OrderBy(e => e.Record.HeartbeatUtc)
+                                 .ThenBy(e => e.Record.Id, StringComparer.Ordinal))
+                        Emit(JsonReport.Event(evt, r, all, ++rev));
+
+                    if (first || Stopwatch.GetElapsedTime(lastBudget) >= BudgetInterval || events.Count > 0)
+                    {
+                        if (!first && Stopwatch.GetElapsedTime(lastBudget) >= BudgetInterval)
+                        {
+                            // a reap saves the records it ends, which the next pass reports as changes
+                            try { Reaper.ReapOrphans(quiet: true); }
+                            catch (KnownError) { }
+                            HoldUsage.SampleLive();
+                        }
+                        lastBudget = Stopwatch.GetTimestamp();
+                        foreach (var line in BudgetLines(queueFilter, all, budgets, () => ++rev)) Emit(line);
+                    }
                 }
 
                 if (first)
@@ -224,8 +228,8 @@ public static class Watch
 
                 try { await wake.WaitAsync(ScanInterval, ct); }
                 catch (OperationCanceledException) { break; }
-                // coalesce a burst of writes into one pass
-                try { await Task.Delay(50, ct); }
+                // a burst of writes is one pass, and a line that never rests at most four a second: what changes meanwhile wakes the next one
+                try { await Task.Delay(Pause(Stopwatch.GetElapsedTime(began)), ct); }
                 catch (OperationCanceledException) { break; }
             }
         }
@@ -286,6 +290,12 @@ public static class Watch
         };
     }
 
+    /// <summary>How long a woken watch waits before its next pass, <paramref name="since"/> after the last one began.</summary>
+    internal static TimeSpan Pause(TimeSpan since) =>
+        since < PassInterval - Settle ? PassInterval - since : Settle;
+
+    static readonly TimeSpan PassInterval = TimeSpan.FromMilliseconds(250), Settle = TimeSpan.FromMilliseconds(50);
+
     /// <summary>A `budget` line for each queue whose effective budget or booked total moved since it was last said.</summary>
     static IEnumerable<string> BudgetLines(string? queueFilter, List<RunRecord> all, Dictionary<string, string> said, Func<long> nextRev)
     {
@@ -297,7 +307,7 @@ public static class Watch
         {
             if (queueFilter is not null && declared.Name != queueFilter) continue;
             var q = Capacity.Effective(declared, surface);
-            var admitted = Admission.AdmittedRuns(q.Name, all).Where(r => r.Detached ? Reaper.RunnerAlive(r) : true).ToList();
+            var admitted = Admission.AdmittedRuns(q.Name, all).Where(r => r.Detached ? Reaper.SeenAlive(r) : true).ToList();
             var bookedCores = admitted.Sum(r => r.AdmittedCores ?? 0);
             var bookedMem = admitted.Sum(r => r.AdmittedMemMb ?? 0);
             var bookedSlots = admitted.Sum(r => r.AdmittedSlots ?? 0);
