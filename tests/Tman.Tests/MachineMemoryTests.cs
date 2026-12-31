@@ -580,6 +580,20 @@ public sealed class MachineMemoryTests : IDisposable
     }
 
     [Theory]
+    [InlineData(4000, true)]
+    [InlineData(100, false)]
+    public void TheReportExpectsNoStartNow_OfWhatTheMachinesMemoryKeepsWaiting(long machineFreeMb, bool now)
+    {
+        var (head, _, _) = ALineBesideIdleCores(0.4, machineFreeMb);
+        using var json = System.Text.Json.JsonDocument.Parse(QueueReport.Json([Report()], new Dictionary<string, string>(), DateTime.UtcNow));
+        var said = json.RootElement.GetProperty("queues")[0].GetProperty("waiting").EnumerateArray().Single(w => w.GetProperty("id").GetString() == head.Id).GetProperty("expectedStartInSeconds");
+        Assert.Equal(now, said.ValueKind == System.Text.Json.JsonValueKind.Number && said.GetDouble() <= 1);
+        // and of a run that is only asked about: 2 cores and 900 MB, behind nobody
+        var alone = QueueReport.Take(Config.Queue("default"), [Store.Load("a001")!], 2, 900, DateTime.UtcNow, surface: Capacity.Current());
+        Assert.Equal(now, alone.ProbeStart is { } at && at <= DateTime.UtcNow);
+    }
+
+    [Theory]
     [InlineData(0.4, "needs 900MB of this machine's memory; ")]
     [InlineData(1.2, "short of cores: needs 2, 1.8 of 3 free; ")]
     public void ARunTheMachinesMemoryKeepsWaiting_IsToldSo(double busy, string starts)

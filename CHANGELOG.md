@@ -100,6 +100,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`expectedStartAt` knows the machine's own memory.** On a machine that Windows and WSL share, a run that waits for Windows' memory was said to start now, for as long as it waited: on one runner 50 minutes with 22 runs in
+  line, and what compares machines by that time sent it more. It is now expected when the bookings let it in, or `expectedStartUnknown` says that the machine's memory does not hold it.
 - **Holds no longer keep cores from others that nobody uses.** With `measured`, a hold kept every core it had booked and not been seen to use for its first ten minutes, and one booked before its work began for as long as it
   lived. A job in a container is never seen in its hold, so its cores counted twice: on one runner such holds kept up to 20 cores while 8 of 32 were busy, and runs waited 20 minutes. After its first minute a hold now
   keeps a quarter of them. Memory is kept as before.
