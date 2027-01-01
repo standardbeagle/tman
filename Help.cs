@@ -276,6 +276,8 @@ public static class Help
                                   slot budget still binds
               --reserve           drain the queue for the hold while it waits, as `tman run --reserve`
                                   does (not with --running, which waits for nothing)
+              --line-since TIME   the hold began to wait then, in another machine's line, as
+                                  `tman run --line-since`; not with --running
               --queue Q           the machine queue to hold in (default: "default")
               --label K=V         file the hold under scope K=V, as `tman run --label` does
               --wait              return once admitted, printing the hold's id; the hold stays

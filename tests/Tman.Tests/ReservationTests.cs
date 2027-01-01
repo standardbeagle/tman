@@ -824,6 +824,27 @@ public class ReservationTests : IDisposable
             Assert.Equal(Runner.ExitNotFound, await Program.Main(["run", "--line-since", since.ToString("o"), .. not, "--", "true"]));
     }
 
+    [UnixFact("a hold is owned by this process")]
+    public async Task AHold_TakesTheFlagToo_AndStandsBehindTheRunTheMachineIsKeptFor()
+    {
+        var since = DateTime.UtcNow - TimeSpan.FromMinutes(7);
+        var hold = new[] { "hold", "--wait", "--queue", "q", "--cores", "8", "--mem", "500m", "--queue-timeout", "1s", "--line-since", since.ToString("o") };
+        Occupy("admitted0001", cores: 8, memMb: 1000);
+        Wait("late00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(3));
+        await Program.Main(hold);
+        var waited = Store.LoadAll().Single(r => r.Name == "hold");
+        Assert.Null(waited.AdmittedUtc);
+        Assert.Equal(since, waited.QueuedUtc);
+        Assert.True(Admission.LineTime(waited) < Admission.LineTime(Store.Load("late00000001")!));
+
+        var kept = Wait("kept00000001", cores: 8, memMb: 500, joinedAgo: TimeSpan.FromMinutes(20));
+        await Program.Main([.. hold[..^1], (DateTime.UtcNow - TimeSpan.FromMinutes(40)).ToString("o")]);
+        var second = Store.LoadAll().Single(r => r.Name == "hold" && r.Id != waited.Id);
+        Assert.Equal(TimeSpan.FromMilliseconds(1), Admission.LineTime(second) - Admission.LineTime(kept));
+
+        Assert.Equal(Runner.ExitNotFound, await Program.Main(["hold", "--queue", "q", "--running", "--line-since", since.ToString("o")]));
+    }
+
     [Fact]
     public async Task ReserveWithNoQueue_IsRefused()
     {

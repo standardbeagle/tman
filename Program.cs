@@ -735,7 +735,7 @@ public static partial class Program
         if (argv.Length > 0 && argv[0] == "transfer") return HoldTransfer.Cmd(argv[1..]);
         const string usage =
             "usage: tman hold [--cores N] [--mem M] [--slots N] [--pid <pid>] [--queue <name>] [--also-queue <name>[=N]]... [--label k=v]... " +
-            "[--wait] [--queue-timeout T] [--json] [--reserve]";
+            "[--wait] [--queue-timeout T] [--json] [--reserve] [--line-since TIME]";
         var cliLabels = new SortedDictionary<string, string>(StringComparer.Ordinal);
         double? cores = null;
         long? memMb = null;
@@ -743,6 +743,7 @@ public static partial class Program
         string? queueName = null;
         TimeSpan? queueTimeout = null;
         bool wait = false, json = false, running = false, reserve = false;
+        DateTime? lineSince = null;
         var alsoRaw = new List<string>();
         for (var i = 0; i < argv.Length; i++)
         {
@@ -769,6 +770,7 @@ public static partial class Program
                 case "--json": json = true; break;
                 case "--running": running = true; break;
                 case "--reserve": reserve = true; break;
+                case "--line-since": lineSince = ParseLineSince(Next()); break;
                 case "--queue-timeout":
                     queueTimeout = Caps.With(new Caps(), "queue-timeout", Next(), "--queue-timeout").QueueTimeout;
                     break;
@@ -779,9 +781,11 @@ public static partial class Program
         if (json && !wait) throw new FormatException("--json reports the admission `--wait` returns on; give --wait with it");
         if (running && reserve)
             throw new FormatException("a hold of work already running is admitted at once and waits for nothing; --running and --reserve cannot both be given");
+        if (running && lineSince is not null)
+            throw new FormatException("a hold of work already running is admitted at once and has no place in line; --running and --line-since cannot both be given");
         var labels = Labels.ForNewRun(cliLabels);
 
-        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots, reserve: reserve, alsoRaw: alsoRaw)
+        var join = Join(queueName, queueTimeout, exclusive: false, slots: slots, reserve: reserve, alsoRaw: alsoRaw, lineSince: lineSince)
             ?? throw new FormatException("no machine queue to hold: declare one in the machine config, or pass --queue");
         // a cost not given is the queue's default — nothing, in a queue that only counts slots
         var cost = new Admission.AdmissionCost(cores ?? join.Queue.DefaultCores, memMb ?? join.Queue.DefaultMemMb, join.Slots, Capacity.OnPeerBy(labels));
@@ -894,7 +898,7 @@ public static partial class Program
             }
             Config.KeepLastGoodMachineConfig = true;
             var admitted = await Admission.ClaimAdmission(record, join.Queue, cost, join.Exclusive, cost.Cores, cost.MemMb, watching.Token, waiting,
-                reserve: join.Reserve, alsoQueues: join.Also);
+                reserve: join.Reserve, alsoQueues: join.Also, lineSince: join.LineSince);
             watching.Cancel();
             await watcher;
             if (!admitted)
