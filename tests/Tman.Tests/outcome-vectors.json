@@ -504,7 +504,7 @@
   "cancelledBy": null
  },
  {
-  "name": "tempfail 75",
+  "name": "exit 75 of the program",
   "input": {
    "endReason": "exit",
    "started": true,
@@ -513,12 +513,12 @@
    "hold": false,
    "testwalk": false
   },
-  "outcome": "infra-failed",
-  "cause": "tempfail",
+  "outcome": "failed-verdict",
+  "cause": "exit-75",
   "cancelledBy": null
  },
  {
-  "name": "timeout 124",
+  "name": "exit 124 of a timeout in the program",
   "input": {
    "endReason": "exit",
    "started": true,
@@ -527,12 +527,12 @@
    "hold": false,
    "testwalk": false
   },
-  "outcome": "infra-failed",
-  "cause": "timeout",
+  "outcome": "failed-verdict",
+  "cause": "exit-124",
   "cancelledBy": null
  },
  {
-  "name": "not executable 126",
+  "name": "exit 126 of the program",
   "input": {
    "endReason": "exit",
    "started": true,
@@ -541,12 +541,12 @@
    "hold": false,
    "testwalk": false
   },
-  "outcome": "infra-failed",
-  "cause": "tool-missing",
+  "outcome": "failed-verdict",
+  "cause": "exit-126",
   "cancelledBy": null
  },
  {
-  "name": "not found 127",
+  "name": "exit 127 of a script that misses a command",
   "input": {
    "endReason": "exit",
    "started": true,
@@ -555,8 +555,8 @@
    "hold": false,
    "testwalk": false
   },
-  "outcome": "infra-failed",
-  "cause": "tool-missing",
+  "outcome": "failed-verdict",
+  "cause": "exit-127",
   "cancelledBy": null
  },
  {
@@ -597,12 +597,12 @@
    "hold": false,
    "testwalk": false
   },
-  "outcome": "infra-failed",
+  "outcome": "unknown",
   "cause": "killed-sigkill",
   "cancelledBy": null
  },
  {
-  "name": "abort 134",
+  "name": "the program aborted (SIGABRT)",
   "input": {
    "endReason": "exit",
    "started": true,
@@ -611,8 +611,8 @@
    "hold": false,
    "testwalk": false
   },
-  "outcome": "unknown",
-  "cause": "signal-6",
+  "outcome": "failed-verdict",
+  "cause": "crashed",
   "cancelledBy": null
  },
  {
@@ -809,8 +809,8 @@
    "testwalk": false,
    "exitHint": "later"
   },
-  "outcome": "infra-failed",
-  "cause": "tempfail",
+  "outcome": "failed-verdict",
+  "cause": "exit-75",
   "cancelledBy": null
  },
  {
@@ -917,7 +917,7 @@
   "cancelledBy": null
  },
  {
-  "name": "a cull hint on exit 124 is timeout(1)'s",
+  "name": "a cull hint on exit 124 is the program's own",
   "input": {
    "endReason": "exit",
    "started": true,
@@ -927,8 +927,8 @@
    "testwalk": false,
    "exitHint": "limit-cpu"
   },
-  "outcome": "infra-failed",
-  "cause": "timeout",
+  "outcome": "failed-verdict",
+  "cause": "exit-124",
   "cancelledBy": null
  },
  {
@@ -943,6 +943,174 @@
   },
   "outcome": "failed-verdict",
   "cause": "crash-loop",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 75 of tman that gave up waiting",
+  "input": {
+   "endReason": "queue-timeout",
+   "started": false,
+   "exitCode": 75,
+   "killReason": "queue timeout waiting for queue 'default'",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "queue-timeout",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 124 of tman at max-time",
+  "input": {
+   "endReason": "max-time",
+   "started": true,
+   "exitCode": 124,
+   "killReason": "exceeded max-time 00:05:00",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-max-time",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 126 of tman at max-mem",
+  "input": {
+   "endReason": "mem",
+   "started": true,
+   "exitCode": 126,
+   "killReason": "tree memory 8450MB > max-mem 8192MB",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-mem",
+  "cancelledBy": null
+ },
+ {
+  "name": "exit 127 of tman that could not start the program",
+  "input": {
+   "endReason": "start-failed",
+   "started": false,
+   "exitCode": 127,
+   "killReason": "cannot start '/x/env': not found",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "tool-missing",
+  "cancelledBy": null
+ },
+ {
+  "name": "SIGABRT of a run tman ended for its silence",
+  "input": {
+   "endReason": "stall",
+   "started": true,
+   "exitCode": 134,
+   "killReason": "no output for 00:10:00",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-stall",
+  "cancelledBy": null
+ },
+ {
+  "name": "SIGKILL of the kernel for the memory limit",
+  "input": {
+   "endReason": "mem",
+   "started": true,
+   "exitCode": 137,
+   "killReason": "tree memory reached limit-mem 2G; the kernel ended the tree",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-mem",
+  "cancelledBy": null
+ },
+ {
+  "name": "the program crashed (SIGSEGV)",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 139,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "failed-verdict",
+  "cause": "crashed",
+  "cancelledBy": null
+ },
+ {
+  "name": "SIGSEGV of a run tman culled",
+  "input": {
+   "endReason": "culled",
+   "started": true,
+   "exitCode": 139,
+   "killReason": "culled: the machine ran short",
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "infra-failed",
+  "cause": "limit-culled",
+  "cancelledBy": null
+ },
+ {
+  "name": "testwalk itself crashed",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 139,
+   "killReason": null,
+   "hold": false,
+   "testwalk": true
+  },
+  "outcome": "failed-verdict",
+  "cause": "crashed",
+  "cancelledBy": null
+ },
+ {
+  "name": "SIGUSR1, which is no crash",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": 138,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "signal-10",
+  "cancelledBy": null
+ },
+ {
+  "name": "the program crashed on Windows (access violation)",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": -1073741819,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "failed-verdict",
+  "cause": "crashed",
+  "cancelledBy": null
+ },
+ {
+  "name": "a negative exit that is no crash",
+  "input": {
+   "endReason": "exit",
+   "started": true,
+   "exitCode": -5,
+   "killReason": null,
+   "hold": false,
+   "testwalk": false
+  },
+  "outcome": "unknown",
+  "cause": "exit--5",
   "cancelledBy": null
  }
 ]

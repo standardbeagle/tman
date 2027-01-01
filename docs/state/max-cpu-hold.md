@@ -224,7 +224,7 @@ machine Outer (instances outer)
   observable states:
     Waits [terminal]: the outer run waits for its command
     ByHint [terminal]: recorded by the hint: infra-failed / limit-cpu
-    ByExit [terminal]: recorded by the exit alone: 0, or 126 read as tool-missing
+    ByExit [terminal]: recorded by the exit alone: 0, or 126 as an exit of the program
   actions:
     recordsByHint (by tman): Runner.TakeExitHintFor: the word is fresh, from the run that ended this one
       moves: Waits -> ByHint

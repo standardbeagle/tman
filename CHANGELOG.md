@@ -93,6 +93,9 @@ below 1.0, behavior changes land in minor releases.
 
 ### Changed
 
+- **An exit code alone is no longer a fault of the machine.** The program, or a script around it, can return 75, 124, 126 or 127: each is now its verdict (`exit-75` ...). `infra-failed` takes proof: a limit or
+  stop of tman, the kernel's out-of-memory record, or a program that could not be started. A program that crashed (a crash signal, or a crash status on Windows) is a verdict with the cause `crashed`.
+  137 that tman did not cause is `unknown` / `killed-sigkill`. The causes `tempfail` and `timeout` are gone.
 - **A run no longer reads every process of the machine once a second (Linux).** Each `tman run` found its own processes by going through all of `/proc`, so
   a machine with many runs spent part of a core on it all the time, also with idle runs. It now walks down from the run's own process, where the kernel
   lists children; elsewhere it reads as before. What counts as part of a run is unchanged.
