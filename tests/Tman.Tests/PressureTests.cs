@@ -102,6 +102,16 @@ public class PressureTests : IDisposable
     }
 
     [Fact]
+    public void SwitchingMuch_IsOverOnceItIsUnderTwiceTheUsual_ThoughTheSideStaysBusyAndCrowded()
+    {
+        // usual is 2000; half of all ordinary load lies above it, so waiting for less than that would keep a busy side closed
+        var s = new Side(6).Run(60, queue: 16, switches: 9000, busy: 5);
+        Assert.True(s.Run(180, queue: 16, switches: 5000, busy: 5).Judge.Cpu);
+        Assert.True(s.Run(50, queue: 16, switches: 3000, busy: 5).Judge.Cpu);
+        Assert.False(s.Run(40, queue: 16, switches: 3000, busy: 5).Judge.Cpu);
+    }
+
+    [Fact]
     public void WindowsPageReads_AreComparedWithWhatIsUsualThere_AndNothingIsJudgedBeforeThatIsKnown()
     {
         Assert.True(new Side(8).Run(60, reads: 900).Judge.Memory);
