@@ -451,6 +451,7 @@ public static class Arbiter
         // live records only (Store.LoadLive): a pass runs on queue events for as long as anyone waits,
         // and finished runs are in the archive, where it never looks
         var all = Store.LoadLive();
+        using var look = Look.Open();
         var queue = live.Queue;
         var admitted = Admission.AdmittedRuns(queueName, all);
         // the budget admission judges by is the queue's cut to what this surface may book now: the
@@ -491,7 +492,7 @@ public static class Arbiter
 
         var line = all
             .Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
-                        && r.Queue == queueName && Reaper.RunnerAlive(r))
+                        && r.Queue == queueName && Look.Alive(r))
             .OrderBy(r => Admission.LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
         var any = false;

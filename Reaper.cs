@@ -177,9 +177,16 @@ public static class Reaper
         }) == HoldEnd.Ended;
     }
 
-    internal static bool RunnerAlive(RunRecord r) =>
-        r.RunnerPid == Environment.ProcessId
-        || ProcUtil.Identify(r.RunnerPid, r.RunnerStartUtc, r.RunnerStartTicks) == ProcessIdentity.Mine;
+    /// <summary>Whether the run's own tman lives, asked now: what every step that ends a run, or waits for one to end, must know. A reader of the line asks <see cref="Look.Alive"/>.</summary>
+    internal static bool RunnerAlive(RunRecord r)
+    {
+        if (r.RunnerPid == Environment.ProcessId) return true;
+        LifeCheckForTest.Value?.Invoke(r);
+        return ProcUtil.Identify(r.RunnerPid, r.RunnerStartUtc, r.RunnerStartTicks) == ProcessIdentity.Mine;
+    }
+
+    /// <summary>Told of every process asked about, for the tests that count them.</summary>
+    internal static readonly AsyncLocal<Action<RunRecord>?> LifeCheckForTest = new();
 
     /// <summary>
     /// Kills a run's tree and has it recorded as killed for <paramref name="reason"/>. The request is
