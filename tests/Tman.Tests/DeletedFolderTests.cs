@@ -23,7 +23,7 @@ public class DeletedFolderTests : IDisposable
 
     [Theory]
     [InlineData("run", "--", "true")]
-    [InlineData("hold", "--", "true")]
+    [InlineData("hold", "--cores", "1", "--mem", "1g")]
     [InlineData("init")]
     [InlineData("some-alias")]
     public async Task WhatNeedsTheFolder_EndsWithOneLineThatNamesTheCause(params string[] args)
