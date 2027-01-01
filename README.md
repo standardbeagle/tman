@@ -1873,12 +1873,12 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   opposed to what it means for the work. A run that executed and delivered a verdict is a success for
   the fleet: failing tests, a lint finding or a build error in the code are its result, not a fault.
   `passed` (exit 0, or a hold released); `failed-verdict` (the work's code failed: any other exit of
-  1-125 a program made on its own, or testwalk's 1 and 4); `infra-failed` (the fleet's fault: a queue
-  timeout, a hold too large for the machine, a cap, a lost or reaped run, a program that could not start or exited 126/127, 75
-  `EX_TEMPFAIL`, 124 `timeout`, 137 `SIGKILL`, or testwalk's 2, 3, 5, 6 and 7); `cancelled` (ended on
+  1-127 a program made on its own, a crash (`crashed`), or testwalk's 1 and 4); `infra-failed` (the fleet's fault: a queue
+  timeout, a hold too large for the machine, a cap, a lost or reaped run, a program that could not start,
+  or testwalk's 2, 3, 5, 6 and 7; an exit code alone never proves one, since the program can return any); `cancelled` (ended on
   purpose; `cancelledBy` says whose: `owner`, `system` — its caller or runner gone while it waited — or
   `relocated` — fleet-run moved or re-queued it, and the work goes on elsewhere); `unknown` (an exit
-  nobody read, or a signal that may be the code's or the harness's). `outcomeCause` is a short word for
+  nobody read, or a `SIGKILL` nobody owns to: `killed-sigkill`). `outcomeCause` is a short word for
   why (`tests-failed`, `queue-timeout`, `limit-mem`, `caller-gone`, `exit-1` …). Fleet health counts
   only `infra-failed` and `cancelled` by `system`. testwalk's codes apply when the run's program is
   testwalk (its command, or the command of the alias it ran). The rule is `Outcome.cs`, its contract
@@ -1890,7 +1890,7 @@ bumps it. Times are UTC ISO 8601; a field with nothing to say is `null`, never o
   waiting: that timeout is `cancelled` / `retrying` by `relocated`, and only the attempt the caller does
   not retry (no label) counts as `queue-timeout`. A program may write one word to the file
   `$TMAN_EXIT_HINT_FILE` names before it exits: `busy` before an exit 75 says the exit is a busy exit by
-  design (`cancelled` / `busy` by `owner`), not `tempfail`. tman reads the hint only for an exit the
+  design (`cancelled` / `busy` by `owner`), not the program's verdict. tman reads the hint only for an exit the
   program made, records it as `exitHint`, and removes the file. tman writes to that file itself when the
   run is a nested tman run ended by one of its own limits: `<cause>-<its id>` (`limit-cpu-…`,
   `limit-mem-…`, `limit-max-time-…`, `limit-stall-…`). The outer run takes the cause, on the exit that

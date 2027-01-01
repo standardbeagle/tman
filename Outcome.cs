@@ -7,11 +7,12 @@ namespace Tman;
 /// <list type="bullet">
 /// <item><c>passed</c>: exit 0, or a hold released.</item>
 /// <item><c>failed-verdict</c>: the code under test failed (a test, a lint, a build of the user's code). A fleet success.</item>
-/// <item><c>infra-failed</c>: the fleet's fault — a queue timeout, a cap, a lost run, a tool missing, a harness crash.</item>
+/// <item><c>infra-failed</c>: the fleet's fault — a queue timeout, a cap, a lost run, a program that could not be started. Proven by
+/// whoever caused or saw it, never by an exit code alone: the program, or a script around it, can return any.</item>
 /// <item><c>cancelled</c>: ended on purpose; <see cref="RunOutcome.CancelledBy"/> says whose: <c>owner</c>, <c>system</c>
 /// (its caller or runner gone while it waited — counted against the fleet), or <c>relocated</c> (moved or re-queued; the work
 /// goes on elsewhere, so neither a success nor a fault).</item>
-/// <item><c>unknown</c>: nothing proves which (an exit nobody read, a signal that may be the code's or the harness's).</item>
+/// <item><c>unknown</c>: nothing proves which (an exit nobody read, a SIGKILL nobody owns to).</item>
 /// </list>
 /// <para>
 /// <b>What the caller declares, and only that, refines it</b> — never a guess from timing:
@@ -23,7 +24,7 @@ namespace Tman;
 /// busy exit by design: <c>cancelled</c> / <c>busy</c> by its <c>owner</c>.</item>
 /// <item>an exit hint that names one of tman's own limit causes (<see cref="LimitHints"/>) on the exit tman gives for it (124, 125,
 /// 126): a nested tman run ended by that limit wrote it (<see cref="Runner.TellParentWhyItEnded"/>), so the outer run's outcome is
-/// <c>infra-failed</c> / that cause, not <c>tool-missing</c>.</item>
+/// <c>infra-failed</c> / that cause, not a verdict of the program.</item>
 /// <item>a release whose reason starts <c>no-room:</c> (the CI hook's give-up after its whole wait) is <c>infra-failed</c> /
 /// <c>no-room</c>: the fleet had no room, once per job.</item>
 /// </list>
@@ -86,7 +87,7 @@ public static class RunOutcome
         if (v is { Outcome: InfraFailed, Cause: "queue-timeout" }
             && labels?.GetValueOrDefault(QueueTimeoutLabel) == QueueTimeoutRetry)
             return new(Cancelled, "retrying", "relocated");
-        if (v is { Outcome: InfraFailed, Cause: "tempfail" } && exitCode == 75 && exitHint == BusyHint)
+        if (endReason == "exit" && exitCode == 75 && exitHint == BusyHint)
             return new(Cancelled, "busy", "owner");
         // the exit tman gives for each limit: a nested run's limit, passed up, on any other exit is not that limit's end
         if (endReason == "exit" && exitHint is { } h && LimitHints.Contains(h)
@@ -145,18 +146,35 @@ public static class RunOutcome
             if (testwalk && Testwalk.TryGetValue(c, out var tw)) return new(tw.Outcome, tw.Cause, null);
             switch (c)
             {
-                case 75: return new(InfraFailed, "tempfail", null);       // EX_TEMPFAIL: tman's own stop passed on, or "host busy, ran nothing"
-                case 124: return new(InfraFailed, "timeout", null);       // timeout(1)
-                case 126 or 127: return new(InfraFailed, "tool-missing", null);
-                case 130 or 143: return new(Cancelled, "interrupted", "owner");
-                case 137: return new(InfraFailed, "killed-sigkill", null); // the OOM killer, or a kill -9
+                case 130 or 143 or WindowsControlCExit: return new(Cancelled, "interrupted", "owner");
+                case 137: return new(Unknown, "killed-sigkill", null); // the kernel's out-of-memory kill of the run is a limit above
             }
-            if (c >= 128) return new(Unknown, $"signal-{c - 128}", null); // a crash may be the code's or the harness's
-            if (c < 0) return new(Unknown, $"exit-{c}", null);
+            if (IsCrash(c)) return new(FailedVerdict, "crashed", null);
+            if (c is >= 128 and <= 255) return new(Unknown, $"signal-{c - 128}", null);
+            if (c is < 0 or > 255) return new(Unknown, $"exit-{c}", null);
             return new(FailedVerdict, $"exit-{c}", null);
         }
         return new(Unknown, "unrecognised", null);
     }
+
+    /// <summary>Windows' STATUS_CONTROL_C_EXIT (0xC000013A as a signed exit code): Ctrl+C on a console program.</summary>
+    const int WindowsControlCExit = -1073741510;
+
+    /// <summary>
+    /// Whether an exit is one the system gives a program that crashed: 128 and SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGSEGV or
+    /// SIGSYS; on Windows the status of the exception nobody caught.
+    /// </summary>
+    static bool IsCrash(int exitCode) => exitCode is 132 or 133 or 134 or 135 or 136 or 139 or 159
+        || unchecked((uint)exitCode) is 0x80000003 // breakpoint
+            or 0xC0000005 // access violation
+            or 0xC0000006 // in-page error
+            or 0xC000001D // illegal instruction
+            or 0xC0000094 // integer division by zero
+            or 0xC00000FD // stack overflow
+            or 0xC0000374 // heap corruption
+            or 0xC0000409 // fail fast
+            or 0xE0434352 // an exception of .NET
+            or 0xE06D7363; // an exception of C++
 
     /// <summary>Whether the run's program is testwalk, whose exit codes say verdict from fault (an alias's command is the record's).</summary>
     public static bool IsTestwalk(RunRecord r) =>

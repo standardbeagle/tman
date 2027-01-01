@@ -82,6 +82,23 @@ public class OutcomeTests
         Assert.Equal(cause, r.OutcomeCause);
     }
 
+    /// <summary>A code the program and tman can both end with says nothing by itself: the vectors hold both, with different results.</summary>
+    [Theory]
+    [InlineData(75)]
+    [InlineData(124)]
+    [InlineData(126)]
+    [InlineData(127)]
+    [InlineData(134)]
+    [InlineData(137)]
+    [InlineData(139)]
+    public void TheVectors_HoldADisputedCode_FromTheProgram_AndFromTman(int code)
+    {
+        var of = Vectors().Select(v => JsonDocument.Parse((string)v[1]).RootElement)
+            .Where(v => v.GetProperty("input").GetProperty("exitCode") is { ValueKind: JsonValueKind.Number } x && x.GetInt32() == code).ToList();
+        Assert.Contains(of, v => Str(v.GetProperty("input"), "endReason") == "exit" && !v.GetProperty("input").TryGetProperty("exitHint", out _) && Str(v, "outcome") != "infra-failed");
+        Assert.Contains(of, v => Str(v.GetProperty("input"), "endReason") != "exit" && Str(v, "outcome") == "infra-failed");
+    }
+
     [Fact]
     public void AReleasedHold_Passed()
     {
@@ -179,11 +196,11 @@ public class OutcomeExitHintRunTests : IDisposable
     }
 
     [UnixFact("runs sh through the built tman")]
-    public async Task AnExit75WithNoHint_IsStillTempfail()
+    public async Task AnExit75WithNoHint_IsTheProgramsOwnVerdict()
     {
         var run = await OnlyRun("exit 75");
         Assert.Null(Str(run, "exitHint"));
-        Assert.Equal(("infra-failed", "tempfail"), (Str(run, "outcome"), Str(run, "outcomeCause")));
+        Assert.Equal(("failed-verdict", "exit-75"), (Str(run, "outcome"), Str(run, "outcomeCause")));
     }
 
     [UnixFact("runs sh through the built tman")]
@@ -191,7 +208,7 @@ public class OutcomeExitHintRunTests : IDisposable
     {
         var run = await OnlyRun("echo 'busy: the database is down' > \"$TMAN_EXIT_HINT_FILE\"; exit 75");
         Assert.Null(Str(run, "exitHint"));
-        Assert.Equal("tempfail", Str(run, "outcomeCause"));
+        Assert.Equal("exit-75", Str(run, "outcomeCause"));
         Assert.Contains("exit hint ignored: not one lower-case word", _lastErr);
         Assert.Empty(Directory.EnumerateFiles(_home.Path, "*.exit-hint", SearchOption.AllDirectories));
     }
