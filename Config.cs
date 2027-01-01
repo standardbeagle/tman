@@ -109,6 +109,12 @@ public sealed record NamedQueue(
     /// </summary>
     public TimeSpan? SlipBudget { get; init; }
 
+    /// <summary>
+    /// The machine's `scheduler { pass-cutoff "on" }`: past a draining waiter's cutoff (<see cref="Admission.StampCutoff"/>) a later run passes it only
+    /// by fitting beside it. Off, the cutoff only records.
+    /// </summary>
+    public bool CutoffActs { get; init; }
+
     /// <summary>The machine's `scheduler { promise-share }`: the share of this queue's memory or cores above which a run reserves without asking; null = none does (<see cref="Admission.ReservesBySize"/>).</summary>
     public double? PromiseShare { get; init; }
 
@@ -670,6 +676,8 @@ public static class Config
             foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { BackfillUntil = until };
         if (scheduler?.SlipBudget is { } slip)
             foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { SlipBudget = slip };
+        if (scheduler?.PassCutoff == true)
+            foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { CutoffActs = true };
         if (scheduler?.PromiseShare is { } share)
             foreach (var name in queues.Keys.ToList()) queues[name] = queues[name] with { PromiseShare = share };
         return new MachineConfig(queues, cgroup, reserve, physical, ceiling, scheduler, limits, priority, classes, errors);
@@ -723,6 +731,7 @@ public static class Config
     /// <param name="Floor">Nor while its memory in use, a minute from now, would not fit.</param>
     /// <param name="BackfillUntil">How long a waiting run that does not fit is passed by later runs that do.</param>
     /// <param name="SlipBudget">How long after the start first projected for a waiter past backfill-until later runs that pass it by ending first are recorded as over its cutoff.</param>
+    /// <param name="PassCutoff">`pass-cutoff "on"`: such runs wait instead (<see cref="NamedQueue.CutoffActs"/>).</param>
     /// <param name="PromiseShare">`promise-share 0.33`: a run whose own history needs more than this share of its queue's memory or cores holds
     /// the reservation without asking (<see cref="Admission.ReservesBySize"/>). Null (no line, or "off"): only `--reserve` does.</param>
     /// <param name="Measured">Waiters judged by the room the machine really has, not by what is booked (<see cref="Tman.Measured"/>).</param>
@@ -759,7 +768,7 @@ public static class Config
         Switch MachineMemory = Switch.Observe, bool MachineVmByUse = false, TimeSpan? SlipBudget = null,
         double? PromiseShare = null, Switch TakeBack = Switch.Observe, IReadOnlySet<string>? TakeBackRepos = null,
         bool TakeBackStops = false, bool TakeBackPauses = false, IReadOnlySet<string>? NeverCapped = null, double? GrowthReserve = null,
-        bool FairTurns = false, bool HoldCores = false, TimeSpan? ShortFirst = null);
+        bool FairTurns = false, bool HoldCores = false, TimeSpan? ShortFirst = null, bool PassCutoff = false);
 
     public static Switches MachineSwitches() => LoadMachine().Scheduler ?? new Switches();
 
@@ -782,9 +791,9 @@ public static class Config
         {
             if (!seen.Add(child.Name)) throw new FormatException($"{where}: {child.Name} is set twice");
             // another part of the scheduler, which a newer tman has
-            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "promise-share" or "measured" or "measured-margin" or "growth-reserve" or "light"
+            if (child.Name is not ("samples" or "pressure" or "floor" or "sizes" or "sizes-kinds" or "backfill-until" or "slip-budget" or "pass-cutoff" or "promise-share" or "measured" or "measured-margin" or "growth-reserve" or "light"
                     or "cpu-capped" or "cpu-capped-not" or "hold-cores" or "young-charge" or "young-charge-after" or "young-charge-k" or "machine-memory" or "machine-memory-vm" or "take-back" or "take-back-repos" or "fair-turns" or "short-first"))
-            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, promise-share, measured, measured-margin, growth-reserve, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back, take-back-repos, fair-turns and short-first"); continue; }
+            { Ignore(where, child.Name, "samples, pressure, floor, sizes, sizes-kinds, backfill-until, slip-budget, pass-cutoff, promise-share, measured, measured-margin, growth-reserve, light, cpu-capped, cpu-capped-not, young-charge, young-charge-after, young-charge-k, machine-memory, machine-memory-vm, take-back, take-back-repos, fair-turns and short-first"); continue; }
             if (child.Name == "light")
             {
                 // one or more program names, as a run's command names them (its file name): a typo must fail loudly, never let a path through
@@ -850,6 +859,11 @@ public static class Config
             if (child.Name == "hold-cores")
             {
                 switches = switches with { HoldCores = value switch { "on" => true, "off" => false, _ => throw new FormatException($"{where}: bad hold-cores \"{value}\": expected off or on") } };
+                continue;
+            }
+            if (child.Name == "pass-cutoff")
+            {
+                switches = switches with { PassCutoff = value switch { "on" => true, "off" => false, _ => throw new FormatException($"{where}: bad pass-cutoff \"{value}\": expected off or on") } };
                 continue;
             }
             if (child.Name == "fair-turns")

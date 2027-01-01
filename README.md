@@ -577,7 +577,8 @@ the queue drains for it. That time is the machine's to set, in `~/.tman/tman.kdl
 ```kdl
 scheduler {
     backfill-until "15m"   // the default; never less than the starvation bound, 5m
-    slip-budget "5m"       // the default; "off" sets no cutoff (it only records)
+    slip-budget "5m"       // the default; "off" sets no cutoff
+    pass-cutoff "off"      // the default: a cutoff only records; "on": later runs keep to it
 }
 ```
 
@@ -612,7 +613,8 @@ waiter with no reservation and no history on either side, the gap is filled as b
 
 Each such pass is judged on predictions, so many of them in a row can still move the large run's start. When
 it begins to drain it therefore gets a **cutoff**: its projected start plus `slip-budget`, set once (`cutoffSeconds` in `tman queue --json`,
-in seconds in line). The cutoff holds nothing back: `measured.jsonl` gets `pass-would-wait` when a run starts that would end after it, or that
+in seconds in line). With `pass-cutoff "on"` a later run passes from then on only if it leaves the room the waiting run needs; `measured.jsonl` gets
+`cutoff-held` when only that keeps a run waiting, and `cutoff-let-go` with `heldSeconds` when it no longer does. By default the cutoff holds nothing back: `measured.jsonl` gets `pass-would-wait` when a run starts that would end after it, or that
 would have waited if a CI job's hold drained for runs too, and `drainer-started` with how late the waiting run then starts.
 
 Every start that goes before an earlier waiter is recorded as `passed` in `measured.jsonl`, with that waiter (`behind`), how many were passed

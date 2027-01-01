@@ -322,7 +322,7 @@ Every policy below applies one of these.
   here, or the peer's) passes a CI hold as before, or that run, which the hold waits for, would never end (§8). Where the gates keep some runs out
   for memory, work whose `OuterId` is admitted here also passes a run that lacks memory, for as long as the outer run lives: several such runs, one
   after another, can keep a large one waiting that long.
-- **S2. A backfill cutoff per drainer.** (Recorded only: the next drainer is stamped, and nothing is held back by it, §17.1.) When a waiter that drains is the next to be drained for, tman stamps on its record its
+- **S2. A backfill cutoff per drainer.** (Recorded only by default: the next drainer is stamped, and nothing is held back by it, §17.1. `pass-cutoff "on"` makes it hold on one machine.) When a waiter that drains is the next to be drained for, tman stamps on its record its
   projected start `P0` (§1.6) and its cutoff `C = P0 + slip-budget`. If it has no projected start yet
   (S3's last case), both are stamped when it gets one. They are immutable and survive tman restarts
   (they are on the record). A move re-stamps them on the new machine, since a projection made on one

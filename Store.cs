@@ -583,6 +583,8 @@ public sealed class RunRecord
     /// pass (<see cref="Admission.StampCutoff"/>) and never moved; null while it has no projected start.
     /// </summary>
     public double? CutoffSeconds { get; set; }
+    /// <summary>Since when only another waiter's cutoff keeps this one waiting (`pass-cutoff "on"`); null while anything else does, or nothing.</summary>
+    public DateTime? CutoffHeldUtc { get; set; }
 
     /// <summary>
     /// How far behind the time it joined this run stands, because its agent had other runs here already (<see cref="Admission.TurnBack"/>);

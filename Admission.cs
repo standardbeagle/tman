@@ -1046,7 +1046,7 @@ public static class Admission
                         foreach (var d in drainers)
                         {
                             // where the cutoff holds (recorded only by default), from it on only a run that fits beside it passes, whatever its history says (S2)
-                            var inTime = ownWork || EndsByTheCutoff(candidate, d, now);
+                            var inTime = ownWork || EndsByTheCutoff(candidate, d, queue, now);
                             var endsFirst = inTime && BackfillEndsFirst(candidate, d, admitted, outside, queue, now) is true;
                             // beside it in cores and memory is not beside it when both need the last slot of another queue
                             if (!endsFirst && (losesSlot.Contains(d) || !KeepsTheHeadsStart(candidate, d, admitted, outside, queue, now, measuredStart))) return RefusedFor(d);
@@ -1199,7 +1199,7 @@ public static class Admission
     /// </summary>
     static bool StarvationWillStart(RunRecord waiter, List<RunRecord> beside, NamedQueue queue, DateTime now)
     {
-        if (!(ProjectsStarvation || Limits(PassLimits.Cutoff)) || waiter.Exclusive || !PastBackfill(waiter, queue, now)) return false;
+        if (!(ProjectsStarvation || CutoffActs(queue)) || waiter.Exclusive || !PastBackfill(waiter, queue, now)) return false;
         if (waiter.Hold) return beside.Count > 0 && JobHoldStartsBeside(waiter, beside, queue);
         if (queue.PeerBusy || OverBudget(waiter, beside, queue)) return false;
         if (!beside.All(r => Undrainable(r) || !waiter.Service && IdleRun(r, now))) return false;
@@ -1577,7 +1577,8 @@ public static class Admission
 
     /// <summary>
     /// The limits that hold a run back. None by default: in the replay of the recorded days neither made the longest wait shorter and both added
-    /// waiting (scheduling.md §17.1), so they only record whom they would have held (<see cref="HeldByLimits"/>). Set by the replay and by tests.
+    /// waiting (scheduling.md §17.1), so they only record whom they would have held (<see cref="HeldByLimits"/>). Set by the replay and by tests;
+    /// a machine turns the cutoff on for its queues by `pass-cutoff` (<see cref="NamedQueue.CutoffActs"/>).
     /// </summary>
     internal static PassLimits ActingLimits = PassLimits.None;
 
@@ -1588,6 +1589,17 @@ public static class Admission
     [ThreadStatic] static RunRecord? t_refusedFor;
 
     static bool Limits(PassLimits limit) => ((ActingLimits | t_limits) & limit) != 0;
+
+    /// <summary>Whether a cutoff holds later runs back in <paramref name="queue"/>: by its machine's `pass-cutoff "on"`, or in a judgement that asks.</summary>
+    static bool CutoffActs(NamedQueue queue) => queue.CutoffActs || Limits(PassLimits.Cutoff);
+
+    /// <summary>The drainer whose place refused the last candidate judged on this thread, and forgets it.</summary>
+    internal static RunRecord? TakeRefusedFor()
+    {
+        var d = t_refusedFor;
+        t_refusedFor = null;
+        return d;
+    }
 
     static bool RefusedFor(RunRecord drainer)
     {
@@ -1634,7 +1646,7 @@ public static class Admission
     /// Sets <paramref name="drainer"/>'s cutoff (<see cref="RunRecord.CutoffSeconds"/>) when it holds the queue back, has none yet and has a projected
     /// start; true when it did. Each pass by a run that ends first is judged by the drainer's start as projected then, and every overrun
     /// moves that start, so one such pass after another could go on without end. The cutoff does not move: where it holds
-    /// (<see cref="PassLimits.Cutoff"/>; recorded only by default), a later run passes from then on only by fitting beside it. The start is the one the passes keep: at the fewest cores it may start at
+    /// (`pass-cutoff "on"`, <see cref="NamedQueue.CutoffActs"/>; recorded only by default), a later run passes from then on only by fitting beside it. The start is the one the passes keep: at the fewest cores it may start at
     /// (<see cref="AtFewestCores"/>). A move to another machine is a new record there, and is stamped by its own projection.
     /// Models: tests/Statewalk/models/pass-cutoff.kdl.
     /// </summary>
@@ -1690,8 +1702,8 @@ public static class Admission
     /// Whether <paramref name="candidate"/>, started now, is predicted to have ended by <paramref name="drainer"/>'s cutoff; true where it has none.
     /// Its long end, as <see cref="BackfillEndsFirst"/> asks.
     /// </summary>
-    static bool EndsByTheCutoff(RunRecord candidate, RunRecord drainer, DateTime now) =>
-        !Limits(PassLimits.Cutoff) || drainer.CutoffSeconds is not { } cutoff
+    static bool EndsByTheCutoff(RunRecord candidate, RunRecord drainer, NamedQueue queue, DateTime now) =>
+        !CutoffActs(queue) || drainer.CutoffSeconds is not { } cutoff
         || candidate.Prediction is { WallSeconds: > 0 } p && p.WallSeconds * Stretch(candidate) <= cutoff - InLine(drainer, now).TotalSeconds;
 
     [ThreadStatic] static PassNote? t_passNote;

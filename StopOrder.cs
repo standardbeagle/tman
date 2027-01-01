@@ -83,7 +83,7 @@ static class StopOrder
         (r.CappedFromCores, r.CappedAtCores, r.OnLightLane) = (null, null, null);
         (r.AdmittedUtc, r.QueuedSeconds, r.Waiting, r.WaitingForOutside, r.MeasuredSinceUtc) = (null, null, null, null, null);
         // the cutoff goes with the projected start it was made from: it is stamped once, and this one would be long past
-        (r.Passed, r.ProjectedStartUtc, r.CutoffSeconds) = (null, null, null);
+        (r.Passed, r.ProjectedStartUtc, r.CutoffSeconds, r.CutoffHeldUtc) = (null, null, null, null);
         // a start-now was for the start it got, not for this one
         (r.StartNowUtc, r.StartNowBy, r.StartNowGranted) = (null, null, null);
         // nothing of the stopped command: no process, and no room it holds
