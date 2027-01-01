@@ -713,15 +713,22 @@ public static class Arbiter
             // hold everyone behind it, however small. It is left out there; judged with the kept room taken off it has its place as any
             // waiter that does not fit. One that drains the queue keeps its place in both: nothing says when the kept room comes back
             var ahead = kept.Count == 0 || keptOut.Count == 0 ? seen : seen.Where(o => o.Id == w.Id || !keptOut.Contains(o.Id)).ToList();
-            var view = new LineView(effective, seen, admitted, outside)
+            LineView ViewOf(NamedQueue here, NamedQueue past) => new(here, seen, admitted, outside)
             {
                 Room = judged, StartInRoom = startOf, FreeOnTheMachine = FreeOnTheMachine,
                 RoomAdmits = measuredMode == Config.Switch.On && !(givesWayHere && judged?.ClosedToGiving is not null),
-                Kept = kept.Count == 0 ? null : new(beyond, kept.Sum(k => k.Cores), c => MachineMemory.Block(c, beyond.Machine, machineTaken) is null, ahead),
+                Kept = kept.Count == 0 ? null : new(past, kept.Sum(k => k.Cores), c => MachineMemory.Block(c, past.Machine, machineTaken) is null, ahead),
             };
+            var view = ViewOf(effective, beyond);
             // past the line, or kept out before any room is asked for: nothing is left to decide
             var open = shut is null && alsoBlock is null && classBlock is null && memBlock is null && !noRoom;
-            var decision = !open || light || forced ? default : view.Decide(w, cost, fewerCores: !behindExclusive && capping != Config.Switch.Off);
+            var judgedByLine = open && !light && !forced;
+            _ = Admission.TakeRefusedFor();
+            var decision = !judgedByLine ? default : view.Decide(w, cost, fewerCores: !behindExclusive && capping != Config.Switch.Off);
+            // whom the cutoff alone keeps back (`pass-cutoff "on"`): refused here, and started by the same line without it
+            var cutoffHolder = judgedByLine && effective.CutoffActs && decision.Door == Door.None && Admission.TakeRefusedFor() is { CutoffSeconds: not null } keeper
+                && ViewOf(effective with { CutoffActs = false }, beyond with { CutoffActs = false }).Decide(w, cost, fewerCores: !behindExclusive && capping == Config.Switch.On).Door != Door.None
+                ? keeper : null;
             // the bookings keep it waiting and the room the machine really has would not: on, it starts; observing, it is logged once
             byMeasure = decision.Door == Door.Room;
             if (decision.RoomWould && shadow is not null)   // null: the room was open, but not to work that gives way
@@ -753,6 +760,22 @@ public static class Arbiter
                     if (w.Waiting?.WouldCap is null)
                         Measured.Log("would-cap", w, measuredMode, room, now, l => (l["grantedCores"], l["predictedCores"]) = (decision.Cost.Cores, cost.Cores));
                 }
+            }
+            if (cutoffHolder is not null && w.CutoffHeldUtc is null)
+            {
+                w.CutoffHeldUtc = now;
+                changed.Add(w);
+                Measured.Log("cutoff-held", w, measuredMode, room, now, l =>
+                {
+                    (l["behind"], l["behindName"], l["behindCutoffSeconds"]) = (cutoffHolder.Id, cutoffHolder.Name, cutoffHolder.CutoffSeconds);
+                    l["behindInLineSeconds"] = Math.Round(Admission.InLine(cutoffHolder, now).TotalSeconds, 1);
+                });
+            }
+            else if (cutoffHolder is null && w.CutoffHeldUtc is { } heldSince)
+            {
+                w.CutoffHeldUtc = null;
+                changed.Add(w);
+                Measured.Log("cutoff-let-go", w, measuredMode, room, now, l => (l["heldSeconds"], l["starts"]) = (Math.Round((now - heldSince).TotalSeconds, 1), admit));
             }
             var passWhy = forced ? "start-now" : light ? "a light run" : Admission.PassWhy;
             string? wouldMachine = null;
@@ -1091,7 +1114,7 @@ public static class Arbiter
         mine.WaitingForOutside = disk.WaitingForOutside;
         (mine.AlsoFreeUtc, mine.AlsoLineSeconds) = (disk.AlsoFreeUtc, disk.AlsoLineSeconds);
         mine.ReservedUtc = disk.ReservedUtc;
-        mine.CutoffSeconds = disk.CutoffSeconds;
+        (mine.CutoffSeconds, mine.CutoffHeldUtc) = (disk.CutoffSeconds, disk.CutoffHeldUtc);
         mine.Waiting = disk.Waiting;
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
         mine.Priority = disk.Priority;

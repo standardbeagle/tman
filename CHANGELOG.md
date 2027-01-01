@@ -20,6 +20,9 @@ below 1.0, behavior changes land in minor releases.
   counted in every checkout of the repository for a named run without labels.
 - **Runs that are over soon can stand further forward in line.** `scheduler { short-first "10m" }`, off by default: a run whose earlier runs took 3 minutes or less joins the line that much ahead. On one runner such runs were
   two thirds of all, used 16% of the core time and waited 40 hours in a day. A longer run is passed only by those that join within that time after it.
+- **A limit on how long later runs may go ahead of a waiting one.** `scheduler { pass-cutoff "on" }`, off by default: once a run that the queue drains for is past its cutoff, a later run starts
+  before it only if it leaves the room that run needs. Each pass by a run that ends first was sound when it was judged, and many of them in a row moved the start by over an hour.
+  `measured.jsonl` records whom only the cutoff keeps waiting, and for how long.
 - **Agents take turns in the line.** `scheduler { fair-turns "on" }`, off by default: each run an agent already has in the queue places its next one 2 minutes further back, 10 at most, so ten runs
   started at once no longer keep another agent's first behind all ten. An order, not a wait. Never for holds, CI or runs without `by=agent` and an `agent` label.
 - **With almost no memory left, a run is stopped at once to go on later,** without 2 minutes to give its room first. Over 96% in use, only with `take-back "stop"` or `"pause"`, and only a run that

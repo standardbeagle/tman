@@ -165,6 +165,63 @@ public sealed class PassLimitTests : IDisposable
         Assert.Null(Admission.HeldByLimits(() => Admits(later, all, admitted)));
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("pass-cutoff \"off\"", false)]
+    [InlineData("pass-cutoff \"on\"", true)]
+    public void PassCutoffOn_MakesTheCutoffHold_AndByDefaultItOnlyRecords(string setting, bool holds)
+    {
+        _home.WriteFile("tman.kdl", $"queue \"q\" {{ cores 8; mem \"16g\" }}\nscheduler {{ floor \"observe\"; {setting} }}\n");
+        var queue = global::Tman.Config.Queue("q");
+        var (d, later, all, admitted) = Line(20);
+        d.CutoffSeconds = 24 * 60;      // four minutes from now, and the later run takes five
+        Assert.Equal(!holds, Admits(later, all, admitted, queue));
+        d.CutoffSeconds = 40 * 60;
+        Assert.True(Admits(later, all, admitted, queue), "a run that ends before the cutoff was held back");
+        d.CutoffSeconds = 60;
+        var small = Rec("small0000001", 2, 1, wall: 300);
+        Assert.True(Admits(small, [.. all, small], admitted, queue), "a run that fits beside the drainer's start was held back");
+    }
+
+    [Fact]
+    public void PassCutoff_IsOnOrOff()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 8; mem \"16g\" }\nscheduler { pass-cutoff \"observe\" }\n");
+        Assert.Contains("pass-cutoff", Assert.Throws<FormatException>(() => global::Tman.Config.MachineQueues()).Message);
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
+    public void ARunOnlyTheCutoffKeepsWaiting_IsRecorded_OnceWhenItBeginsAndOnceWhenItEnds()
+    {
+        _home.WriteFile("tman.kdl", "queue \"q\" { cores 8; mem \"16g\" }\nscheduler { pressure \"observe\"; floor \"observe\"; pass-cutoff \"on\" }\n");
+        var (d, later, all, _) = Line(20);
+        var tooBig = Rec("toobig000001", 7, 1, wall: 300);      // it does not fit beside the running 5 cores: the cutoff is not what holds it
+        d.CutoffSeconds = 60;
+        foreach (var r in (RunRecord[])[.. all, tooBig]) Store.Save(r);
+        Quiet();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.Null(Store.Load(later.Id)!.AdmittedUtc);
+        Assert.NotNull(Store.Load(later.Id)!.CutoffHeldUtc);
+        Store.TouchQueue(Admission.QueueKey("q"));
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        var held = JsonNode.Parse(Lines("cutoff-held").Single())!;
+        Assert.Equal((later.Id, d.Id), ((string?)held["run"], (string?)held["behind"]));
+        Assert.Empty(Lines("cutoff-let-go"));
+
+        var gone = Store.Load(d.Id)!;
+        gone.State = RunState.Killed;
+        Store.Save(gone);
+        var waited = Store.Load(later.Id)!;
+        waited.CutoffHeldUtc = DateTime.UtcNow.AddSeconds(-90);
+        Store.Save(waited);
+        Store.TouchQueue(Admission.QueueKey("q"));
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        Assert.NotNull(Store.Load(later.Id)!.AdmittedUtc);
+        var freed = JsonNode.Parse(Lines("cutoff-let-go").Single())!;
+        Assert.Equal((later.Id, true), ((string?)freed["run"], (bool)freed["starts"]!));
+        Assert.InRange((double)freed["heldSeconds"]!, 90, 120);
+    }
+
     [Fact]
     public void PastTheCutoff_ARunThatFitsBesideTheDrainersStart_StillPasses()
     {
