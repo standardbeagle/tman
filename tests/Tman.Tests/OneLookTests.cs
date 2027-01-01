@@ -86,6 +86,19 @@ public class OneLookTests : IDisposable
     }
 
     [Fact]
+    public void AReportGoesByTheRecordsItRead_WhileAPassReadsThemAnew()
+    {
+        Store.EnsureDirs();
+        var read = new RunRecord
+        {
+            Id = "read00000000", Command = "x", Args = [], State = RunState.Running, Queue = "compile", AdmittedUtc = DateTime.UtcNow,
+        };
+        using (Look.Open([read])) Assert.Same(read, Assert.Single(MachineMemory.OwnAdmitted()));
+        using (Look.Open()) Assert.Empty(MachineMemory.OwnAdmitted());
+        Assert.Empty(MachineMemory.OwnAdmitted());
+    }
+
+    [Fact]
     public void AHoldsFigures_AreReadOnceALook_AndAgainOnceItWroteThem()
     {
         Store.EnsureDirs();

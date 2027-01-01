@@ -92,6 +92,19 @@ public sealed class MachineMemoryTests : IDisposable
     // ---- the fault
 
     [Fact]
+    public void TheVmsSize_IsCountedOnceAMinute()
+    {
+        var counts = 0;
+        MachineMemory.ForgetVmSizeForTest();
+        try
+        {
+            for (var i = 0; i < 3; i++) Assert.Equal(48_000, MachineMemory.KeptVmSize(() => { counts++; return 48_000; }));
+            Assert.Equal(1, counts);
+        }
+        finally { MachineMemory.ForgetVmSizeForTest(); }
+    }
+
+    [Fact]
     public void ASecondWindowsJob_StartsOnTheMachinesMemory_NotOnTheVMs()
     {
         WindowsSays(freeMb: 20 * Gb);

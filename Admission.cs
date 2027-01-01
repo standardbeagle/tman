@@ -1750,7 +1750,8 @@ public static class Admission
     /// How far behind its join time <paramref name="run"/> is placed so that agents take turns (`fair-turns "on"`): <see cref="TurnStep"/> for
     /// each other run its agent has waiting or running in this queue, at most <see cref="MaxTurnBack"/>. An agent that starts ten runs at once
     /// no longer keeps the next agent's first behind all ten. It is an order, not a wait: with room for all of them nobody waits for it, and a
-    /// run is passed only by those that join within the bound after it. Only for runs labelled `by=agent` with an `agent`; never a hold, CI's
+    /// run is passed only by those that join within the bound after it. Only for runs labelled `by=agent`, by their `session`, else their `agent`
+    /// (fleet-run gives each run its own name there: by it alone no run was ever an agent's second); never a hold, CI's
     /// or the user's own. The label is the caller's word: this keeps order among agents that mean well and is no protection from one that does not.
     /// </summary>
     internal static TimeSpan TurnBack(RunRecord run, IEnumerable<RunRecord> all)
@@ -1762,7 +1763,9 @@ public static class Admission
 
     static string? TurnOwner(RunRecord r) =>
         !r.Hold && !r.IsNested && r.Labels is { } l && l.TryGetValue("by", out var by) && by == "agent" && !(l.TryGetValue("kind", out var kind) && kind == "ci")
-            && l.TryGetValue("agent", out var agent) && agent.Length > 0 ? agent : null;
+            ? l.GetValueOrDefault("session") is { Length: > 0 } session ? "session " + session
+                : l.GetValueOrDefault("agent") is { Length: > 0 } agent ? "agent " + agent : null
+            : null;
 
     /// <summary>How long a run may be expected to take and still stand further forward in line (`short-first`).</summary>
     internal static readonly TimeSpan ShortRun = TimeSpan.FromMinutes(3);

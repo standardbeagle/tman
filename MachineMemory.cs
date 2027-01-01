@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
@@ -81,16 +82,32 @@ public static class MachineMemory
 
     /// <summary>This surface's live admitted runs; settable for tests.</summary>
     internal static Func<IReadOnlyList<RunRecord>> OwnAdmitted = () =>
-        Store.LoadLive().Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
+        Look.Runs().Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
 
     /// <summary>The VM's configured memory, MB, on WSL; null elsewhere. Settable for tests.</summary>
-    internal static Func<long?> MeasureVmSizeMb = VmSizeOfThisKernel;
+    internal static Func<long?> MeasureVmSizeMb = () => KeptVmSize(VmSizeOfThisKernel);
 
     /// <summary>On Windows, total and free physical memory now; null elsewhere. Settable for tests.</summary>
     internal static Func<(long TotalMb, long FreeMb)?> MeasureWindowsMemory = Host.WindowsMemory;
 
     /// <summary>Whether this process runs on the Windows surface; settable for tests, which run on either.</summary>
     internal static Func<bool> OnWindows = OperatingSystem.IsWindows;
+
+    /// <summary>
+    /// The VM's size as counted at most a minute ago by this process: the count opens a file for each 128 MB, 385 of them on a VM of 48 GB, and
+    /// one look at the queues asked for it twice.
+    /// </summary>
+    internal static long? KeptVmSize(Func<long?> count)
+    {
+        if (s_vmSize is { } kept && Stopwatch.GetElapsedTime(kept.At) < TimeSpan.FromMinutes(1)) return kept.Mb;
+        var mb = count();
+        s_vmSize = new VmSize(mb, Stopwatch.GetTimestamp());
+        return mb;
+    }
+
+    sealed record VmSize(long? Mb, long At);
+    internal static void ForgetVmSizeForTest() => s_vmSize = null;
+    static volatile VmSize? s_vmSize;
 
     /// <summary>
     /// The online memory blocks: what WSL gave the VM (<c>.wslconfig</c> <c>memory</c>). MemTotal is some 180 MB less, what the kernel keeps.

@@ -100,6 +100,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **`tman queue` counts the VM's memory once and reads the live records once for its report.** On a machine shared with Windows one look opened 385 small files
+  twice. With 34 runs waiting `tman queue --json` took 0.56 s where it took 0.80 s.
+- **Agents take turns by their session.** `fair-turns` counted an agent's runs by the `agent` label. Where each run has a name of its own there, no run was ever an
+  agent's second, and one agent held 14 of 46 places in a line. It goes by the `session` label now, and by `agent` without one.
 - **A long line no longer costs its square.** Every place, charge and start estimate in a line asked the system anew about every run beside it. With 70 runs waiting,
   one `tman queue --json` opened ten small files 5,640 times and the machine config 1,464 times. A look now reads each once, and a watch looks at most four times a second:
   0.84 cores became 0.07 for a `tman watch` there, and 1.3 s became 0.6 s for `tman queue --json`.

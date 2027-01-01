@@ -987,7 +987,7 @@ whose own memory does not hold it, or load outside tman). Every absolute time in
 document carries `now`, this machine's clock: a placer comparing machines compares the seconds, never two clocks
 (docs/design/scheduling.md §11, N5).
 
-`scheduler { fair-turns "on" }` (off by default) lets agents take turns: a run labelled `by=agent` with an `agent` stands 2 minutes further back in line for each other run of that agent in the
+`scheduler { fair-turns "on" }` (off by default) lets agents take turns: a run labelled `by=agent` stands 2 minutes further back in line for each other run of its `session` label (without one, of its `agent` label) in the
 queue when it joins, 10 minutes at most. It changes the order only: with room for all nobody waits for it, and a run is passed only by those that join within that time after it. Holds, CI and the
 user's own runs are never moved.
 

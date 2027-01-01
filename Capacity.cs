@@ -80,7 +80,7 @@ public static class Capacity
     {
         double cores = 0;
         long mem = 0;
-        foreach (var r in Store.LoadLive())
+        foreach (var r in Look.Runs())
         {
             if (r.AdmittedUtc is null || r.IsFinished) continue;
             if (!RunsOnPeer(r)) continue;
