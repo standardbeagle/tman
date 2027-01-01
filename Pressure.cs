@@ -91,9 +91,10 @@ public sealed class Lasting(TimeSpan leaveAfter)
 /// <item>CPU: over <see cref="QueueEnter"/> threads queued per CPU, and over <see cref="SwitchesTimes"/> times the switches per busy
 /// CPU-second that are usual here under load, while over <see cref="BusyEnter"/> of the CPUs are busy: light work that talks a
 /// lot also switches a lot (2026-12-29: four slowdowns on a side of 6 CPUs, all at 56-61% busy). Under
-/// <see cref="BusyLeave"/> of them it is over.</item>
+/// <see cref="BusyLeave"/> of them it is over, and under <see cref="SwitchesLeave"/> times the usual switches: usual is a
+/// median, so ordinary load is above it half of the time and would keep the side closed.</item>
 /// </list>
-/// Each ends once it has been under a third of its entry level for a minute. A figure that is missing, or whose usual level
+/// Each ends once it has been under that for a minute, and where nothing is said under a third of its entry level. A figure that is missing, or whose usual level
 /// is not known yet, starts nothing.
 /// </summary>
 public sealed class PressureJudge(int cpus, Usual switches, Usual pageReads)
@@ -103,7 +104,7 @@ public sealed class PressureJudge(int cpus, Usual switches, Usual pageReads)
     /// <summary>Samples further apart say nothing of the time between: the machine slept, or nobody sampled.</summary>
     static readonly TimeSpan Gap = TimeSpan.FromSeconds(60);
 
-    public const double MemStallEnter = 10, PageReadsTimes = 5, QueueEnter = 2, SwitchesTimes = 3, BusyEnter = 0.7, BusyLeave = 0.5;
+    public const double MemStallEnter = 10, PageReadsTimes = 5, QueueEnter = 2, SwitchesTimes = 3, SwitchesLeave = 2, BusyEnter = 0.7, BusyLeave = 0.5;
     /// <summary>Page reads a second below which a disk is not busy with them, whatever is usual: a quiet side's 99th percentile is near 0.</summary>
     public const double PageReadsFloor = 50;
 
@@ -135,7 +136,7 @@ public sealed class PressureJudge(int cpus, Usual switches, Usual pageReads)
         var much = SwitchesTimes * (switches.At(0.5) ?? double.PositiveInfinity);
         _cpu.See(s.AtSeconds,
             window.QueuePerCpu > QueueEnter && window.SwitchesPerBusyCpuSecond > much && window.BusyCpus > cpus * BusyEnter,
-            !(now.QueuePerCpu >= QueueEnter / 3 && now.SwitchesPerBusyCpuSecond >= much / 3 && now.BusyCpus >= cpus * BusyLeave));
+            !(now.QueuePerCpu >= QueueEnter / 3 && now.SwitchesPerBusyCpuSecond >= much * SwitchesLeave / SwitchesTimes && now.BusyCpus >= cpus * BusyLeave));
 
         // what is usual is learned only while nothing is wrong; the switches only under load, where they are compared
         if (!Memory && !Cpu)
