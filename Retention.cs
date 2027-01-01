@@ -43,7 +43,7 @@ public sealed record RetentionPolicy
     {
         Caps? caps = null;
         try { caps = Config.EffectiveCaps(null, new Caps(), Config.Load()); }
-        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is FormatException or KnownError or IOException or UnauthorizedAccessException) { }
         var success = caps?.RetainSuccess ?? Default.RetainSuccess;
         var summary = caps?.RetainSummary ?? Default.RetainSummary;
         return new RetentionPolicy
@@ -137,7 +137,7 @@ public static class Retention
             if (_configured is { } c) return c;
             TimeSpan retain;
             try { retain = Config.EffectiveCaps(null, new Caps(), Config.Load()).Retain ?? Reaper.DefaultRetain; }
-            catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { retain = Reaper.DefaultRetain; }
+            catch (Exception e) when (e is FormatException or KnownError or IOException or UnauthorizedAccessException) { retain = Reaper.DefaultRetain; }
             return _configured = RetentionPolicy.FromConfig(retain);
         }
     }
