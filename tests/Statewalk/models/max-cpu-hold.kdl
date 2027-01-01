@@ -114,7 +114,7 @@ machine "Hint" {
 machine "Outer" {
     state "Waits" initial=#true terminal=#true observe="the outer run waits for its command"
     state "ByHint" terminal=#true observe="recorded by the hint: infra-failed / limit-cpu"
-    state "ByExit" terminal=#true observe="recorded by the exit alone: 0, or 126 read as tool-missing"
+    state "ByExit" terminal=#true observe="recorded by the exit alone: 0, or 126 as an exit of the program"
     instance "outer"
     action "recordsByHint" description="Runner.TakeExitHintFor: the word is fresh, from the run that ended this one" {
         requires "hint is Written and step is Nested and (run is Done or run is Culled)"
