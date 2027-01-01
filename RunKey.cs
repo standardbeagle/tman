@@ -12,7 +12,7 @@ public static class RunKey
 {
     /// <summary>Scope directory for a run: the .tman.kdl dir when one governs it, else the cwd.</summary>
     public static string ScopeDir(TmanConfig? config, string? cwd = null) =>
-        config?.Dir ?? cwd ?? Directory.GetCurrentDirectory();
+        config?.Dir ?? cwd ?? WorkFolder.Here();
 
     /// <summary>
     /// Bucket key. Named runs bucket by name; unnamed runs bucket by command basename, so

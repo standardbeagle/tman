@@ -25,7 +25,7 @@ public static class Scope
         Config.FindConfigDir(dir) ?? Canon.Dir(dir);
 
     /// <summary>Where tman was invoked from; the scope a new run is recorded under.</summary>
-    public static string CurrentProjectRoot() => ProjectRootOf(Directory.GetCurrentDirectory());
+    public static string CurrentProjectRoot() => ProjectRootOf(WorkFolder.Here());
 
     public static string? CurrentSession() =>
         Environment.GetEnvironmentVariable(SessionEnvVar) is { Length: > 0 } s ? s : null;

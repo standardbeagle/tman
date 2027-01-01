@@ -246,7 +246,7 @@ public static class Runner
             RunnerStartTicks = runnerStart.Ticks,
             Command = command,
             Args = args,
-            Cwd = Canon.Dir(cwd ?? Directory.GetCurrentDirectory()),
+            Cwd = Canon.Dir(cwd ?? WorkFolder.Here()),
             // from where tman was invoked, not the alias's cwd: the caller's scope is its own cwd
             ProjectRoot = Scope.CurrentProjectRoot(),
             AgentSession = Scope.CurrentSession(),
