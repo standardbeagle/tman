@@ -107,6 +107,8 @@ below 1.0, behavior changes land in minor releases.
 
 - **A command started in a folder that has been deleted says so.** It ended in a stack trace and a core dump. What needs the folder (`run`, `hold`, `init`, an
   alias) now ends with one line and exit 127; what only reports (`queue`, `list`, `storage`) works from there.
+- **A machine closed for switching too much opens once that is over.** It stayed closed until the switches were under their usual level for a minute. Usual is
+  a median, which ordinary load is above half of the time, so a busy machine stayed closed for minutes after the crowd had left. Under twice the usual is over now.
 - **`tman queue` counts the VM's memory once and reads the live records once for its report.** On a machine shared with Windows one look opened 385 small files
   twice. With 34 runs waiting `tman queue --json` took 0.56 s where it took 0.80 s.
 - **Agents take turns by their session.** `fair-turns` counted an agent's runs by the `agent` label. Where each run has a name of its own there, no run was ever an
