@@ -148,7 +148,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # testwalk and statewalk from nuget.org (as the tlc job), tman from its latest release (`./test` runs testwalk under it).
-          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Testwalk --version 0.9.1
           dotnet tool install -g Statewalk --version 1.10.0
           mkdir -p "$HOME/.local/bin"
           gh release download -R "$GITHUB_REPOSITORY" -p tman-linux-x64.tar.gz -D "$RUNNER_TEMP"
@@ -191,7 +191,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # testwalk and statewalk from nuget.org (as the tlc job), tman from its latest release (`./test` runs testwalk under it).
-          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Testwalk --version 0.9.1
           dotnet tool install -g Statewalk --version 1.10.0
           mkdir -p "$HOME/.local/bin"
           gh release download -R "$GITHUB_REPOSITORY" -p tman-linux-x64.tar.gz -D "$RUNNER_TEMP"
@@ -236,7 +236,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # testwalk and statewalk from nuget.org (as the tlc job), tman from its latest release (`./test` runs testwalk under it).
-          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Testwalk --version 0.9.1
           dotnet tool install -g Statewalk --version 1.10.0
           mkdir -p "$HOME/.local/bin"
           gh release download -R "$GITHUB_REPOSITORY" -p tman-linux-x64.tar.gz -D "$RUNNER_TEMP"
@@ -270,7 +270,7 @@ jobs:
           dotnet-version: "10.0.x"
       - name: tools
         run: |
-          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Testwalk --version 0.9.1
           dotnet tool install -g Statewalk --version 1.10.0
       - name: tlc
         run: testwalk --tier tlc --events none
