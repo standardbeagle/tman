@@ -10,6 +10,9 @@ public class DeletedFolderTests : IDisposable
 {
     readonly TempDir _home = new(), _work = new();
 
+    /// <summary>A queue, as a hold is refused without one before it looks at anything else.</summary>
+    public DeletedFolderTests() => _home.WriteFile("tman.kdl", "queue \"default\" {\n    cores 2\n    mem 2g\n}\n");
+
     public void Dispose() { _home.Dispose(); _work.Dispose(); }
 
     async Task<TmanProcess.Result> FromADeletedFolder(params string[] args)
