@@ -230,7 +230,7 @@ public static partial class Program
         Reaper.Sweep(retain, quiet: true);
         string? project = null;
         try { project = Config.Load()?.Dir; }
-        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is FormatException or KnownError or IOException or UnauthorizedAccessException) { }
         var report = StorageReport.Measure(RetentionPolicy.FromConfig(retain), project);
         Console.WriteLine(argv.Contains("--json") ? StorageReport.Json(report) : StorageReport.Text(report, DateTime.UtcNow));
         return 0;

@@ -157,7 +157,7 @@ public sealed record RunCeiling(
             ["env"] = OverrideEnv,
             ["command"] = command,
             ["args"] = new JsonArray([.. args.Select(a => (JsonNode?)a)]),
-            ["cwd"] = cwd ?? Directory.GetCurrentDirectory(),
+            ["cwd"] = cwd ?? WorkFolder.Here(),
             ["session"] = Scope.CurrentSession(),
             ["pid"] = Environment.ProcessId,
         }.ToJsonString();

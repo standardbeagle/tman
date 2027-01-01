@@ -156,7 +156,7 @@ public static class Config
 
     public static string? FindConfigDir(string? startDir = null)
     {
-        var dir = new DirectoryInfo(startDir ?? Directory.GetCurrentDirectory());
+        var dir = new DirectoryInfo(startDir ?? WorkFolder.Here());
         while (dir is not null)
         {
             if (File.Exists(Path.Combine(dir.FullName, FileName)))

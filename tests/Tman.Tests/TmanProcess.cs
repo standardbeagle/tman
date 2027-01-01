@@ -21,17 +21,25 @@ static class TmanProcess
     public sealed record Result(int Exit, string Out, string Err);
 
     /// <summary>Runs tman with <paramref name="args"/> against the store at <paramref name="home"/>.</summary>
-    public static async Task<Result> Run(
-        string home, string cwd, IReadOnlyDictionary<string, string>? env, params string[] args)
+    public static Task<Result> Run(string home, string cwd, IReadOnlyDictionary<string, string>? env, params string[] args) =>
+        Start(home, cwd, env, [], args);
+
+    /// <summary>The same from a folder that is removed once the process stands in it. Not for Windows, which keeps such a folder.</summary>
+    public static Task<Result> RunInADeletedFolder(string home, string folder, params string[] args) =>
+        Start(home, folder, null, ["/bin/sh", "-c", "rmdir \"$PWD\" && exec \"$@\"", "sh"], args);
+
+    static async Task<Result> Start(string home, string cwd, IReadOnlyDictionary<string, string>? env, string[] through, string[] args)
     {
+        string[] line = [.. through, Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet"];
         var psi = new ProcessStartInfo
         {
-            FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+            FileName = line[0],
             WorkingDirectory = cwd,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        foreach (var a in line.Skip(1)) psi.ArgumentList.Add(a);
         psi.ArgumentList.Add(typeof(Tman.Program).Assembly.Location);
         foreach (var a in args) psi.ArgumentList.Add(a);
         foreach (var name in Inherited) psi.Environment.Remove(name);

@@ -78,12 +78,13 @@ public static partial class Program
 
     /// <summary>
     /// Retention for automatic pruning. A broken config must not stop housekeeping, so a config
-    /// that fails to parse falls back to the built-in window rather than propagating.
+    /// that fails to parse falls back to the built-in window rather than propagating, and so does a
+    /// folder that is gone: what only reports works from there as from any folder without a config.
     /// </summary>
     static TimeSpan Retention()
     {
         try { return Config.EffectiveCaps(null, new Caps(), Config.Load()).Retain ?? Reaper.DefaultRetain; }
-        catch (FormatException) { return Reaper.DefaultRetain; }
+        catch (Exception e) when (e is FormatException or KnownError) { return Reaper.DefaultRetain; }
     }
 
     static async Task<int> RunAlias(AliasDef alias, TmanConfig config, string[] extraArgs)
@@ -393,7 +394,7 @@ public static partial class Program
         }
         // before any waiting: a run this machine can never confine must not sit in a queue first
         if (Confinement.Refusal(caps) is { } refusal) throw new FormatException(refusal);
-        command = Canon.ResolveCommand(command, cwd ?? Directory.GetCurrentDirectory());
+        command = Canon.ResolveCommand(command, cwd ?? WorkFolder.Here());
         var group = RunKey.For(name, command, scopeDir);
 
         var queueTimeout = caps.QueueTimeout ?? TimeSpan.FromMinutes(5);
@@ -491,7 +492,7 @@ public static partial class Program
         (record.Ceiling, record.CeilingAdvice) = (ceilingApplied, ceilingAdvice);
         // before anything is started from here: a service's command must not inherit the terminal's token
         var terminal = TerminalMessages.For(record, service, nested);
-        if (service) terminal?.Resumable(TerminalMessages.OwnCommandLine(Environment.GetCommandLineArgs(), Environment.ProcessPath), Environment.CurrentDirectory);
+        if (service) terminal?.Resumable(TerminalMessages.OwnCommandLine(Environment.GetCommandLineArgs(), Environment.ProcessPath), WorkFolder.Here());
         Action<int?, NamedQueue> waits = (position, judged) => terminal?.Waits(record, judged, position);
         // while it waits and while it runs, this process may be the one that watches the machine
         using var watcher = Watcher.Offer();
@@ -822,7 +823,7 @@ public static partial class Program
             OwnerPid = owner?.Pid,
             OwnerStartUtc = owner is { } os && os.Utc != DateTime.MinValue ? os.Utc : null,
             OwnerStartTicks = owner?.Ticks,
-            Cwd = Canon.Dir(Directory.GetCurrentDirectory()),
+            Cwd = Canon.Dir(WorkFolder.Here()),
             ProjectRoot = Scope.CurrentProjectRoot(),
             AgentSession = Scope.CurrentSession(),
             Group = RunKey.For("hold", "hold", RunKey.ScopeDir(Config.Load())),
@@ -1850,7 +1851,7 @@ public static partial class Program
     internal static int CmdInit(string[] argv)
     {
         TakesOnly("init", argv, ["--shims", "--gitignore"]);
-        var dir = Directory.GetCurrentDirectory();
+        var dir = WorkFolder.Here();
         var path = Path.Combine(dir, Config.FileName);
         var withShims = argv.Contains("--shims");
         var withGitignore = argv.Contains("--gitignore");
