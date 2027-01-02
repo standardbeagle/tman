@@ -217,7 +217,9 @@ when a page is not what its model generates. After a model change: `sh tests/Sta
 ### The core target
 
 `core-target.kdl` is driven in the `races-outcome` tier, each transition once. Every kind of decision a pass makes is an action of its own, so that is every
-kind of pass. Two runs share q: one works and books nearly half of the machine's cores, the other asks for more than is left.
+kind of pass. Two runs share q: one works and books nearly half of the machine's cores, the other asks for more than is left. The other is
+an agent's run of a repository in `take-back-repos`, for only such a run starts on what a target above the cores adds; that every other run starts by the cores
+is `MeasuredTests`.
 
 - **Driven:** the start or the wait of a real run, by a real pass (`tman _arbitrate q`), and what `tman queue --json` says of the gate and the free cores. The
   driver stands in for the watcher, the tuner and the host's use, as for the admission models: `pressure.json`, `tuning.json` and the seam `host.usage`. As an older
