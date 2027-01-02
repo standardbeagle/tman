@@ -12,6 +12,7 @@ below 1.0, behavior changes land in minor releases.
 ### Added
 
 - **Background work takes free cores at once.** A run that yields its cores no longer waits until they have stayed free for 75 seconds.
+- **Background work fits into smaller gaps.** A run that yields its cores starts when three quarters of those it needs are free; any other run still needs nine tenths.
 - **A small service starts also where the books are full.** One that books no more than 256 MB and 0.25 cores, and whose earlier runs needed no more memory, takes the light lane, in 8 seats of its own.
 - **A run no longer waits for the last fraction of a core.** By measure it starts when nine tenths of the cores it needs are free; memory must be free in full as before.
 - **Background work no longer keeps the cores from other runs.** A run of priority below 0 with the label `cpu-weight=follows` is told `TMAN_CPU_YIELDS=1`, to run at a small CPU weight, and what

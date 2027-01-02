@@ -91,7 +91,7 @@ internal static class WaitReason
                 return $"short of cores: needs {cost.Cores:0.#}, {Free(free)}, and none may start past the booked cores now: {not}";
             free = cost.Cores > free ? Math.Min(room.FreeCores, room.LastingCores ?? room.FreeCores) : room.FreeCores;
         }
-        var enough = room is not null ? Measured.CoresSuffice(cost.Cores, free) : cost.Cores <= free + 1e-9;
+        var enough = room is not null ? Measured.CoresSuffice(cost.Cores, free, room.Enough) : cost.Cores <= free + 1e-9;
         return !enough ? $"short of cores: needs {cost.Cores:0.#}, {Free(free)}{(MoreThanThereAre(cost, q.Queue) is { } more ? $"; {more}" : "")}" : null;
 
         string Free(double cores) => $"{Math.Max(0, cores):0.#} of {q.Queue.Cores:0.#} free";
