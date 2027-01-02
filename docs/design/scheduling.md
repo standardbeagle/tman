@@ -3514,6 +3514,9 @@ costs the runs there more than it gives. That amount moves with the work, and th
 - **The target** (`CoreTarget`) starts at the machine's cores. Under 7% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
   times the cores. Over 20%, which makes a run take 1.25 times as long, and by three runs or more, it falls at once to 85% of the expected use, never under
   75% of the cores, and rests for two minutes. In 30 minutes on four machines the median run lost 1 to 4% at 50 to 85% busy and 5 to 15% at 85 to 95%.
+- **Under three runs there is no verdict,** and the median is one run's own trouble. Nothing grows then, and after a minute the target goes back to the
+  machine's cores step by step, from above and from below. On that day the two smallest machines never had three, so this changes nothing there; what
+  would is a run held against its own usual level, which is not built.
 - **Compared with the expected use,** never with the cores in use: those cannot pass the machine's, so a higher target would limit nothing.
 - **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
   it does not go to and fro. The model `core-target.kdl` holds the rest, also for the two steps that are not built: less weight for background runs, and

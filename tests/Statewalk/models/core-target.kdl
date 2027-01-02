@@ -4,7 +4,8 @@
 //
 // What has to hold: the machine is never shut (a short waiter starts whatever the load does, and a large one in the end), a run that others wait for
 // or that holds a counted slot never stands still, nobody stands still for good, the target does not go up straight after it fell,
-// and a watcher that dies leaves the target at the machine's cores and nobody standing still.
+// a watcher that dies leaves the target at the machine's cores and nobody standing still, and so does a machine with too few runs to judge by:
+// "Raised" and "Low" are no states to end in.
 //
 // Load may stay "Over" for good: it can be work that is not tman's. It moves only until the background run has ended, and the watcher is replaced
 // once, so a wait that never ends here is a deadlock. core-target-unprotected.sh takes each protection out; every variant must fail.
@@ -27,31 +28,41 @@ machine "Load" {
     action "calms" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Full" to="Calm"; roles "work" }
 }
 
+machine "Verdict" {
+    state "Sure" initial=#true terminal=#true observe="three runs or more to judge the machine by"
+    state "Few" terminal=#true observe="fewer, for less than a minute"
+    state "NoneForLong" terminal=#true observe="fewer for over a minute; on a small machine, always"
+    instance "verdict"
+    action "runsGetFew" environment=#true { move from="Sure" to="Few"; roles "work" }
+    action "aMinutePasses" environment=#true { move from="Few" to="NoneForLong"; roles "work" }
+    action "runsGetMany" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Few" to="Sure"; move from="NoneForLong" to="Sure"; roles "work" }
+}
+
 machine "Target" {
     state "AtCores" initial=#true terminal=#true observe="as many expected cores as the machine has"
-    state "Raised" terminal=#true observe="more than it has: runs rarely use all they are expected to at once"
+    state "Raised" observe="more than it has: runs rarely use all they are expected to at once"
     state "JustCut" observe="cut to less than is in use, under 2 minutes ago"
-    state "Low" terminal=#true observe="cut, and that is over 2 minutes ago"
+    state "Low" observe="cut, and that is over 2 minutes ago"
     instance "target"
     action "grows" {
-        requires "watcher in (Watching, Again) and load is Calm and waiter is Waits"
+        requires "watcher in (Watching, Again) and verdict is Sure and load is Calm and waiter is Waits"
         move from="AtCores" to="Raised"
         move from="Low" to="AtCores"
         roles "watcher"
     }
     action "cuts" {
-        requires "watcher in (Watching, Again) and load is Over"
+        requires "watcher in (Watching, Again) and verdict is Sure and load is Over"
         move from="AtCores" to="JustCut"
         move from="Raised" to="JustCut"
         roles "watcher"
     }
     action "twoMinutesPass" environment=#true { move from="JustCut" to="Low"; roles "work" }
-    action "fallsBack" description="nobody judges the load: a pass reads an old judgement as none" {
-        requires "watcher is Dead"
+    action "fallsBack" description="nobody judges the load, for want of a watcher or of runs to judge by" {
+        requires "watcher is Dead or verdict is NoneForLong"
         move from="Raised" to="AtCores"
         move from="JustCut" to="AtCores"
         move from="Low" to="AtCores"
-        roles "pass"
+        roles "pass" "watcher"
     }
 }
 

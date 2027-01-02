@@ -40,9 +40,26 @@ public class CoreTargetTests
     [Fact]
     public void OneOrTwoRunsThatStandStill_AreNoWordOnTheMachine()
     {
-        Assert.Equal(44, After(60, 0.6, 40, CoreTarget.At(44, T0), runs: 2));
+        Assert.Equal(44, After(55, 0.6, 40, CoreTarget.At(44, T0), runs: 2));
         Assert.Equal(0.85 * 40, After(60, 0.6, 40, CoreTarget.At(44, T0), runs: 3));
-        Assert.Equal(34, After(15, 0.02, 32, CoreTarget.At(32, T0), runs: 1));
+        Assert.Equal(32, After(600, 0.02, 32, CoreTarget.At(32, T0), runs: 2));
+    }
+
+    [Fact]
+    public void WithNobodyToJudgeBy_ItGoesBackToTheMachinesCores_StepByStep_FromBothSides()
+    {
+        foreach (var (lost, runs) in new (double?, int)[] { (0.02, 2), (0.6, 1), (0, 0), (null, 0) })
+        {
+            Assert.Equal(42, After(60, lost, 40, CoreTarget.At(44, T0), runs: runs));
+            Assert.Equal(32, After(600, lost, 40, CoreTarget.At(44, T0), runs: runs));
+            Assert.Equal(26, After(60, lost, 10, CoreTarget.At(24, T0), runs: runs));
+            Assert.Equal(32, After(600, lost, 10, CoreTarget.At(24, T0), waiting: false, runs: runs));
+        }
+        // one look with a verdict, and the minute starts again
+        var t = CoreTarget.At(44, T0);
+        After(55, 0.02, 40, t, runs: 2);
+        t.See(new LostTime.Loss(0.1, 3), true, 40, 32, 1.5, T0.AddSeconds(58));
+        Assert.Equal(44, After(50, 0.02, 40, t, from: T0.AddSeconds(60), runs: 2));
     }
 
     [Fact]

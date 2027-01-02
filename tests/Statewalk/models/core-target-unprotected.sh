@@ -35,4 +35,6 @@ variant shut-for-short 'deadlock|NoDeadlock' 'load is Over" // never shut' 'load
 variant no-lowest-target 'deadlock|NoDeadlock' 'requires "background is Ended"' 'requires "background is Ended and load in (Calm, Full)"'
 # a run that stands still goes on only once the machine is calm
 variant still-for-good 'deadlock|NoDeadlock' 'move from="Still" to="WasStill"' 'requires "load is Calm and watcher is Watching"; move from="Still" to="WasStill"'
+# with too few runs to judge by, the target stays where it was: over the cores nobody could say that it is too much
+variant raised-unjudged 'deadlock|NoDeadlock' 'requires "watcher is Dead or verdict is NoneForLong"' 'requires "watcher is Dead"'
 exit $failed
