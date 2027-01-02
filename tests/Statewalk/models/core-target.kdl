@@ -1,0 +1,147 @@
+// The core target (docs/design/scheduling.md §24): a machine starts work up to a number of expected cores that it moves itself, up in small steps
+// while its runs are not slowed, down at once when they are. Too few cores slow a run and never end it, so the steps against an overload are mild
+// and in this order: fewer starts, a lower CPU weight for background runs, one background run stands still for at most 5 minutes.
+//
+// What has to hold: the machine is never shut (a short waiter starts whatever the load does, and a large one in the end), a run that others wait for
+// or that holds a counted slot never stands still, nobody stands still for good, the target does not go up straight after it fell,
+// and a watcher that dies leaves the target at the machine's cores and nobody standing still.
+//
+// Load may stay "Over" for good: it can be work that is not tman's. core-target-unprotected.sh takes each protection out; every variant must fail.
+// check and TLC only: the CLI cannot make a machine slow (CoreTargetTests).
+model "tman-core-target"
+fixture "none"
+
+actor "pass" role="pass"
+actor "watcher" role="watcher"
+actor "work" role="work"
+
+machine "Load" {
+    state "Calm" initial=#true terminal=#true observe="runs not at a limit of their own lose little time waiting for a CPU"
+    state "Full" terminal=#true observe="they lose some: neither grow nor cut"
+    state "Over" terminal=#true observe="they lose much, for half a minute or more"
+    instance "load"
+    action "fills" environment=#true { move from="Calm" to="Full"; roles "work" }
+    action "overloads" environment=#true { move from="Full" to="Over"; roles "work" }
+    action "eases" environment=#true { move from="Over" to="Full"; roles "work" }
+    action "calms" environment=#true { move from="Full" to="Calm"; roles "work" }
+}
+
+machine "Target" {
+    state "AtCores" initial=#true terminal=#true observe="as many expected cores as the machine has"
+    state "Raised" terminal=#true observe="more than it has: runs rarely use all they are expected to at once"
+    state "JustCut" observe="cut to less than is in use, under 2 minutes ago"
+    state "Low" terminal=#true observe="cut, and that is over 2 minutes ago"
+    instance "target"
+    action "grows" {
+        requires "watcher is Watching and load is Calm and waiter is Waits"
+        move from="AtCores" to="Raised"
+        move from="Low" to="AtCores"
+        roles "watcher"
+    }
+    action "cuts" {
+        requires "watcher is Watching and load is Over"
+        move from="AtCores" to="JustCut"
+        move from="Raised" to="JustCut"
+        roles "watcher"
+    }
+    action "twoMinutesPass" environment=#true { move from="JustCut" to="Low"; roles "work" }
+    action "fallsBack" description="nobody judges the load: a pass reads an old judgement as none" {
+        requires "watcher is Dead"
+        move from="Raised" to="AtCores"
+        move from="JustCut" to="AtCores"
+        move from="Low" to="AtCores"
+        roles "pass"
+    }
+}
+
+machine "Watcher" {
+    state "Watching" initial=#true terminal=#true
+    state "Dead" terminal=#true observe="its judgement is old"
+    instance "watcher"
+    action "watcherDies" environment=#true { move from="Watching" to="Dead"; roles "work" }
+    action "anotherTakesOver" environment=#true { move from="Dead" to="Watching"; roles "work" }
+}
+
+machine "Background" {
+    state "Runs" initial=#true observe="a background run nobody waits for"
+    state "Light" observe="with a lower CPU weight"
+    state "Still" observe="stands still, its memory kept"
+    state "WasStill" observe="went on after standing still: not again within 5 minutes"
+    state "Ended" terminal=#true
+    instance "background"
+    action "lightens" {
+        requires "watcher is Watching and load is Over and target in (JustCut, Low)"
+        move from="Runs" to="Light"
+        roles "watcher"
+    }
+    action "fullWeightAgain" {
+        requires "load in (Calm, Full) or watcher is Dead"
+        move from="Light" to="Runs"
+        roles "watcher" "pass"
+    }
+    action "standsStill" {
+        requires "watcher is Watching and load is Over and waitedFor is Nobody"
+        move from="Light" to="Still"
+        roles "watcher"
+    }
+    action "goesOn" description="the load is calm, 5 minutes are over, somebody waits for it now, or nobody watches: any look may do it" {
+        move from="Still" to="WasStill"
+        roles "watcher" "pass"
+    }
+    action "fiveMinutesPass" environment=#true { move from="WasStill" to="Runs"; roles "work" }
+    action "backgroundEnds" environment=#true {
+        move from="Runs" to="Ended"
+        move from="Light" to="Ended"
+        move from="WasStill" to="Ended"
+        roles "work"
+    }
+}
+
+machine "WaitedFor" {
+    state "Nobody" initial=#true terminal=#true observe="nobody waits for the background run, and it holds no counted slot"
+    state "Somebody" terminal=#true
+    instance "waitedFor"
+    action "itTakesASlot" environment=#true description="a run that stands still takes nothing" {
+        requires "background in (Runs, Light, WasStill)"
+        move from="Nobody" to="Somebody"
+        roles "work"
+    }
+}
+
+machine "Waiter" {
+    state "Waits" initial=#true observe="a run that fits once the target is at the machine's cores"
+    state "Started"
+    state "Ended" terminal=#true
+    instance "waiter"
+    action "startsUnderTheTarget" {
+        requires "load in (Calm, Full) and target in (AtCores, Raised)"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "startsWhenWorkEnded" description="what is expected of the rest is under the lowest target, whatever else slows the machine" {
+        requires "background is Ended"
+        move from="Waits" to="Started"
+        roles "pass"
+    }
+    action "waiterEnds" environment=#true { move from="Started" to="Ended"; roles "work" }
+}
+
+machine "Short" {
+    state "Waits" initial=#true observe="known to last under 3 minutes, on few cores"
+    state "JustStarted"
+    state "Ended" terminal=#true
+    instance "short"
+    action "shortStarts" {
+        requires "load in (Calm, Full)"
+        move from="Waits" to="JustStarted"
+        roles "pass"
+    }
+    action "shortStartsInTurn" description="one at a time, half a minute apart, while the machine is overloaded" {
+        requires "load is Over"
+        move from="Waits" to="JustStarted"
+        roles "pass"
+    }
+    action "shortEnds" environment=#true { move from="JustStarted" to="Ended"; roles "work" }
+}
+
+invariant "nobody-waits-for-a-run-that-stands-still" "not (background is Still) or waitedFor is Nobody"
