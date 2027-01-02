@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **Two earlier runs say how many cores the next one needs.** A command with two runs of its own, and nothing like it to learn from, was booked its memory from them and the default's cores. `tman predict` now
+  answers cores too: the higher mean of the two × 1.25. None, as before, where one of them was slowed by its CPU cap for more than 20% of its time or its cores were not measured.
 - **An older tman no longer makes the rules after an update.** The run that watches the machine gives the watch up once another program is in place, and
   `"switching": "observe"` holds whoever watches.
 - **Starts can follow what the runs lose to each other.** `"coreTarget": "on"` in `tuning.json` (Linux): while the median run hardly stands still for want of a CPU, more

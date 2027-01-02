@@ -56,13 +56,15 @@ public static class History
     /// <summary>Runs a key needs before its own history predicts; below that, the repository's pooled runs do.</summary>
     public const int MinRuns = 3;
     /// <summary>
-    /// Runs of its own a command needs to book its memory from when it has under <see cref="MinRuns"/> and no pool (source "few"). Not one:
+    /// Runs of its own a command needs to be sized from them when it has under <see cref="MinRuns"/> and no pool (source "few"). Not one:
     /// replayed over build3's and beagle-ab's histories (2026-12-07 to 20), one past run books 15% of the next ones under what they need,
     /// against 7% at the default that was booked then; two book 10% under, against 13%, with 18% less memory.
     /// </summary>
     public const int FewRuns = 2;
-    /// <summary>Headroom over the highest peak of so few runs: two say little about the next one.</summary>
+    /// <summary>Headroom over the highest peak and the highest mean cores of so few runs: two say little about the next one.</summary>
     public const double FewHeadroom = 1.25;
+    /// <summary>A run its CPU cap slowed for more than this share of its time, in percent, does not say what cores so few runs need.</summary>
+    public const double FewThrottledPct = 20;
     /// <summary>
     /// Headroom over the p90 peak: a run that outgrows its booking is slowed by reclaim. 1.25 over the highest peak until
     /// 2026-12-17: build3 then booked 4.9× the core-hours its runs used and ran out of memory with 14 cores idle. 1.25 over the p90 was
@@ -262,7 +264,7 @@ public static class History
         /// "key" (this work's own runs), "shape" (the same command under any run name), "work" (an unlabelled run's command and
         /// argument shape in the same repository, under any run name or clone; or a named run's name there, see <see cref="SinceInEveryCheckout"/>), "stem" (the repository's runs of the same program and first
         /// word, for a command of more words: "go vet" for "go vet ./internal/mocks"), "pooled" (the repository's runs of the same program on
-        /// this machine class), "few" (this command's own two runs, with no pool: memory and duration only, <see cref="Cores"/> is 0), "job" (a CI job's hold, from that
+        /// this machine class), "few" (this command's own two runs, with no pool; <see cref="Cores"/> is 0 where one of them cannot say them), "job" (a CI job's hold, from that
         /// job's past holds: memory only).
         /// </summary>
         public string Source { get; set; } = "";
@@ -709,8 +711,11 @@ public static class History
 
     /// <summary>
     /// A command with nothing to predict it but its own runs, when there are <see cref="FewRuns"/>: their highest peak ×
-    /// <see cref="FewHeadroom"/>, never the median, so it is not booked under what it has needed. Cores stay what they were
-    /// without a prediction: so few runs say little of a mean.
+    /// <see cref="FewHeadroom"/>, never the median, so it is not booked under what it has needed. Cores likewise, their highest
+    /// mean × the same, but only where every run says what it needed: one its CPU cap slowed (<see cref="FewThrottledPct"/>), or whose cores were
+    /// not measured (no CPU-seconds, or no <see cref="Entry.CpuClean"/> either way), leaves them 0, as without a prediction. That the verdict is
+    /// "not clean" does not: it says so from a twentieth of the time on, and how much is the share above.
+    /// Model: tests/Statewalk/models/few-cores.kdl.
     /// </summary>
     static Prediction? FromFew(string key, IReadOnlyList<Entry> own)
     {
@@ -718,13 +723,19 @@ public static class History
         var runs = own.DistinctBy(e => (e.EndedUtc, e.PeakMemMb, e.WallSeconds)).ToList();
         if (runs.Count < FewRuns || runs.Max(e => e.NeededMb) is not (> 0 and var peak)) return null;
         var memMb = (long)Math.Ceiling(peak * FewHeadroom / 256.0) * 256;
+        var says = runs.All(e => e is { CpuSeconds: > 0, CpuClean: not null } && !(e.CpuThrottledPct > FewThrottledPct));
+        var mean = runs.Max(e => e.NeededCores);
+        // rounded up: a caller books whole cores from it, and just over two are three
+        var cores = says ? Math.Ceiling(mean * FewHeadroom * 100 - 1e-6) / 100 : 0;
         var wall = runs.Max(e => e.WallSeconds);
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
+        var n = (double v) => v.ToString("0.0#", CultureInfo.InvariantCulture);
         return new Prediction
         {
-            Key = key, Source = "few", Runs = runs.Count, MemMb = memMb, WallSeconds = Math.Round(wall),
+            Key = key, Source = "few", Runs = runs.Count, MemMb = memMb, Cores = cores, WallSeconds = Math.Round(wall),
             MedianWallSeconds = Math.Round(Median(runs.Select(e => e.WallSeconds).ToList())), CpuSeconds = Math.Round(runs.Max(e => e.CpuSeconds)),
             Why = $"{g(memMb)}: highest peak {g(peak)} of this command's {runs.Count} runs × {FewHeadroom.ToString(CultureInfo.InvariantCulture)} (under {MinRuns}, and nothing like it here to pool); "
+                + (says ? $"{n(cores)} cores (highest mean {n(mean)} × {n(FewHeadroom)}); " : "no cores: a run was slowed by its CPU cap, or its cores were not measured; ")
                 + $"~{Canon.Duration(TimeSpan.FromSeconds(wall))}{(runs.Any(e => e.Held) ? "; one or more were held at their memory limit, so that peak is a floor" : "")}",
         };
     }

@@ -1190,7 +1190,7 @@ nothing (each run's booker the other). **A claim in a comment is a test not yet 
 **Now.**
 - *Booked admission:* a run's cost is its prediction (memory: p90 peak × 1.1, or the latest peak if
   higher; cores: p90 of mean cores; `History.MemHeadroom`). Fallbacks, in order: key, shape, work,
-  stem (0.28), pooled, few (highest of 2 runs × 1.25), queue default.
+  stem (0.28), pooled, few (2 runs: highest peak and, where both say them, highest mean cores, each × 1.25), queue default.
 - *Measured admission* (`Measured`, 0.24): free memory = budget − in use − what admitted work may still
   add (`restPeakMb` from each run's memory curve) − margin. Free cores = budget − busy cores − cores
   of runs too new to show. On (`measured "on"`) on two runners, observe elsewhere.
@@ -2074,7 +2074,9 @@ It never makes its own, except its 4-core/3 GB default when no runner predicts.
   (`restPeakMb`). CI job holds: p90 peak × 1.25 (`JobHeadroom`). Agent holds (fleet-run
   `agent-holds.py`): the kind's p90 × 1.25 after 12 samples, else 512 MB.
 - *Cold start.* key → shape → work → stem (0.28) → pooled → few (2 runs, highest × 1.25) → the
-  queue default. A filtered test run learns only from filtered runs (0.28); of its own key, shape or work, runs of unknown focus (filed before 0.28) count until 3 known-filtered ones exist (0.28.1). The replays: the stem level
+  queue default. `few` answers cores as well, the higher mean × 1.25, unless one of the runs was slowed by its CPU cap for over 20% of its time or its cores
+  were not measured: then none, and the default stands (`few-cores.kdl`). fleet-run books them rounded up, 1 to 4, where no `--cores` was given; a prediction's cores are a floor in
+  tman's own admission as ever. Replayed over the 7 days to 2 January 2027 on four runners, 453 third runs: 302 core-hours at the default of 4, 241 by this rule, 114 used. A filtered test run learns only from filtered runs (0.28); of its own key, shape or work, runs of unknown focus (filed before 0.28) count until 3 known-filtered ones exist (0.28.1). The replays: the stem level
   serves 129 runs, booked 33 GB-h for 23 used, against 37 before.
 - *Sizes from past use* (`sizes "on"` for test/build/lint): 5 memory-clean runs book their highest
   need × 1.25, never above what was asked (0.28).
