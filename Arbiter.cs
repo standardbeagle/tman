@@ -980,14 +980,15 @@ public static class Arbiter
         MarkArbitrated(key, stamp);
         return Outcome.Done;
 
-        // the first waiter that drains this queue and that ending work will let start; one the user's own programs keep out keeps nothing
+        // the first waiter that drains this queue and that ending work will let start; one the user's own programs keep out keeps nothing, nor does
+        // one that yields: the other line cannot tell for whom the room is kept
         MachineGate.Keep? KeepOf()
         {
             var alsoBlocked = Admission.BlockedByAlsoQueue(all);
             var reserver = Admission.ReservationHolder(queueName, all.Where(o => !classBlocked.Contains(o.Id)).ToList(), now)?.Id;
             var first = line.FirstOrDefault(w => w is { AdmittedUtc: null, Arbitrated: true } && w is not { Hold: true, HeldRunning: true }
                 && !classBlocked.Contains(w.Id) && !alsoBlocked.Contains(w.Id) && Store.ReadKillRequest(w.Id) is null
-                && (w.Id == reserver || Admission.PastBackfill(w, queue, now))
+                && !Yielding.Is(w) && (w.Id == reserver || Admission.PastBackfill(w, queue, now))
                 && Admission.StartReachable(w, effective, admitted, outside));
             if (first is null) return null;
             var need = Admission.CostOf(first);
@@ -1078,7 +1079,7 @@ public static class Arbiter
         var classBlocked = RunClass.HeldWaiters(live.Classes, all, c => held[c], now, Admission.BackfillUntil(live.Queue));
         var unheld = classBlocked.Count == 0 ? all : all.Where(o => !classBlocked.Contains(o.Id)).ToList();
         if (Admission.DelayedByStartNow(w, unheld, admitted, outside, effective, now, starts) is not { } delay) return null;
-        return (delay, Measured.ExpectedStart(room, w, Admission.EarlierWaiters(w, all), admitted, effective, now,
+        return (delay, Measured.ExpectedStart(room, w, Admission.EarlierWaiters(w, all).Where(o => !Yielding.LetsPass(o, w)), admitted, effective, now,
             (c, before) => MachineMemory.HoldsUnbooked(c, MachineAccount(effective, live.Queue, surface), known: true, before)));
     }
 

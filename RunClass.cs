@@ -273,7 +273,7 @@ public sealed record RunClass(string Name, IReadOnlyDictionary<string, string> M
             // queue by a member the queue's projection let past it). A waiter an admitted run books needs nothing and was let go above:
             // held here, it held what books it, the room the drained-for member waits on, for ever
             var drainer = all
-                .Where(o => o.Id != waiter.Id && Judged(o) && c.Member(o) && Before(o, waiter)
+                .Where(o => o.Id != waiter.Id && Judged(o) && c.Member(o) && Before(o, waiter) && !Yielding.LetsPass(o, waiter)
                             && Admission.InLine(o, now) >= drainAfter && c.BookedBy(o, all) is null && have + c.NeedMb(o, all) + need > c.CeilingMb)
                 .OrderBy(Admission.LineTime).ThenBy(o => o.Id, StringComparer.Ordinal)
                 .FirstOrDefault();

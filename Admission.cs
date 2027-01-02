@@ -601,7 +601,11 @@ public static class Admission
             // before the place it brings along, which is behind a promised start in the line's own order
             record.TurnBackSeconds = PlaceInLine(record) is { Ticks: not 0 } back ? back.TotalSeconds : null;
             if (lineSince is { } waitsSince)
-                record.QueuedUtc = PlaceSince(record, waitsSince, queue, Store.LoadLive(), MachineGate.KeptLines(live.Physical, record.QueuedUtc.Value), record.QueuedUtc.Value);
+            {
+                var line = Store.LoadLive();
+                Yielding.Mark([.. line, record], Measured.Settings().Mode, null);
+                record.QueuedUtc = PlaceSince(record, waitsSince, queue, line, MachineGate.KeptLines(live.Physical, record.QueuedUtc.Value), record.QueuedUtc.Value);
+            }
         }
         record.AdmittedCores = cost.Cores;
         record.AdmittedMemMb = cost.MemMb;
@@ -942,7 +946,7 @@ public static class Admission
         // now. A waiter nothing can start keeps no place against a later hold: the hold would wait for the waiter's queue timeout, with
         // room for it (design §8, INV-D3). Judged on every pass: once the load drops, the waiting hold has its place again
         bool StartReachable(RunRecord w) => Admission.StartReachable(w, queue, admitted, outside, before: candidate);
-        var holder = ReservationHolder(queue.Name, all, now);
+        var holder = ReservationHolder(queue.Name, all, now) is { } reserver && !Yielding.LetsPass(reserver, candidate) ? reserver : null;
         // a waiter that drains the queue: the reservation's holder, from the moment it joins, or a run that has waited past the queue's
         // backfill-until. A reserver whose reservation lapsed is the second kind: it no longer holds the queue, but it drains past
         // backfill-until as any waiter of its age does (docs/design/scheduling.md §3, S1). It used to drain nothing, ever: since a
@@ -1003,12 +1007,14 @@ public static class Admission
                 // Nor does a finite run the machine's memory could not hold with all our own work ended: what the user's programs hold
                 // comes back when they give it back, and nothing says when (MachineReachable). The same for the memory that work of the
                 // other surface that never ends holds (StayingReachable), except of an exclusive run, which starts whatever the budget
-                var earlier = EarlierWaiters(candidate, all)
+                var ahead = EarlierWaiters(candidate, all).Where(o => !Yielding.LetsPass(o, candidate)).ToList();
+                var earlier = ahead
                     .Where(o => candidate.Hold
                         ? (!StartsBesideHolds(o) || CompetesForSlots(o, cost, queue)) && StartReachable(o)
                         : (!o.Exclusive || Drains(o)) && KeepsPlaceAgainstRuns(o, queue, admitted, StartReachable, w => FitsNow(w, CostOf(w))))
                     .ToList();
-                t_passWhy = EarlierWaiters(candidate, all).Any(o => o.Exclusive || candidate.Hold && StartsBesideHolds(o))
+                t_passWhy = ahead.Count == 0 ? "the runs before it yield"
+                    : ahead.Any(o => o.Exclusive || candidate.Hold && StartsBesideHolds(o))
                     ? "it delays none of the runs before it"
                     : "the runs before it cannot start as things stand, so none of them keeps a place";
                 // while an exclusive run holds the queue only a hold can start, so a finite waiter
@@ -1232,14 +1238,14 @@ public static class Admission
     /// <summary>
     /// The waiter <paramref name="queue"/> drains for, against a finite run that would arrive now: the first in line that holds the
     /// reservation or is past its bound, and that keeps its place. As a pass judges it: a run of another queue that also books here, one
-    /// another queue's slot or its class keeps waiting, and one nothing can start hold nobody back. For reports only.
+    /// another queue's slot or its class keeps waiting, one that yields, and one nothing can start hold nobody back. For reports only.
     /// </summary>
     internal static (RunRecord Run, bool Reserved)? DrainingFor(NamedQueue queue, List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, DateTime now)
     {
         var line = LineOnly(all).Where(r => r.Queue == queue.Name && r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null }
             && Look.Alive(r)).ToList();
         var holder = ReservationHolder(queue.Name, line, now)?.Id;
-        var first = line.Where(r => (r.Id == holder || PastBackfill(r, queue, now) && DrainsForRuns(r))
+        var first = line.Where(r => !Yielding.Is(r) && (r.Id == holder || PastBackfill(r, queue, now) && DrainsForRuns(r))
                 && KeepsPlaceAgainstRuns(r, queue, admitted, w => StartReachable(w, queue, admitted, outside), Fits))
             .OrderBy(r => LineTime(r)).ThenBy(r => r.Id, StringComparer.Ordinal).FirstOrDefault();
         return first is null ? null : (first, first.Id == holder);
@@ -1381,10 +1387,10 @@ public static class Admission
         var at = since < now - MaxLineSince ? now - MaxLineSince : since;
         var ahead = run.QueuedUtc!.Value - LineTime(run);
         var drains = all.Where(o => o is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && o.Queue == queue.Name
-                                    && PastBackfill(o, queue, now) && Look.Alive(o))
+                                    && PastBackfill(o, queue, now) && !Yielding.LetsPass(o, run) && Look.Alive(o))
             .OrderBy(LineTime).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault();
         foreach (var kept in (RunRecord?[])[ReservationHolder(queue.Name, all, now), drains])
-            if (kept is not null) keptLines = [.. keptLines, LineTime(kept)];
+            if (kept is not null && !Yielding.LetsPass(kept, run)) keptLines = [.. keptLines, LineTime(kept)];
         foreach (var line in keptLines)
             if (at - ahead <= line) at = line + ahead + TimeSpan.FromMilliseconds(1);
         return at < now ? at : now;
@@ -1532,7 +1538,8 @@ public static class Admission
     /// reserve (`--reserve`) and whose reservation has not lapsed, in line order. One per queue: a
     /// later reserver waits in arrival order behind it, and takes the reservation when it is admitted,
     /// ends, its runner (or a hold's owner) dies, or it lapses. Derived from the records every time,
-    /// so a reservation needs no release of its own — whatever ends the waiter ends it.
+    /// so a reservation needs no release of its own — whatever ends the waiter ends it. One that yields holds it only while no other asks:
+    /// it keeps no room from a run that does not yield (<see cref="Yielding.LetsPass"/>), so it may not keep it from reserving either.
     /// </summary>
     public static RunRecord? ReservationHolder(string queue, IEnumerable<RunRecord> all, DateTime? now = null)
     {
@@ -1540,7 +1547,7 @@ public static class Admission
         return all
             .Where(o => o is { State: RunState.Queued, AdmittedUtc: null, Reserve: true, QueuedUtc: not null }
                         && o.Queue == queue && !LapsedReserver(o, at) && Look.Alive(o))
-            .OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)
+            .OrderBy(Yielding.Is).ThenBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal)
             .FirstOrDefault();
     }
 
@@ -1675,13 +1682,14 @@ public static class Admission
     /// too early by all of that one's own run, and its cutoff would pass while it could not start anyway. From then on every later run would have
     /// to fit beside it, and the room it cannot use yet would stand empty. Until its turn the per-pass rules keep its start, and the drainer in
     /// front has a cutoff of its own, so its turn comes. One in front with no projected start (nothing says when its room comes) keeps nobody's
-    /// stamp back, nor does a hold that only later holds wait behind (<see cref="DrainsForRuns"/>), except another such hold's.
+    /// stamp back, nor does a hold that only later holds wait behind (<see cref="DrainsForRuns"/>), except another such hold's, nor one that yields,
+    /// except another that does.
     /// </summary>
     internal static List<RunRecord> StampCutoffs(IEnumerable<RunRecord> line, string? reserving, List<RunRecord> admitted, AdmissionCost? outside, NamedQueue queue, DateTime now)
     {
         var stamped = new List<RunRecord>();
         var heldBack = false;       // a hold that only later holds wait behind has its cutoff
-        foreach (var w in line)
+        foreach (var w in line.OrderBy(Yielding.Is))
         {
             var forRuns = DrainsForRuns(w);
             if (heldBack && !forRuns) continue;
@@ -1842,7 +1850,7 @@ public static class Admission
         foreach (var w in all.Where(r => r is { State: RunState.Queued, AdmittedUtc: null, QueuedUtc: not null } && r.Queue == queue.Name && r.Id != candidate.Id)
                      .OrderBy(r => r.QueuedUtc).ThenBy(r => r.Id, StringComparer.Ordinal))
         {
-            if (!Protected(w) || commitment && candidate.QueuedUtc < w.QueuedUtc) continue;
+            if (!Protected(w) || Yielding.LetsPass(w, candidate) || commitment && candidate.QueuedUtc < w.QueuedUtc) continue;
             var starts = Under(PassLimits.Cutoff, () => StartsOf(candidate, w, admitted, outside, queue, now, measuredStart));   // by the start its cutoff is set from
             if (starts.Alone is { } alone && !starts.Kept) return new StartNowDelay(w, alone, starts.Beside);
         }
@@ -2174,7 +2182,7 @@ public static class Admission
         var eta = StartEta(CostOf(holder), admitted, outside, queue, now, out var on, out var fits, waiter: holder);
         // there is room for it and the rule still says no: somebody ahead in line is the reason, and "any moment" is not true
         if (fits && eta <= now && !Admits(holder, queue, CostOf(holder), holder.Exclusive, all, admitted, outside)
-            && EarlierWaiters(holder, all).OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault() is { } ahead)
+            && EarlierWaiters(holder, all).Where(o => !Yielding.LetsPass(o, holder)).OrderBy(o => LineTime(o)).ThenBy(o => o.Id, StringComparer.Ordinal).FirstOrDefault() is { } ahead)
         {
             eta = StartEta(CostOf(ahead), admitted, outside, queue, now, out on, out _, waiter: ahead);
             return new ReservationInfo(holder, on, eta, ahead);
@@ -2184,7 +2192,8 @@ public static class Admission
 
     /// <summary>Whether <paramref name="info"/>'s reservation concerns <paramref name="self"/>: it holds it, or the holder is ahead of it in line. A holder drains
     /// for itself against later runs only, so a waiter ahead of it is not behind the reservation, however long the holder keeps it.</summary>
-    internal static bool Concerns(ReservationInfo info, RunRecord self) => info.Holder.Id == self.Id || JoinedBefore(info.Holder, self);
+    internal static bool Concerns(ReservationInfo info, RunRecord self) =>
+        info.Holder.Id == self.Id || JoinedBefore(info.Holder, self) && !Yielding.LetsPass(info.Holder, self);
 
     /// <summary>A run as the reservation lines name it: its name (or command) and id, and the agent its labels name.</summary>
     internal static string Who(RunRecord r) =>

@@ -33,9 +33,9 @@ internal static class Yielding
         }
     }
 
-    /// <summary>A hold and a service have no weight of their own here, others wait for a counted slot, and a nested run has its outer run's weight.</summary>
+    /// <summary>A hold and a service have no weight of their own here, others wait for a counted slot, and a nested run has its outer run's weight. An exclusive run wants nothing beside it.</summary>
     internal static bool MayYield(RunRecord r) =>
-        Admission.PriorityOf(r) < 0 && !r.Hold && !r.Service && !r.IsNested && !TakeBack.KeepsASlot(r) && !Capacity.RunsOnPeer(r)
+        Admission.PriorityOf(r) < 0 && !r.Exclusive && !r.Hold && !r.Service && !r.IsNested && !TakeBack.KeepsASlot(r) && !Capacity.RunsOnPeer(r)
         && r.Labels is { } l && l.TryGetValue(WeightLabel, out var weight) && weight == Follows;
 
     /// <summary>Whether <paramref name="r"/> yields: an admitted run as it was decided then, a waiter as it would be now.</summary>
@@ -43,6 +43,12 @@ internal static class Yielding
 
     /// <summary>Whether <paramref name="r"/> takes no cores from <paramref name="waiter"/>: it yields and is not starved, and the waiter does not yield.</summary>
     internal static bool To(RunRecord waiter, RunRecord r) => Is(r) && !r.Starved && !Is(waiter);
+
+    /// <summary>
+    /// Whether <paramref name="waiting"/> keeps no place in line before <paramref name="r"/>: it yields and the other does not. However long it has
+    /// waited and whatever it reserved, no cores and no memory are kept for it then. Among runs that yield the line is as any line.
+    /// </summary>
+    internal static bool LetsPass(RunRecord waiting, RunRecord r) => Is(waiting) && !Is(r);
 
     /// <summary>
     /// The cores the yielding runs may still be expected to take, <see cref="CoreTarget.DefaultMost"/> times the machine's for all of them
