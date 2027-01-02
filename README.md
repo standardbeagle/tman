@@ -1064,6 +1064,7 @@ replay reproduces, and elsewhere the cap is watched before it acts.
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
+`"switching": "observe"` there keeps the judgement that a machine switches between threads more than it works from holding runs back; it is only logged.
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
 admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter

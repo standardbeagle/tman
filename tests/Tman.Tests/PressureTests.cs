@@ -203,6 +203,28 @@ public class PressureTests : IDisposable
     }
 
     [Fact]
+    public void SwitchingThatIsOnlyObserved_KeepsNothingOut_AndIsStillSeen_WhileMemoryKeepsClosing()
+    {
+        PressureState Of(Side side, bool holds, HostPressure? peer = null)
+        {
+            var s = new PressureState();
+            Watcher.Decide(s, side.Judge, peer, 100, 1000, 5000, new Lasting(Gate.Step), 1000, On, T0, switchingHolds: holds);
+            return s;
+        }
+        Side Switches() => new Side(6).Run(60, queue: 16, switches: 9000, busy: 5.7);
+        Assert.Equal((Gate.Phase.Closed, true, true), (Of(Switches(), true).Pressure.State, Of(Switches(), true).Slowed, Of(Switches(), true).Switching));
+        // nor does it count as slowed, which refuses every start past the booked cores (A9)
+        Assert.Equal((Gate.Phase.Open, false, true), (Of(Switches(), false).Pressure.State, Of(Switches(), false).Slowed, Of(Switches(), false).Switching));
+        Assert.Equal(Gate.Phase.Open, Of(new Side(6), false, new HostPressure(T0, false, true, false)).Pressure.State);
+        Assert.Equal(Gate.Phase.Closed, Of(new Side(6), false, new HostPressure(T0, true, false, true)).Pressure.State);
+
+        // a gate shut for it before opens step by step once it only observes
+        var shut = Of(Switches(), true);
+        Watcher.Decide(shut, Switches().Judge, null, 100, 1000, 5000, new Lasting(Gate.Step), 1005, On, T0.AddSeconds(5), switchingHolds: false);
+        Assert.Equal(Gate.Phase.Reopening, shut.Pressure.State);
+    }
+
+    [Fact]
     public void TheFloor_ClosesOnWhatIsExpected_NotOnBookings_AndAMissingReadingClosesNothing()
     {
         Assert.Equal(Gate.Phase.Open, Decided(new Side(8), On, expected: 900).Floor.State);

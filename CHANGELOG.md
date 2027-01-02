@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **Much switching between threads can be left to observe.** `"switching": "observe"` in `tuning.json`: it is judged and logged to `pressure.jsonl`, and keeps nothing out. For a machine whose runs switch
+  a lot inside their own CPU limits. Memory keeps closing the gate. Default: as before.
 - **A hold keeps its place in line too.** `tman hold --line-since TIME`, as `tman run` has it: a hold that waited in another machine's line first, or gave up its place there, counts its wait from then.
   With the same limits: not before the run this machine is kept free for already, and one day at most.
 - **A run that gave up waiting finds its place again.** An agent whose tool call is stopped after two minutes gives up and asks again, and each try began at the end of the line. Asked for again
