@@ -35,7 +35,7 @@ machine "Verdict" {
     instance "verdict"
     action "runsGetFew" environment=#true { move from="Sure" to="Few"; roles "work" }
     action "aMinutePasses" environment=#true { move from="Few" to="NoneForLong"; roles "work" }
-    action "runsGetMany" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Few" to="Sure"; move from="NoneForLong" to="Sure"; roles "work" }
+    action "runsGetMany" environment=#true description="not while one stands still: nobody may count on new work to end that" { requires "background in (Runs, Light, WasStill)"; move from="Few" to="Sure"; move from="NoneForLong" to="Sure"; roles "work" }
 }
 
 machine "Target" {
