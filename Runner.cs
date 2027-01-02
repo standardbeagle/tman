@@ -613,6 +613,9 @@ public static class Runner
                         // That is no reading of the interval, not a reading of nothing: the last one stands.
                         if (CoresBetween(prevSample.CpuJiffies, sample.CpuJiffies, sinceSample, JiffiesPerSecond) is { } cores)
                         {
+#if TMAN_STATEWALK_SEAMS
+                            cores = Seams.CoresOf(record.Name) ?? cores;
+#endif
                             cpuPct = cores * 100.0 / Host.MachineCpus;
                             record.CurrentCores = cores;
                             if (cores > record.PeakCores) record.PeakCores = cores;

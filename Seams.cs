@@ -16,7 +16,7 @@ namespace Tman;
 /// </para>
 /// <para>
 /// One more stand-in, for the admission model: <c>host.usage</c> in the same directory is what the host has in use
-/// (<see cref="ReplayHostUsage"/>), and <c>clock.ahead</c> is how far the clock admission judges by runs ahead (<see cref="RunAhead"/>).
+/// (<see cref="ReplayHostUsage"/>), <c>&lt;name&gt;.cores</c> what a run uses (<see cref="CoresOf"/>), and <c>clock.ahead</c> is how far the clock admission judges by runs ahead (<see cref="RunAhead"/>).
 /// </para>
 /// </summary>
 static class Seams
@@ -77,6 +77,17 @@ static class Seams
                    && long.TryParse(f[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var mem)
                 ? new Host.Usage(cores, mem) : measured();
         };
+    }
+
+    /// <summary>The cores the run named <paramref name="run"/> uses, as the driver says it in <c>&lt;name&gt;.cores</c>; null where it says nothing and the run is measured.</summary>
+    internal static double? CoresOf(string? run)
+    {
+        if (Dir is not { } dir || run is null) return null;
+        try
+        {
+            return double.TryParse(File.ReadAllText(Path.Combine(dir, run + ".cores")), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cores) ? cores : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>
