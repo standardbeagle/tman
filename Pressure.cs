@@ -90,8 +90,10 @@ public sealed class Lasting(TimeSpan leaveAfter)
 /// <item>MEMORY, Windows: page reads over <see cref="PageReadsTimes"/> times what this side's clean samples stay under 99% of the time.</item>
 /// <item>CPU: over <see cref="QueueEnter"/> threads queued per CPU, and over <see cref="SwitchesTimes"/> times the switches per busy
 /// CPU-second that are usual here under load, while over <see cref="BusyEnter"/> of the CPUs are busy: light work that talks a
-/// lot also switches a lot (2026-12-29: four slowdowns on a side of 6 CPUs, all at 56-61% busy). Under
-/// <see cref="BusyLeave"/> of them it is over, and under <see cref="SwitchesLeave"/> times the usual switches: usual is a
+/// lot also switches a lot (2026-12-29: four slowdowns on a side of 6 CPUs, all at 56-61% busy), and so does one run with
+/// many threads inside a small quota, which slows only itself (2027-01-02: two browsers, 14 times the usual switches, 15 of 32
+/// CPUs busy). In 17 h of two sides no such moment had over 80% busy. Under
+/// <see cref="BusyLeave"/> it is over, and under <see cref="SwitchesLeave"/> times the usual switches: usual is a
 /// median, so ordinary load is above it half of the time and would keep the side closed.</item>
 /// </list>
 /// Each ends once it has been under that for a minute, and where nothing is said under a third of its entry level. A figure that is missing, or whose usual level
@@ -104,7 +106,7 @@ public sealed class PressureJudge(int cpus, Usual switches, Usual pageReads)
     /// <summary>Samples further apart say nothing of the time between: the machine slept, or nobody sampled.</summary>
     static readonly TimeSpan Gap = TimeSpan.FromSeconds(60);
 
-    public const double MemStallEnter = 10, PageReadsTimes = 5, QueueEnter = 2, SwitchesTimes = 3, SwitchesLeave = 2, BusyEnter = 0.7, BusyLeave = 0.5;
+    public const double MemStallEnter = 10, PageReadsTimes = 5, QueueEnter = 2, SwitchesTimes = 3, SwitchesLeave = 2, BusyEnter = 0.9, BusyLeave = 0.7;
     /// <summary>Page reads a second below which a disk is not busy with them, whatever is usual: a quiet side's 99th percentile is near 0.</summary>
     public const double PageReadsFloor = 50;
 

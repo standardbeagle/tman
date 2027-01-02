@@ -94,18 +94,22 @@ public class PressureTests : IDisposable
     public void SwitchingMuch_IsTroubleOnlyWhileMostCpusAreBusy()
     {
         Assert.False(new Side(6).Run(120, queue: 16, switches: 9000, busy: 3.6).Judge.Cpu);
-        Assert.True(new Side(6).Run(60, queue: 16, switches: 9000, busy: 4.5).Judge.Cpu);
+        Assert.False(new Side(6).Run(120, queue: 16, switches: 9000, busy: 5.2).Judge.Cpu);
+        Assert.True(new Side(6).Run(60, queue: 16, switches: 9000, busy: 5.7).Judge.Cpu);
         // the crowd has left and light work that talks a lot is what remains: over within a minute and the time it takes to see it
-        var s = new Side(6).Run(60, queue: 16, switches: 9000, busy: 4.5);
-        Assert.True(s.Run(120, queue: 16, switches: 9000, busy: 3.6).Judge.Cpu);
-        Assert.False(s.Run(75, queue: 16, switches: 9000, busy: 2.4).Judge.Cpu);
+        var s = new Side(6).Run(60, queue: 16, switches: 9000, busy: 5.7);
+        // closed above 90%, open at 70%: in between it stays as it is, and does not go to and fro
+        Assert.True(s.Run(180, queue: 16, switches: 9000, busy: 4.5).Judge.Cpu);
+        // one run with many threads in a small quota switches on for as long as it lasts, and CPUs are free for others
+        Assert.True(s.Run(50, queue: 16, switches: 9000, busy: 3.6).Judge.Cpu);
+        Assert.False(s.Run(40, queue: 16, switches: 9000, busy: 3.6).Judge.Cpu);
     }
 
     [Fact]
     public void SwitchingMuch_IsOverOnceItIsUnderTwiceTheUsual_ThoughTheSideStaysBusyAndCrowded()
     {
         // usual is 2000; half of all ordinary load lies above it, so waiting for less than that would keep a busy side closed
-        var s = new Side(6).Run(60, queue: 16, switches: 9000, busy: 5);
+        var s = new Side(6).Run(60, queue: 16, switches: 9000, busy: 5.7);
         Assert.True(s.Run(180, queue: 16, switches: 5000, busy: 5).Judge.Cpu);
         Assert.True(s.Run(50, queue: 16, switches: 3000, busy: 5).Judge.Cpu);
         Assert.False(s.Run(40, queue: 16, switches: 3000, busy: 5).Judge.Cpu);
@@ -196,6 +200,28 @@ public class PressureTests : IDisposable
         Assert.Equal(Gate.Phase.Closed, Seen(memory: true, cpu: false, windows: true));
         Assert.Equal(Gate.Phase.Closed, Seen(memory: false, cpu: true, windows: false));
         Assert.Equal(Gate.Phase.Open, Seen(memory: false, cpu: false, windows: true));
+    }
+
+    [Fact]
+    public void SwitchingThatIsOnlyObserved_KeepsNothingOut_AndIsStillSeen_WhileMemoryKeepsClosing()
+    {
+        PressureState Of(Side side, bool holds, HostPressure? peer = null)
+        {
+            var s = new PressureState();
+            Watcher.Decide(s, side.Judge, peer, 100, 1000, 5000, new Lasting(Gate.Step), 1000, On, T0, switchingHolds: holds);
+            return s;
+        }
+        Side Switches() => new Side(6).Run(60, queue: 16, switches: 9000, busy: 5.7);
+        Assert.Equal((Gate.Phase.Closed, true, true), (Of(Switches(), true).Pressure.State, Of(Switches(), true).Slowed, Of(Switches(), true).Switching));
+        // nor does it count as slowed, which refuses every start past the booked cores (A9)
+        Assert.Equal((Gate.Phase.Open, false, true), (Of(Switches(), false).Pressure.State, Of(Switches(), false).Slowed, Of(Switches(), false).Switching));
+        Assert.Equal(Gate.Phase.Open, Of(new Side(6), false, new HostPressure(T0, false, true, false)).Pressure.State);
+        Assert.Equal(Gate.Phase.Closed, Of(new Side(6), false, new HostPressure(T0, true, false, true)).Pressure.State);
+
+        // a gate shut for it before opens step by step once it only observes
+        var shut = Of(Switches(), true);
+        Watcher.Decide(shut, Switches().Judge, null, 100, 1000, 5000, new Lasting(Gate.Step), 1005, On, T0.AddSeconds(5), switchingHolds: false);
+        Assert.Equal(Gate.Phase.Reopening, shut.Pressure.State);
     }
 
     [Fact]

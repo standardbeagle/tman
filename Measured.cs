@@ -722,14 +722,23 @@ public static class Measured
     /// <c>{"measured": "on"}</c> in <see cref="TuningName"/>: a machine's "trust real use" switch, set without editing the shared machine config
     /// (`fleet-run trust`); "observe" and "off" likewise. Anything else is ignored.
     /// </summary>
-    internal static Config.Switch? TunedMode()
+    internal static Config.Switch? TunedMode() => TunedSwitch("measured");
+
+    /// <summary>
+    /// Whether much switching between threads keeps work out here: unless <see cref="TuningName"/> says <c>{"switching": "observe"}</c>, which only
+    /// logs when it would have. For a machine whose runs switch a lot inside their own CPU limits: on one of 32 CPUs it held 18 runs back at 73%
+    /// busy while the runs that were not at their own limit lost 2% of their time waiting for a CPU (2027-01-02).
+    /// </summary>
+    internal static bool SwitchingHolds() => TunedSwitch("switching") is null or Config.Switch.On;
+
+    static Config.Switch? TunedSwitch(string name)
     {
         try
         {
             var path = Path.Combine(Store.Root, TuningName);
             if (!File.Exists(path)) return null;
             var d = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path)).RootElement;
-            return d.TryGetProperty("measured", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.String
+            return d.TryGetProperty(name, out var m) && m.ValueKind == System.Text.Json.JsonValueKind.String
                 ? m.GetString() switch { "on" => Config.Switch.On, "observe" => Config.Switch.Observe, "off" => Config.Switch.Off, _ => null }
                 : null;
         }

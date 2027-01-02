@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **Much switching between threads can be left to observe.** `"switching": "observe"` in `tuning.json`: it is judged and logged to `pressure.jsonl`, and keeps nothing out. For a machine whose runs switch
+  a lot inside their own CPU limits. Memory keeps closing the gate. Default: as before.
 - **A hold keeps its place in line too.** `tman hold --line-since TIME`, as `tman run` has it: a hold that waited in another machine's line first, or gave up its place there, counts its wait from then.
   With the same limits: not before the run this machine is kept free for already, and one day at most.
 - **A run that gave up waiting finds its place again.** An agent whose tool call is stopped after two minutes gives up and asks again, and each try began at the end of the line. Asked for again
@@ -108,6 +110,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **One run with many threads in a small CPU limit no longer keeps a machine closed.** Such a run switches between its threads all the time and slows only itself. `pressure` closed for it above 70%
+  busy CPUs and opened under 50%: 38 minutes on a machine with 15 of 32 CPUs busy and 25 runs waiting. Now it closes above 90% and opens under 70%.
 - **A command started in a folder that has been deleted says so.** It ended in a stack trace and a core dump. What needs the folder (`run`, `hold`, `init`, an
   alias) now ends with one line and exit 127; what only reports (`queue`, `list`, `storage`) works from there.
 - **A machine closed for switching too much opens once that is over.** It stayed closed until the switches were under their usual level for a minute. Usual is

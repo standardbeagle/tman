@@ -862,7 +862,7 @@ would have waited. `on` holds admission.
 | Switch | Closes when | Opens after |
 | --- | --- | --- |
 | `pressure`, memory | Linux: jobs waited on memory over 10% of 30 s, while the machine was reclaiming. Windows: page reads over 5 times their usual 99th percentile | a minute under a third of that |
-| `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second, **while** over 70% of the CPUs are busy | a minute under a third of that queue, or under twice the usual switches, or with under half of the CPUs busy |
+| `pressure`, CPU | over 2 threads queued per CPU, **and** over 3 times the usual switches per busy CPU-second, **while** over 90% of the CPUs are busy | a minute under a third of that queue, or under twice the usual switches, or with under 70% of the CPUs busy |
 | `floor` | memory in use, plus a minute of every run's growth, half a minute with `growth-reserve` (no further than the largest of its booking, its predicted peak and what it has needed already, until it is near that), passes 95% of memory (or memory less `user-reserve`, where there is at least twice as much memory) | 30 s under 95% of that limit |
 
 What is usual is learned on each machine, and takes an hour of samples; until then the two comparisons with it close
@@ -1064,6 +1064,7 @@ replay reproduces, and elsewhere the cap is watched before it acts.
 The margin can be set by an automated tuner without touching the machine config: `~/.tman/tuning.json`,
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
+`"switching": "observe"` there keeps the judgement that a machine switches between threads more than it works from holding runs back; it is only logged.
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
 admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter
