@@ -403,6 +403,12 @@ public sealed class RunRecord
     /// </summary>
     public bool? Yields { get; set; }
 
+    /// <summary>
+    /// Whether the process that waits with this record, and starts its command, tells the command that it yields (<see cref="Yielding.EnvVar"/>). That process
+    /// writes it itself as it joins. An older tman does not, so what waits under one never yields, whichever program admits it.
+    /// </summary>
+    public bool? TellsItYields { get; set; }
+
     /// <summary>A waiter that would yield if it were admitted now, and a yielding run that gets hardly any CPU: as <see cref="Yielding.Mark"/> says, never saved.</summary>
     [JsonIgnore]
     public bool WouldYield { get; set; }
@@ -620,6 +626,12 @@ public sealed class RunRecord
 
     /// <summary>Where the waiter stands, as the last arbiter pass saw it; null when no pass has.</summary>
     public Arbiter.WaitNote? Waiting { get; set; }
+
+    /// <summary>
+    /// What the waiter last said it is short of, with the numbers of then (<see cref="Tman.WaitReason"/>): it writes it itself with each minute's "still queued"
+    /// line, once that line gives a reason. It stays on a run that gave up; null once admitted.
+    /// </summary>
+    public string? WaitReason { get; set; }
 
     /// <summary>
     /// What a newer tman wrote on this record and this one has no name for, written back as it was read: a record is rewritten by whichever

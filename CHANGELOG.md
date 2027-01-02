@@ -13,6 +13,7 @@ below 1.0, behavior changes land in minor releases.
 
 - **Background work no longer keeps the cores from other runs.** A run of priority below 0 with the label `cpu-weight=follows` is told `TMAN_CPU_YIELDS=1`, to run at a small CPU weight, and what
   it uses counts as free for every run that does not yield. Linux, where `measured` is `on`. Its memory counts as before, and a run that hardly gets on for five minutes counts as any other again.
+  A run that an older tman has waiting when this one is installed does not yield: nobody would tell its command.
 - **An older tman no longer makes the rules after an update.** The run that watches the machine gives the watch up once another program is in place, and
   `"switching": "observe"` holds whoever watches.
 - **Starts can follow what the runs lose to each other.** `"coreTarget": "on"` in `tuning.json` (Linux): while the median run hardly stands still for want of a CPU, more
@@ -116,6 +117,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A waiting run's record says what it is short of, and how long it will wait.** `WaitReason` in its file under `runs/` is the sentence of its `still queued` line, saved with it each
+  minute once it has waited 5 minutes; it stays on a run that gave up. `Caps.QueueTimeout` there is the queue's limit in force, where it named the 5 minutes a project's own
+  bucket is waited for.
+- **"Short of memory" says how much is taken when that is more than there is:** `none free of 24.6GB, 30.6GB taken`.
 - **A run at the head of the line no longer keeps others waiting for room that is not there for it.** With a core target above the cores, an agent's run behind a hold or a service saw the larger room, took the
   one ahead for about to start and waited, while that one waited too. Each run is now judged by its own room, also where a run starts at fewer cores.
 - **One run with many threads in a small CPU limit no longer keeps a machine closed.** Such a run switches between its threads all the time and slows only itself. `pressure` closed for it above 70%

@@ -6,7 +6,8 @@ namespace Tman;
 /// </summary>
 /// <remarks>
 /// Who starts the work gives it the weight and says so by the label; tman decides whether that counts. It decides once, at admission
-/// (<see cref="RunRecord.Yields"/>): a later `tman prio` changes no weight.
+/// (<see cref="RunRecord.Yields"/>): a later `tman prio` changes no weight. And only for a run whose own tman is known to tell the command
+/// (<see cref="RunRecord.TellsItYields"/>): one that is not told runs at the ordinary weight, and its cores are in use.
 /// </remarks>
 internal static class Yielding
 {
@@ -35,7 +36,7 @@ internal static class Yielding
 
     /// <summary>A hold and a service have no weight of their own here, others wait for a counted slot, and a nested run has its outer run's weight. An exclusive run wants nothing beside it.</summary>
     internal static bool MayYield(RunRecord r) =>
-        Admission.PriorityOf(r) < 0 && !r.Exclusive && !r.Hold && !r.Service && !r.IsNested && !TakeBack.KeepsASlot(r) && !Capacity.RunsOnPeer(r)
+        r.TellsItYields == true && Admission.PriorityOf(r) < 0 && !r.Exclusive && !r.Hold && !r.Service && !r.IsNested && !TakeBack.KeepsASlot(r) && !Capacity.RunsOnPeer(r)
         && r.Labels is { } l && l.TryGetValue(WeightLabel, out var weight) && weight == Follows;
 
     /// <summary>Whether <paramref name="r"/> yields: an admitted run as it was decided then, a waiter as it would be now.</summary>

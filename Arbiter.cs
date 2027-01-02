@@ -865,6 +865,7 @@ public static class Arbiter
                 // an admission — a run, a hold — records it in the write that books the cost
                 w.QueuedSeconds = (now - w.QueuedUtc!.Value).TotalSeconds;
                 w.WaitingForOutside = null;
+                w.WaitReason = null;
                 w.HeartbeatUtc = now;
                 w.Waiting = new WaitNote
                 {
@@ -1122,6 +1123,7 @@ public static class Arbiter
         mine.ReservedUtc = disk.ReservedUtc;
         (mine.CutoffSeconds, mine.CutoffHeldUtc) = (disk.CutoffSeconds, disk.CutoffHeldUtc);
         mine.Waiting = disk.Waiting;
+        if (disk.AdmittedUtc is not null) mine.WaitReason = null;
         mine.MeasuredSinceUtc = disk.MeasuredSinceUtc;
         mine.Priority = disk.Priority;
         (mine.StartNowUtc, mine.StartNowBy, mine.StartNowGranted) = (disk.StartNowUtc, disk.StartNowBy, disk.StartNowGranted);

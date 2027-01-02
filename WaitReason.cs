@@ -2,13 +2,14 @@ namespace Tman;
 
 /// <summary>
 /// Why a waiting run does not start now, in one plain sentence: `tman queue`, `waitReason` in its `--json`, and the "still queued" line. It is
-/// worked out from the report's own numbers when somebody asks. The waiter's record keeps only what a pass decided
-/// (<see cref="Arbiter.WaitNote"/>): with numbers that move in it, every pass would write every waiter.
+/// worked out from the report's own numbers when somebody asks. What a pass writes of a waiter (<see cref="Arbiter.WaitNote"/>) holds only what it
+/// decided: with numbers that move in it, every pass would write every waiter. The waiter itself saves the sentence it says each minute
+/// (<see cref="RunRecord.WaitReason"/>).
 /// </summary>
 internal static class WaitReason
 {
     /// <summary>How long a run waits before its "still queued" line carries the reason: most waits are over by then, and it costs a look at the queue.</summary>
-    internal static readonly TimeSpan SaidAfter = TimeSpan.FromMinutes(5);
+    internal static TimeSpan SaidAfter = TimeSpan.FromMinutes(5);
 
     /// <summary>The reason for <paramref name="r"/>, one of <paramref name="q"/>'s waiters. An explanation for people: nothing is decided by it.</summary>
     /// <param name="drain">Whether to name the run the queue drains for; false where the line has already said so.</param>
@@ -108,8 +109,10 @@ internal static class WaitReason
         // work on the other surface is judged by the machine's account where there is one, and by none of this queue's figures (Admission.MemFits)
         var elsewhere = cost.OnPeer && q.Queue.Machine is not null;
         var free = elsewhere ? q.Machine?.FreeMb ?? long.MaxValue : room?.FreeMemMb ?? q.Free.MemMb;
+        // more taken than there is: that much has to end before any of it is free
+        var over = !elsewhere && room is null && free < 0 ? $", {Canon.Mem(q.Queue.MemMb - free)} taken" : "";
         return cost.MemMb > Math.Max(0, free)
-            ? $"short of memory: needs {Canon.Mem(cost.MemMb)}, " + (free > 0 ? $"{Canon.Mem(free)} free" : "none free") + (elsewhere ? " on this machine" : $" of {Canon.Mem(q.Queue.MemMb)}")
+            ? $"short of memory: needs {Canon.Mem(cost.MemMb)}, " + (free > 0 ? $"{Canon.Mem(free)} free" : "none free") + (elsewhere ? " on this machine" : $" of {Canon.Mem(q.Queue.MemMb)}") + over
             : null;
     }
 

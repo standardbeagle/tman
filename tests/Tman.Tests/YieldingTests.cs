@@ -8,6 +8,7 @@ public sealed class YieldingTests : IDisposable
 {
     readonly TempDir _home = new();
     readonly string? _homeBefore = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly Func<Host.Usage?> _measureBefore = Admission.MeasureHost;
     static readonly DateTime T0 = DateTime.UtcNow;
     // the machine's own cores would make every figure depend on where this runs; only the bound and the target count from them
     static readonly NamedQueue Box = new("q", Cores: 32, MemMb: 32 * 1024, TimeSpan.FromHours(1), 1, 1024);
@@ -24,13 +25,14 @@ public sealed class YieldingTests : IDisposable
     {
         Environment.SetEnvironmentVariable(Yielding.EnvVar, null);
         Environment.SetEnvironmentVariable("TMAN_HOME", _homeBefore);
+        Admission.MeasureHost = _measureBefore;
         _home.Dispose();
     }
 
     static RunRecord Waiter(string id, double cores, long mem = 1024, int prio = 0, string? weight = null, int minutes = 1) => new()
     {
         Id = id, Name = id, Command = "x", Args = [], Queue = "q", RunnerPid = Environment.ProcessId, State = RunState.Queued, QueuedUtc = T0.AddMinutes(-minutes),
-        AdmittedCores = cores, AdmittedMemMb = mem, Arbitrated = true,
+        AdmittedCores = cores, AdmittedMemMb = mem, Arbitrated = true, TellsItYields = true,
         Labels = weight is null ? new() { ["prio"] = $"{prio}" } : new() { ["prio"] = $"{prio}", ["cpu-weight"] = weight },
     };
 
@@ -80,6 +82,7 @@ public sealed class YieldingTests : IDisposable
         {
             r => r.Labels!.Remove("cpu-weight"), r => r.Labels!["cpu-weight"] = "fixed", r => r.Labels!["prio"] = "0", r => r.Priority = 0, r => r.Service = true,
             r => r.Hold = true, r => r.AdmittedSlots = 1, r => r.AlsoQueues = [new AlsoQueue { Name = "pg", Slots = 1 }], r => r.ParentId = "outer", r => r.Exclusive = true,
+            r => r.TellsItYields = null,    // an older tman starts it, and tells it nothing
         })
             Assert.False(Marked(change));
         Assert.False(Marked(_ => { }, Config.Switch.Observe));
@@ -93,6 +96,54 @@ public sealed class YieldingTests : IDisposable
         (tour.Priority, plain.Priority) = (5, -5);
         Yielding.Mark([tour, plain], Config.Switch.On, null);
         Assert.Equal((true, false), (Yielding.Is(tour), Yielding.Is(plain)));
+    }
+
+    /// <summary>
+    /// After an update the new arbiter admits what joined under the older program, whose process starts the command and passes nothing on: five of six tours
+    /// ran at the ordinary weight while the cores they used counted as free.
+    /// </summary>
+    [UnixFact("identifies runners through /proc and ps")]
+    public async Task OnlyARunWhoseOwnTmanPassesItOnIsAdmittedAsYielding()
+    {
+        _home.WriteFile("tman.kdl", "scheduler { measured \"on\" }\nqueue \"q\" {\n    cores 4\n    mem 4g\n}\n");
+        Admission.MeasureHost = () => new Host.Usage(0, 512);
+        var me = ProcUtil.OwnStart();
+        // what the older program saves as it joins
+        var old = new RunRecord
+        {
+            Id = "oldwaiter001", Command = "x", Args = [], State = RunState.Queued, Group = "old@" + _home.Path, Queue = "q", AdmittedCores = 1, AdmittedMemMb = 512,
+            Arbitrated = true, QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks, Labels = new() { ["prio"] = "-3", ["cpu-weight"] = "follows" },
+        };
+        Store.Save(old);
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromSeconds(2)));
+        var started = Store.Load(old.Id)!;
+        Assert.NotNull(started.AdmittedUtc);
+
+        // one of this program, in the same queue: here such a run does yield
+        var mine = Runner.NewRecord("x", [], new Caps(), "mine", null, "mine@" + _home.Path, "/tmp");
+        mine.Labels = new() { ["prio"] = "-3", ["cpu-weight"] = "follows" };
+        Assert.True(await Admission.ClaimAdmission(mine, Config.Queue("q"), new Admission.AdmissionCost(1, 512), false, null, null, default));
+        Assert.Equal((OperatingSystem.IsLinux(), OperatingSystem.IsLinux()), (mine.Yields == true, Store.Load(mine.Id)!.Yields == true));
+
+        Assert.Null(started.Yields);
+    }
+
+    /// <summary>The run somebody asks about would be started by this program, so it yields by its labels like one that joins.</summary>
+    [UnixFact("identifies runners through /proc and ps")]
+    public void TheRunAskedAboutYieldsByItsLabels()
+    {
+        _home.WriteFile("tman.kdl", "scheduler { measured \"on\" }\nqueue \"q\" {\n    cores 1\n    mem 4g\n}\n");
+        Admission.MeasureHost = () => new Host.Usage(0, 512);
+        var me = ProcUtil.OwnStart();
+        var tour = Running(Tour("tour00000001", 1, 512), 1, yields: true);
+        (tour.Cwd, tour.Group, tour.HeartbeatUtc) = ("/tmp", "tour@" + _home.Path, DateTime.UtcNow);
+        (tour.RunnerStartUtc, tour.RunnerStartTicks, tour.Pid, tour.ChildStartUtc, tour.ChildStartTicks) = (me.Utc, me.Ticks, Environment.ProcessId, me.Utc, me.Ticks);
+        Store.Save(tour);
+        bool Fits(params (string, string)[] labels) =>
+            QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, 512, DateTime.UtcNow, probeLabels: new(labels.ToDictionary(l => l.Item1, l => l.Item2))).BookedAdmitsProbe;
+        Assert.True(Fits(("prio", "-3")));      // the tour's core is free for it
+        Assert.Equal(!OperatingSystem.IsLinux(), Fits(("prio", "-3"), ("cpu-weight", "follows")));     // and not for another that yields
     }
 
     [UnixTheory("runs sh")]
