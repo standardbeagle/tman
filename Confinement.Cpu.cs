@@ -148,7 +148,7 @@ public sealed partial class Confinement
     }
 
     /// <summary>What tman's own cgroup and those above it hold it to; nothing on a machine without cgroup v2.</summary>
-    static EnclosingLimits ReadEnclosing()
+    internal static EnclosingLimits ReadEnclosing()
     {
         try { return ReadEnclosing("/sys/fs/cgroup", OwnCgroupDir()); }
         // no cgroup v2 line in /proc/self/cgroup (a v1 host): no quota tman can read is no quota it can escape

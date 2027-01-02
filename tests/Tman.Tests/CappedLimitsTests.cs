@@ -96,10 +96,12 @@ public sealed class CappedLimitsTests : IDisposable
     {
         if (Host.MachineCpus < 2) return;   // no fewer cores than the machine has to hold it to
         var run = Runner.NewRecord("sh", ["-c", "printf %s \"$TMAN_CPU_LIMIT_CORES\" > cores"], new Caps(), null, null, null, _home.Path);
-        (run.CappedFromCores, run.CappedAtCores, run.AdmittedCores) = (Host.MachineCpus, 1.5, 1.5);
+        // below any limit this test run is under itself: at that one or above, the child is held by it and told nothing
+        var cap = Math.Round(Math.Min(1.5, (Confinement.ReadEnclosing().Cpus ?? double.MaxValue) * 0.75), 2);
+        (run.CappedFromCores, run.CappedAtCores, run.AdmittedCores) = (Host.MachineCpus, cap, cap);
         Assert.Equal(0, await Runner.Supervise(run));
-        Assert.Equal("1.5", File.ReadAllText(Path.Combine(_home.Path, "cores")));
-        Assert.Equal(1.5, run.CpuLimitCores!.Value, 2);
+        Assert.Equal(cap.ToString("0.##", CultureInfo.InvariantCulture), File.ReadAllText(Path.Combine(_home.Path, "cores")));
+        Assert.Equal(cap, run.CpuLimitCores!.Value, 2);
     }
 
     // it sleeps 5 s: past both limits as asked, within them at four times as long
