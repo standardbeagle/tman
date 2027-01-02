@@ -440,7 +440,8 @@ public static class History
             MemGrowthMbPerMin = r.MemGrowthMbPerMin,
             MemStallSeconds = r.MemStallSeconds,
             CpuStallSeconds = r.CpuStallSeconds,
-            CpuThrottledPct = r.CpuThrottledPct,
+            // a cap outside the run's own cgroup is read as seconds alone
+            CpuThrottledPct = r.CpuThrottledPct ?? (r.ThrottledSeconds is { } held ? Math.Round(100 * held / wall, 1) : null),
             PressureSeconds = r.PressureSeconds,
             MemLimitMb = r.MemLimitMb,
             ConditionsFrom = r.ConditionsFrom,
@@ -713,8 +714,8 @@ public static class History
     /// A command with nothing to predict it but its own runs, when there are <see cref="FewRuns"/>: their highest peak ×
     /// <see cref="FewHeadroom"/>, never the median, so it is not booked under what it has needed. Cores likewise, their highest
     /// mean × the same, but only where every run says what it needed: one its CPU cap slowed (<see cref="FewThrottledPct"/>), or whose cores were
-    /// not measured (no CPU-seconds, or no <see cref="Entry.CpuClean"/> either way), leaves them 0, as without a prediction. That the verdict is
-    /// "not clean" does not: it says so from a twentieth of the time on, and how much is the share above.
+    /// not measured (no CPU-seconds, or no <see cref="Entry.CpuClean"/> either way), leaves them 0, as without a prediction. The verdict
+    /// "not clean" alone does not, as it falls from a twentieth of the time on: how much is the share above.
     /// Model: tests/Statewalk/models/few-cores.kdl.
     /// </summary>
     static Prediction? FromFew(string key, IReadOnlyList<Entry> own)
@@ -725,8 +726,9 @@ public static class History
         var memMb = (long)Math.Ceiling(peak * FewHeadroom / 256.0) * 256;
         var says = runs.All(e => e is { CpuSeconds: > 0, CpuClean: not null } && !(e.CpuThrottledPct > FewThrottledPct));
         var mean = runs.Max(e => e.NeededCores);
-        // rounded up: a caller books whole cores from it, and just over two are three
-        var cores = says ? Math.Ceiling(mean * FewHeadroom * 100 - 1e-6) / 100 : 0;
+        // rounded up: a caller books whole cores from it, and just over two are three. A mean that reads 0 is work that waits, and not none: 0 would say
+        // that nothing is known, and book it the default
+        var cores = says ? Math.Max(0.01, Math.Ceiling(mean * FewHeadroom * 100 - 1e-6) / 100) : 0;
         var wall = runs.Max(e => e.WallSeconds);
         var g = (long mb) => (mb / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + "G";
         var n = (double v) => v.ToString("0.0#", CultureInfo.InvariantCulture);
