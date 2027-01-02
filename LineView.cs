@@ -63,7 +63,7 @@ internal sealed record LineView(NamedQueue Queue, List<RunRecord> Line, List<Run
 
     /// <summary>Whether the room really measured fits it, with the kept room left alone.</summary>
     public bool ByRoom(RunRecord w, Admission.AdmissionCost cost) =>
-        FitsHere(w, cost) && (Kept is not { } k || k.Leaves(cost) && Admission.Admits(w, k.Beyond, cost, w.Exclusive, Line, Admitted, Outside, FitsRoom(w, cost, k.Cores), StartOnTheMachine));
+        FitsHere(w, cost) && (Kept is not { } k || k.Leaves(cost) && Admission.Admits(w, k.Beyond, cost, w.Exclusive, Line, Admitted, Outside, FitsRoom(w, k.Cores), StartOnTheMachine));
 
     /// <summary>Whether nothing but room kept for another line holds a waiter that is not admitted.</summary>
     public bool OnlyKeptRoomHolds(RunRecord w, Admission.AdmissionCost cost) => Kept is not null && (BooksHere(w, cost) || RoomAdmits && FitsHere(w, cost));
@@ -71,27 +71,23 @@ internal sealed record LineView(NamedQueue Queue, List<RunRecord> Line, List<Run
     bool BooksHere(RunRecord w, Admission.AdmissionCost cost) => Admission.Admits(w, Queue, cost, w.Exclusive, Kept?.Line ?? Line, Admitted, Outside, null, BookedStart);
 
     bool FitsHere(RunRecord w, Admission.AdmissionCost cost) =>
-        Room is not null && Admission.Admits(w, Queue, cost, w.Exclusive, Kept?.Line ?? Line, Admitted, Outside, FitsRoom(w, cost, 0), StartOnTheMachine);
+        Room is not null && Admission.Admits(w, Queue, cost, w.Exclusive, Kept?.Line ?? Line, Admitted, Outside, FitsRoom(w, 0), StartOnTheMachine);
 
     (RunRecord Candidate, Admission.AdmissionCost Cost)? AtFewerCores(RunRecord w, Admission.AdmissionCost cost)
     {
         var keptCores = Kept?.Cores ?? 0;
         var measured = RoomAdmits && Room?.For(w) is { } room
-            ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores - keptCores : null,
-                (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c, null),
-                StartOnTheMachine)
+            ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores - keptCores : null, FitsRoom(w, keptCores), StartOnTheMachine)
             : (Admission.MeasuredRoom?)null;
         return Admission.CoreCapped(w, Kept?.Beyond ?? Queue, cost, Line, Admitted, Outside, measured, BookedStart) is { } cap && (Kept?.Leaves(cap.Cost) ?? true) ? cap : null;
     }
 
-    // the waiter itself is judged at what it is taken to need, any other run at its booking. Of the kept room only the cores are taken off here:
-    // its memory is the machine's, which the queue without it (KeptRoom.Beyond) has reduced
-    Func<Admission.AdmissionCost, bool, bool> FitsRoom(RunRecord w, Admission.AdmissionCost cost, double keptCores)
-    {
-        var takes = Measured.CandidateCost(w, cost);
-        var room = Room!.For(w);
-        return (c, past) => (c == cost ? takes : c) is var asked && room.Fits(keptCores > 0 ? asked with { Cores = asked.Cores + keptCores } : asked, past) && FreeOnTheMachine(c, null);
-    }
+    // each run by the room there is for it (Room.For): a waiter ahead may not start into all that the candidate may. The candidate itself is judged at
+    // what it is taken to need, any other run at its booking. Of the kept room only the cores are taken off here: its memory is the machine's, which
+    // the queue without it (KeptRoom.Beyond) has reduced
+    Func<RunRecord, Admission.AdmissionCost, bool, bool> FitsRoom(RunRecord candidate, double keptCores) => (r, c, past) =>
+        (r.Id == candidate.Id ? Measured.CandidateCost(r, c) : c) is var asked
+        && Room!.For(r).Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c, null);
 
     // for a start the bookings allow, a waiter ahead starts by the room only where the room admits
     Func<RunRecord, RunRecord?, DateTime?>? BookedStart => RoomAdmits ? StartInRoom : null;

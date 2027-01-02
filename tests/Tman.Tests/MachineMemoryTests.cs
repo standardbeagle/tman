@@ -579,7 +579,8 @@ public sealed class MachineMemoryTests : IDisposable
     /// </summary>
     [LinuxTheory("nothing is admitted capped on macOS, and the pass identifies runners through /proc")]
     [InlineData(0.4, 4000, 2.0, false)]                    // all its cores last
-    [InlineData(1.2, 4000, 1.8, false)]                    // 0.2 cores short
+    [InlineData(1.2, 4000, 2.0, false)]                    // 0.2 cores short: nine tenths are enough
+    [InlineData(1.4, 4000, 1.6, false)]                    // 0.4 cores short
     [InlineData(0.4, 500, null, true)]                     // Windows' memory holds the small one only
     [InlineData(1.2, 500, null, true)]
     [InlineData(0.4, 100, null, false)]                    // and neither of them
@@ -608,7 +609,8 @@ public sealed class MachineMemoryTests : IDisposable
 
     [Theory]
     [InlineData(0.4, "needs 900MB of this machine's memory; ")]
-    [InlineData(1.2, "short of cores: needs 2, 1.8 of 3 free; ")]
+    [InlineData(1.2, "needs 900MB of this machine's memory; ")]   // 0.2 cores short
+    [InlineData(1.4, "short of cores: needs 2, 1.6 of 3 free; ")]
     public void ARunTheMachinesMemoryKeepsWaiting_IsToldSo(double busy, string starts)
     {
         var (head, _, _) = ALineBesideIdleCores(busy, machineFreeMb: 100);

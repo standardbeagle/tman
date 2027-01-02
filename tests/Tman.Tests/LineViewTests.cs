@@ -4,9 +4,20 @@ using Xunit;
 namespace Tman.Tests;
 
 /// <summary>The admission decision over one machine's state (LineView.Decide): by which door a waiter enters, and what it then books.</summary>
-[Collection("cwd")] // reads Admission.StarvationBound, which tests of that collection change
-public class LineViewTests
+[Collection("cwd")] // reads Admission.StarvationBound, which tests of that collection change, and TMAN_HOME
+public sealed class LineViewTests : IDisposable
 {
+    readonly string? _homeBefore = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly TempDir _home = new();
+
+    public LineViewTests() => Environment.SetEnvironmentVariable("TMAN_HOME", _home.Path);
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("TMAN_HOME", _homeBefore);
+        _home.Dispose();
+    }
+
     static readonly NamedQueue Box = new("q", 16, 24 * 1024, TimeSpan.FromHours(8), 1, 1024) { CapsCpu = true };
 
     static RunRecord Run(string id, double cores, long memMb, bool admitted = false, History.Prediction? p = null) => new()
@@ -55,6 +66,37 @@ public class LineViewTests
         // at fewer cores: 5 past the 2 the bookings leave, of the 6 free 1 is only added
         var big = Run("b", 7, 1024);
         Assert.Equal((Door.FewerCores, 5), View(running, big, Raised(6, 1)).Decide(big, Admission.CostOf(big), fewerCores: true) is var d ? (d.Door, d.Cost.Cores) : default);
+    }
+
+    // the head may not start into what a target adds, the agent's run behind it may: judged by that run's room, the head "fits now" and both wait
+    [Fact]
+    public void AHeadIsJudgedByItsOwnRoomNotByThatOfTheRunBehindIt()
+    {
+        _home.WriteFile("tman.kdl", "scheduler { take-back-repos \"mine\" }\n");
+        var running = Run("a", 14, 4 * 1024, admitted: true);
+        var (head, agents) = (Run("h", 8, 1024), Run("w", 3, 1024));
+        head.QueuedUtc = Clock.UtcNow.AddMinutes(-2);
+        agents.Labels = new() { ["by"] = "agent", ["repo"] = "mine" };
+        LineView With(double added) => new(Box, [running, head, agents], [running])
+        {
+            Room = new() { FreeCores = 10, LastingCores = 10, AddedCores = added, AddedLastingCores = added, FreeMemMb = 8 * 1024 }, RoomAdmits = true, StartInRoom = (_, _) => null,
+        };
+        Assert.Equal(Door.None, With(6).Decide(head, Admission.CostOf(head)).Door);
+        Assert.Equal(Door.Room, With(6).Decide(agents, Admission.CostOf(agents)).Door);
+        Assert.Equal(Door.Room, With(0).Decide(head, Admission.CostOf(head)).Door);      // a head that does fit goes first
+        Assert.Equal(Door.None, With(0).Decide(agents, Admission.CostOf(agents)).Door);
+    }
+
+    // what the history of the run behind says it needs says nothing of the head
+    [Fact]
+    public void AHeadIsNotJudgedByTheHistoryOfARunThatStartsAtFewerCores()
+    {
+        var running = Run("a", 14, 16 * 1024, admitted: true);
+        var (head, small) = (Run("h", 4, 10 * 1024), Run("w", 6, 1024, p: new History.Prediction { MemMb = 1024, Cores = 6 }));
+        head.QueuedUtc = Clock.UtcNow.AddMinutes(-2);
+        var view = new LineView(Box, [running, head, small], [running]) { Room = Free(4, 6 * 1024), RoomAdmits = true, StartInRoom = (_, _) => null };
+        Assert.Equal(Door.None, view.Decide(head, Admission.CostOf(head)).Door);
+        Assert.Equal((Door.FewerCores, 4), view.Decide(small, Admission.CostOf(small), fewerCores: true) is var d ? (d.Door, d.Cost.Cores) : default);
     }
 
     [Fact]

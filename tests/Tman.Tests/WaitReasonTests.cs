@@ -64,7 +64,7 @@ public class WaitReasonTests
         var me = Waiter("me", 1, 4096);
         var service = Run("server", 0.5, 12 * 1024);
         service.Service = true;
-        Assert.Equal("short of memory: needs 4.0GB, none free of 24.0GB; server (server) holds the most, 12.0GB, with no predicted end",
+        Assert.Equal("short of memory: needs 4.0GB, none free of 24.0GB, 26.9GB taken; server (server) holds the most, 12.0GB, with no predicted end",
             Why(Snap(5, -3000, [Run("wide", 4, 512, 22), service], me), me, Beside(8, 0)));
     }
 
@@ -109,8 +109,8 @@ public class WaitReasonTests
         var q = Snap(1, 9000, [], me) with { Room = room, MeasuredMode = Config.Switch.On, Machine = new(10, 8000, CountsAll: true, FreeMb: 1024) };
         const string short3 = "needs 3.0GB of this machine's memory; 1.0GB is free beyond the user's reserve and what running work may still take";
         Assert.Equal(short3, Why(q, me));
-        (room.FreeCores, room.LastingCores) = (3.7, 3.7);
-        Assert.Equal("short of cores: needs 4, 3.7 of 10 free; " + short3, Why(q, me));
+        (room.FreeCores, room.LastingCores) = (3.5, 3.5);
+        Assert.Equal("short of cores: needs 4, 3.5 of 10 free; " + short3, Why(q, me));
         (room.FreeCores, room.LastingCores) = (5, 5);
         // no fresh figure is no room
         Assert.Equal("nothing starts past the bookings now: this machine's memory is not known (no word from Windows)", Why(q with { Machine = q.Machine! with { Unreadable = "no word from Windows" } }, me));

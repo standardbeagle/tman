@@ -165,16 +165,17 @@ tier "models-hold" {
 // carries. Three tiers (races-replace also runs the race-hold-* models and race-stop-goes-on, races-outcome race-start, which are short), run only when named (`./test --tier races` runs all three; ./test
 // expands it), and CI runs them side by side beside the models (.github/workflows/models.yml): statewalk runs the scenarios
 // one at a time, so a tier's wall time is the sum of its scenarios' and only more jobs make it shorter. races-outcome also
-// checks the thirty-seven models that are checked only (reservers-in-turn, take-back, take-back-ask, take-back-stop, take-back-pause, fleet-line, measured-start, vm-hold, hold-outside-load, budget-evaluators, start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold, max-mem-cull, swap, swap-command, capped-limits, polite-stop, service-restart, terminal-resume), and drives core-target.kdl (each transition once: what a start makes of the watcher's target) and few-cores.kdl (what two earlier runs say of the next). Their builds are the models tiers', to the same paths.
+// checks the thirty-seven models that are checked only (reservers-in-turn, take-back, take-back-ask, take-back-stop, take-back-pause, fleet-line, measured-start, vm-hold, hold-outside-load, budget-evaluators, start-now-limit, pass-cutoff, ci-hold-drains, starved-ci-hold, ci-hold-place, race-lock-claim, hold-idle, machine-memory, small-vm-reserve, recent-peak, peak-projection, idle-takes, starving-beside-idle-run, peer-never-ends, too-large, backfill, sizes, outcome-declared, young-charge, max-cpu-hold, max-mem-cull, swap, swap-command, capped-limits, polite-stop, service-restart, terminal-resume), and drives core-target.kdl (each transition once: what a start makes of the watcher's target), yielding.kdl (the same: runs that yield their cores) and few-cores.kdl (what two earlier runs say of the next). Their builds are the models tiers', to the same paths.
 tier "races-outcome" {
   named-only
   build "dotnet" "build" "tman.csproj" "-c" "Release" "-p:TmanStatewalkSeams=true" "-o" ".statewalk/tman" "-v" "q" "--nologo"
   build "dotnet" "build" "tests/Statewalk/Tman.Statewalk.Driver" "-c" "Release" "-o" ".statewalk/driver" "-v" "q" "--nologo"
-  build "rm" "-rf" ".statewalk/features/race-outcome-races-outcome" ".statewalk/features/race-start-races-outcome" ".statewalk/features/core-target-races-outcome" ".statewalk/features/few-cores-races-outcome"
+  build "rm" "-rf" ".statewalk/features/race-outcome-races-outcome" ".statewalk/features/race-start-races-outcome" ".statewalk/features/core-target-races-outcome" ".statewalk/features/yielding-races-outcome" ".statewalk/features/few-cores-races-outcome"
   env "TMAN_BIN" "{repo}/.statewalk/tman/tman"
   statewalk "gen" "tests/Statewalk/models/race-outcome.kdl" "--out" ".statewalk/features/race-outcome-races-outcome"
   statewalk "gen" "tests/Statewalk/models/race-start.kdl" "--out" ".statewalk/features/race-start-races-outcome"
   statewalk "gen" "tests/Statewalk/models/core-target.kdl" "--out" ".statewalk/features/core-target-races-outcome"
+  statewalk "gen" "tests/Statewalk/models/yielding.kdl" "--out" ".statewalk/features/yielding-races-outcome"
   statewalk "gen" "tests/Statewalk/models/few-cores.kdl" "--out" ".statewalk/features/few-cores-races-outcome"
   statewalk "check" "tests/Statewalk/models/race-outcome.kdl"
   statewalk "check" "tests/Statewalk/models/race-start.kdl"
@@ -227,7 +228,9 @@ tier "races-outcome" {
   statewalk "check" "tests/Statewalk/models/take-back-pause.kdl"
   build "sh" "tests/Statewalk/models/take-back-pause-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/core-target.kdl"
+  statewalk "check" "tests/Statewalk/models/yielding.kdl"
   build "sh" "tests/Statewalk/models/core-target-unprotected.sh"
+  build "sh" "tests/Statewalk/models/yielding-unprotected.sh"
   statewalk "check" "tests/Statewalk/models/few-cores.kdl" "--variants"
   statewalk "check" "tests/Statewalk/models/fleet-line.kdl"
   build "sh" "tests/Statewalk/models/fleet-line-unprotected.sh"
@@ -262,6 +265,7 @@ tier "races-outcome" {
   statewalk "run" "tests/Statewalk/models/race-start.kdl" ".statewalk/features/race-start-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   // not its pairs: every kind of pass is an action of its own, so each transition once is every kind of decision
   statewalk "run" "tests/Statewalk/models/core-target.kdl" ".statewalk/features/core-target-races-outcome/transitions.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
+  statewalk "run" "tests/Statewalk/models/yielding.kdl" ".statewalk/features/yielding-races-outcome/transitions.feature" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
   statewalk "run" "tests/Statewalk/models/few-cores.kdl" ".statewalk/features/few-cores-races-outcome" "--driver" "dotnet .statewalk/driver/Tman.Statewalk.Driver.dll" "--adapter" "cli" "--deadline" "60"
 }
 
@@ -375,6 +379,7 @@ tier "tlc" {
   statewalk "tlc" "tests/Statewalk/models/take-back-stop.kdl"
   statewalk "tlc" "tests/Statewalk/models/take-back-pause.kdl"
   statewalk "tlc" "tests/Statewalk/models/core-target.kdl"
+  statewalk "tlc" "tests/Statewalk/models/yielding.kdl"
   statewalk "tlc" "tests/Statewalk/models/few-cores.kdl"
   statewalk "tlc" "tests/Statewalk/models/fleet-line.kdl"
   statewalk "tlc" "tests/Statewalk/models/reservers-in-turn.kdl"

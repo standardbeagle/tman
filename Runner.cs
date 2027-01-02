@@ -316,6 +316,9 @@ public static class Runner
         else psi.Environment.Remove(LimitStretchEnvVar);
         // the cores an outer run is held to are no word about a run that is not part of it; this run's own are set as its child starts
         if (!record.IsNested) psi.Environment.Remove(Confinement.CpuLimitEnvVar);
+        // likewise whether it yields: its command sets its CPU weight by it, and a nested run has that of its outer run
+        if (record.Yields == true) psi.Environment[Yielding.EnvVar] = "1";
+        else if (!record.IsNested) psi.Environment.Remove(Yielding.EnvVar);
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries
@@ -610,6 +613,9 @@ public static class Runner
                         // That is no reading of the interval, not a reading of nothing: the last one stands.
                         if (CoresBetween(prevSample.CpuJiffies, sample.CpuJiffies, sinceSample, JiffiesPerSecond) is { } cores)
                         {
+#if TMAN_STATEWALK_SEAMS
+                            cores = Seams.CoresOf(record.Name) ?? cores;
+#endif
                             cpuPct = cores * 100.0 / Host.MachineCpus;
                             record.CurrentCores = cores;
                             if (cores > record.PeakCores) record.PeakCores = cores;

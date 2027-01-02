@@ -1,0 +1,276 @@
+// Runs that yield (docs/design/scheduling.md §25): below ordinary priority and labelled cpu-weight=follows, a run has a small CPU weight, so what it uses
+// is not in use for a run that does not yield. This model holds what admission makes of that, and it is driven against the real tman
+// (tests/Statewalk/README.md, "Runs that yield"). That the kernel gives the others their cores is not in it: the weight is set by whoever starts the work.
+//
+// Three runs share a machine. "The tour" fills most of its cores: it yields, or only looks like it (no label, or ordinary priority), or two of
+// them yield and do little, yet are expected to need more together than a third may add. "The work" does not yield and holds the cores, or the memory, that "the
+// head" of the line needs; the line is kept clear for the head. While the head waits "the late one" arrives: one that yields, one that yields and
+// wants the memory the head waits for, or one that does not yield.
+// What has to hold: the head never waits for cores that only yielding runs use, but for a starved one, which counts as any run; nobody starts
+// without the memory; a late one passes the head only if it yields and leaves its memory; yielding runs are not started without bound; what
+// does not say that it yields never counts so; and no wait lasts for ever.
+// Nor does a yielding run keep the line clear itself: "the front one" yields, has reserved the line and lacks the memory the work holds. A run that does not
+// yield passes it, one that yields does not. With it in line the head never arrives.
+// yielding-unprotected.sh takes each protection out; every variant must fail.
+//
+// A waiter that a pass has left waiting ("Kept") is looked at again only after something has changed, and "Started" is the moment of the start, as in
+// core-target.kdl. The world stands still while the late one is judged and for as long as it is kept waiting: what happens to the line then is the other models'.
+model "tman-yielding"
+fixture "yielding"
+
+actor "pass" role="pass"
+actor "watcher" role="watcher"
+actor "world" role="world"
+
+machine "Tour" {
+    state "Absent" unborn=#true
+    state "Yields" observe="tman queue --json: admitted, yields, not starved; it uses what it booked"
+    state "Starved" observe="yields and starved: it uses hardly anything, and the watcher has seen it stand still for five minutes"
+    state "Crowd" observe="two runs, both yield; they use little, and are expected to use over the cores the machine has"
+    state "Plain" observe="admitted, yields false; it uses what it booked"
+    state "Ended" terminal=#true
+    instance "tour" initial="Absent"
+    action "startsYielding" creates=#true environment=#true {
+        requires "head is Absent and work is Absent" bound=#true
+        move from="Absent" to="Yields"
+        roles "world"
+    }
+    action "startsAsTwo" environment=#true {
+        requires "head is Absent and work is Absent" bound=#true
+        move from="Yields" to="Crowd"
+        roles "world"
+    }
+    action "startsWithoutTheLabel" creates=#true environment=#true {
+        requires "head is Absent and work is Absent" bound=#true
+        move from="Absent" to="Plain"
+        roles "world"
+    }
+    action "startsAtOrdinaryPriority" creates=#true environment=#true description="labelled, but at priority 0" {
+        requires "head is Absent and work is Absent" bound=#true
+        move from="Absent" to="Plain"
+        roles "world"
+    }
+    action "starves" environment=#true description="the others take all the cores, for five minutes" {
+        requires "late in (Absent, Gone)" bound=#true
+        move from="Yields" to="Starved"
+        effect instance="head" from="Kept" to="Waiting"
+        effect instance="head" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "runsAgain" environment=#true {
+        requires "late in (Absent, Gone)" bound=#true
+        move from="Starved" to="Yields"
+        effect instance="head" from="Kept" to="Waiting"
+        effect instance="head" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "tourEnds" environment=#true {
+        requires "late in (Absent, Gone)" bound=#true
+        move from="Yields" to="Ended"
+        move from="Starved" to="Ended"
+        move from="Crowd" to="Ended"
+        move from="Plain" to="Ended"
+        effect instance="head" from="Kept" to="Waiting"
+        effect instance="head" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+machine "Work" {
+    state "Absent" unborn=#true
+    state "OnCores" observe="admitted: it books and uses cores the head needs"
+    state "OnMemory" observe="admitted: it books memory the head needs, and next to no cores"
+    state "Ended" terminal=#true
+    instance "work" initial="Absent"
+    action "startsOnCores" creates=#true environment=#true {
+        requires "head is Absent" bound=#true
+        move from="Absent" to="OnCores"
+        roles "world"
+    }
+    action "startsOnMemory" creates=#true environment=#true {
+        requires "head is Absent" bound=#true
+        move from="Absent" to="OnMemory"
+        roles "world"
+    }
+    action "workEnds" environment=#true {
+        requires "not (late in (Waiting, Kept)) and not (front is Waits)" bound=#true
+        move from="OnCores" to="Ended"
+        move from="OnMemory" to="Ended"
+        effect instance="head" from="Kept" to="Waiting"
+        effect instance="head" from="Started" to="Running"
+        effect instance="late" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+machine "Front" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Waits" observe="state queued; it yields and holds the reservation"
+    state "Gone" terminal=#true observe="it left the line"
+    instance "front" initial="Absent"
+    action "frontArrives" creates=#true environment=#true {
+        requires "head is Absent and tour is Absent and work is OnMemory" bound=#true
+        move from="Absent" to="Waits"
+        roles "world"
+    }
+    action "frontLeaves" environment=#true {
+        requires "not (late in (Waiting, Kept))" bound=#true
+        move from="Waits" to="Gone"
+        effect instance="late" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+machine "Head" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Waiting" observe="state queued; the queue is kept clear for it"
+    state "Kept" observe-as="Waiting" observe="a pass has looked and left it waiting, and nothing has changed since"
+    state "Started" observe-as="Running" observe="a pass has just let it in"
+    state "Running" observe="state running"
+    state "Done" terminal=#true observe="state exited, exit code 0"
+    instance "head" initial="Absent"
+    action "headArrives" creates=#true environment=#true {
+        requires "front is Absent and (not (tour is Absent) or not (work is Absent))" bound=#true
+        move from="Absent" to="Waiting"
+        roles "world"
+    }
+    // one pass (`tman _arbitrate q`): in every world exactly one of these is open to a head it has not looked at yet
+    action "startsBesideWhatYields" environment=#true {
+        requires "work in (Absent, Ended) and tour in (Yields, Crowd)" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "startsOnItsOwn" environment=#true {
+        requires "work in (Absent, Ended) and tour in (Absent, Ended)" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "waitsForCores" environment=#true {
+        requires "work is OnCores" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForMemory" environment=#true {
+        requires "work is OnMemory" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForAStarvedOne" environment=#true {
+        requires "work in (Absent, Ended) and tour is Starved" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForOneThatDoesNotYield" environment=#true {
+        requires "work in (Absent, Ended) and tour is Plain" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "headEnds" environment=#true {
+        move from="Started" to="Done"
+        move from="Running" to="Done"
+        effect instance="late" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+// what the late one asks for, from its arrival on
+machine "Kind" {
+    state "None" initial=#true terminal=#true
+    state "Yielding" terminal=#true observe="it yields, and its memory fits beside the head's"
+    state "Large" terminal=#true observe="it yields, and wants memory the head needs"
+    state "Ordinary" terminal=#true observe="as Yielding, without the label"
+    instance "asks"
+}
+
+machine "Late" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Waiting" observe="state queued"
+    state "Kept" observe-as="Waiting" observe="a pass has left it waiting"
+    state "Started" observe-as="Running" observe="a pass has just let it in"
+    state "Running" observe="state running"
+    state "Gone" terminal=#true observe="it ended, or left the line"
+    instance "late" initial="Absent"
+    action "yieldingArrives" creates=#true environment=#true {
+        requires "head is Kept and work in (OnCores, OnMemory) and tour in (Absent, Yields, Crowd)" bound=#true
+        move from="Absent" to="Waiting"
+        effect instance="asks" from="None" to="Yielding"
+        roles "world"
+    }
+    action "largeArrives" creates=#true environment=#true {
+        requires "head is Kept and work in (OnCores, OnMemory) and tour is Absent" bound=#true
+        move from="Absent" to="Waiting"
+        effect instance="asks" from="None" to="Large"
+        roles "world"
+    }
+    action "ordinaryArrives" creates=#true environment=#true {
+        requires "head is Kept and work in (OnCores, OnMemory) and tour in (Absent, Yields)" bound=#true
+        move from="Absent" to="Waiting"
+        effect instance="asks" from="None" to="Ordinary"
+        roles "world"
+    }
+    action "yieldingArrivesAfterTheFrontOne" creates=#true environment=#true {
+        requires "front is Waits" bound=#true
+        move from="Absent" to="Waiting"
+        effect instance="asks" from="None" to="Yielding"
+        roles "world"
+    }
+    action "ordinaryArrivesAfterTheFrontOne" creates=#true environment=#true {
+        requires "front is Waits" bound=#true
+        move from="Absent" to="Waiting"
+        effect instance="asks" from="None" to="Ordinary"
+        roles "world"
+    }
+    // one pass, as above
+    action "passesOneThatYields" environment=#true {
+        requires "asks is Ordinary and front is Waits" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "waitsBehindOneThatYields" environment=#true description="among runs that yield the line is as any line" {
+        requires "asks is Yielding and front is Waits" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "passesTheHead" environment=#true {
+        requires "asks is Yielding and tour is Absent and front is Absent" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "waitsForRoomOfItsOwn" environment=#true description="for a run that yields, what the others that yield use is in use" {
+        requires "asks is Yielding and tour is Yields" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsAtTheBound" environment=#true {
+        requires "asks is Yielding and tour is Crowd" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForTheHeadsMemory" environment=#true {
+        requires "asks is Large" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForTheHeadsCores" environment=#true {
+        requires "asks is Ordinary and front is Absent" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "lateEnds" environment=#true {
+        move from="Kept" to="Gone"
+        move from="Started" to="Gone"
+        move from="Running" to="Gone"
+        effect instance="head" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+invariant "no-wait-for-cores-that-only-yielding-runs-use" "head is Kept => (work in (OnCores, OnMemory) or tour in (Starved, Plain))"
+invariant "what-does-not-yield-is-not-passed-over" "head is Started => not (tour in (Starved, Plain))"
+invariant "no-start-without-its-memory" "head is Started => not (work is OnMemory)"
+invariant "no-start-on-cores-others-use" "head is Started => not (work is OnCores)"
+invariant "only-what-takes-nothing-passes-the-head" "(late is Started and front is Absent) => asks is Yielding"
+invariant "yielding-runs-have-a-bound" "late is Started => not (tour is Crowd)"
+invariant "what-takes-nothing-is-not-held-back" "(late is Kept and asks is Yielding) => (tour in (Yields, Crowd) or front is Waits)"
+invariant "what-yields-keeps-no-room" "(late is Kept and front is Waits) => asks is Yielding"
+invariant "what-yields-keeps-its-place-among-its-own" "(late is Started and front is Waits) => asks is Ordinary"

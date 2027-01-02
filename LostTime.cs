@@ -7,7 +7,7 @@ namespace Tman;
 /// none of them running, from the kernel's <c>cpu.pressure</c> ("full") of the groups its processes sit in. The median over the runs, each counted
 /// once: a run with far more threads than cores waits on any busy machine, and is no witness for the others (build3, 2027-01-01: two browsers
 /// of 2.4 cores each read as a machine that lost 60%, while the other runs lost 3 to 15%). A run held at a limit of its own (<c>cpu.stat</c>,
-/// nr_throttled) is left out.
+/// nr_throttled) is left out, and so is one that yields (<see cref="Yielding"/>): it is there to wait.
 /// </summary>
 public sealed class LostTime
 {
@@ -29,6 +29,10 @@ public sealed class LostTime
     Dictionary<string, HashSet<string>> _groups = new(StringComparer.Ordinal);
     DateTime _found;
 
+    /// <summary>The share of its time each yielding run stood still over the last half minute, however little it works; one at a limit of its own is not in it. Null
+    /// until there are two looks to compare.</summary>
+    internal Dictionary<string, double>? Stood { get; private set; }
+
     /// <summary>
     /// Takes one look and says what the median run lost over the last half minute; nothing lost by no runs where none is at work, null until there
     /// are two looks to compare.
@@ -44,31 +48,36 @@ public sealed class LostTime
         var counts = new Dictionary<string, Count>(StringComparer.Ordinal);
         foreach (var r in runs)
             if (_groups.GetValueOrDefault(r.Id) is { } groups && Main(groups) is { } count) counts[r.Id] = count;
-        return Add(atSeconds, counts);
+        return Add(atSeconds, counts, [.. runs.Where(r => r.Yields == true).Select(r => r.Id)]);
     }
 
     /// <summary>A run that sits in several groups is judged by the one that worked most.</summary>
     static Count? Main(IEnumerable<string> groups) =>
         groups.Select(Read).Where(c => c is not null).OrderByDescending(c => c!.Value.UsedUsec).FirstOrDefault();
 
-    internal Loss? Add(double atSeconds, Dictionary<string, Count> counts)
+    internal Loss? Add(double atSeconds, Dictionary<string, Count> counts, HashSet<string>? yielding = null)
     {
         _looks.Enqueue((atSeconds, counts));
         while (_looks.Count > 2 && atSeconds - _looks.ElementAt(1).At >= Window.TotalSeconds) _looks.Dequeue();
-        return _looks.Count < 2 ? null : Share(_looks.Peek(), _looks.Last());
+        Stood = null;
+        return _looks.Count < 2 ? null : Share(_looks.Peek(), _looks.Last(), yielding ?? []);
     }
 
-    static Loss Share((double At, Dictionary<string, Count> Counts) from, (double At, Dictionary<string, Count> Counts) to)
+    Loss Share((double At, Dictionary<string, Count> Counts) from, (double At, Dictionary<string, Count> Counts) to, HashSet<string> yielding)
     {
+        var stood = new Dictionary<string, double>(StringComparer.Ordinal);
         var lost = new List<double>();
         var usec = (to.At - from.At) * 1e6;
         foreach (var (run, b) in to.Counts)
         {
             if (usec <= 0 || !from.Counts.TryGetValue(run, out var a)) continue;
             var (cores, periods) = ((b.UsedUsec - a.UsedUsec) / usec, b.Periods - a.Periods);
-            if (cores < AtWork || periods > 0 && b.Throttled - a.Throttled >= AtItsLimit * periods) continue;
-            lost.Add(Math.Clamp((b.WaitedUsec - a.WaitedUsec) / usec, 0, 1));
+            if (periods > 0 && b.Throttled - a.Throttled >= AtItsLimit * periods) continue;
+            var share = Math.Clamp((b.WaitedUsec - a.WaitedUsec) / usec, 0, 1);
+            if (yielding.Contains(run)) stood[run] = share;
+            else if (cores >= AtWork) lost.Add(share);
         }
+        Stood = stood;
         if (lost.Count == 0) return new Loss(0, 0);
         lost.Sort();
         var mid = lost.Count / 2;

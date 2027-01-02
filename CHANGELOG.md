@@ -13,6 +13,11 @@ below 1.0, behavior changes land in minor releases.
 
 - **Two earlier runs say how many cores the next one needs.** A command with two runs of its own, and nothing like it to learn from, was booked its memory from them and the default's cores. `tman predict` now
   answers cores too: the higher mean of the two × 1.25. None, as before, where one of them was slowed by its CPU cap for more than 20% of its time or its cores were not measured.
+- **A small service starts also where the books are full.** One that books no more than 256 MB and 0.25 cores, and whose earlier runs needed no more memory, takes the light lane, in 8 seats of its own.
+- **A run no longer waits for the last fraction of a core.** By measure it starts when nine tenths of the cores it needs are free; memory must be free in full as before.
+- **Background work no longer keeps the cores from other runs.** A run of priority below 0 with the label `cpu-weight=follows` is told `TMAN_CPU_YIELDS=1`, to run at a small CPU weight, and what
+  it uses counts as free for every run that does not yield. Linux, where `measured` is `on`. Its memory counts as before, and a run that hardly gets on for five minutes counts as any other again.
+  A run that an older tman has waiting when this one is installed does not yield: nobody would tell its command.
 - **An older tman no longer makes the rules after an update.** The run that watches the machine gives the watch up once another program is in place, and
   `"switching": "observe"` holds whoever watches.
 - **Starts can follow what the runs lose to each other.** `"coreTarget": "on"` in `tuning.json` (Linux): while the median run hardly stands still for want of a CPU, more
@@ -116,6 +121,14 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A long line is no longer said to start all at once.** `expectedStartAt` took every waiter ahead as if it started now, so the last of 46 on 7 cores was told the start of the first, and what
+  compares machines by that time sent more runs to that line. Those ahead now start in turn, each once it fits.
+- **A waiting run's record says what it is short of, and how long it will wait.** `WaitReason` in its file under `runs/` is the sentence of its `still queued` line, saved with it each
+  minute once it has waited 5 minutes; it stays on a run that gave up. `Caps.QueueTimeout` there is the queue's limit in force, where it named the 5 minutes a project's own
+  bucket is waited for.
+- **"Short of memory" says how much is taken when that is more than there is:** `none free of 24.6GB, 30.6GB taken`.
+- **A run at the head of the line no longer keeps others waiting for room that is not there for it.** With a core target above the cores, an agent's run behind a hold or a service saw the larger room, took the
+  one ahead for about to start and waited, while that one waited too. Each run is now judged by its own room, also where a run starts at fewer cores.
 - **One run with many threads in a small CPU limit no longer keeps a machine closed.** Such a run switches between its threads all the time and slows only itself. `pressure` closed for it above 70%
   busy CPUs and opened under 50%: 38 minutes on a machine with 15 of 32 CPUs busy and 25 runs waiting. Now it closes above 90% and opens under 70%.
 - **A command started in a folder that has been deleted says so.** It ended in a stack trace and a core dump. What needs the folder (`run`, `hold`, `init`, an

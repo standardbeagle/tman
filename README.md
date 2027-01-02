@@ -928,6 +928,8 @@ free memory = budget − memory in use − Σ what admitted work may still add �
 free cores  = budget − busy cores − Σ cores of runs too new to show
 ```
 
+A run starts when its memory is free in full and at least nine tenths of its cores are: lacking the rest it ends a little later, while waiting for it would keep the whole line waiting.
+
 Memory in use and busy cores are the host's, less the user's own load inside their `user-reserve`: the budget leaves the reserve out
 already, so load within it is not the queue's (`reserveMb`, `reserveCores`). Load past the reserve is charged, as the bookings charge it.
 
@@ -981,8 +983,8 @@ run started with the label `prio=N` has that priority until then. `tman queue --
 `startNowBy`, `waitingOn` (null unless the machine's state, a ceiling or a gate keeps it) and `waitReason` (always a sentence, for people: what it is
 short of and who holds the most of it, or which run ahead the queue is kept free for) on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
-on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside the
-waiters ahead of it, each run taken to last its p90 and a waiter with no history 5 minutes; null when nothing can be said,
+on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room once the
+waiters ahead of it have started in their turn, each run taken to last its p90 and a waiter with no history 5 minutes; null when nothing can be said,
 and `expectedStartUnknown` then says why (the hold, service or idle run without a known end, a closed or slowed machine, a machine
 whose own memory does not hold it, or load outside tman). Every absolute time in `tman queue --json`
 (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
@@ -1003,7 +1005,8 @@ queued or running per CPU on it is held to 1.5 times the hold's cores, 2 at leas
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
-p90, starts at the next pass past the line and the bookings, booked at no more than that size, at most 4 at once per queue:
+p90, starts at the next pass past the line and the bookings, booked at no more than that size, at most 4 at once per queue. A service
+(`--service`) takes it when it books no more than 256 MB and 0.25 cores and no earlier run is known to have needed more memory, in 8 seats of its own:
 
 ```kdl
 scheduler { light "beaglectl" "notify-send" }   // program file names; history qualifies other work by itself
@@ -1012,7 +1015,7 @@ scheduler { light "beaglectl" "notify-send" }   // program file names; history q
 BeagleTerm runs every operation's command under `tman run`, so a notice posted from a timer waited in the hub's two-core queue
 behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take slots or wait in a second queue never take the
 lane, nor does a pooled prediction (other work). A program the config names waits for no `max-parallel` slot either. The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
-logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
+logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config`, `history` or `service`) and the record carries `onLightLane`.
 
 **CPU-capped admission.** A run whose memory fits, but which waits only on cores, starts at the cores that are free — the fewer of
 what it asked for and what the bookings leave (with `measured "on"`, or what the measured room leaves, if more) — and is held to them
@@ -1073,6 +1076,14 @@ the cores at most; over 20%, by three runs or more, it falls at once to 85% of t
 a minute it goes back to the machine's cores. A run at a CPU limit of its own does not count. What a target above
 the cores adds is only for an agent's run of a repository in `take-back-repos` that takes no counted slot; every other run starts by the machine's own cores. Memory is
 judged as before. `"observe"` only moves and logs it (`"gate":"cores"` in `pressure.jsonl`).
+
+**Runs that yield.** A run of priority below 0 with the label `cpu-weight=follows` yields its cores (Linux, with `measured "on"`): its command finds `TMAN_CPU_YIELDS=1` and runs
+its work at a small CPU weight, and in return tman counts the cores it uses as free for every run that does not yield. Its memory counts as any run's. Set the label only on a command that does
+set the weight, in a cgroup beside those of the other runs; tman takes its word for it. All yielding runs together are expected to use one and a half times the machine's cores at most. Whether a run
+yields is decided when it starts; `tman prio` does not change it later. No hold, service, exclusive run or run with a counted slot yields, nor does a run started inside another. However long
+a yielding run waits, the line is not kept clear for it before a run that does not yield. One that stood still for over 80% of its time for five
+minutes counts as any run until it gets on again. `tman queue` says which runs yield.
+
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
 admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter

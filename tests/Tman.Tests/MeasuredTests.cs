@@ -103,7 +103,7 @@ public sealed class MeasuredTests : IDisposable
         var p = Calm();
         p.CoreTarget = CoreTarget.At(Host.MachineCpus + 4, T0);
         var room = Room(p);
-        var asks = Room(Calm()).FreeCores + 2;
+        var asks = Room(Calm()).FreeCores / Measured.EnoughCores + 1;   // past the cores that are enough, and not past the target
         DateTime? Eta(RunRecord r) => Measured.StartEta(room, r, null, [], Box with { Cores = 100 }, T0);
         DateTime? Expected(RunRecord r) => Measured.ExpectedStart(room, r, [], [], Box with { Cores = 100 }, T0);
         Assert.Equal((T0, T0), (Eta(AgentsRun("a", asks)), Expected(AgentsRun("a", asks))));
@@ -466,10 +466,10 @@ public sealed class MeasuredTests : IDisposable
         var room = Measured.RoomOf(Box, holds, Calm(), new Host.Usage(3, 9000), 0.1, T0);
         var cost = Admission.CostOf(first);
         Assert.False(Admission.Admits(first, Box, cost, false, all, holds, null), "the bookings leave no room");
-        Assert.True(Admission.Admits(first, Box, cost, false, all, holds, null, room.Fits));
+        Assert.True(Admission.Admits(first, Box, cost, false, all, holds, null, (_, c, past) => room.Fits(c, past)));
         // as the pass admits the first it takes from the room, and the next is judged beside it
         room.Take(cost);
-        Assert.False(Admission.Admits(second, Box, Admission.CostOf(second), false, all, [.. holds, first], null, room.Fits));
+        Assert.False(Admission.Admits(second, Box, Admission.CostOf(second), false, all, [.. holds, first], null, (_, c, past) => room.Fits(c, past)));
     }
 
     [Fact]
@@ -759,5 +759,18 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(2, Lines().Length);
         Measured.Sample("q", room, waiting: 2, T0 + Measured.SampleEvery);
         Assert.Equal(3, Lines().Length);
+    }
+
+    /// <summary>At the head of a line a run that lacked 0.02 of its 4 cores kept everybody waiting. Of memory nothing may be missing.</summary>
+    [Theory]
+    [InlineData(3.98, 1024, true)]
+    [InlineData(3.6, 1024, true)]
+    [InlineData(3.5, 1024, false)]
+    [InlineData(4, 1023, false)]
+    public void NineTenthsOfTheCoresAreEnough_OfTheMemoryAllOfIt(double cores, int memMb, bool starts)
+    {
+        var need = new Admission.AdmissionCost(4, 1024);
+        Assert.Equal(starts, new Measured.Room { FreeCores = cores, LastingCores = cores, FreeMemMb = memMb }.Fits(need, past: false));
+        Assert.Equal(starts, new Measured.Room { FreeCores = 32, LastingCores = cores, FreeMemMb = memMb }.Fits(need, past: true));
     }
 }

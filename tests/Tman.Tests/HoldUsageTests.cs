@@ -582,7 +582,7 @@ public class HoldUsageTests : IDisposable
     static readonly NamedQueue TwoCores = new("default", 2, 8192, TimeSpan.FromHours(8), 1, 1024);
 
     static bool Starts(RunRecord w, RunRecord[] admitted, RunRecord[]? line = null, bool measured = false, NamedQueue? queue = null) =>
-        Admission.Admits(w, queue ?? TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? (_, _) => true : null);
+        Admission.Admits(w, queue ?? TwoCores, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, measured ? (_, _, _) => true : null);
 
     /// <summary>A hold or a service is charged the idle server's booking, so neither can start while it lasts: the line does not wait for them.</summary>
     [Fact]

@@ -53,6 +53,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `take-back-stop.kdl` | the steps inside one run's tman when it is stopped to give its room back and starts again later: a kill, the command's own end and the end of tman in between. Built and off (scheduling.md §20). check and TLC only: `StopOrderTests.cs`, and `race-stop-goes-on.kdl` below for what others see. Variants in `take-back-stop-unprotected.sh` |
 | `take-back-pause.kdl` | a run held still by the kernel's freezer, its mark, and everyone who may end the hold: the watcher, the run's own tman, a sweep. No run that is over stays held, none is held unmarked, none holds a lock others wait for. Built and off (scheduling.md §23). check and TLC only: `PauseTests.cs`. Variants in `take-back-pause-unprotected.sh` |
 | `core-target.kdl` | what a start makes of the core target the watcher wrote (`"coreTarget": "on"`, off by default, scheduling.md §24): over the cores, a step over, under them, or in a word nobody vouches for any more; an older program in the watch; memory short. Nobody waits for ever, also under a target that stays low. Driven: see "The core target" below. `core-target-unprotected.sh` takes each of eight protections away |
+| `yielding.kdl` | runs that yield their cores (label `cpu-weight=follows`, scheduling.md §25): the run the line is kept clear for never waits for cores that only such runs use, but for a starved one; memory counts as ever; a yielding one passes the head, leaves its memory and has a bound of its own; without the label or at ordinary priority nobody yields; and a yielding one never keeps the line clear for itself but among its own. Driven: see "Runs that yield" below. `yielding-unprotected.sh` takes each of eleven protections away |
 | `few-cores.kdl` | what two earlier runs of a command say of the next one (`tman predict`, source `few`): its memory, and its cores only where neither was slowed by its CPU cap nor left unmeasured. Driven: see "Two earlier runs" below. Variants in the file |
 | `fleet-line.kdl` | one line for all machines, each machine still deciding its own starts, and a hub that may go away: a run is given to one machine at a time and waits in one line only, and a large run past its time has one machine kept for it, never two. Design of scheduling.md §23.2; tman has `--line-since` of it, the line itself is not built. check and TLC only. Variants in `fleet-line-unprotected.sh` |
 | `capped-limits.kdl` | the time limits of a run started at fewer cores: as much longer as it is slower, also after it was stopped and started again; a run that says it takes no fewer cores is never capped. check and TLC only: `CappedLimitsTests.cs`. Its variants are in the file |
@@ -218,7 +219,9 @@ when a page is not what its model generates. After a model change: `sh tests/Sta
 ### The core target
 
 `core-target.kdl` is driven in the `races-outcome` tier, each transition once. Every kind of decision a pass makes is an action of its own, so that is every
-kind of pass. Two runs share q: one works and books nearly half of the machine's cores, the other asks for more than is left.
+kind of pass. Two runs share q: one works and books nearly half of the machine's cores, the other asks for more than is left. The other is
+an agent's run of a repository in `take-back-repos`, for only such a run starts on what a target above the cores adds; that every other run starts by the cores
+is `MeasuredTests`.
 
 - **Driven:** the start or the wait of a real run, by a real pass (`tman _arbitrate q`), and what `tman queue --json` says of the gate and the free cores. The
   driver stands in for the watcher, the tuner and the host's use, as for the admission models: `pressure.json`, `tuning.json` and the seam `host.usage`. As an older
@@ -233,10 +236,21 @@ All figures are shares of the machine's own cores, so the scenarios are the same
 `few-cores.kdl` is driven in the `races-outcome` tier, its pairs as well: each kind of run is asked about. The driver files the earlier runs as history lines, and every answer is the real `tman predict --json`. The
 figures (rounding, the limits of the share) are `HistoryTests`, and what fleet-run books from the answer is tested there.
 
-#### `host.usage`
+### Runs that yield
+
+`yielding.kdl` is driven in the `races-outcome` tier, each transition once, in the way of the core target. Up to five real runs share q; the line is kept clear
+for the head (`--reserve`), and every judgement is a pass of its own (`tman _arbitrate q`).
+
+- **Driven:** who starts and who waits, and what `tman queue --json` says of a run (`yields`, `starved`). The driver stands in for the watcher (`pressure.json`, with
+  the share of the yielding runs and who stands still), for the host's use (`host.usage`) and for what each run uses (`<name>.cores`), for no run may really take the machine.
+- **Not driven:** that the kernel gives the other runs their cores. tman starts such a run and tells it so (`TMAN_CPU_YIELDS`); the weight is set by whoever starts the work.
+  That a run is called starved after five minutes is `YieldingTests`.
+
+#### `host.usage` and `<name>.cores`
 
 The seam of the admission models and the core target's (`Seams.ReplayHostUsage`, compiled only under `TMAN_STATEWALK_SEAMS`, like the pause points):
-`host.usage` in `TMAN_SEAMS_DIR` holds `<busy cores> <memory in use, MB>`, and `Admission.MeasureHost` answers with it.
+`host.usage` in `TMAN_SEAMS_DIR` holds `<busy cores> <memory in use, MB>`, and `Admission.MeasureHost` answers with it. `<name>.cores`
+holds the cores the run of that `--name` uses, in place of what was measured (`Seams.CoresOf`).
 
 ## The driver
 

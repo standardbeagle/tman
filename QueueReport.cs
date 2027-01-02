@@ -88,12 +88,13 @@ public static class QueueReport
         // finite run — the "~" id sorts after every real id, so an equal join time puts it last too
         var arrival = new RunRecord
         {
-            Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now, Labels = probeLabels,
+            Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now, Labels = probeLabels, TellsItYields = true,
         };
         // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
         var capsCpu = Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On;
+        Yielding.Mark([.. all, arrival], mode, pressure);
         queue = queue with { CapsCpu = capsCpu, NeverCapped = Arbiter.NeverCapped(), Slowed = pressure?.Slowed == true };
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         // as a pass judges it: without it a starved CI hold that starts past the cores keeps no place here, where such a hold drains for runs (S1)
@@ -129,7 +130,7 @@ public static class QueueReport
         double? capped = null;
         if (!admits && !refused && capsCpu && view.Decide(arrival, probe, fewerCores: true) is { Door: Door.FewerCores } fewer)
             capped = fewer.Cost.Cores;
-        var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now).Where(w => w.Queue != queue.Name || line.Contains(w)),
+        var probeStart = Measured.ExpectedStart(room, arrival, waiting.TakeWhile(w => Admission.LineTime(w) <= now).Where(w => (w.Queue != queue.Name || line.Contains(w)) && !Yielding.LetsPass(w, arrival)),
             admitted, queue, now, out var startUnknown, (c, ahead) => MachineMemory.HoldsUnbooked(c, account, known: true, ahead));
         return new Snapshot(queue, admitted, waiting, booked, unattributed, free,
             Admission.ExclusiveHeld(queue.Name, all), probe, admits, declared, reservation, Admission.DrainingFor(queue, all, admitted, outside, now),
@@ -284,6 +285,9 @@ public static class QueueReport
                     w.WriteNumber("cores", Math.Round(charge.Cores, 1));
                     w.WriteNumber("memMb", charge.MemMb);
                     w.WriteEndObject();
+                    // it yields its cores to every run that does not, unless it gets hardly any CPU
+                    w.WriteBoolean("yields", r.Yields == true);
+                    w.WriteBoolean("starved", r.Starved);
                     // a run, or a hold's work, that has done nothing for hours: since when; its booked cores are charged to nobody
                     JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
                     // when it was last seen to do anything, however lately; null when tman cannot tell
@@ -331,6 +335,7 @@ public static class QueueReport
                     w.WriteBoolean("reserve", r.Reserve);
                     w.WriteBoolean("reservedBySize", r.ReservedBySize);
                     w.WriteBoolean("holdsReservation", q.Reservation?.Holder.Id == r.Id);
+                    w.WriteBoolean("yields", Yielding.Is(r));
                     w.WriteBoolean("reservationLapsed", Admission.LapsedReserver(r, now));
                     // the time in line from which a later run that passes it by ending first is recorded; null until it drains the queue
                     if (r.CutoffSeconds is { } cutoff) w.WriteNumber("cutoffSeconds", cutoff); else w.WriteNull("cutoffSeconds");
@@ -340,7 +345,7 @@ public static class QueueReport
                     // its place in line (tman prio) and an override asked for it (tman start-now)
                     // when it is predicted to start: when the admitted runs' predicted ends free room for it and for every waiter ahead of
                     // it together (an estimate for an ETA, never a promise; null when nothing ahead is predictable)
-                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).ToList();
+                    var ahead = q.Waiting.TakeWhile(o => o.Id != r.Id).Where(o => !Yielding.LetsPass(o, r)).ToList();
                     var withAhead = ahead.Select(Admission.CostOf)
                         .Aggregate(Admission.CostOf(r), (t, c) => new Admission.AdmissionCost(t.Cores + c.Cores, t.MemMb + c.MemMb, t.Slots + c.Slots));
                     JsonReport.Time(w, "predictedStartAt", Admission.StartEta(withAhead, q.Admitted, null, q.Queue, now, out _, out _, waiter: r), now);
@@ -418,6 +423,8 @@ public static class QueueReport
                 PredictedLine(sb, r);
                 if (Admission.OverBooking(r) is not null)
                     sb.AppendLine($"  {"",-4}over its booking: uses {Describe(Admission.ChargeOf(r))} of {Describe(Admission.CostOf(r))} booked, and is charged what it uses");
+                if (r.Yields == true)
+                    sb.AppendLine($"  {"",-4}yields{(r.Starved ? ", but hardly runs, so its cores count as taken until it does" : ": for runs that do not, its cores are free")}");
                 if (HoldUsage.IdleSince(r, now) is { } idle)
                     sb.AppendLine($"  {"",-4}idle for {Canon.Duration(now - idle)}{IdleMeans(r)}");
                 if (r.MemThrottledNow)

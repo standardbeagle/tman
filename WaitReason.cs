@@ -2,13 +2,14 @@ namespace Tman;
 
 /// <summary>
 /// Why a waiting run does not start now, in one plain sentence: `tman queue`, `waitReason` in its `--json`, and the "still queued" line. It is
-/// worked out from the report's own numbers when somebody asks. The waiter's record keeps only what a pass decided
-/// (<see cref="Arbiter.WaitNote"/>): with numbers that move in it, every pass would write every waiter.
+/// worked out from the report's own numbers when somebody asks. What a pass writes of a waiter (<see cref="Arbiter.WaitNote"/>) holds only what it
+/// decided: with numbers that move in it, every pass would write every waiter. The waiter itself saves the sentence it says each minute
+/// (<see cref="RunRecord.WaitReason"/>).
 /// </summary>
 internal static class WaitReason
 {
     /// <summary>How long a run waits before its "still queued" line carries the reason: most waits are over by then, and it costs a look at the queue.</summary>
-    internal static readonly TimeSpan SaidAfter = TimeSpan.FromMinutes(5);
+    internal static TimeSpan SaidAfter = TimeSpan.FromMinutes(5);
 
     /// <summary>The reason for <paramref name="r"/>, one of <paramref name="q"/>'s waiters. An explanation for people: nothing is decided by it.</summary>
     /// <param name="drain">Whether to name the run the queue drains for; false where the line has already said so.</param>
@@ -27,13 +28,13 @@ internal static class WaitReason
 
         var cost = here ? Admission.CostOf(r) : new Admission.AdmissionCost(0, 0, r.AlsoQueues?.FirstOrDefault(a => a.Name == q.Queue.Name)?.Slots ?? 0);
         // a pass starts what the bookings allow or, where measured admission decides, what the measured room does: it is short only if it fits neither
-        List<string> reasons = !alongside ? Short(q, cost, null, surface, now) : Slots(q, cost) is { } few ? [few] : [];   // room is nothing to it, slots are
+        List<string> reasons = !alongside ? Short(q, r, cost, null, surface, now) : Slots(q, cost) is { } few ? [few] : [];   // room is nothing to it, slots are
         if (reasons.Count > 0 && !alongside && q.MeasuredMode == Config.Switch.On && q.Room is { } room)
         {
             if (room.Closed is { } closed) reasons.Add($"and nothing starts past the bookings now: {closed}");
             else
             {
-                reasons = Short(q, Measured.CandidateCost(r, cost), room?.For(r), surface, now);
+                reasons = Short(q, r, Measured.CandidateCost(r, cost), room?.For(r), surface, now);
                 // and it has to fit the machine both surfaces share, whose memory this room does not show (LineView.FreeOnTheMachine, A10)
                 if (MachineMemory.BlockUnbooked(cost, q.Machine, 0) is { } machine) reasons.Add(machine);
             }
@@ -67,10 +68,10 @@ internal static class WaitReason
     }
 
     /// <summary>What a run of this cost is short of: by the measured room where one is given, else by the bookings. Empty where it fits.</summary>
-    static List<string> Short(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room, Capacity.Surface? surface, DateTime now)
+    static List<string> Short(QueueReport.Snapshot q, RunRecord r, Admission.AdmissionCost cost, Measured.Room? room, Capacity.Surface? surface, DateTime now)
     {
         var reasons = new List<string>();
-        if (Cores(q, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeOf(a).Cores, c => $"{c:0.#} cores"));
+        if (Cores(q, r, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeFor(r, a).Cores, c => $"{c:0.#} cores"));
         if (Memory(q, cost, room) is { } memory) reasons.Add(memory + OtherSide(surface, memory: true) + MostHeld(q, now, a => Admission.ChargeOf(a).MemMb, m => Canon.Mem((long)m)));
         if (Slots(q, cost) is { } few) reasons.Add(few);
         return reasons;
@@ -79,9 +80,10 @@ internal static class WaitReason
     static string? Slots(QueueReport.Snapshot q, Admission.AdmissionCost cost) =>
         q.Queue.Slots is { } slots && cost.Slots > q.Free.Slots ? $"short of slots: needs {cost.Slots}, {Math.Max(0, q.Free.Slots)} of {slots} free" : null;
 
-    static string? Cores(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room)
+    static string? Cores(QueueReport.Snapshot q, RunRecord r, Admission.AdmissionCost cost, Measured.Room? room)
     {
-        var free = q.Free.Cores;
+        // what yields takes no cores from a run that does not
+        var free = q.Free.Cores + q.Admitted.Where(a => Yielding.To(r, a)).Sum(a => Admission.ChargeOf(a).Cores);
         if (room is not null)
         {
             // past the booked cores only the cores that stayed free lately count (A9)
@@ -89,7 +91,8 @@ internal static class WaitReason
                 return $"short of cores: needs {cost.Cores:0.#}, {Free(free)}, and none may start past the booked cores now: {not}";
             free = cost.Cores > free ? Math.Min(room.FreeCores, room.LastingCores ?? room.FreeCores) : room.FreeCores;
         }
-        return cost.Cores > free + 1e-9 ? $"short of cores: needs {cost.Cores:0.#}, {Free(free)}{(MoreThanThereAre(cost, q.Queue) is { } more ? $"; {more}" : "")}" : null;
+        var enough = room is not null ? Measured.CoresSuffice(cost.Cores, free) : cost.Cores <= free + 1e-9;
+        return !enough ? $"short of cores: needs {cost.Cores:0.#}, {Free(free)}{(MoreThanThereAre(cost, q.Queue) is { } more ? $"; {more}" : "")}" : null;
 
         string Free(double cores) => $"{Math.Max(0, cores):0.#} of {q.Queue.Cores:0.#} free";
     }
@@ -107,8 +110,10 @@ internal static class WaitReason
         // work on the other surface is judged by the machine's account where there is one, and by none of this queue's figures (Admission.MemFits)
         var elsewhere = cost.OnPeer && q.Queue.Machine is not null;
         var free = elsewhere ? q.Machine?.FreeMb ?? long.MaxValue : room?.FreeMemMb ?? q.Free.MemMb;
+        // more taken than there is: that much has to end before any of it is free
+        var over = !elsewhere && room is null && free < 0 ? $", {Canon.Mem(q.Queue.MemMb - free)} taken" : "";
         return cost.MemMb > Math.Max(0, free)
-            ? $"short of memory: needs {Canon.Mem(cost.MemMb)}, " + (free > 0 ? $"{Canon.Mem(free)} free" : "none free") + (elsewhere ? " on this machine" : $" of {Canon.Mem(q.Queue.MemMb)}")
+            ? $"short of memory: needs {Canon.Mem(cost.MemMb)}, " + (free > 0 ? $"{Canon.Mem(free)} free" : "none free") + (elsewhere ? " on this machine" : $" of {Canon.Mem(q.Queue.MemMb)}") + over
             : null;
     }
 

@@ -102,7 +102,7 @@ cites this table.
 | Queue timeout | 8 h | queue `queue-timeout` |
 | Priority step / range | 5 min / −9..+9, so up to 90 min apart between two runs | `Admission.PriorityStep`, `MaxPriority` |
 | CI head start | 10 min where configured (`priority { kind "ci"; head-start "10m" }`, on the two busiest runners; at most 2 h) | `QueuePriority` |
-| Light lane | 4 seats per queue, each at most 256 MB / 0.25 cores | `LightLane` |
+| Light lane | 4 seats per queue, and 8 for services, each at most 256 MB / 0.25 cores | `LightLane` |
 | Unknown end | "its age again", at least 2 min | `Admission.PredictedEnd`, `Again` |
 | Cap floor (CPU-capped admission) | half the predicted cores, and at least 1 | `Admission.CapFloor` (capped branch) |
 | Kept room in `machine.gate` (§7 A7) | written again every 30 s, void after 2 min | `MachineGate.RenewKeepEvery`, `HostLoad.Fresh` |
@@ -129,7 +129,7 @@ Every policy below applies one of these.
   the CI head start, `prio`, the front-of-line shift of a 20 to 35% run, and the fair-share penalty
   proposed in §4. Two runs' line times can differ from their join times by at most the *spread* of
   these shifts (§3 INV-S4), so precedence alone cannot starve anyone. Three things bypass the line, each
-  bounded on its own terms: the light lane (4 tiny seats), the user's `start-now` (which still needs
+  bounded on its own terms: the light lane (4 tiny seats, and 8 for services), the user's `start-now` (which still needs
   measured room), and a hold of work that is already running. (CI's bypass after 300 s is a fourth
   today; §5 I2 removes it.)
 - **P2. Local admission is authoritative.** See §1.1.
@@ -3028,7 +3028,6 @@ the data or decision that closes it:
 | #87 | Fair-share penalty lag at the start of a flood (τ, the gate, F3's cap) | §4 F1–F3 |
 | #88 | Herd duration under repeated moves; shedding against earlyoom ordering | §11 N2, §7 A3, §13 E6 |
 | #89 | Attesting a moved run's waited time | §11 N4 |
-| #104 | A lane for tiny services with its own seat budget: a service never builds the history the light lane admits by, and would fill its seats for good | §1 (light lane), §3 |
 
 A change that closes one edits the section it names and this table, in the same pull request.
 
@@ -3514,8 +3513,10 @@ costs the runs there more than it gives. That amount moves with the work, and th
   counted once (`LostTime`). Runs at a CPU limit of their own in half their periods are left out. The first measure, `some` weighted by cores, let two
   browsers with far more threads than cores speak for a machine: 60% lost, where the other runs stood still for 3 to 15% (1 January, 7:40 PM).
 - **The target** (`CoreTarget`) starts at the machine's cores. Under 7% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
-  times the cores. Over 20%, which makes a run take 1.25 times as long, and by three runs or more, it falls at once to 85% of the expected use, never under
+  times the cores. Over 20%, which makes a run take 1.25 times as long, and by three runs or more, it falls at once to 85% of the expected use, or of itself where more work than it allows runs already, never under
   75% of the cores, and rests for two minutes. In 30 minutes on four machines the median run lost 1 to 4% at 50 to 85% busy and 5 to 15% at 85 to 95%.
+- **Yielding work (§25) is not in the expected use it goes by.** Counted there, tours filled the target and raised it to 48 of 32 cores while other runs were
+  expected to use 26, and ten runs that came in two minutes found the difference free (2 January, 5:10 AM); the median run then stood still 30%.
 - **Under three runs there is no verdict,** and the median is one run's own trouble. Nothing grows then, and after a minute the target goes back to the
   machine's cores step by step, from above and from below. On that day the two smallest machines never had three, so this changes nothing there; what
   would is a run held against its own usual level, which is not built.
@@ -3524,10 +3525,47 @@ costs the runs there more than it gives. That amount moves with the work, and th
   out for good: once the work that runs has ended, the next run starts by the bookings. Where the watcher's last word is old, nothing starts past the bookings at all.
 - **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
   it does not go to and fro. What a start makes of the target is the model `core-target.kdl`, driven against the real program.
-- **Not built,** and in no model: less CPU weight for background runs under overload, a background run that stands still for five minutes at most, and short runs
-  that start one at a time meanwhile.
+- **Not built,** and in no model: short runs that start one at a time under overload. Less CPU weight for background runs is §25.
 
-With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before. What a target above the cores adds is there only for work that can be made to give way again: an agent's run of a repository in `take-back-repos`, no service and none that takes a counted slot. Every other run starts by the cores the machine has.
+With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before. What a target above the cores adds is there only for work that can be made to give way again: an agent's run of a repository in `take-back-repos`, no service and none that takes a counted slot. Every other run starts by the cores the machine has. A waiter ahead is judged by the room there is for it, not by that of the run behind it.
+
+## 25. Runs that yield take no cores from the others (2 January 2027)
+
+A build machine had 22.7 of its 32 cores busy, 75 runs waiting and started none: the line was kept clear for a run of 8 cores, for 27 minutes, and most of the
+running work was of priority -3, meant for time nobody else uses. Such work can run at a small CPU weight. Then the kernel gives the others their cores the moment
+they want them, and there is nothing to wait for.
+
+**The rule:** what a yielding run uses is not in use for a run that does not yield. Its memory is.
+
+- **Who passes it on** is the process that waits and then starts the command. It says so in the record as it joins (`RunRecord.TellsItYields`), and nothing yields without
+  that: after an update the new program admits runs whose own process is still the older one and would start them at the ordinary weight. The other way round, an
+  older program that admits says nothing, so the run does not yield.
+- **Who yields** is decided once, at admission (`RunRecord.Yields`), and told to the command as `TMAN_CPU_YIELDS=1`: priority below 0, label `cpu-weight=follows`, no
+  service, no hold, no counted slot, not exclusive, not nested, on Linux where `measured` is `on`. The label is the promise of whoever starts the work that the weight is set. Without
+  it nothing changes. A later `tman prio` changes no weight, so it does not change this either.
+- **For a run that does not yield,** yielding runs book no cores (`Admission.ChargeFor`), and what they use and may still take is added back to the measured room
+  (`Measured.Room.For`). The cores free of late rest on the watcher's busy readings; it writes the yielding runs' share with each, and a reading without one gives nothing back.
+- **For a yielding run** they count as any run. Together they may be expected to use 1.5 times the machine's cores (`CoreTarget.DefaultMost`). The bound limits their starts
+  only; what a core target adds is there for them too.
+- **In the line** a yielding run is not held back to keep cores for a run ahead that takes them from it anyway. Memory is kept as ever.
+- **It never keeps the line clear for itself,** neither cores nor memory, against a run that does not yield: not past `backfill-until`, not with a reservation, not in a
+  class of runs, not before another queue (`Yielding.LetsPass`). Among runs that yield the line is as any line. A reservation goes to a run that does not yield first.
+- **What the runs lose (§24)** is measured without them: they are meant to stand still.
+- **Starved:** one that stood still for over 80% of its time for 5 minutes counts at its expected use (`CoreTarget.Of`) for everybody, until it is under 80% again.
+  So the line lets it finish at some time. The watcher keeps the word, with a line in `pressure.jsonl` (`"gate":"yielding"`) per change.
+
+What starts and waits by this is the model `yielding.kdl`, driven against the real program.
+
+**Where the promise does not hold.** A run that does not yield can still wait for, or be slowed by, cores that only yielding runs use:
+
+- **A weight acts only between siblings in the cgroup tree.** tman does not set it and cannot see it. In the scopes fleet-run makes it holds; against work in a CI slice, a
+  container or a session of its own it says nothing, and there the yielding run takes its share like any other.
+- While a yielding run is starved, as above.
+- Room kept for the other surface of a machine, or for another queue, is kept as before, and the yielding runs of another queue are load like any other.
+- With `coreTarget` off, the switching gate can shut because of yielding work, and it keeps everybody out.
+- Memory goes by the line's order. A yielding run further forward still takes memory that is free when its turn comes, and one waiting behind it has to wait for more.
+- Another queue's line cannot tell for whom room is kept, so a yielding run there keeps none, also not from yielding runs.
+- A run that lacks nothing but cores by its booking and starts on measured room needs to know what was free of late. In the first 75 seconds of a watch nobody does.
 
 ## Appendix A. Evidence index
 
