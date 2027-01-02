@@ -62,6 +62,13 @@ static class FleetSim
         /// <summary>A run that books this share of the machine's memory or cores is promised a start within <see cref="Within"/>; 0 = no promises.</summary>
         public double Big;
         public TimeSpan Within = TimeSpan.FromMinutes(20);
+        /// <summary>
+        /// Runs beside more work than the cores carry take longer (<see cref="Lost"/>). Off, a run takes as long as it was recorded to, which
+        /// flatters every setting that starts more at once.
+        /// </summary>
+        public bool Crowd;
+        /// <summary>Over 0: starts follow a <see cref="CoreTarget"/> up to this many times the machine's cores.</summary>
+        public double Target;
         /// <summary>recorded | any (the first machine that admits it, waiting on all) | earliest (the earliest projected start, no move).</summary>
         public string Place = "recorded";
 
@@ -100,6 +107,8 @@ static class FleetSim
                     case "big": r.Big = D(); break;
                     case "within": r.Within = TimeSpan.FromMinutes(D()); break;
                     case "place": r.Place = v; break;
+                    case "crowd": r.Crowd = B(); break;
+                    case "target": r.Target = D(); break;
                     case "now": break;
                     default: throw new FormatException($"no setting '{k}'");
                 }
@@ -129,7 +138,19 @@ static class FleetSim
         public int On;
         public DateTime? PromisedBy;
         public bool Owed;
+        /// <summary>With `crowd`: what is left of it at full speed, its speed since <see cref="Since"/>, and which of its planned ends counts.</summary>
+        public TimeSpan Rest;
+        public DateTime Since;
+        public double Speed;
+        public int Plan;
     }
+
+    /// <summary>
+    /// The share of its time a run loses where the work on a machine wants <paramref name="wanted"/> of its cores (1 = all of them). Fitted to
+    /// 2027-01-01, 24 minutes of four machines every 10 s: 2% lost at 50-70% busy, 7-10% at 70-85%, 20-26% at 85-95%. Over 1 the cores are
+    /// shared out. It is the time some thread of a run waited, so work of many threads loses less than this: the slowdown is the worst case.
+    /// </summary>
+    internal static double Lost(double wanted) => wanted <= 1 ? 0.25 * Math.Pow(wanted, 5) : 1 - 0.75 / wanted;
 
     public sealed record Score(string Setting, string Work, int Small, double SmallP50, double SmallP90, double SmallMax, double SmallHours,
         int Big, double BigP50, double BigP90, double BigMax, double BigHours, int Promises, int Kept, double WorstLateMin,
@@ -137,6 +158,9 @@ static class FleetSim
     {
         /// <summary>Hours jobs ran longer (or, below zero, shorter) than recorded for having moved.</summary>
         public double LongerHours { get; init; }
+        /// <summary>With `crowd`: how many times its recorded length a run took.</summary>
+        public double StretchP50 { get; init; }
+        public double StretchP90 { get; init; }
         /// <summary>Minutes past their moments, all broken promises together.</summary>
         public double LateMinutes { get; init; }
         /// <summary>Short runs (not CI, a predicted median of 3 minutes or less): how many, their p90 wait in minutes, and the share that started within a minute.</summary>
@@ -231,6 +255,9 @@ static class FleetSim
                 Console.WriteLine($"{g.Key,-46} {M(s => s.SmallHours),13} {M(s => s.BigHours),13} {M(s => s.CiHours),13} {M(s => s.LongerHours),13} {M(s => s.SmallP90),11} {M(s => s.BigP90),11} {M(s => s.BigMax),11} {M(s => s.OverHostHours),12} {(g.Sum(s => s.Promises) is var n and > 0 ? $"{g.Sum(s => s.Kept)}/{n}" : "-"),12} {g.Max(s => s.WorstLateMin),8:0} {g.Sum(s => s.LateMinutes),8:0}   short p90 {M(s => s.ShortP90)} min, within 1 min {M(s => s.ShortWithinMinute * 100)}% (n {g.Average(s => s.Short):0})   worst peaks {g.Max(s => s.WorstHostPct):0}% of physical (whole hold peaks {g.Max(s => s.WorstHostPctFull):0}%), over the earlyoom floor {M(s => s.FloorHours)} h");
             }
         }
+        if (settings.Any(s => s.Crowd))
+            foreach (var s in scores.Where(s => s.StretchP50 > 0))
+                Console.WriteLine($"crowd {s.Work,-12} {s.Setting,-34} runs took {s.StretchP50:0.00} (p50) {s.StretchP90:0.00} (p90) of their time, {s.LongerHours:0.0} h longer in all; short ones started within a minute: {s.ShortWithinMinute * 100:0}%");
         foreach (var w in works.Where(w => !shaken.Contains(w)))
         {
             Console.WriteLine($"\n## {w}   (waits in minutes; small | big = 5 GB or 8 cores and more)");
@@ -470,6 +497,8 @@ static class FleetSim
         public DateTime PassDue, AwayUntil;
         public bool Over;
         public double FreeMem, FreeCores;
+        public CoreTarget? Target;
+        public double LostNow;
     }
 
     static Score Play(IReadOnlyList<Machine> machines, Setting s, string work, DateTime from, DateTime to)
@@ -502,6 +531,7 @@ static class FleetSim
         }).ToList();
         var events = new PriorityQueue<(Kind Kind, Job? Job, int Side), (DateTime At, int Order, int Seq)>();
         var seq = 0;
+        var stretch = new List<double>();
         void At(DateTime at, Kind kind, Job? j, int side = -1) => events.Enqueue((kind, j, side), (at, (int)kind, seq++));
         foreach (var j in Chain(jobs)) At(j.Arrives, Kind.Arrive, j);
         var horizon = jobs.Where(j => j.Real).Select(j => j.Arrives).DefaultIfEmpty(from).Max() + TimeSpan.FromHours(12);
@@ -536,7 +566,14 @@ static class FleetSim
             t_now = now = key.At;
             switch (e.Kind)
             {
+                case Kind.End when s.Crowd && e.Side != e.Job!.Plan: break;   // its speed changed since
                 case Kind.End:
+                    if (s.Crowd && e.Job!.Real && e.Job.Arrives >= from && !e.Job.Running)
+                    {
+                        var took = now - e.Job.Live!.AdmittedUtc!.Value;
+                        longer += (took - e.Job.Ran).TotalHours;
+                        if (!e.Job.R.Hold && e.Job.Ran > TimeSpan.FromSeconds(10)) stretch.Add(took / e.Job.Ran);
+                    }
                     sides[e.Job!.On].Live.Remove(e.Job);
                     foreach (var (next, gap) in e.Job.Followers) At(now + gap, Kind.Arrive, next);
                     break;
@@ -554,10 +591,13 @@ static class FleetSim
             {
                 var side = sides[i];
                 if (now < side.AwayUntil) continue;
-                foreach (var j in PassOver(side))
+                if (s.Crowd) Share(side);
+                var begun = PassOver(side);
+                foreach (var j in begun)
                 {
-                    At(now + Takes(j), Kind.End, j);
-                    if (j.Real && j.Arrives >= from) longer += (Takes(j) - j.Ran).TotalHours;
+                    if (s.Crowd) (j.Rest, j.Since, j.Speed) = (Takes(j), now, 0);
+                    else At(now + Takes(j), Kind.End, j);
+                    if (!s.Crowd && j.Real && j.Arrives >= from) longer += (Takes(j) - j.Ran).TotalHours;
                     if (j.Running || !j.Real || j.Arrives < from) continue;
                     var waited = (now - j.Joined).TotalMinutes;
                     if (Trace.Count > 0 && Trace.Any(t => j.R.Id.StartsWith(t, StringComparison.Ordinal) || t == "agent=" + LabelOf(j.R, "agent")))
@@ -576,13 +616,14 @@ static class FleetSim
                     var h = perHost[machines[j.Home].Name];
                     perHost[machines[j.Home].Name] = (h.Rec + j.Recorded.TotalHours, h.Sim + waited / 60, h.N + 1);
                 }
+                if (s.Crowd && begun.Count > 0) Share(side);
                 if (side.PassDue <= now && side.Live.Any(j => j.Live!.AdmittedUtc is null)) { side.PassDue = now + Simulator.PassEvery; At(side.PassDue, Kind.Pass, null, i); }
             }
         }
         unserved += sides.Sum(x => x.Live.Count(j => j.Live!.AdmittedUtc is null && !j.R.Hold && j.Left is null));
         double P(List<double> l, double p) { if (l.Count == 0) return 0; l.Sort(); return l[Math.Clamp((int)Math.Ceiling(p * l.Count) - 1, 0, l.Count - 1)]; }
         return new Score(s.Name, work, small.Count, P(small, .5), P(small, .9), P(small, 1), small.Sum() / 60, big.Count, P(big, .5), P(big, .9), P(big, 1), big.Sum() / 60,
-            promises, kept, late, over, times, idleGb, idleCores, ci, unserved, perHost) { LongerHours = longer, LateMinutes = lateSum,
+            promises, kept, late, over, times, idleGb, idleCores, ci, unserved, perHost) { LongerHours = longer, LateMinutes = lateSum, StretchP50 = P(stretch, .5), StretchP90 = P(stretch, .9),
               Short = shortRuns.Count, ShortP90 = P(shortRuns, .9), ShortWithinMinute = shortRuns.Count == 0 ? 0 : shortRuns.Count(w => w <= 1) / (double)shortRuns.Count,
               WorstHostPct = worstPct, WorstHostPctFull = worstPctFull, FloorHours = floorHours, Waits = waits };
 
@@ -602,7 +643,11 @@ static class FleetSim
             j.On = moves && j.Movable ? Choose(j) : j.Home;
             var side = sides[j.On];
             side.Live.Add(j);
-            if (!j.Real || j.Arrives < from && j.Running) { j.Live.AdmittedUtc = now; j.Live.State = RunState.Running; At(now + j.Ran, Kind.End, j); }
+            if (!j.Real || j.Arrives < from && j.Running) 
+            {
+                j.Live.AdmittedUtc = now; j.Live.State = RunState.Running;
+                if (s.Crowd) (j.Rest, j.Since, j.Speed) = (j.Ran, now, 0); else At(now + j.Ran, Kind.End, j);
+            }
             else
             {
                 At(now + Admission.StarvationBound, Kind.Pass, null, j.On);
@@ -613,6 +658,26 @@ static class FleetSim
                 var earliest = Promises.Earliest(Claim(j), Standing(side, null), Room(side), now);
                 var by = now + s.Within;
                 j.PromisedBy = earliest is { } x && x > by ? x : earliest is null ? null : by;
+            }
+        }
+
+        // what a job really wants of the cores: not its booking and not what anyone predicts
+        double Wants(Job j) => j.UseCores > 0 ? j.UseCores : Math.Min(j.R.AdmittedCores ?? 0, j.R.PeakCores) * (j.R.Hold ? s.HoldPeak : 1);
+
+        // shares the machine's cores out among what runs now, and plans each end anew where that changes its speed
+        void Share(Side side)
+        {
+            var on = side.Live.Where(j => j.Live!.AdmittedUtc is not null).ToList();
+            side.LostNow = Lost(on.Sum(Wants) / side.M.Cores);
+            foreach (var j in on)
+            {
+                // a service or an agent's hold lasts as long as it is wanted, however slow
+                var speed = j.R.Hold && LabelOf(j.R, "kind") != "ci" ? 1 : 1 - side.LostNow;
+                if (j.Speed > 0 && Math.Abs(speed - j.Speed) < 0.005) continue;
+                j.Rest -= (now - j.Since) * j.Speed;
+                if (j.Rest < TimeSpan.Zero) j.Rest = TimeSpan.Zero;
+                (j.Since, j.Speed) = (now, speed);
+                At(now + j.Rest / speed, Kind.End, j, ++j.Plan);
             }
         }
 
@@ -723,6 +788,13 @@ static class FleetSim
             var freeMem = queue.MemMb - Simulator.MeasuredBaselineMb - (long)(s.Margin * queue.MemMb);
             var freeCores = queue.Cores;
             foreach (var a in admitted) { var (c, mem) = Charge(byId[a.Id], now); freeCores -= c; freeMem -= mem; }
+            if (s.Target > 0)
+            {
+                var expected = admitted.Sum(a => byId[a.Id].R.Hold ? Wants(byId[a.Id]) : Math.Max(Wants(byId[a.Id]), Tman.Measured.CandidateCost(a, Admission.CostOf(a)).Cores));
+                side.Target ??= CoreTarget.At(queue.Cores, now);
+                side.Target.See(side.LostNow, waiting: true, expected, queue.Cores, s.Target, now);
+                freeCores = CoreTarget.Free(freeCores, side.Target.Cores - queue.Cores, queue.Cores, expected);
+            }
             // a run that was promised nothing and waited past backfill-until is owed the first start there is: nothing starves
             if (s.Lead > TimeSpan.Zero)
                 foreach (var j in waiting.Where(j => j.PromisedBy is { } by && now >= by - s.Lead)) j.Live!.QueuedUtc = j.PromisedBy!.Value.AddDays(-2);
