@@ -97,10 +97,12 @@ public static class Admission
     /// What <paramref name="r"/> is charged when <paramref name="waiter"/> is judged. An idle run's cores go only to work that ends: a hold or a
     /// service is judged beside the run's booking. Otherwise, once the run works again, the queue would be over its budget with nothing in it
     /// that a waiter could wait for, and it admits nobody until a hold's owner ends (<see cref="Admits"/>, the over-budget rule).
+    /// A run that yields takes no cores from one that does not (<see cref="Yielding.To"/>).
     /// </summary>
     internal static AdmissionCost ChargeFor(RunRecord? waiter, RunRecord r)
     {
         var charge = ChargeOf(r);
+        if (waiter is not null && Yielding.To(waiter, r)) return charge with { Cores = 0 };
         return waiter is not null && Undrainable(waiter) && !r.Hold ? charge with { Cores = Math.Max(charge.Cores, r.AdmittedCores ?? 0) } : charge;
     }
 
@@ -874,7 +876,7 @@ public static class Admission
         bool FitsNow(RunRecord w, AdmissionCost c)
         {
             var (beside, bookings) = (costs, booked);
-            if (Undrainable(w) != Undrainable(candidate))
+            if (Undrainable(w) != Undrainable(candidate) || Yielding.Is(w) != Yielding.Is(candidate))
             {
                 beside = ChargesFor(w);
                 bookings = Booked.Of(beside);
@@ -1069,7 +1071,9 @@ public static class Admission
                         t_passNote = note;
                         t_passWhy = note!.Rule == "ends-first" ? "it ends before the first of them can start" : "the first of them starts no later with it running";
                     }
-                    else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false)
+                    // one that yields takes no cores from the first, so it passes it, however long it runs, where it does not take its memory either
+                    else if (BackfillEndsFirst(candidate, first, admitted, outside, queue, now, onlyWhenItFits: true) is false
+                        && !(Yielding.To(first, candidate) && KeepsTheHeadsStart(candidate, first, admitted, outside, queue, now, measuredStart)))
                         return false;
                 }
             }
@@ -1973,7 +1977,7 @@ public static class Admission
         Func<RunRecord, AdmissionCost, bool, bool>? measured = null, Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
         if (!Cappable(w, queue) || cost.Cores <= 0) return null;
-        var free = FreeCores(queue, admitted, outside);
+        var free = FreeCores(queue, admitted, outside, w);
         if (roomFreeCores is { } room && room > free) free = room;
         // tenths of a core, rounded down: the quota is a share of a period, and a grant must never be more than was free
         var granted = Math.Floor(Math.Min(cost.Cores, free) * 10 + 1e-9) / 10;
@@ -2012,9 +2016,9 @@ public static class Admission
         return raised;
     }
 
-    internal static double FreeCores(NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside)
+    internal static double FreeCores(NamedQueue queue, List<RunRecord> admitted, AdmissionCost? outside, RunRecord? waiter = null)
     {
-        var used = admitted.Sum(r => ChargeOf(r).Cores);
+        var used = admitted.Sum(r => ChargeFor(waiter, r).Cores);
         // as FitsBesideOutside: outside load under the noise floor is none while nothing is admitted
         if (outside is { } o) used += admitted.Count == 0 && o.Cores < OutsideNoiseFloor.Cores ? 0 : o.Cores;
         return queue.Cores - used;
@@ -2025,7 +2029,7 @@ public static class Admission
     {
         var copy = System.Text.Json.JsonSerializer.Deserialize(
             System.Text.Json.JsonSerializer.Serialize(w, RunRecordJsonContext.Default.RunRecord), RunRecordJsonContext.Default.RunRecord)!;
-        (copy.AdmittedCores, copy.CappedAtCores, copy.CappedFromCores) = (granted, granted, predicted);
+        (copy.AdmittedCores, copy.CappedAtCores, copy.CappedFromCores, copy.WouldYield) = (granted, granted, predicted, w.WouldYield);
         return copy;
     }
 
@@ -2059,7 +2063,7 @@ public static class Admission
         var stays = new RunRecord
         {
             Id = candidate.Id, Command = candidate.Command, Args = [], Hold = true, AdmittedUtc = now, Labels = candidate.Labels,
-            AdmittedCores = candidate.AdmittedCores, AdmittedMemMb = candidate.AdmittedMemMb, AdmittedSlots = candidate.AdmittedSlots,
+            AdmittedCores = candidate.AdmittedCores, AdmittedMemMb = candidate.AdmittedMemMb, AdmittedSlots = candidate.AdmittedSlots, Yields = Yielding.Is(candidate),
         };
         var (bookedBeside, measuredBeside) = (booked is null ? null : Booked([.. admitted, stays], Undrainable(candidate)), measured is null ? null : measuredStart!(head, candidate));
         return (booked ?? measured, booked is null ? measuredBeside : bookedBeside, NoLater(booked, bookedBeside) && NoLater(measured, measuredBeside));

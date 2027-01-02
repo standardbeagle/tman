@@ -27,13 +27,13 @@ internal static class WaitReason
 
         var cost = here ? Admission.CostOf(r) : new Admission.AdmissionCost(0, 0, r.AlsoQueues?.FirstOrDefault(a => a.Name == q.Queue.Name)?.Slots ?? 0);
         // a pass starts what the bookings allow or, where measured admission decides, what the measured room does: it is short only if it fits neither
-        List<string> reasons = !alongside ? Short(q, cost, null, surface, now) : Slots(q, cost) is { } few ? [few] : [];   // room is nothing to it, slots are
+        List<string> reasons = !alongside ? Short(q, r, cost, null, surface, now) : Slots(q, cost) is { } few ? [few] : [];   // room is nothing to it, slots are
         if (reasons.Count > 0 && !alongside && q.MeasuredMode == Config.Switch.On && q.Room is { } room)
         {
             if (room.Closed is { } closed) reasons.Add($"and nothing starts past the bookings now: {closed}");
             else
             {
-                reasons = Short(q, Measured.CandidateCost(r, cost), room?.For(r), surface, now);
+                reasons = Short(q, r, Measured.CandidateCost(r, cost), room?.For(r), surface, now);
                 // and it has to fit the machine both surfaces share, whose memory this room does not show (LineView.FreeOnTheMachine, A10)
                 if (MachineMemory.BlockUnbooked(cost, q.Machine, 0) is { } machine) reasons.Add(machine);
             }
@@ -67,10 +67,10 @@ internal static class WaitReason
     }
 
     /// <summary>What a run of this cost is short of: by the measured room where one is given, else by the bookings. Empty where it fits.</summary>
-    static List<string> Short(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room, Capacity.Surface? surface, DateTime now)
+    static List<string> Short(QueueReport.Snapshot q, RunRecord r, Admission.AdmissionCost cost, Measured.Room? room, Capacity.Surface? surface, DateTime now)
     {
         var reasons = new List<string>();
-        if (Cores(q, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeOf(a).Cores, c => $"{c:0.#} cores"));
+        if (Cores(q, r, cost, room) is { } cores) reasons.Add(cores + OtherSide(surface, memory: false) + MostHeld(q, now, a => Admission.ChargeFor(r, a).Cores, c => $"{c:0.#} cores"));
         if (Memory(q, cost, room) is { } memory) reasons.Add(memory + OtherSide(surface, memory: true) + MostHeld(q, now, a => Admission.ChargeOf(a).MemMb, m => Canon.Mem((long)m)));
         if (Slots(q, cost) is { } few) reasons.Add(few);
         return reasons;
@@ -79,9 +79,10 @@ internal static class WaitReason
     static string? Slots(QueueReport.Snapshot q, Admission.AdmissionCost cost) =>
         q.Queue.Slots is { } slots && cost.Slots > q.Free.Slots ? $"short of slots: needs {cost.Slots}, {Math.Max(0, q.Free.Slots)} of {slots} free" : null;
 
-    static string? Cores(QueueReport.Snapshot q, Admission.AdmissionCost cost, Measured.Room? room)
+    static string? Cores(QueueReport.Snapshot q, RunRecord r, Admission.AdmissionCost cost, Measured.Room? room)
     {
-        var free = q.Free.Cores;
+        // what yields takes no cores from a run that does not
+        var free = q.Free.Cores + q.Admitted.Where(a => Yielding.To(r, a)).Sum(a => Admission.ChargeOf(a).Cores);
         if (room is not null)
         {
             // past the booked cores only the cores that stayed free lately count (A9)
