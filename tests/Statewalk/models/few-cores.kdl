@@ -1,0 +1,73 @@
+// What two earlier runs of a command say of the next one (docs/design/scheduling.md §13, source "few"): always the memory it needs, and its cores only
+// where both of them say what they needed. One that its CPU cap slowed, or whose cores were not measured, says nothing of them, and the default stands.
+//
+// Driven against the real `tman predict` (tests/Statewalk/README.md, "Two earlier runs"). The figures are HistoryTests.
+// Each variant takes one protection out, and must fail.
+model "tman-few-cores"
+fixture "few-cores"
+
+actor "caller" role="caller"
+actor "world" role="world"
+
+machine "Earlier" {
+    state "Absent" unborn=#true observe="no line in the command's history"
+    state "Measured" terminal=#true observe="its line: CPU judged, slowed by its cap for a fifth of its time at most"
+    state "Slowed" terminal=#true observe="its line: slowed by its cap for longer"
+    state "Unmeasured" terminal=#true observe="its line: no verdict on its CPU"
+    instance "r1" initial="Absent"
+    instance "r2" initial="Absent"
+    action "ends" creates=#true environment=#true {
+        move from="Absent" to="Measured"
+        effect instance="answer" from="Nothing" to="Unasked"
+        roles "world"
+    }
+    action "endsSlowed" creates=#true environment=#true {
+        move from="Absent" to="Slowed"
+        effect instance="answer" from="Nothing" to="Unasked"
+        roles "world"
+    }
+    action "endsUnmeasured" creates=#true environment=#true {
+        move from="Absent" to="Unmeasured"
+        effect instance="answer" from="Nothing" to="Unasked"
+        roles "world"
+    }
+}
+
+// each action is the same question, `tman predict --json`; in every world one of them is open
+machine "Answer" {
+    state "Unasked" initial=#true observe="nobody has asked since the last run ended"
+    state "Nothing" observe="predicted: null"
+    state "MemoryOnly" terminal=#true observe="source few, cores 0"
+    state "MemoryAndCores" terminal=#true observe="source few, cores the higher mean x 1.25"
+    instance "answer"
+    action "saysNothing" environment=#true {
+        requires "r1 is Absent or r2 is Absent" bound=#true
+        move from="Unasked" to="Nothing"
+        roles "caller"
+    }
+    action "saysCores" environment=#true {
+        requires "r1 is Measured and r2 is Measured" bound=#true
+        move from="Unasked" to="MemoryAndCores"
+        roles "caller"
+    }
+    action "saysMemoryOnly" environment=#true {
+        requires "not (r1 is Absent) and not (r2 is Absent) and not (r1 is Measured and r2 is Measured)" bound=#true
+        move from="Unasked" to="MemoryOnly"
+        roles "caller"
+    }
+}
+
+invariant "no-cores-from-a-slowed-run" "answer is MemoryAndCores => not (r1 is Slowed or r2 is Slowed)"
+invariant "no-cores-from-an-unmeasured-run" "answer is MemoryAndCores => not (r1 is Unmeasured or r2 is Unmeasured)"
+invariant "one-run-says-nothing" "answer in (MemoryOnly, MemoryAndCores) => not (r1 is Absent or r2 is Absent)"
+invariant "two-that-say-them-give-cores" "answer is MemoryOnly => not (r1 is Measured and r2 is Measured)"
+
+variant "slowed-counts" expect="no-cores-from-a-slowed-run" description="what a run got under its cap is read as what it needed" {
+    change "Answer.saysCores" "requires" from="r1 is Measured and r2 is Measured" to="r1 in (Measured, Slowed) and r2 in (Measured, Slowed)"
+}
+variant "unmeasured-counts" expect="no-cores-from-an-unmeasured-run" description="a run nobody judged is taken at its word" {
+    change "Answer.saysCores" "requires" from="r1 is Measured and r2 is Measured" to="r1 in (Measured, Unmeasured) and r2 in (Measured, Unmeasured)"
+}
+variant "never-cores" expect="two-that-say-them-give-cores" description="until now: memory alone, and the default's cores" {
+    change "Answer.saysMemoryOnly" "requires" from="not (r1 is Absent) and not (r2 is Absent) and not (r1 is Measured and r2 is Measured)" to="not (r1 is Absent) and not (r2 is Absent)"
+}
