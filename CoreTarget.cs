@@ -56,7 +56,8 @@ public sealed class CoreTarget
         JudgedUtc = now;
         if (share > SlowedOver && !(now - CutUtc < Rest))
         {
-            Cores = Math.Clamp(Math.Min(Cores, CutTo * expected), Least * cpus, most * cpus);
+            // from the lower of both: work past the target (a start by the bookings) would else leave it where it is, however slowed the runs are
+            Cores = Math.Clamp(CutTo * Math.Min(Cores, expected), Least * cpus, most * cpus);
             (CutUtc, StepUtc) = (now, now);
             return false;
         }

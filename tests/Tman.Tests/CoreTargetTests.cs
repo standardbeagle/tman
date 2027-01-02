@@ -34,7 +34,17 @@ public class CoreTargetTests
         Assert.Equal(0.85 * 40, After(110, 0.5, 36, t, from: T0.AddSeconds(5)));
         Assert.Equal(0.85 * 36, After(5, 0.5, 36, t, from: T0.AddSeconds(125)));
         Assert.Equal(24, After(5, 0.5, 10, CoreTarget.At(44, T0)));
-        Assert.Equal(30, After(5, 0.5, 60, CoreTarget.At(30, T0)));   // work over the target is no reason to raise it
+        Assert.Equal(0.85 * 30, After(5, 0.5, 60, CoreTarget.At(30, T0)));   // work over the target is no reason to raise it
+    }
+
+    /// <summary>2 January, 5:16 AM: 32 CPUs, target 48, over 57 cores of work expected, the median run stood still 30%, and the target stayed at 48.</summary>
+    [Fact]
+    public void WithMoreWorkThanTheTarget_ItStillFalls_StepByStepToItsLeast()
+    {
+        var t = CoreTarget.At(48, T0);
+        Assert.Equal(0.85 * 48, After(5, 0.3, 60, t));
+        Assert.Equal(0.85 * 0.85 * 48, After(5, 0.3, 60, t, from: T0.AddSeconds(125)));
+        Assert.Equal(24, After(600, 0.3, 60, t, from: T0.AddSeconds(250)));
     }
 
     [Fact]
