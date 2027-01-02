@@ -83,6 +83,8 @@ public sealed class PressureState
     /// <summary>This side waits on memory, or is switching instead of working (<see cref="PressureJudge"/>).</summary>
     public bool Memory { get; set; }
     public bool Cpu { get; set; }
+    /// <summary>It is switching instead of working, also where that keeps nothing out (<see cref="Measured.SwitchingHolds"/>) and <see cref="Cpu"/> says no.</summary>
+    public bool Switching { get; set; }
     /// <summary>Closed for pressure, here or where it is shared with the other side of this computer.</summary>
     public Gate Pressure { get; set; } = new();
     /// <summary>Closed because memory in use would soon not fit (<see cref="Watcher.Expected"/>).</summary>
@@ -367,7 +369,7 @@ public sealed class Watcher : IDisposable
                         judge = new PressureJudge(Host.MachineCpus, usual.Switches, usual.PageReads);
                         state = PressureState.Read() ?? new PressureState();
                         if (!state.IsFresh(Clock.UtcNow)) state = Afresh(state);
-                        judge.Resume(state.Memory, state.Cpu);
+                        judge.Resume(state.Memory, state.Cpu || state.Switching);
                         lasting.Resume(state.Floor.State == Gate.Phase.Closed);
                         savedUsual = System.Diagnostics.Stopwatch.GetTimestamp();
                     }
@@ -386,7 +388,7 @@ public sealed class Watcher : IDisposable
                         var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now,
                             // on Windows no room is measured (Host.MeasureUsage), so nothing asks for the moments of WSL's load
-                            !OperatingSystem.IsWindows() && judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null);
+                            !OperatingSystem.IsWindows() && judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null, Measured.SwitchingHolds());
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
@@ -427,9 +429,9 @@ public sealed class Watcher : IDisposable
     /// which the waiting line has to be told.
     /// </summary>
     internal static bool Decide(PressureState s, PressureJudge judge, HostPressure? peer, long? expectedMb, long? limitMb, long bookedMb,
-        Lasting floor, double atSeconds, Config.Switches switches, DateTime now, double? outsideCores = null)
+        Lasting floor, double atSeconds, Config.Switches switches, DateTime now, double? outsideCores = null, bool switchingHolds = true)
     {
-        (s.AtUtc, s.Memory, s.Cpu, s.Reading) = (now, judge.Memory, judge.Cpu, judge.Last);
+        (s.AtUtc, s.Memory, s.Cpu, s.Reading) = (now, judge.Memory, judge.Cpu && switchingHolds, judge.Last);
         (s.ExpectedMb, s.LimitMb, s.BookedMb) = (expectedMb, limitMb, bookedMb);
         if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now, outsideCores);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
@@ -438,8 +440,12 @@ public sealed class Watcher : IDisposable
         s.KeepsOut = switches is { TakeBack: Config.Switch.On, TakeBackRepos: { Count: > 0 } repos } ? [.. repos.Order(StringComparer.Ordinal)] : null;
 
         var memory = s.Memory ? "jobs here are waiting on memory" : peer is { Memory: true, Windows: true } ? "Windows, on the same computer, is short of memory" : null;
-        var cpu = s.Cpu ? "this machine is switching between threads more than it works" : peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
+        var cpu = s.Cpu ? "this machine is switching between threads more than it works" : switchingHolds && peer is { Cpu: true } ? "the other side of this computer is switching between threads more than it works" : null;
         var over = floor.See(atSeconds, expectedMb > limitMb, !(expectedMb >= 0.95 * limitMb));
+
+        if (!switchingHolds && judge.Cpu != s.Switching)
+            Log("switching", judge.Cpu ? "would have closed" : "over", "this machine is switching between threads more than it works", false, s, now);
+        s.Switching = judge.Cpu;
 
         var opened = false;
         void Move(Gate g, string name, string? why, bool mayTry, Config.Switch on)
