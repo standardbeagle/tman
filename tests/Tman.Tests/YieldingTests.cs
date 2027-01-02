@@ -281,13 +281,29 @@ public sealed class YieldingTests : IDisposable
     {
         var (first, build) = AtTheHead(reserved: true);
         Assert.Equal("first", Admission.ReservationHolder("q", [build, first], T0)?.Id);
-        var other = Waiter("other", 4, 28 * 1024);
+        var other = Waiter("other", 4, 28 * 1024, prio: -3);   // behind it in line
         other.Reserve = true;
+        Assert.True(Admission.LineTime(first) < Admission.LineTime(other));
         Assert.Equal("other", Admission.ReservationHolder("q", [build, first, other], T0)?.Id);
         // and then it keeps the other's room as any run does
         Assert.Equal(Door.None, Asks(View(Room(Busy(2), 2, build), [first, other, Long(Tour("y", 1, 8 * 1024))], build), Long(Tour("y", 1, 8 * 1024))));
         Assert.False(Admission.Concerns(new(first, [], null), Waiter("w", 1)));
         Assert.True(Admission.Concerns(new(first, [], null), Tour("y", 1)));
+    }
+
+    /// <summary>An exclusive run waits for whoever holds the reservation, not for its room: for one that yields it does not wait.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AReservationOfOneThatYieldsKeepsNoExclusiveRun(bool yields)
+    {
+        var (first, job) = (AtTheHead(reserved: true).First, Running(Waiter("job", 2, 20 * 1024, minutes: 50), 2, minutes: 45));
+        (job.Hold, first.WouldYield) = (true, yields);
+        var alone = Waiter("alone", 1, prio: -3);   // behind it in line
+        alone.Exclusive = true;
+        Assert.True(Admission.LineTime(first) < Admission.LineTime(alone));
+        Assert.Equal("first", Admission.ReservationHolder("q", [job, first, alone], T0)?.Id);
+        Assert.Equal(yields, Asks(new(Box, [job, first, alone], [job]), alone) != Door.None);
     }
 
     [Fact]
