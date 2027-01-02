@@ -8,6 +8,7 @@ public sealed class YieldingTests : IDisposable
 {
     readonly TempDir _home = new();
     readonly string? _homeBefore = Environment.GetEnvironmentVariable("TMAN_HOME");
+    readonly Func<Host.Usage?> _measureBefore = Admission.MeasureHost;
     static readonly DateTime T0 = DateTime.UtcNow;
     // the machine's own cores would make every figure depend on where this runs; only the bound and the target count from them
     static readonly NamedQueue Box = new("q", Cores: 32, MemMb: 32 * 1024, TimeSpan.FromHours(1), 1, 1024);
@@ -24,6 +25,7 @@ public sealed class YieldingTests : IDisposable
     {
         Environment.SetEnvironmentVariable(Yielding.EnvVar, null);
         Environment.SetEnvironmentVariable("TMAN_HOME", _homeBefore);
+        Admission.MeasureHost = _measureBefore;
         _home.Dispose();
     }
 
@@ -93,6 +95,37 @@ public sealed class YieldingTests : IDisposable
         (tour.Priority, plain.Priority) = (5, -5);
         Yielding.Mark([tour, plain], Config.Switch.On, null);
         Assert.Equal((true, false), (Yielding.Is(tour), Yielding.Is(plain)));
+    }
+
+    /// <summary>
+    /// After an update the new arbiter admits what joined under the older program, whose process starts the command and passes nothing on: five of six tours
+    /// ran at the ordinary weight while the cores they used counted as free.
+    /// </summary>
+    [UnixFact("identifies runners through /proc and ps")]
+    public async Task OnlyARunWhoseOwnTmanPassesItOnIsAdmittedAsYielding()
+    {
+        _home.WriteFile("tman.kdl", "scheduler { measured \"on\" }\nqueue \"q\" {\n    cores 4\n    mem 4g\n}\n");
+        Admission.MeasureHost = () => new Host.Usage(0, 512);
+        var me = ProcUtil.OwnStart();
+        // what the older program saves as it joins
+        var old = new RunRecord
+        {
+            Id = "oldwaiter001", Command = "x", Args = [], State = RunState.Queued, Group = "old@" + _home.Path, Queue = "q", AdmittedCores = 1, AdmittedMemMb = 512,
+            Arbitrated = true, QueuedUtc = DateTime.UtcNow, StartedUtc = DateTime.UtcNow, HeartbeatUtc = DateTime.UtcNow, Cwd = "/tmp",
+            RunnerPid = Environment.ProcessId, RunnerStartUtc = me.Utc, RunnerStartTicks = me.Ticks, Labels = new() { ["prio"] = "-3", ["cpu-weight"] = "follows" },
+        };
+        Store.Save(old);
+        Assert.Equal(Arbiter.Outcome.Done, Arbiter.Pass("q", null, TimeSpan.FromSeconds(2)));
+        var started = Store.Load(old.Id)!;
+        Assert.NotNull(started.AdmittedUtc);
+
+        // one of this program, in the same queue: here such a run does yield
+        var mine = Runner.NewRecord("x", [], new Caps(), "mine", null, "mine@" + _home.Path, "/tmp");
+        mine.Labels = new() { ["prio"] = "-3", ["cpu-weight"] = "follows" };
+        Assert.True(await Admission.ClaimAdmission(mine, Config.Queue("q"), new Admission.AdmissionCost(1, 512), false, null, null, default));
+        Assert.Equal((OperatingSystem.IsLinux(), OperatingSystem.IsLinux()), (mine.Yields == true, Store.Load(mine.Id)!.Yields == true));
+
+        Assert.Null(started.Yields);
     }
 
     [UnixTheory("runs sh")]
