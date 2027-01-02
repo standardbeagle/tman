@@ -356,6 +356,39 @@ public sealed class YieldingTests : IDisposable
         Assert.Equal(4, yielding.Started.Count);    // then the memory is used up: 4 + 4 + 3 + 3 of 15 GB
     }
 
+    /// <summary>
+    /// A machine of 7 cores, where a job's hold of one core and other load use 2.7, later 1.9. A run that takes no fewer than its 4 cores is first in line; one
+    /// tour runs, another starts because it should end before the first does, and a normal run of 2 cores follows. The tours use more than they book.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OneTourNoLongerKeepsAFourCoreRunWaiting(bool yields)
+    {
+        var box = new NamedQueue("q", 7, 16 * 1024, TimeSpan.FromHours(8), 1, 1024) { CapsCpu = true };
+        var job = Running(Waiter("job", 1, 3 * 1024), 1, 25);
+        (job.Hold, job.CurrentMemMb, job.MemNeedNowMb) = (true, null, null);   // what it may still take is kept for it
+        var (first, before, tour, normal) = (Waiter("first", 4, 5632, minutes: 8), Running(Waiter("before", 2, 2048, prio: -3), 2.7, 10),
+            Running(Waiter("tour", 2, 2048, prio: -3, weight: "follows"), 3, 3, yields), Waiter("normal", 2, 4096, minutes: 7));
+        first.Labels!["cores"] = "whole";
+        first.Prediction = new() { MemMb = 5632, Cores = 3.5, WallSeconds = 4333, MedianWallSeconds = 1433 };
+        Door Decide(RunRecord w, double others, List<RunRecord> line, params RunRecord[] with)
+        {
+            RunRecord[] admitted = [job, .. with];
+            var (tours, all) = (with.Where(r => r.Yields == true).Sum(r => r.CurrentCores ?? 0), others + with.Sum(r => r.CurrentCores ?? 0));
+            var room = Measured.RoomOf(box, admitted, Busy(all, tours), new Host.Usage(all, admitted.Sum(r => r.CurrentMemMb ?? 0)), 0, T0);
+            return new LineView(box, [.. admitted, .. line], [.. admitted], new Admission.AdmissionCost(others - 1, 0))
+                { Room = room, RoomAdmits = true, StartInRoom = (h, beside) => Measured.StartEta(room, h, beside, admitted, box, T0) }.Decide(w, Admission.CostOf(w), fewerCores: true).Door;
+        }
+        // while the tour that does not say it yields runs, both wait for it
+        Assert.Equal(Door.None, Decide(first, 2.7, [first, normal], before));
+        // from its end on only the other tour is in the way
+        Assert.Equal(yields, Decide(first, 2.7, [first, normal], tour) != Door.None);
+        if (!yields) Assert.Equal(Door.FewerCores, Decide(normal, 2.7, [first, normal], tour));   // and the normal run goes ahead
+        // also once the normal run has, and the others use less
+        Assert.Equal(yields, Decide(first, 1.9, [first], tour, Running(normal, 1, 8)) != Door.None);
+    }
+
     [Fact]
     public void ARunStartedAtFewerCoresYieldsAsTheWaiterDid()
     {
