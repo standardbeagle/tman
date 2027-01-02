@@ -823,7 +823,7 @@ static class FleetSim
                 if (guest) live.Add(w);
                 var cost = Admission.CostOf(w);
                 var real = Tman.Measured.CandidateCost(w, cost);
-                Func<Admission.AdmissionCost, bool, bool>? fits = !s.Measured ? null : (c, _) => (c == cost ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
+                Func<RunRecord, Admission.AdmissionCost, bool, bool>? fits = !s.Measured ? null : (r, c, _) => (r.Id == w.Id ? real : c) is var x && x.MemMb <= freeMem && x.Cores <= freeCores + 1e-9;
                 Func<RunRecord, RunRecord?, DateTime?>? starts = !s.Measured ? null : (head, beside) =>
                 {
                     var need = Tman.Measured.CandidateCost(head, Admission.CostOf(head));

@@ -840,9 +840,10 @@ public static class Admission
     /// records the admission, and `tman queue` asks it about a run that has not arrived, so the
     /// verdict a scheduler reads is this rule and not a copy of it.
     /// </summary>
+    /// <param name="measured">Whether the room really measured fits a run at a cost: asked of the candidate and of waiters ahead of it, each by the room there is for THAT run.</param>
     internal static bool Admits(
         RunRecord candidate, NamedQueue queue, AdmissionCost cost, bool exclusive,
-        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<AdmissionCost, bool, bool>? measured = null,
+        List<RunRecord> all, List<RunRecord> admitted, AdmissionCost? outside, Func<RunRecord, AdmissionCost, bool, bool>? measured = null,
         Func<RunRecord, RunRecord?, DateTime?>? measuredStart = null)
     {
         (t_passNote, t_passWhy) = (null, null);
@@ -880,7 +881,7 @@ public static class Admission
                 if (outside is { } l) beside.Add(l with { Unbooked = true });
             }
             return (admitted.Count == 0 && outside is { } o ? FitsBesideOutside(c, o, queue) : Fits(c, beside, queue))
-                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && MachineMemFits(c, Booked.Of(costs), queue) && measured?.Invoke(c, !CoresFit(c, bookings, queue)) == true);
+                || (SlotsFit(c, costs.Sum(x => x.Slots), queue) && MachineMemFits(c, Booked.Of(costs), queue) && measured?.Invoke(w, c, !CoresFit(c, bookings, queue)) == true);
         }
 
         // holds end with their owners' work, which runs as finite tman runs queued behind whoever
@@ -1979,8 +1980,7 @@ public static class Admission
         if (granted >= cost.Cores || granted < CapFloor(cost.Cores) - 1e-9) return null;
         var capped = CappedAt(w, granted, cost.Cores);
         var c = cost with { Cores = granted };
-        Func<AdmissionCost, bool, bool>? fits = measured is null ? null : (x, past) => measured(capped, x, past);
-        return Admits(capped, queue, c, false, all, admitted, outside, fits, measuredStart) ? (capped, c) : null;
+        return Admits(capped, queue, c, false, all, admitted, outside, measured, measuredStart) ? (capped, c) : null;
     }
 
     /// <summary>The cores the bookings leave in <paramref name="queue"/>: its budget less what each admitted run is charged and outside load.</summary>
