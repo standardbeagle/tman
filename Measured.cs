@@ -57,7 +57,7 @@ public static class Measured
     /// </summary>
     internal const double EnoughCores = 0.9;
     /// <param name="free">Null, not known, is not enough.</param>
-    static bool CoresSuffice(double need, double? free) => need * EnoughCores <= free + 1e-9;
+    internal static bool CoresSuffice(double need, double? free) => need * EnoughCores <= free + 1e-9;
 
     /// <summary>A run past this many times its median duration is past its predicted peak: it is charged its growth alone.</summary>
     public const double PastPeakAfter = 1.5;
