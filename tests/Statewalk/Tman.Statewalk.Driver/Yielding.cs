@@ -8,8 +8,8 @@ namespace Tman.Statewalk;
 /// pass is `tman _arbitrate q`. The driver stands in for the watcher (pressure.json, as for core-target.kdl), the host's use (host.usage) and what
 /// each run uses (&lt;name&gt;.cores), since no run here may really take the machine's cores.
 /// <para>
-/// All figures are shares of the machine's own cores: a unit is a quarter of them. The tour (2.6) and the work (1.35) fit side by side. The head (2.7)
-/// fits beside neither, and the late one (1.4) fits beside the work, not beside the tour, nor beside the head once that runs. The second tour
+/// All figures are shares of the machine's own cores: a unit is a quarter of them. A run starts with nine tenths of its cores free. The tour (2.6) and the work (1.35) fit side by side. The head (3.0)
+/// fits beside neither, and the late one (1.65) fits beside the work, not beside the tour, nor beside the head once that runs. The second tour
 /// (2.4) brings what yielding runs are expected to use to 5 of the 6 units they may have together, so the late one is over it. Each in the first
 /// minute of a run as after it. In memory, of 4g, the head (2560m) fits beside the late one (512m), with the margin of the measured room and the 256m of
 /// the host free as well, and beside neither the work on memory (2g) nor a large late one (1792m). The front one (3712m) fits beside none of them.
@@ -18,7 +18,7 @@ namespace Tman.Statewalk;
 sealed partial class TmanDriver
 {
     const string YieldingFixture = "yielding";
-    const double TourAsks = 2.6, SecondAsks = 2.4, CoresWork = 1.35, HeadAsks = 2.7, LateAsks = 1.4, Little = 0.1, Next = 0.05;
+    const double TourAsks = 2.6, SecondAsks = 2.4, CoresWork = 1.35, HeadAsks = 3.0, LateAsks = 1.65, Little = 0.1, Next = 0.05;
     static readonly string[] Follows = ["--label", "prio=-3", "--label", "cpu-weight=follows"];
 
     bool _yielding, _starved, _lateLeft;
