@@ -38,6 +38,11 @@ public sealed class CoreTarget
 
     internal static CoreTarget At(double cpus, DateTime now) => new() { Cores = cpus, StepUtc = now, JudgedUtc = now };
 
+    /// <summary>One look at the <paramref name="live"/> runs of this machine, of whose CPUs <paramref name="busyCores"/> are at work.</summary>
+    internal bool See(LostTime.Loss? lost, IReadOnlyCollection<RunRecord> live, double busyCores, double cpus, double most, DateTime now) =>
+        See(lost, live.Any(r => r.AdmittedUtc is null && !r.IsFinished),
+            ExpectedBesideYielding([.. live.Where(r => r.AdmittedUtc is not null && !r.IsFinished)], busyCores), cpus, most, now);
+
     /// <summary>
     /// Moves the target after one look; true when it let more in than before. <paramref name="lost"/> is what the median run stood still
     /// for want of a CPU over the last half minute (<see cref="LostTime"/>); null, where nothing could be read, leaves it where it is.
@@ -56,7 +61,8 @@ public sealed class CoreTarget
         JudgedUtc = now;
         if (share > SlowedOver && !(now - CutUtc < Rest))
         {
-            Cores = Math.Clamp(Math.Min(Cores, CutTo * expected), Least * cpus, most * cpus);
+            // from the lower of both: work past the target (a start by the bookings) would else leave it where it is, however slowed the runs are
+            Cores = Math.Clamp(CutTo * Math.Min(Cores, expected), Least * cpus, most * cpus);
             (CutUtc, StepUtc) = (now, now);
             return false;
         }
@@ -78,6 +84,17 @@ public sealed class CoreTarget
         var mine = admitted.Where(r => !Capacity.RunsOnPeer(r)).ToList();
         var outside = Math.Max(0, busyCores - mine.Sum(r => r.CurrentCores ?? 0));
         return outside + mine.Sum(Of);
+    }
+
+    /// <summary>
+    /// <see cref="Expected"/> of the work that does not yield, which is what the target is for and what a start of such work is held against
+    /// (<see cref="Measured.Room.BesideYielding"/>). Counted with the yielding runs, they would fill a target and so raise it, and the next
+    /// burst of other work would find all that room at once, unproven.
+    /// </summary>
+    internal static double ExpectedBesideYielding(IReadOnlyCollection<RunRecord> admitted, double busyCores)
+    {
+        var yielding = admitted.Where(r => r.Yields == true && !r.Starved).ToList();
+        return Expected(admitted.Except(yielding), Math.Max(0, busyCores - yielding.Sum(r => r.CurrentCores ?? 0)));
     }
 
     /// <summary>
