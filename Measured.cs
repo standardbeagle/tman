@@ -665,12 +665,14 @@ public static class Measured
         /// <summary>
         /// This room as it is for one run. What a target above the machine's cores adds is there only for work that yields or can be made to give way
         /// again (<see cref="TakeBack.StartsPastTheCores"/>); every other run starts by the cores the machine has. For a run that does not yield, what
-        /// yielding runs take is free; those take no more than <see cref="YieldingMayTake"/> together.
+        /// yielding runs take is free; those take no more than <see cref="YieldingMayTake"/> together, and go by the cores free now, not by those that lasted.
         /// </summary>
         internal Room For(RunRecord r, IReadOnlySet<string>? givingWay = null)
         {
             var yields = Yielding.Is(r);
             var c = !yields && BesideYielding is { } beside ? beside : new(FreeCores, AddedCores, LastingCores, AddedLastingCores);
+            // one start too many slows only work that yields, so for that the cores need not have stayed free
+            if (yields && c.Lasting is not null) c = c with { Lasting = c.Free, AddedLasting = c.Added };
             if ((c.Added > 0 || c.AddedLasting > 0) && !TakeBack.StartsPastTheCores(r, givingWay ?? RoomFile.ReposHere()))
                 c = new(Math.Round(c.Free - c.Added, 2), 0, c.Lasting is { } l ? Math.Round(l - c.AddedLasting, 2) : null, 0);
             if (yields) c = c with { Free = Math.Min(c.Free, YieldingMayTake), Lasting = c.Lasting is { } l ? Math.Min(l, YieldingMayTake) : null };
