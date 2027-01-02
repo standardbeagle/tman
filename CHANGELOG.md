@@ -117,6 +117,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A long line is no longer said to start all at once.** `expectedStartAt` took every waiter ahead as if it started now, so the last of 46 on 7 cores was told the start of the first, and what
+  compares machines by that time sent more runs to that line. Those ahead now start in turn, each once it fits.
 - **A waiting run's record says what it is short of, and how long it will wait.** `WaitReason` in its file under `runs/` is the sentence of its `still queued` line, saved with it each
   minute once it has waited 5 minutes; it stays on a run that gave up. `Caps.QueueTimeout` there is the queue's limit in force, where it named the 5 minutes a project's own
   bucket is waited for.

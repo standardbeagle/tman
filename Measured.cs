@@ -410,7 +410,9 @@ public static class Measured
 
     /// <summary>
     /// When <paramref name="run"/> is expected to start here: the first moment it fits beside what is predicted to stand then, each admitted run
-    /// until its p90 (stretched when it is capped) and each waiter of <paramref name="ahead"/>, those before it in the line, as if it started now.
+    /// until its p90 (stretched when it is capped) and each waiter of <paramref name="ahead"/>, those before it in the line, from its turn on: the moment
+    /// it fits, and not before the one ahead of it. Counted as all started now, 46 waiters were over in the time of one, and the last was told the
+    /// same start as the first (2 January 2027): runs went on joining that line.
     /// Waiters behind it are left out: they start after it, or pass it only where that does not delay it. What a scheduler over several machines
     /// compares, an estimate and never a promise: the line's own rules decide who starts. An admitted run past its p90, or with no history, is expected
     /// to take its age again, a waiter with no history <see cref="UnknownWaiterTakes"/>. Null when the room is closed or a hold, a service or an idle run
@@ -439,15 +441,20 @@ public static class Measured
         var pastIdle = Admission.StartsBesideIdle(run, here.Where(r => Admission.IdleRun(r, now) || !Admission.EndsFor(run, r, now)), queue);
         foreach (var r in here.Where(r => Admission.EndsFor(run, r, now) && !(pastIdle && Admission.IdleRun(r, now))))
             ends.Add((EndOf(r, now), GivesBackCores(run, r, now), room.GivesBackMb(r, now), r));
+        ends.Sort((x, y) => x.At.CompareTo(y.At));
+        var clock = now;
         foreach (var w in ahead)
         {
             var c = Takes(w);
+            var starts = InItsTurn(w, c);
             (cores, lasting, mem) = (cores - c.Cores, lasting - c.Cores, mem - room.MemOf(c));
             standing.Add(w);
             aheadMb += Admission.CostOf(w).MemMb;
             if (!Admission.Projected(w)) continue;
             var takes = w.Prediction is { WallSeconds: > 0 } p ? TimeSpan.FromSeconds(p.WallSeconds * Admission.Stretch(w)) : UnknownWaiterTakes;
-            ends.Add((now + takes, c.Cores, room.MemOf(c), w));
+            var end = starts + takes;
+            var i = ends.FindIndex(e => e.At > end);
+            ends.Insert(i < 0 ? ends.Count : i, (end, c.Cores, room.MemOf(c), w));
         }
         // a peak counts for as long as it is remembered, as in StartEta; nobody knows how long a machine stays slowed, so there a start past
         // the bookings has no time to give, or a scheduler would prefer this machine to one that is free in three minutes
@@ -458,20 +465,49 @@ public static class Measured
         bool Fits() => room.MemOf(need) <= mem && need.Cores <= cores + 1e-9 && (held || ByBookings());
         bool ByBookings() => Admission.Fits(Admission.CostOf(run), standing.Select(r => Admission.ChargeFor(run, r)), queue);
         bool Lasts() => !PastTheCores(run, standing, queue) || need.Cores <= lasting + 1e-9;
-        mem += room.OnlyNowMb;
-        if (Fits() && Lasts()) return now;
-        mem -= room.OnlyNowMb;
+        var onlyNow = clock == now ? room.OnlyNowMb : 0;
+        mem += onlyNow;
+        if (Fits() && (Lasts() || clock >= forgotten)) return clock;
+        mem -= onlyNow;
         if (Fits() && !room.Slowed) once = forgotten;
-        foreach (var (at, c, m, ended) in ends.OrderBy(e => e.At))
+        while (ends.Count > 0)
         {
-            (cores, lasting, mem) = (cores + c, lasting + c, mem + m);
-            standing.Remove(ended);
+            var at = NextEnds();
             if (once <= at) return once;
             if (Fits() && (Lasts() || at >= forgotten)) return at;
             if (Fits() && !room.Slowed) once ??= forgotten;
         }
         if (once is null) unknown = Unknown();
         return once;
+
+        // the next end: what it held is free again
+        DateTime NextEnds()
+        {
+            var (at, c, m, ended) = ends[0];
+            ends.RemoveAt(0);
+            (cores, lasting, mem) = (cores + c, lasting + c, mem + m);
+            standing.Remove(ended);
+            if (!here.Contains(ended)) aheadMb -= Admission.CostOf(ended).MemMb;
+            return at;
+        }
+
+        // when a waiter before it starts: no sooner than the one before that, and once it fits. One that nothing here makes room for holds its
+        // share from the start, so that no run behind it is told a time that is only free of it
+        DateTime InItsTurn(RunRecord w, Admission.AdmissionCost c)
+        {
+            var before = (cores, lasting, mem, aheadMb, clock, standing.ToList(), ends.ToList());
+            while (!(room.MemOf(c) <= mem && c.Cores <= cores + 1e-9 && (!room.Slowed || !PastTheCores(w, standing, queue))
+                && (onTheMachine?.Invoke(Admission.CostOf(w), aheadMb) != false || Admission.Fits(Admission.CostOf(w), standing.Select(r => Admission.ChargeFor(w, r)), queue))))
+            {
+                if (ends.Count == 0)
+                {
+                    (cores, lasting, mem, aheadMb, clock, standing, ends) = before;
+                    return now;
+                }
+                clock = NextEnds();
+            }
+            return clock;
+        }
 
         // asked once everything with an end has ended: standing holds what stays
         string Unknown()

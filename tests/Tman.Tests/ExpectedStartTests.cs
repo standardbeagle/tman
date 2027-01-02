@@ -49,6 +49,32 @@ public class ExpectedStartTests
         Assert.Null(Minutes(Room(4, 4096), run, [service]));
     }
 
+    /// <summary>
+    /// 2 January 2027: 46 runs waited on 7 cores, and the last was told the same start as the first, for all ahead of it were taken to run at once. Runs went
+    /// on joining that line while other machines were nearer to a start.
+    /// </summary>
+    [Fact]
+    public void ALineStartsInTurn_NotAllAtOnce()
+    {
+        RunRecord[] Line(int n) => [.. Enumerable.Range(0, n).Select(i => Run($"w{i}", 4, 1024, p90Minutes: 10))];
+        var run = Run("r", 4, 1024);
+        Assert.Equal(0, Minutes(Room(8, 8192), run, Line(1)));
+        Assert.Equal(10, Minutes(Room(8, 8192), run, Line(2)));
+        Assert.Equal(10, Minutes(Room(8, 8192), run, Line(3)));
+        Assert.Equal(20, Minutes(Room(8, 8192), run, Line(4)));
+        Assert.Equal(230, Minutes(Room(8, 8192), run, Line(46)));
+        // memory makes them take turns as well, and a small run does not start before the one ahead of it
+        Assert.Equal(20, Minutes(Room(32, 1024), run, Line(2)));
+        Assert.Equal(10, Minutes(Room(8, 8192), Run("small", 2, 512), [Run("a", 6, 1024, p90Minutes: 10), Run("b", 6, 1024, p90Minutes: 10)]));
+    }
+
+    /// <summary>One ahead that nothing here ever makes room for holds its share and no more: the line behind it is still told a time.</summary>
+    [Fact]
+    public void OneThatNeverFits_KeepsNoTurn()
+    {
+        Assert.Equal(10, Minutes(Room(8, 8192), Run("r", 4, 1024), [Run("huge", 40, 1024, p90Minutes: 10), Run("w", 4, 1024, p90Minutes: 5)]));
+    }
+
     /// <summary>The report counts only those ahead: a run is not said to wait for one that joined after it.</summary>
     [Fact]
     public void TheReportCountsNoWaiterBehind()
@@ -62,7 +88,7 @@ public class ExpectedStartTests
         using var json = JsonDocument.Parse(QueueReport.Json([snap], new Dictionary<string, string>(), Now));
         var starts = json.RootElement.GetProperty("queues")[0].GetProperty("waiting").EnumerateArray()
             .Select(w => w.GetProperty("expectedStartInSeconds").GetDouble() / 60);
-        Assert.Equal([0, 10, 30], starts);
+        Assert.Equal([0, 10, 40], starts);      // the third after the second, which starts when the first ends
     }
 
     [Fact]
@@ -100,7 +126,7 @@ public class ExpectedStartTests
         var asked = new List<(long, long)>();
         Measured.ExpectedStart(Room(32, 65536), Run("r", 4, 4096), [Run("w1", 1, 1000), Run("w2", 1, 500)], [], new NamedQueue("q", 32, 65536, TimeSpan.FromHours(8), 1, 1024), Now,
             (c, before) => { asked.Add((c.MemMb, before)); return true; });
-        Assert.Equal([(4096, 1500)], asked);
+        Assert.Equal([(1000, 0), (500, 1000), (4096, 1500)], asked);
     }
 
     static string? Unknown(Measured.Room room, RunRecord[] ahead, params RunRecord[] admitted)

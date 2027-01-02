@@ -981,8 +981,8 @@ run started with the label `prio=N` has that priority until then. `tman queue --
 `startNowBy`, `waitingOn` (null unless the machine's state, a ceiling or a gate keeps it) and `waitReason` (always a sentence, for people: what it is
 short of and who holds the most of it, or which run ahead the queue is kept free for) on each waiter, with `predictedStartAt` (when the admitted runs' predicted ends free room for it and
 for every waiter ahead of it; an estimate for an ETA) and `predictedWallSeconds` (its median predicted duration). `expectedStartAt`,
-on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room beside the
-waiters ahead of it, each run taken to last its p90 and a waiter with no history 5 minutes; null when nothing can be said,
+on each waiter and on `probe`, is for comparing machines: the first moment the run fits the measured room once the
+waiters ahead of it have started in their turn, each run taken to last its p90 and a waiter with no history 5 minutes; null when nothing can be said,
 and `expectedStartUnknown` then says why (the hold, service or idle run without a known end, a closed or slowed machine, a machine
 whose own memory does not hold it, or load outside tman). Every absolute time in `tman queue --json`
 (`expectedStartAt`, `predictedStartAt`, `predictedEndAt`) has a twin in seconds from now (`expectedStartInSeconds`, ...), and the
