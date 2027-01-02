@@ -403,6 +403,12 @@ public sealed class RunRecord
     /// </summary>
     public bool? Yields { get; set; }
 
+    /// <summary>
+    /// Whether the process that waits with this record, and starts its command, tells the command that it yields (<see cref="Yielding.EnvVar"/>). That process
+    /// writes it itself as it joins. An older tman does not, so what waits under one never yields, whichever program admits it.
+    /// </summary>
+    public bool? TellsItYields { get; set; }
+
     /// <summary>A waiter that would yield if it were admitted now, and a yielding run that gets hardly any CPU: as <see cref="Yielding.Mark"/> says, never saved.</summary>
     [JsonIgnore]
     public bool WouldYield { get; set; }

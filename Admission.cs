@@ -594,6 +594,7 @@ public static class Admission
         }
         record.Queue = queue.Name;
         record.Exclusive = exclusive;
+        record.TellsItYields = true;    // Runner.Supervise, in this process
         if (!again || record.QueuedUtc is null)
         {
             lineSince ??= KeptPlace.Take(record, Clock.UtcNow);

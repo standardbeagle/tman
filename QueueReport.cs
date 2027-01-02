@@ -88,7 +88,7 @@ public static class QueueReport
         // finite run — the "~" id sorts after every real id, so an equal join time puts it last too
         var arrival = new RunRecord
         {
-            Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now, Labels = probeLabels,
+            Id = "~arrival", Command = "", Args = [], State = RunState.Queued, Queue = queue.Name, QueuedUtc = now, Labels = probeLabels, TellsItYields = true,
         };
         // the room the machine really has (Measured): what a pass would judge a waiter by, beside its bookings
         var pressure = PressureState.Current(now);

@@ -32,7 +32,7 @@ public sealed class YieldingTests : IDisposable
     static RunRecord Waiter(string id, double cores, long mem = 1024, int prio = 0, string? weight = null, int minutes = 1) => new()
     {
         Id = id, Name = id, Command = "x", Args = [], Queue = "q", RunnerPid = Environment.ProcessId, State = RunState.Queued, QueuedUtc = T0.AddMinutes(-minutes),
-        AdmittedCores = cores, AdmittedMemMb = mem, Arbitrated = true,
+        AdmittedCores = cores, AdmittedMemMb = mem, Arbitrated = true, TellsItYields = true,
         Labels = weight is null ? new() { ["prio"] = $"{prio}" } : new() { ["prio"] = $"{prio}", ["cpu-weight"] = weight },
     };
 
@@ -82,6 +82,7 @@ public sealed class YieldingTests : IDisposable
         {
             r => r.Labels!.Remove("cpu-weight"), r => r.Labels!["cpu-weight"] = "fixed", r => r.Labels!["prio"] = "0", r => r.Priority = 0, r => r.Service = true,
             r => r.Hold = true, r => r.AdmittedSlots = 1, r => r.AlsoQueues = [new AlsoQueue { Name = "pg", Slots = 1 }], r => r.ParentId = "outer", r => r.Exclusive = true,
+            r => r.TellsItYields = null,    // an older tman starts it, and tells it nothing
         })
             Assert.False(Marked(change));
         Assert.False(Marked(_ => { }, Config.Switch.Observe));

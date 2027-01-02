@@ -3534,6 +3534,9 @@ they want them, and there is nothing to wait for.
 
 **The rule:** what a yielding run uses is not in use for a run that does not yield. Its memory is.
 
+- **Who passes it on** is the process that waits and then starts the command. It says so in the record as it joins (`RunRecord.TellsItYields`), and nothing yields without
+  that: after an update the new program admits runs whose own process is still the older one and would start them at the ordinary weight. The other way round, an
+  older program that admits says nothing, so the run does not yield.
 - **Who yields** is decided once, at admission (`RunRecord.Yields`), and told to the command as `TMAN_CPU_YIELDS=1`: priority below 0, label `cpu-weight=follows`, no
   service, no hold, no counted slot, not exclusive, not nested, on Linux where `measured` is `on`. The label is the promise of whoever starts the work that the weight is set. Without
   it nothing changes. A later `tman prio` changes no weight, so it does not change this either.
