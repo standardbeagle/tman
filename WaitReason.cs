@@ -108,8 +108,10 @@ internal static class WaitReason
         // work on the other surface is judged by the machine's account where there is one, and by none of this queue's figures (Admission.MemFits)
         var elsewhere = cost.OnPeer && q.Queue.Machine is not null;
         var free = elsewhere ? q.Machine?.FreeMb ?? long.MaxValue : room?.FreeMemMb ?? q.Free.MemMb;
+        // more taken than there is: that much has to end before any of it is free
+        var over = !elsewhere && room is null && free < 0 ? $", {Canon.Mem(q.Queue.MemMb - free)} taken" : "";
         return cost.MemMb > Math.Max(0, free)
-            ? $"short of memory: needs {Canon.Mem(cost.MemMb)}, " + (free > 0 ? $"{Canon.Mem(free)} free" : "none free") + (elsewhere ? " on this machine" : $" of {Canon.Mem(q.Queue.MemMb)}")
+            ? $"short of memory: needs {Canon.Mem(cost.MemMb)}, " + (free > 0 ? $"{Canon.Mem(free)} free" : "none free") + (elsewhere ? " on this machine" : $" of {Canon.Mem(q.Queue.MemMb)}") + over
             : null;
     }
 
