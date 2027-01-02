@@ -466,10 +466,10 @@ public sealed class MeasuredTests : IDisposable
         var room = Measured.RoomOf(Box, holds, Calm(), new Host.Usage(3, 9000), 0.1, T0);
         var cost = Admission.CostOf(first);
         Assert.False(Admission.Admits(first, Box, cost, false, all, holds, null), "the bookings leave no room");
-        Assert.True(Admission.Admits(first, Box, cost, false, all, holds, null, room.Fits));
+        Assert.True(Admission.Admits(first, Box, cost, false, all, holds, null, (_, c, past) => room.Fits(c, past)));
         // as the pass admits the first it takes from the room, and the next is judged beside it
         room.Take(cost);
-        Assert.False(Admission.Admits(second, Box, Admission.CostOf(second), false, all, [.. holds, first], null, room.Fits));
+        Assert.False(Admission.Admits(second, Box, Admission.CostOf(second), false, all, [.. holds, first], null, (_, c, past) => room.Fits(c, past)));
     }
 
     [Fact]

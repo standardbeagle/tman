@@ -47,7 +47,7 @@ public sealed class RecentPeakTests : IDisposable
     };
 
     static bool Starts(RunRecord w, NamedQueue queue, RunRecord[] admitted, RunRecord[]? line = null, Measured.Room? room = null) =>
-        Admission.Admits(w, queue, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, room is null ? null : room.Fits);
+        Admission.Admits(w, queue, Admission.CostOf(w), false, [.. admitted, .. line ?? [], w], [.. admitted], null, room is null ? null : (_, c, past) => room.Fits(c, past));
 
     static PressureState Read(params (double SecondsAgo, double Cores)[] readings)
     {

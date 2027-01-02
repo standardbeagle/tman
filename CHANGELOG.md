@@ -114,6 +114,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A run at the head of the line no longer keeps others waiting for room that is not there for it.** With a core target above the cores, an agent's run behind a hold or a service saw the larger room, took the
+  one ahead for about to start and waited, while that one waited too. Each run is now judged by its own room, also where a run starts at fewer cores.
 - **One run with many threads in a small CPU limit no longer keeps a machine closed.** Such a run switches between its threads all the time and slows only itself. `pressure` closed for it above 70%
   busy CPUs and opened under 50%: 38 minutes on a machine with 15 of 32 CPUs busy and 25 runs waiting. Now it closes above 90% and opens under 70%.
 - **A command started in a folder that has been deleted says so.** It ended in a stack trace and a core dump. What needs the folder (`run`, `hold`, `init`, an
