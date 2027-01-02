@@ -36,5 +36,8 @@ variant no-lowest-target 'deadlock|NoDeadlock' 'requires "background is Ended"' 
 # a run that stands still goes on only once the machine is calm
 variant still-for-good 'deadlock|NoDeadlock' 'move from="Still" to="WasStill"' 'requires "load is Calm and watcher is Watching"; move from="Still" to="WasStill"'
 # with too few runs to judge by, the target stays where it was: over the cores nobody could say that it is too much
-variant raised-unjudged 'deadlock|NoDeadlock' 'requires "watcher is Dead or verdict is NoneForLong"' 'requires "watcher is Dead"'
+variant raised-unjudged 'deadlock|NoDeadlock' 'requires "watcher in (Dead, Older) or verdict is NoneForLong"' 'requires "watcher in (Dead, Older)"'
+# the oldest run makes the rules: it keeps the watch, and everybody obeys the gate it shut
+variant older-rules 'deadlock|NoDeadlock' 'load in (Calm, Full) and target in (AtCores, Raised)' 'gate is Open and load in (Calm, Full) and target in (AtCores, Raised)' \
+  'requires "background is Ended"' 'requires "background is Ended and gate is Open"' 'move from="Older" to="Again"' 'requires "gate is Open"; move from="Older" to="Again"'
 exit $failed

@@ -192,7 +192,21 @@ public sealed class PressureState
     internal static PressureState? Read() => Json.Read(FilePath, PressureJson.Default.PressureState);
 
     /// <summary>The state while it is to be believed; null when there is none, or nobody is watching.</summary>
-    public static PressureState? Current(DateTime now) => Read() is { } s && s.IsFresh(now) ? s : null;
+    public static PressureState? Current(DateTime now) => Read() is { } s && s.IsFresh(now) ? s.ByTheSetting(Measured.SwitchingHolds()) : null;
+
+    /// <summary>
+    /// What a closure for switching between threads is worth here: nothing, where the setting says so (<see cref="Measured.SwitchingHolds"/>). Judged
+    /// by whoever reads it, for the watcher may be an older program that does not know the setting (build3, 2027-01-01: one shut the
+    /// machine for 35 minutes, 18 cores free). Closed for memory, it stays closed.
+    /// </summary>
+    internal PressureState ByTheSetting(bool switchingHolds)
+    {
+        if (switchingHolds) return this;
+        (Switching, Cpu) = (Switching || Cpu, false);
+        // MayTry: for the CPU alone
+        if (!Memory && Pressure is { MayTry: true, State: not Gate.Phase.Open }) Pressure = new Gate { Enforced = Pressure.Enforced };
+        return this;
+    }
 
     internal static void Write(PressureState s)
     {
@@ -358,6 +372,7 @@ public sealed class Watcher : IDisposable
         var lostTime = new LostTime();
         long readConfig = 0, savedUsual = 0;
         var said = false;
+        var turn = new WatchTurn(WatchTurn.ProgramInPlace);
         try
         {
             while (!_stop.IsCancellationRequested)
@@ -370,7 +385,13 @@ public sealed class Watcher : IDisposable
                         try { switches = Config.MachineSwitches(); } catch (FormatException) { }
                         readConfig = System.Diagnostics.Stopwatch.GetTimestamp();
                     }
-                    if (held is null && Wanted(switches) && (held = Store.TryClaimLock(LockPath)) is not null)
+                    if (held is not null && turn.LetsGo(Clock.UtcNow))
+                    {
+                        usual.Save();
+                        held.Dispose();
+                        held = null;
+                    }
+                    if (held is null && Wanted(switches) && turn.MayClaim(Clock.UtcNow, () => PressureState.Read()?.IsFresh(Clock.UtcNow) == true) && (held = Store.TryClaimLock(LockPath)) is not null)
                     {
                         usual = UsualHere.Load();
                         judge = new PressureJudge(Host.MachineCpus, usual.Switches, usual.PageReads);

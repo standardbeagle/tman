@@ -9,6 +9,7 @@
 //
 // Load may stay "Over" for good: it can be work that is not tman's. It moves only until the background run has ended, and the watcher is replaced
 // once, so a wait that never ends here is a deadlock. core-target-unprotected.sh takes each protection out; every variant must fail.
+// What an older watcher shut for switching holds nobody back: each pass reads the setting itself, and the older program lets the watch go.
 // check and TLC only: the CLI cannot make a machine slow (CoreTargetTests).
 model "tman-core-target"
 fixture "none"
@@ -58,7 +59,7 @@ machine "Target" {
     }
     action "twoMinutesPass" environment=#true { move from="JustCut" to="Low"; roles "work" }
     action "fallsBack" description="nobody judges the load, for want of a watcher or of runs to judge by" {
-        requires "watcher is Dead or verdict is NoneForLong"
+        requires "watcher in (Dead, Older) or verdict is NoneForLong"
         move from="Raised" to="AtCores"
         move from="JustCut" to="AtCores"
         move from="Low" to="AtCores"
@@ -69,10 +70,21 @@ machine "Target" {
 machine "Watcher" {
     state "Watching" initial=#true terminal=#true
     state "Dead" terminal=#true observe="its judgement is old"
+    state "Older" terminal=#true observe="a run of an older program watches: it knows neither the target nor the setting, for as long as it lives"
     state "Again" terminal=#true observe="another process watches"
     instance "watcher"
     action "watcherDies" environment=#true { move from="Watching" to="Dead"; roles "work" }
     action "anotherTakesOver" environment=#true { move from="Dead" to="Again"; roles "work" }
+    action "anOlderTakesOver" environment=#true { move from="Dead" to="Older"; roles "work" }
+    action "olderLetsGo" description="another program is in place now" { move from="Older" to="Again"; roles "watcher" }
+}
+
+machine "Gate" {
+    state "Open" initial=#true terminal=#true
+    state "ShutForSwitching" observe="written by an older watcher; the setting says that switching keeps nothing out"
+    instance "gate"
+    action "olderShuts" { requires "watcher is Older"; move from="Open" to="ShutForSwitching"; roles "watcher" }
+    action "opens" { requires "watcher is Again"; move from="ShutForSwitching" to="Open"; roles "watcher" }
 }
 
 machine "Background" {
@@ -88,7 +100,7 @@ machine "Background" {
         roles "watcher"
     }
     action "fullWeightAgain" {
-        requires "load in (Calm, Full) or watcher is Dead"
+        requires "load in (Calm, Full) or watcher in (Dead, Older)"
         move from="Light" to="Runs"
         roles "watcher" "pass"
     }

@@ -1065,6 +1065,7 @@ The margin can be set by an automated tuner without touching the machine config:
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
 `"switching": "observe"` there keeps the judgement that a machine switches between threads more than it works from holding runs back; it is only logged.
+Every run reads that itself, so it also holds while an older tman watches the machine; and after `tman swap` the older one leaves the watch to the new.
 
 `"coreTarget": "on"` there (Linux, with `real-use`) lets the cores up to which work starts follow how long the median run stands still for want of a CPU, read
 from the kernel's `cpu.pressure`. Under 7% of its time and with somebody waiting, the target grows by a sixteenth of the machine's cores every 15 seconds, to one and a half times

@@ -11,6 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **An older tman no longer makes the rules after an update.** The run that watches the machine gives the watch up once another program is in place, and
+  `"switching": "observe"` holds whoever watches.
 - **Starts can follow what the runs lose to each other.** `"coreTarget": "on"` in `tuning.json` (Linux): while the median run hardly stands still for want of a CPU, more
   work starts than the cores count; when it does for over a fifth of its time, less. Off by default; `"observe"` only logs it.
 - **Much switching between threads can be left to observe.** `"switching": "observe"` in `tuning.json`: it is judged and logged to `pressure.jsonl`, and keeps nothing out. For a machine whose runs switch
