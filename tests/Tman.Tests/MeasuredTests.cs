@@ -45,6 +45,26 @@ public sealed class MeasuredTests : IDisposable
     static readonly History.Prediction Peaks4G = new() { MemMb = 4000, MedianWallSeconds = 1200, WallSeconds = 1500 };
     static RunRecord Settled(string id, long need) => Admitted(id, 1, 5000, TimeSpan.FromMinutes(3), need: need, curCores: 1, p: Peaks4G);
     static PressureState Pausing(double share = 0.05) { var s = Calm(); s.GrowthReserve = share; return s; }
+    [Fact]
+    public void ACoreTarget_GivesARoomMoreCoresOverTheMachines_AndFewerUnderThem()
+    {
+        double Free(double? over)
+        {
+            var p = Calm();
+            p.CoreTarget = over is { } o ? CoreTarget.At(Host.MachineCpus + o, T0) : null;
+            return Room(p).FreeCores;
+        }
+        var plain = Free(null);
+        Assert.InRange(plain, 1, Box.Cores);
+        Assert.Equal(plain, Free(0));
+        Assert.Equal(plain + 4, Free(4));
+        Assert.Equal(plain - 3, Free(-3));
+        // only recorded, it changes nothing
+        var seen = Calm();
+        seen.CoreTargetSeen = CoreTarget.At(Host.MachineCpus + 4, T0);
+        Assert.Equal(plain, Room(seen).FreeCores);
+    }
+
     static Measured.Room Room(PressureState p, params RunRecord[] admitted) => Measured.RoomOf(Box, admitted, p, new Host.Usage(4, 6000), 0.05, T0);
 
     [Fact]
@@ -432,6 +452,12 @@ public sealed class MeasuredTests : IDisposable
         Assert.False(Measured.SwitchingHolds());
         File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"switching\": \"sometimes\"}");
         Assert.True(Measured.SwitchingHolds());
+        Assert.Equal(Config.Switch.Off, Measured.CoreTargeted());
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"coreTarget\": \"observe\"}");
+        Assert.Equal(Config.Switch.Observe, Measured.CoreTargeted());
+        Assert.True(Measured.SwitchingHolds());
+        File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"coreTarget\": \"on\", \"switching\": \"on\"}");
+        Assert.False(Measured.SwitchingHolds());
         File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measured\": \"on\", \"measuredMargin\": 0.12}");
         Assert.Equal((Config.Switch.On, 0.12), Measured.Settings());
         File.WriteAllText(Path.Combine(_home.Path, Measured.TuningName), "{\"measured\": \"bogus\"}");
