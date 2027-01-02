@@ -32,7 +32,7 @@ public class CoreTargetTests
         var t = CoreTarget.At(44, T0);
         Assert.Equal(0.85 * 40, After(5, 0.5, 40, t));
         Assert.Equal(0.85 * 40, After(110, 0.5, 36, t, from: T0.AddSeconds(5)));
-        Assert.Equal(0.85 * 36, After(5, 0.5, 36, t, from: T0.AddSeconds(125)));
+        Assert.Equal(0.85 * 0.85 * 40, After(5, 0.5, 36, t, from: T0.AddSeconds(125)), 6);   // from the target, which is under what is in use by now
         Assert.Equal(24, After(5, 0.5, 10, CoreTarget.At(44, T0)));
         Assert.Equal(0.85 * 30, After(5, 0.5, 60, CoreTarget.At(30, T0)));   // work over the target is no reason to raise it
     }
@@ -61,7 +61,7 @@ public class CoreTargetTests
     {
         var t = CoreTarget.At(48, T0);
         Assert.Equal(0.85 * 48, After(5, 0.3, 60, t));
-        Assert.Equal(0.85 * 0.85 * 48, After(5, 0.3, 60, t, from: T0.AddSeconds(125)));
+        Assert.Equal(0.85 * 0.85 * 48, After(5, 0.3, 60, t, from: T0.AddSeconds(125)), 6);
         Assert.Equal(24, After(600, 0.3, 60, t, from: T0.AddSeconds(250)));
     }
 
