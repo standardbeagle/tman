@@ -316,6 +316,9 @@ public static class Runner
         else psi.Environment.Remove(LimitStretchEnvVar);
         // the cores an outer run is held to are no word about a run that is not part of it; this run's own are set as its child starts
         if (!record.IsNested) psi.Environment.Remove(Confinement.CpuLimitEnvVar);
+        // likewise whether it yields: its command sets its CPU weight by it, and a nested run has that of its outer run
+        if (record.Yields == true) psi.Environment[Yielding.EnvVar] = "1";
+        else if (!record.IsNested) psi.Environment.Remove(Yielding.EnvVar);
         // addressed to this tman only: a tman the child starts un-nested names its own wrapper, or none
         psi.Environment.Remove(WrapperIdEnvVar);
         // the merged set, so a tman the child starts files itself under the scope this run carries

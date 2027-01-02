@@ -398,6 +398,18 @@ public sealed class RunRecord
     public double? LimitStretch { get; set; }
 
     /// <summary>
+    /// Whether this run yields its cores to every run that does not (<see cref="Yielding"/>): decided when it was admitted, and not changed by a later
+    /// `tman prio`, for its CPU weight does not change either.
+    /// </summary>
+    public bool? Yields { get; set; }
+
+    /// <summary>A waiter that would yield if it were admitted now, and a yielding run that gets hardly any CPU: as <see cref="Yielding.Mark"/> says, never saved.</summary>
+    [JsonIgnore]
+    public bool WouldYield { get; set; }
+    [JsonIgnore]
+    public bool Starved { get; set; }
+
+    /// <summary>
     /// The slots this run takes of a queue that counts them (`slots N`); null when it takes none,
     /// which is every run of a queue without a slot budget unless `--slots` said otherwise.
     /// </summary>
