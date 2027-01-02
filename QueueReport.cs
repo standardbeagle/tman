@@ -94,6 +94,7 @@ public static class QueueReport
         var pressure = PressureState.Current(now);
         var (mode, margin) = Measured.Settings();
         var capsCpu = Confinement.CanHoldCpuQuota && Arbiter.CpuCapping(mode) == Config.Switch.On;
+        Yielding.Mark([.. all, arrival], mode, pressure);
         queue = queue with { CapsCpu = capsCpu, NeverCapped = Arbiter.NeverCapped(), Slowed = pressure?.Slowed == true };
         var room = Measured.RoomOf(queue, admitted, pressure, host, margin, now, Admission.ReserveLoad(unattributed, surface));
         // as a pass judges it: without it a starved CI hold that starts past the cores keeps no place here, where such a hold drains for runs (S1)
@@ -284,6 +285,9 @@ public static class QueueReport
                     w.WriteNumber("cores", Math.Round(charge.Cores, 1));
                     w.WriteNumber("memMb", charge.MemMb);
                     w.WriteEndObject();
+                    // it yields its cores to every run that does not, unless it gets hardly any CPU
+                    w.WriteBoolean("yields", r.Yields == true);
+                    w.WriteBoolean("starved", r.Starved);
                     // a run, or a hold's work, that has done nothing for hours: since when; its booked cores are charged to nobody
                     JsonReport.Time(w, "idleSince", HoldUsage.IdleSince(r, now));
                     // when it was last seen to do anything, however lately; null when tman cannot tell
@@ -418,6 +422,8 @@ public static class QueueReport
                 PredictedLine(sb, r);
                 if (Admission.OverBooking(r) is not null)
                     sb.AppendLine($"  {"",-4}over its booking: uses {Describe(Admission.ChargeOf(r))} of {Describe(Admission.CostOf(r))} booked, and is charged what it uses");
+                if (r.Yields == true)
+                    sb.AppendLine($"  {"",-4}yields{(r.Starved ? ", but hardly runs, so its cores count as taken until it does" : ": for runs that do not, its cores are free")}");
                 if (HoldUsage.IdleSince(r, now) is { } idle)
                     sb.AppendLine($"  {"",-4}idle for {Canon.Duration(now - idle)}{IdleMeans(r)}");
                 if (r.MemThrottledNow)

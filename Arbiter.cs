@@ -501,6 +501,7 @@ public static class Arbiter
         var pressure = PressureState.Current(now);
         // the room the machine really has, taken from as this pass admits (Measured); off: none
         var (measuredMode, margin) = Measured.Settings();
+        Yielding.Mark(all, measuredMode, pressure);
         var room = measuredMode == Config.Switch.Off ? null : Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
         // observing, the would-start log takes from a room of its own, as `on` would have admitted: a waiter it only notes is
         // not admitted, so the room a real admission (start-now) is judged by must not lose what that waiter would have taken
@@ -631,6 +632,7 @@ public static class Arbiter
                 });
             }
             var real = Measured.CandidateCost(w, cost);
+            var yields = Yielding.Is(w);
             var judged = shadow ?? room;
             // with one reserve for the growth of all, what gives way for memory starts by the bookings too only into memory that is there: the floor
             // no longer counts what a new run is to take. With no work running here that ends, it starts as ever, or it might never
@@ -660,7 +662,7 @@ public static class Arbiter
                 var r0 = room ?? Measured.RoomOf(effective, admitted, pressure, host, margin, now, reserveLoad);
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
                 // by the cores that last, as any start past the bookings (A9)
-                var past = !Admission.CoresFit(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective);
+                var past = !Admission.CoresFit(cost, Admission.Booked.Of(admitted.Select(a => Admission.ChargeFor(w, a))), effective);
                 if (r0.For(w).Fits(real, past) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective)
                     && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective))
                 {
@@ -688,7 +690,7 @@ public static class Arbiter
                     }
                     if (forced)
                     {
-                        if (!ReferenceEquals(r0, room)) r0.Take(real);
+                        if (!ReferenceEquals(r0, room)) r0.Take(real, yields);
                         Measured.Log("start-now", w, measuredMode, r0, now, l =>
                         {
                             l["by"] = w.StartNowBy;
@@ -733,7 +735,7 @@ public static class Arbiter
             byMeasure = decision.Door == Door.Room;
             if (decision.RoomWould && shadow is not null)   // null: the room was open, but not to work that gives way
             {
-                shadow.Take(real);
+                shadow.Take(real, yields);
                 if (w.MeasuredSinceUtc is null)
                 {
                     w.MeasuredSinceUtc = now;
@@ -837,9 +839,9 @@ public static class Arbiter
                         (l["grantedCores"], l["predictedCores"]) = (w.AdmittedCores, from);
                         l["waitedSeconds"] = Math.Round((now - w.QueuedUtc!.Value).TotalSeconds, 1);
                     });
-                room?.Take(real);
-                shadow?.Take(real);
-                watchedRoom?.Take(real);
+                room?.Take(real, yields);
+                shadow?.Take(real, yields);
+                watchedRoom?.Take(real, yields);
                 if (byMeasure) w.MeasuredSinceUtc ??= now;
                 if (w.MeasuredSinceUtc is { } since && !forced && !light)
                     Measured.Log(byMeasure ? "started" : "admitted", w, measuredMode, room, now, l =>
@@ -856,6 +858,8 @@ public static class Arbiter
                     drainer.ProjectedStartUtc = projected;
                     changed.Add(drainer);
                 }
+                // once, here: the run gets its CPU weight as it starts
+                w.Yields = yields ? true : null;
                 w.AdmittedUtc = now;
                 // the wait is stamped in the same save that admits the run, so every door that claims
                 // an admission — a run, a hold — records it in the write that books the cost
@@ -1059,6 +1063,7 @@ public static class Arbiter
         var outside = Admission.OutsideLoad(admitted, surface, host);
         var (mode, margin) = Measured.Settings();
         var pressure = PressureState.Current(now);
+        Yielding.Mark(all, mode, pressure);
         var room = Measured.RoomOf(effective, admitted, pressure, host, margin, now, Admission.ReserveLoad(admitted, surface, host));
         // the rest of what the pass judges by: without it a CI hold that starts past the cores (S3b) had no projected start here
         effective = KnowingFreeMemory(effective, live.Queue, surface, room) with
@@ -1109,7 +1114,7 @@ public static class Arbiter
     internal static bool Adopt(RunRecord mine)
     {
         if (Store.Load(mine.Id) is not { } disk) return false;
-        mine.AdmittedUtc = disk.AdmittedUtc;
+        (mine.AdmittedUtc, mine.Yields) = (disk.AdmittedUtc, disk.Yields);
         mine.QueuedSeconds = disk.QueuedSeconds;
         mine.WaitingForOutside = disk.WaitingForOutside;
         (mine.AlsoFreeUtc, mine.AlsoLineSeconds) = (disk.AlsoFreeUtc, disk.AlsoLineSeconds);
