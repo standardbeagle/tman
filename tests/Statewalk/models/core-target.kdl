@@ -23,7 +23,7 @@ machine "Load" {
     instance "load"
     action "fills" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Calm" to="Full"; roles "work" }
     action "overloads" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Full" to="Over"; roles "work" }
-    action "eases" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Over" to="Full"; roles "work" }
+    action "eases" environment=#true description="never because a run stands still: the load may not be tman's" { requires "background in (Runs, Light, WasStill)"; move from="Over" to="Full"; roles "work" }
     action "calms" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Full" to="Calm"; roles "work" }
 }
 

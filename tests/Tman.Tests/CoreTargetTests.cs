@@ -1,3 +1,5 @@
+using Xunit;
+
 namespace Tman.Tests;
 
 public class CoreTargetTests
