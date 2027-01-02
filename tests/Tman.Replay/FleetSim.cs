@@ -244,7 +244,10 @@ static class FleetSim
             {
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 scores[i] = Play(machines, plays[i].s, plays[i].w, from, to);
-                Console.Error.WriteLine($"played {plays[i].w} {plays[i].s.Name} in {clock.Elapsed.TotalSeconds:0} s");
+                var r = scores[i];
+                Console.Error.WriteLine($"played {r.Work} {r.Setting} in {clock.Elapsed.TotalSeconds:0} s: small p50 {r.SmallP50:0.0} p90 {r.SmallP90:0.0} {r.SmallHours:0.0} h | "
+                    + $"big {r.Big} p50 {r.BigP50:0.0} p90 {r.BigP90:0.0} max {r.BigMax:0} {r.BigHours:0.0} h | CI {r.CiHours:0.0} h | short within a minute {r.ShortWithinMinute * 100:0}% | "
+                    + $"length x{r.StretchP50:0.00} p90 x{r.StretchP90:0.00}, {r.LongerHours:0.0} h longer | over memory {r.OverHostHours:0.00} h, worst {r.WorstHostPct:0}% | unserved {r.Unserved}");
             });
         }
         if (json) { foreach (var s in scores) Console.WriteLine(JsonSerializer.Serialize(s, new JsonSerializerOptions { IncludeFields = true })); return 0; }
