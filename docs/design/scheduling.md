@@ -3522,10 +3522,44 @@ costs the runs there more than it gives. That amount moves with the work, and th
   out for good: once the work that runs has ended, the next run starts by the bookings. Where the watcher's last word is old, nothing starts past the bookings at all.
 - **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
   it does not go to and fro. What a start makes of the target is the model `core-target.kdl`, driven against the real program.
-- **Not built,** and in no model: less CPU weight for background runs under overload, a background run that stands still for five minutes at most, and short runs
-  that start one at a time meanwhile.
+- **Not built,** and in no model: short runs that start one at a time under overload. Less CPU weight for background runs is §25.
 
 With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before. What a target above the cores adds is there only for work that can be made to give way again: an agent's run of a repository in `take-back-repos`, no service and none that takes a counted slot. Every other run starts by the cores the machine has. A waiter ahead is judged by the room there is for it, not by that of the run behind it.
+
+## 25. Runs that yield take no cores from the others (2 January 2027)
+
+A build machine had 22.7 of its 32 cores busy, 75 runs waiting and started none: the line was kept clear for a run of 8 cores, for 27 minutes, and most of the
+running work was of priority -3, meant for time nobody else uses. Such work can run at a small CPU weight. Then the kernel gives the others their cores the moment
+they want them, and there is nothing to wait for.
+
+**The rule:** what a yielding run uses is not in use for a run that does not yield. Its memory is.
+
+- **Who yields** is decided once, at admission (`RunRecord.Yields`), and told to the command as `TMAN_CPU_YIELDS=1`: priority below 0, label `cpu-weight=follows`, no
+  service, no hold, no counted slot, not exclusive, not nested, on Linux where `measured` is `on`. The label is the promise of whoever starts the work that the weight is set. Without
+  it nothing changes. A later `tman prio` changes no weight, so it does not change this either.
+- **For a run that does not yield,** yielding runs book no cores (`Admission.ChargeFor`), and what they use and may still take is added back to the measured room
+  (`Measured.Room.For`). The cores free of late rest on the watcher's busy readings; it writes the yielding runs' share with each, and a reading without one gives nothing back.
+- **For a yielding run** they count as any run. Together they may be expected to use 1.5 times the machine's cores (`CoreTarget.DefaultMost`). The bound limits their starts
+  only; what a core target adds is there for them too.
+- **In the line** a yielding run is not held back to keep cores for a run ahead that takes them from it anyway. Memory is kept as ever.
+- **It never keeps the line clear for itself,** neither cores nor memory, against a run that does not yield: not past `backfill-until`, not with a reservation, not in a
+  class of runs, not before another queue (`Yielding.LetsPass`). Among runs that yield the line is as any line. A reservation goes to a run that does not yield first.
+- **What the runs lose (§24)** is measured without them: they are meant to stand still.
+- **Starved:** one that stood still for over 80% of its time for 5 minutes counts at its expected use (`CoreTarget.Of`) for everybody, until it is under 80% again.
+  So the line lets it finish at some time. The watcher keeps the word, with a line in `pressure.jsonl` (`"gate":"yielding"`) per change.
+
+What starts and waits by this is the model `yielding.kdl`, driven against the real program.
+
+**Where the promise does not hold.** A run that does not yield can still wait for, or be slowed by, cores that only yielding runs use:
+
+- **A weight acts only between siblings in the cgroup tree.** tman does not set it and cannot see it. In the scopes fleet-run makes it holds; against work in a CI slice, a
+  container or a session of its own it says nothing, and there the yielding run takes its share like any other.
+- While a yielding run is starved, as above.
+- Room kept for the other surface of a machine, or for another queue, is kept as before, and the yielding runs of another queue are load like any other.
+- With `coreTarget` off, the switching gate can shut because of yielding work, and it keeps everybody out.
+- Memory goes by the line's order. A yielding run further forward still takes memory that is free when its turn comes, and one waiting behind it has to wait for more.
+- Another queue's line cannot tell for whom room is kept, so a yielding run there keeps none, also not from yielding runs.
+- A run that lacks nothing but cores by its booking and starts on measured room needs to know what was free of late. In the first 75 seconds of a watch nobody does.
 
 ## Appendix A. Evidence index
 

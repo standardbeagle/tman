@@ -1073,6 +1073,14 @@ the cores at most; over 20%, by three runs or more, it falls at once to 85% of t
 a minute it goes back to the machine's cores. A run at a CPU limit of its own does not count. What a target above
 the cores adds is only for an agent's run of a repository in `take-back-repos` that takes no counted slot; every other run starts by the machine's own cores. Memory is
 judged as before. `"observe"` only moves and logs it (`"gate":"cores"` in `pressure.jsonl`).
+
+**Runs that yield.** A run of priority below 0 with the label `cpu-weight=follows` yields its cores (Linux, with `measured "on"`): its command finds `TMAN_CPU_YIELDS=1` and runs
+its work at a small CPU weight, and in return tman counts the cores it uses as free for every run that does not yield. Its memory counts as any run's. Set the label only on a command that does
+set the weight, in a cgroup beside those of the other runs; tman takes its word for it. All yielding runs together are expected to use one and a half times the machine's cores at most. Whether a run
+yields is decided when it starts; `tman prio` does not change it later. No hold, service, exclusive run or run with a counted slot yields, nor does a run started inside another. However long
+a yielding run waits, the line is not kept clear for it before a run that does not yield. One that stood still for over 80% of its time for five
+minutes counts as any run until it gets on again. `tman queue` says which runs yield.
+
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
 admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter
