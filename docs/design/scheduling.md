@@ -3503,6 +3503,24 @@ Keeping the results of a stopped run halves the work lost (3.6 to 1.9 CPU-hours 
 *What it does not show.* Today's rules replay to half of the recorded waiting, so only effects of a factor of two or more count, and none of these hours is a promise. A run's cores are its mean, its memory comes in over the first fifth,
 bringing a checkout to another machine takes 8 s, and the closings are those that happened under today's rules. What the machines' other sides do is taken from tman's samples. The figures in service decide.
 
+## 24. Cores follow what runs lose (1 January 2027)
+
+Too much memory in use ends work. Too much work for the cores only makes it slower, so there is no limit to keep, only an amount past which a start
+costs the runs there more than it gives. That amount moves with the work, and the machine can measure it.
+
+- **The measure** is the share of its time a run had a thread ready and no CPU free (`cpu.pressure` of its groups, `some`), weighted by cores used
+  (`LostTime`). Runs at a CPU limit of their own are left out. On 1 January a machine was shut for 54 minutes at 10 to 15 free cores, for switching between
+  threads that three runs at their own limits caused.
+- **The target** (`CoreTarget`) starts at the machine's cores. Under 15% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
+  times the cores. Over 35% it falls at once to 85% of the expected use, never under 75% of the cores, and rests for two minutes. In 24 minutes on four
+  machines runs lost 1 to 6% at 50 to 70% busy and 20 to 36% at 85 to 95%.
+- **Compared with the expected use,** never with the cores in use: those cannot pass the machine's, so a higher target would limit nothing.
+- **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
+  it does not go to and fro. The model `core-target.kdl` holds the rest, also for the two steps that are not built: less weight for background runs, and
+  standing still for five minutes at most.
+
+With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before.
+
 ## Appendix A. Evidence index
 
 | Claim | Source |
