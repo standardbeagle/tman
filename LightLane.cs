@@ -12,11 +12,14 @@ namespace Tman;
 /// A waiter is light when it is plain work (no hold, no exclusive run, no reservation, no slots, no other queue) and either its
 /// program is in the machine config's <c>scheduler { light "…" }</c> list, or its own history (<see cref="History.Prediction"/>
 /// of source "key", at least <see cref="History.MinRuns"/> runs) says it is tiny: at most <see cref="MaxMemMb"/>, <see cref="MaxCores"/>
-/// and <see cref="MaxWallSeconds"/>. The pool of a repository or a command under any run name never qualifies: it is other work. Nor does a service by its history: it stays.
+/// and <see cref="MaxWallSeconds"/>. The pool of a repository or a command under any run name never qualifies: it is other work.
+/// A service stays, so the lengths of its earlier runs say nothing; it is light when it books no more than <see cref="MaxMemMb"/> and <see cref="MaxCores"/> and
+/// no earlier run is known to have needed more memory. On a hub whose books the holds of resting agents overfill, a folder's web server of 64 MB never started (2027-01-02).
 /// The decision is the arbiter's, from the machine config and the history; a run cannot declare itself light.
 /// </para>
 /// <para>
-/// Bounds: at most <see cref="MaxConcurrent"/> light runs admitted per queue at once; each is booked at no more than the lane's
+/// Bounds: at most <see cref="MaxConcurrent"/> light runs admitted per queue at once, and <see cref="MaxServices"/> services beside them, which would
+/// keep those seats for good; each is booked at no more than the lane's
 /// size, so it holds back almost nothing behind it; the guard still stands (the pressure watcher and the memory floor refuse
 /// it as they refuse any new work); and it waits for an admitted exclusive run, which holds the queue until it exits.
 /// </para>
@@ -27,14 +30,16 @@ public static class LightLane
     public const double MaxCores = 0.25;
     public const double MaxWallSeconds = 30;
     public const int MaxConcurrent = 4;
+    public const int MaxServices = 8;
 
-    /// <summary>Why <paramref name="w"/> is light ("config" or "history"), or null when it is not.</summary>
+    /// <summary>Why <paramref name="w"/> is light ("config", "history" or "service"), or null when it is not.</summary>
     public static string? Why(RunRecord w, IReadOnlySet<string>? programs)
     {
         if (w.Hold || w.Exclusive || w.Reserve || (w.AdmittedSlots ?? 0) > 0 || w.AlsoQueues is { Count: > 0 }) return null;
         if (programs is not null && programs.Contains(Canon.CommandLabel(w.Command))) return "config";
-        // a service stays, so the lengths of its earlier runs say nothing, and it would keep its seat for good
-        if (!w.Service && w.Prediction is { Source: "key" } p && p.Runs >= History.MinRuns
+        if (w.Service)
+            return w is { AdmittedMemMb: <= MaxMemMb, AdmittedCores: <= MaxCores } && !(w.Prediction?.MemMb > MaxMemMb) ? "service" : null;
+        if (w.Prediction is { Source: "key" } p && p.Runs >= History.MinRuns
             && p.MemMb > 0 && p.MemMb <= MaxMemMb && p.Cores <= MaxCores && p.WallSeconds > 0 && p.WallSeconds <= MaxWallSeconds)
             return "history";
         return null;
@@ -52,8 +57,9 @@ public static class LightLane
         return Why(run, Arbiter.LightPrograms()) == "config";
     }
 
-    /// <summary>How many runs the lane has admitted in this queue that are still live.</summary>
-    public static int Admitted(IEnumerable<RunRecord> admitted) => admitted.Count(r => r.OnLightLane == true && !r.IsFinished);
+    /// <summary>Whether a seat is free for <paramref name="w"/>, by the runs of its sort that the lane has admitted in this queue and that are still live.</summary>
+    public static bool HasSeat(RunRecord w, IEnumerable<RunRecord> admitted) =>
+        admitted.Count(r => r.OnLightLane == true && !r.IsFinished && r.Service == w.Service) < (w.Service ? MaxServices : MaxConcurrent);
 
     /// <summary>What a light run is booked at: its own cost, never more than the lane's size.</summary>
     public static Admission.AdmissionCost Cost(Admission.AdmissionCost cost) =>

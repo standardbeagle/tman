@@ -111,6 +111,28 @@ public sealed class LightLaneTests : IDisposable
     }
 
     [UnixFact("identifies runners through /proc and ps")]
+    public void SmallServices_StartBesideFullBooks_AndLeaveTheLanesSeatsToTheOthers()
+    {
+        Full();
+        string[] Save(string name, int n, bool service, string command) => Enumerable.Range(1, n).Select(i =>
+        {
+            var r = Rec($"{name}{i:000}", RunState.Queued, 64, command);
+            (r.Service, r.AdmittedCores) = (service, 0.1);
+            Store.Save(r);
+            return r.Id;
+        }).ToArray();
+        var services = Save("service00", LightLane.MaxServices + 1, true, "python3");
+        var work = Save("workxxx00", 1, false, "python3");   // books as little, but nobody says that it is a service
+        var light = Save("lightxx00", 1, false, "beaglectl");
+        Calm();
+        Arbiter.Pass("q", null, TimeSpan.FromSeconds(2));
+        int Started(string[] ids) => ids.Count(id => Store.Load(id)!.AdmittedUtc is not null);
+        Assert.Equal((LightLane.MaxServices, 0, 1), (Started(services), Started(work), Started(light)));
+        Assert.Equal(64, services.Select(id => Store.Load(id)!).First(r => r.AdmittedUtc is not null).AdmittedMemMb);
+        Assert.Null(Store.Load("big000000001")!.AdmittedUtc);
+    }
+
+    [UnixFact("identifies runners through /proc and ps")]
     public void TheGuard_StillHoldsTheLane()
     {
         Full();
@@ -180,12 +202,21 @@ public sealed class LightLaneTests : IDisposable
     }
 
     [Fact]
-    public void AServiceTakesTheLaneOnlyByName_NotByTheLengthOfItsEarlierRuns()
+    public void AServiceTakesTheLaneByNameOrByWhatItBooks_NotByTheLengthOfItsEarlierRuns()
     {
-        var run = new RunRecord { Id = "a", Command = "beaglectl", Args = [], Prediction = Tiny() };
+        var run = new RunRecord { Id = "a", Command = "beaglectl", Args = [], Prediction = Tiny(), AdmittedCores = 0.3, AdmittedMemMb = 64 };
         Assert.Equal("history", LightLane.Why(run, null));
         run.Service = true;
         Assert.Null(LightLane.Why(run, null));
+        run.AdmittedCores = 0.25;
+        Assert.Equal("service", LightLane.Why(run, null));
+        run.AdmittedMemMb = 257;
+        Assert.Null(LightLane.Why(run, null));
+        run.AdmittedMemMb = 256;
+        run.Prediction = Tiny(source: "pooled", mem: 257);   // it books less than its like needed
+        Assert.Null(LightLane.Why(run, null));
+        run.Prediction = null;
+        Assert.Equal("service", LightLane.Why(run, null));
         Assert.Equal("config", LightLane.Why(run, new HashSet<string> { "beaglectl" }));
     }
 
