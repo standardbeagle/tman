@@ -612,6 +612,9 @@ public static class Admission
         record.AdmittedSlots = cost.Slots > 0 ? cost.Slots : null;
         record.Arbitrated = true;
         record.Waiting = null;
+        record.WaitReason = null;
+        // the queue's limit, not the one for a place in the project's bucket; a run back in its old place has none
+        record.Caps = record.Caps with { QueueTimeout = again ? null : queue.Timeout };
 
         record.ReservedBySize = !reserve && alsoQueues is not { Count: > 0 } && ReservesBySize(record, cost, queue);
         record.Reserve = reserve || record.ReservedBySize;
@@ -760,15 +763,20 @@ public static class Admission
             }
             else if (Stopwatch.GetElapsedTime(lastReport) >= QueueReportInterval)
             {
+                var why = elapsed >= WaitReason.SaidAfter ? WaitReason.Now(record, queue) : null;
                 Console.Error.WriteLine(
                     $"tman: still queued for '{queue.Name}': position {record.Waiting?.Position}, waited {Canon.Duration(elapsed)}" +
                     (record.Waiting?.Reservation is { } r ? $"; {r}" : "") +
                     (record.WaitingForOutside is { } still ? $"; {DescribeOutside(still)}" : "") +
-                    (elapsed >= WaitReason.SaidAfter && WaitReason.Now(record, queue) is { } why ? $"; {why}" : ""));
+                    (why is null ? "" : $"; {why}"));
                 lastReport = Stopwatch.GetTimestamp();
                 // the heartbeat rides the report, and a queued heartbeat is not an admission event,
                 // so it wakes nobody: waiting costs nothing while the line does not move
-                Arbiter.SaveOwn(record, own => own.HeartbeatUtc = Clock.UtcNow, mustLand: false);
+                Arbiter.SaveOwn(record, own =>
+                {
+                    own.HeartbeatUtc = Clock.UtcNow;
+                    if (own.AdmittedUtc is null) own.WaitReason = why;
+                }, mustLand: false);
             }
 
             // the first trim gives back what joining read; later ones what the waits allocate
@@ -2236,7 +2244,7 @@ public static class Admission
     internal static string QueueKey(string queue) => "queue:" + queue;
 
     /// <summary>How often a named queue's waiter says where it stands.</summary>
-    static readonly TimeSpan QueueReportInterval = TimeSpan.FromMinutes(1);
+    internal static TimeSpan QueueReportInterval = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Where <paramref name="run"/> stands in its named queue's line: 1 + the live waiters that
