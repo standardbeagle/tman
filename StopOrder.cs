@@ -80,7 +80,7 @@ static class StopOrder
         r.AdmittedMemMb = Math.Max(r.AdmittedMemMb ?? 0, (long)Math.Ceiling((r.MemNeedMb ?? r.PeakMemMb) * Raise));
         // what the line gave it goes back; a capped run asks for what it wanted at first
         r.AdmittedCores = r.CappedFromCores ?? r.AdmittedCores;
-        (r.CappedFromCores, r.CappedAtCores, r.OnLightLane) = (null, null, null);
+        (r.CappedFromCores, r.CappedAtCores, r.OnLightLane, r.Yields) = (null, null, null, null);
         (r.AdmittedUtc, r.QueuedSeconds, r.Waiting, r.WaitingForOutside, r.MeasuredSinceUtc) = (null, null, null, null, null);
         // the cutoff goes with the projected start it was made from: it is stamped once, and this one would be long past
         (r.Passed, r.ProjectedStartUtc, r.CutoffSeconds, r.CutoffHeldUtc) = (null, null, null, null);

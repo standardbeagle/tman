@@ -91,6 +91,15 @@ public sealed class PressureState
     public CoreTarget? CoreTarget { get; set; }
     /// <summary>The target where it is only recorded (<see cref="Measured.CoreTargeted"/> "observe"), for it has to be told from one that counts.</summary>
     public CoreTarget? CoreTargetSeen { get; set; }
+    /// <summary>The yielding runs that stand still most of their time, by id (<see cref="Yielding.See"/>).</summary>
+    public Dictionary<string, Standing> StandsStill { get; set; } = [];
+    /// <summary>Since when a run has stood still, and whether that is so long that it counts as any run (<see cref="Yielding.StarvedAfter"/>).</summary>
+    public sealed class Standing
+    {
+        public DateTime SinceUtc { get; set; }
+        public bool Starved { get; set; }
+    }
+
     /// <summary>Closed for pressure, here or where it is shared with the other side of this computer.</summary>
     public Gate Pressure { get; set; } = new();
     /// <summary>Closed because memory in use would soon not fit (<see cref="Watcher.Expected"/>).</summary>
@@ -130,9 +139,9 @@ public sealed class PressureState
 
     /// <summary>
     /// The cores that were busy, as one reading said, and those the other surface's unbooked load took off the room then
-    /// (<see cref="Capacity.OutsideOf"/>); null where that is not known.
+    /// (<see cref="Capacity.OutsideOf"/>); null where that is not known. And those of them that yielding runs used; null where nobody looked, and none then.
     /// </summary>
-    public sealed record BusyAt(DateTime AtUtc, double Cores, double? Outside = null);
+    public sealed record BusyAt(DateTime AtUtc, double Cores, double? Outside = null, double? Yielding = null);
 
     /// <summary>
     /// The readings of the last <see cref="Recent"/>, and the one just before them, oldest first: how busy this side has
@@ -148,9 +157,9 @@ public sealed class PressureState
     /// cover it. Not the busiest of them: on a machine of 32 with many runs that left room for 3 cores in 36 of 300
     /// looks where they were free on average, and stayed so, in 131 (2026-12-29). With a
     /// <paramref name="budget"/>, each reading is judged by the budget of its moment: what the other surface's load left less of then counts as
-    /// busy, so a quiet moment there is no more room than one here.
+    /// busy, so a quiet moment there is no more room than one here. Without <paramref name="yielding"/>, what runs that yield used is left out.
     /// </summary>
-    internal double? BusyLately(DateTime now, NamedQueue? budget = null)
+    internal double? BusyLately(DateTime now, NamedQueue? budget = null, bool yielding = true)
     {
         var seen = Busy.Where(b => b.AtUtc <= now).ToList();
         if (seen.Count == 0 || seen[0].AtUtc > now - Recent || Busy[^1].AtUtc < now - Fresh) return null;
@@ -158,19 +167,19 @@ public sealed class PressureState
         for (var i = 0; i < seen.Count; i++)
         {
             var (from, to) = (seen[i].AtUtc > now - Recent ? seen[i].AtUtc : now - Recent, i + 1 < seen.Count ? seen[i + 1].AtUtc : now);
-            if (to > from) coreSeconds += (to - from).TotalSeconds * (seen[i].Cores + (budget is null ? 0 : budget.Cores - budget.CoresBeside(seen[i].Outside)));
+            if (to > from) coreSeconds += (to - from).TotalSeconds * (seen[i].Cores - (yielding ? 0 : seen[i].Yielding ?? 0) + (budget is null ? 0 : budget.Cores - budget.CoresBeside(seen[i].Outside)));
         }
         return coreSeconds / Recent.TotalSeconds;
     }
 
     /// <summary>Keeps <paramref name="cores"/> as the reading of now, and drops what is no longer needed.</summary>
-    internal void SawBusy(double cores, DateTime now, double? outside = null)
+    internal void SawBusy(double cores, DateTime now, double? outside = null, double? yielding = null)
     {
         Busy.RemoveAll(b => b.AtUtc >= now);
         // nobody looked in between; but a watcher that takes over reads for a judge's window before its first word, and that
         // empties nothing: with short runs handing the watch on, no room past the bookings would ever last
         if (Busy.Count > 0 && Busy[^1].AtUtc < now - Fresh - PressureJudge.Window) Busy.Clear();
-        Busy.Add(new(now, cores, outside));
+        Busy.Add(new(now, cores, outside, yielding is > 0 and var y ? Math.Min(y, cores) : null));
         var before = Busy.FindLastIndex(b => b.AtUtc <= now - Recent);
         if (before > 0) Busy.RemoveRange(0, before);
     }
@@ -416,7 +425,8 @@ public sealed class Watcher : IDisposable
                         var (used, expected, limit, booked) = MemoryAhead(live, now, SharesGrowth(switches));
                         var opened = Decide(state, judge, HostLoad.PeerPressure(now), expected, limit, booked, lasting, sample.AtSeconds, switches, now,
                             // on Windows no room is measured (Host.MeasureUsage), so nothing asks for the moments of WSL's load
-                            !OperatingSystem.IsWindows() && judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null, Measured.SwitchingHolds());
+                            !OperatingSystem.IsWindows() && judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null, Measured.SwitchingHolds(),
+                            live.Where(r => r.Yields == true && !r.IsFinished).Sum(r => r.CurrentCores ?? 0));
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
                         opened |= Aim(state, lostTime, live, sample.AtSeconds, now);
                         TakeBack.See(state, live, switches, now);
@@ -450,14 +460,16 @@ public sealed class Watcher : IDisposable
     /// <summary>Moves the core target after one look (<see cref="CoreTarget.See"/>); true when it lets more in than before.</summary>
     static bool Aim(PressureState s, LostTime lostTime, List<RunRecord> live, double atSeconds, DateTime now)
     {
-        var mode = Measured.CoreTargeted();
-        if (mode == Config.Switch.Off || !OperatingSystem.IsLinux())
+        var mode = OperatingSystem.IsLinux() ? Measured.CoreTargeted() : Config.Switch.Off;
+        var looks = mode != Config.Switch.Off || live.Any(r => r.Yields == true && !r.IsFinished);
+        var lost = looks ? lostTime.See(live, atSeconds, now) : null;
+        var recovered = Starve(s, looks ? lostTime.Stood : [], live, now);
+        if (mode == Config.Switch.Off)
         {
             var was = s.CoreTarget is { } t && t.Cores < Host.MachineCpus;
             (s.Lost, s.CoreTarget, s.CoreTargetSeen) = (null, null, null);
-            return was;
+            return was || recovered;
         }
-        var lost = lostTime.See(live, atSeconds, now);
         s.Lost = lost?.Share;
         var target = s.CoreTarget ?? s.CoreTargetSeen ?? CoreTarget.At(Host.MachineCpus, now);
         var admitted = live.Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
@@ -469,7 +481,19 @@ public sealed class Watcher : IDisposable
         if (target.Cores != before)
             Log("cores", target.Cores > before ? "more" : "fewer", $"the median of {lost?.Runs ?? 0} runs stands still for a CPU {(s.Lost ?? 0) * 100:0}% of its time", mode == Config.Switch.On, s, now,
                 more: line => (line["target"], line["was"]) = (Math.Round(target.Cores, 1), Math.Round(before, 1)));
-        return more && mode == Config.Switch.On;
+        return recovered || more && mode == Config.Switch.On;
+    }
+
+    /// <summary>Keeps which yielding runs are starved (<see cref="Yielding.See"/>), one line for each change; true when one no longer is, for its cores are free again.</summary>
+    static bool Starve(PressureState s, Dictionary<string, double>? stood, List<RunRecord> live, DateTime now)
+    {
+        // a watcher that has just taken over knows nothing yet, and leaves what the last one saw
+        if (stood is null) return false;
+        var (starved, recovered) = Yielding.See(s.StandsStill, stood, now);
+        void Say(string what, string why, string id) => Log("yielding", what, why, true, s, now, live.FirstOrDefault(r => r.Id == id));
+        foreach (var id in starved) Say("starved", $"it stood still over {Yielding.StoodStill * 100:0}% of its time for {Canon.Duration(Yielding.StarvedAfter)}, so its cores count as taken", id);
+        foreach (var id in recovered) Say("yields again", "it runs again, or has ended", id);
+        return recovered.Count > 0;
     }
 
     /// <summary>
@@ -483,11 +507,11 @@ public sealed class Watcher : IDisposable
     /// which the waiting line has to be told.
     /// </summary>
     internal static bool Decide(PressureState s, PressureJudge judge, HostPressure? peer, long? expectedMb, long? limitMb, long bookedMb,
-        Lasting floor, double atSeconds, Config.Switches switches, DateTime now, double? outsideCores = null, bool switchingHolds = true)
+        Lasting floor, double atSeconds, Config.Switches switches, DateTime now, double? outsideCores = null, bool switchingHolds = true, double? yieldingCores = null)
     {
         (s.AtUtc, s.Memory, s.Cpu, s.Reading) = (now, judge.Memory, judge.Cpu && switchingHolds, judge.Last);
         (s.ExpectedMb, s.LimitMb, s.BookedMb) = (expectedMb, limitMb, bookedMb);
-        if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now, outsideCores);
+        if (judge.Last is { } last) s.SawBusy(last.BusyCpus, now, outsideCores, yieldingCores);
         s.Pressure.Enforced = switches.Pressure == Config.Switch.On;
         s.Floor.Enforced = switches.Floor == Config.Switch.On;
         s.GrowthReserve = SharesGrowth(switches) ? switches.GrowthReserve : null;
