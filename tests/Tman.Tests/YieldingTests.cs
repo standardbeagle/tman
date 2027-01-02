@@ -129,6 +129,23 @@ public sealed class YieldingTests : IDisposable
         Assert.Null(started.Yields);
     }
 
+    /// <summary>The run somebody asks about would be started by this program, so it yields by its labels like one that joins.</summary>
+    [UnixFact("identifies runners through /proc and ps")]
+    public void TheRunAskedAboutYieldsByItsLabels()
+    {
+        _home.WriteFile("tman.kdl", "scheduler { measured \"on\" }\nqueue \"q\" {\n    cores 1\n    mem 4g\n}\n");
+        Admission.MeasureHost = () => new Host.Usage(0, 512);
+        var me = ProcUtil.OwnStart();
+        var tour = Running(Tour("tour00000001", 1, 512), 1, yields: true);
+        (tour.Cwd, tour.Group, tour.HeartbeatUtc) = ("/tmp", "tour@" + _home.Path, DateTime.UtcNow);
+        (tour.RunnerStartUtc, tour.RunnerStartTicks, tour.Pid, tour.ChildStartUtc, tour.ChildStartTicks) = (me.Utc, me.Ticks, Environment.ProcessId, me.Utc, me.Ticks);
+        Store.Save(tour);
+        bool Fits(params (string, string)[] labels) =>
+            QueueReport.Take(Config.Queue("q"), Store.LoadLive(), 1, 512, DateTime.UtcNow, probeLabels: new(labels.ToDictionary(l => l.Item1, l => l.Item2))).BookedAdmitsProbe;
+        Assert.True(Fits(("prio", "-3")));      // the tour's core is free for it
+        Assert.Equal(!OperatingSystem.IsLinux(), Fits(("prio", "-3"), ("cpu-weight", "follows")));     // and not for another that yields
+    }
+
     [UnixTheory("runs sh")]
     [InlineData(true, false, "1")]
     [InlineData(false, false, "")]     // what an outer run was told says nothing to a run that is not nested
