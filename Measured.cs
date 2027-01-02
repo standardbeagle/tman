@@ -285,14 +285,20 @@ public static class Measured
             room.FreeMemMb = room.BudgetMemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.SharesGrowth = pressure?.GrowthReserve is not null;
             if (pressure?.GrowthReserve is { } share) room.ShareGrowth(SharedGrowthMb(mine, (long)(share * room.BudgetMemMb), now) + ofPeers, Math.Max(margin, SharedGrowthMargin));
-            room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
+            var beyond = pressure?.CoreTarget is { } target ? target.Cores - Host.MachineCpus : 0;
+            var expected = CoreTarget.Expected(mine, room.BusyCores) + peers.Sum(r => r.AdmittedCores ?? 0);
+            double Free(double byUse) => Math.Round(pressure?.CoreTarget is null ? byUse : CoreTarget.Free(byUse, beyond, budget.Cores, expected), 2);
+            double Added(double byUse) => beyond > 0 ? Math.Round(Free(byUse) - byUse, 2) : 0;
+            var byUse = budget.Cores - room.BusyCores - room.ToComeCores;
+            (room.FreeCores, room.AddedCores) = (Free(byUse), Added(byUse));
             if (pressure is null) room.NotLasting = "nobody watches this machine";
             else if (pressure.Slowed) (room.Slowed, room.NotLasting) = (true, "the pressure gate calls this machine slowed");
             else if (pressure.BusyLately(now, budget) is not { } lately) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
             else
             {
                 room.BusyLatelyCores = Math.Round(Math.Max(0, Math.Max(h.Cores, lately) - room.ReserveCores), 2);
-                room.LastingCores = Math.Round(budget.Cores - room.BusyLatelyCores.Value - shown - Unseen(room.BusyLatelyCores.Value), 2);
+                var lasting = budget.Cores - room.BusyLatelyCores.Value - shown - Unseen(room.BusyLatelyCores.Value);
+                (room.LastingCores, room.AddedLastingCores) = (Free(lasting), Added(lasting));
             }
         }
         room.Closed = host is null ? "this host's use is not measured here"
@@ -340,6 +346,7 @@ public static class Measured
     internal static DateTime? StartEta(Room room, RunRecord head, RunRecord? beside, IEnumerable<RunRecord> admitted, NamedQueue queue, DateTime now)
     {
         if (room.Closed is not null) return null;
+        room = room.For(head);
         var need = CandidateCost(head, Admission.CostOf(head));
         var (cores, lasting, mem) = (room.FreeCores, room.LastingCores, room.LaterMemMb);
         if (beside is not null)
@@ -402,6 +409,7 @@ public static class Measured
     {
         unknown = room.Closed is { } closed ? $"nothing starts here now: {closed}" : null;
         if (unknown is not null) return null;
+        room = room.For(run);
         var need = CandidateCost(run, Admission.CostOf(run));
         var (cores, lasting, mem) = (room.FreeCores, room.LastingCores, room.LaterMemMb);
         var ends = new List<(DateTime At, double Cores, long MemMb, RunRecord Run)>();
@@ -575,6 +583,23 @@ public static class Measured
         /// <summary>Whether this host's use is measured at all: where it is not, <see cref="FreeMemMb"/> says nothing.</summary>
         internal bool InUseIsKnown { get; set; }
 
+        /// <summary>What of <see cref="FreeCores"/> and <see cref="LastingCores"/> is there only because the <see cref="CoreTarget"/> is above the machine's cores.</summary>
+        internal double AddedCores { get; set; }
+        internal double AddedLastingCores { get; set; }
+
+        /// <summary>
+        /// This room as it is for one run: what a target above the machine's cores adds is there only for work that can be made to give way again
+        /// (<see cref="TakeBack.StartsPastTheCores"/>). Every other run starts by the cores the machine has.
+        /// </summary>
+        internal Room For(RunRecord r, IReadOnlySet<string>? givingWay = null)
+        {
+            if (AddedCores <= 0 && AddedLastingCores <= 0 || TakeBack.StartsPastTheCores(r, givingWay ?? RoomFile.ReposHere())) return this;
+            var own = (Room)MemberwiseClone();
+            (own.FreeCores, own.LastingCores) = (Math.Round(FreeCores - AddedCores, 2), LastingCores is { } l ? Math.Round(l - AddedLastingCores, 2) : null);
+            (own.AddedCores, own.AddedLastingCores) = (0, 0);
+            return own;
+        }
+
         /// <param name="past">The start takes the booked cores past the limit, so only cores that last count (<see cref="LastingCores"/>).</param>
         public bool Fits(Admission.AdmissionCost c, bool past) =>
             Closed is null && MemOf(c) <= FreeMemMb + LentMb && c.Cores <= (past ? LastingCores : FreeCores) + 1e-9;
@@ -729,7 +754,13 @@ public static class Measured
     /// logs when it would have. For a machine whose runs switch a lot inside their own CPU limits: on one of 32 CPUs it held 18 runs back at 73%
     /// busy while the runs that were not at their own limit lost 2% of their time waiting for a CPU (2027-01-02).
     /// </summary>
-    internal static bool SwitchingHolds() => TunedSwitch("switching") is null or Config.Switch.On;
+    internal static bool SwitchingHolds() => CoreTargeted() != Config.Switch.On && TunedSwitch("switching") is (null or Config.Switch.On);
+
+    /// <summary>
+    /// <c>{"coreTarget": "on"}</c> in <see cref="TuningName"/>: this machine starts work up to a <see cref="CoreTarget"/> that follows what its runs lose,
+    /// and the switching between threads, which that replaces, keeps nothing out. "observe" moves and records the target, and no start reads it.
+    /// </summary>
+    internal static Config.Switch CoreTargeted() => TunedSwitch("coreTarget") ?? Config.Switch.Off;
 
     static Config.Switch? TunedSwitch(string name)
     {

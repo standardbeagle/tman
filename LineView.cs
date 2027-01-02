@@ -76,7 +76,7 @@ internal sealed record LineView(NamedQueue Queue, List<RunRecord> Line, List<Run
     (RunRecord Candidate, Admission.AdmissionCost Cost)? AtFewerCores(RunRecord w, Admission.AdmissionCost cost)
     {
         var keptCores = Kept?.Cores ?? 0;
-        var measured = RoomAdmits && Room is { } room
+        var measured = RoomAdmits && Room?.For(w) is { } room
             ? new Admission.MeasuredRoom(room.Closed is null ? room.LastingCores - keptCores : null,
                 (cand, c, past) => Measured.CandidateCost(cand, c) is var asked && room.Fits(asked with { Cores = asked.Cores + keptCores }, past) && FreeOnTheMachine(c, null),
                 StartOnTheMachine)
@@ -89,7 +89,8 @@ internal sealed record LineView(NamedQueue Queue, List<RunRecord> Line, List<Run
     Func<Admission.AdmissionCost, bool, bool> FitsRoom(RunRecord w, Admission.AdmissionCost cost, double keptCores)
     {
         var takes = Measured.CandidateCost(w, cost);
-        return (c, past) => (c == cost ? takes : c) is var asked && Room!.Fits(keptCores > 0 ? asked with { Cores = asked.Cores + keptCores } : asked, past) && FreeOnTheMachine(c, null);
+        var room = Room!.For(w);
+        return (c, past) => (c == cost ? takes : c) is var asked && room.Fits(keptCores > 0 ? asked with { Cores = asked.Cores + keptCores } : asked, past) && FreeOnTheMachine(c, null);
     }
 
     // for a start the bookings allow, a waiter ahead starts by the room only where the room admits

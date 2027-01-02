@@ -15,6 +15,16 @@ namespace Tman;
 /// </summary>
 static class RoomFile
 {
+    /// <summary>The repositories whose agents' runs this machine may make give way (`take-back-repos`).</summary>
+    internal static IReadOnlySet<string>? ReposHere() => MachineSwitches().TakeBackRepos;
+
+    internal static Config.Switches MachineSwitches()
+    {
+        // the run does not depend on this: a config that cannot be read asks nobody
+        try { return Config.MachineSwitches(); }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return new Config.Switches(); }
+    }
+
     internal const string Variable = "TMAN_ROOM_FILE";
     internal const string Extension = ".room", FollowsExtension = ".follows";
 
@@ -101,16 +111,9 @@ sealed class RoomWatch(string path, RunRecord? own)
     {
         if (record.IsNested)
             return Environment.GetEnvironmentVariable(RoomFile.Variable) is { Length: > 0 } outer ? new RoomWatch(outer, null) : null;
-        var on = MachineSwitches();
+        var on = RoomFile.MachineSwitches();
         record.EndsAPause = TakeBack.MayEverBePaused(record, on) ? true : null;
         return record.EndsAPause == true || TakeBack.MayEverBeAsked(record, on) ? new RoomWatch(RoomFile.PathFor(record.Id), record) : null;
-    }
-
-    static Config.Switches MachineSwitches()
-    {
-        // the run does not depend on this: a config that cannot be read asks nobody
-        try { return Config.MachineSwitches(); }
-        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException) { return new Config.Switches(); }
     }
 
     /// <summary>One look, <paramref name="sinceLast"/> after the one before: true while the run is without room. <paramref name="say"/> gets a line at each change.</summary>
@@ -183,7 +186,7 @@ sealed class RoomWatch(string path, RunRecord? own)
     static bool StoppedInstead(RunRecord run, DateTime now)
     {
         if (run.CanGoOnLater != true || (run.Stops ?? 0) >= StopOrder.Most || !RoomFile.Follows(run)
-            || PressureState.Read() is not { } s || !TakeBack.StopsNow(s, MachineSwitches())) return false;
+            || PressureState.Read() is not { } s || !TakeBack.StopsNow(s, RoomFile.MachineSwitches())) return false;
         const string why = "memory was still short after it had stood still as long as a run may";
         if (!StopOrder.Note(run, "stopping", why, now)) return false;
         try { StopOrder.Give(run.Id, why); }

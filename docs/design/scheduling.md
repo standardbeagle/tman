@@ -3503,6 +3503,30 @@ Keeping the results of a stopped run halves the work lost (3.6 to 1.9 CPU-hours 
 *What it does not show.* Today's rules replay to half of the recorded waiting, so only effects of a factor of two or more count, and none of these hours is a promise. A run's cores are its mean, its memory comes in over the first fifth,
 bringing a checkout to another machine takes 8 s, and the closings are those that happened under today's rules. What the machines' other sides do is taken from tman's samples. The figures in service decide.
 
+## 24. Cores follow what runs lose (1 January 2027)
+
+Too much memory in use ends work. Too much work for the cores only makes it slower, so there is no limit to keep, only an amount past which a start
+costs the runs there more than it gives. That amount moves with the work, and the machine can measure it.
+
+- **The measure** is the share of its time a run had threads ready and none running (`cpu.pressure` of its groups, `full`): the median over the runs, each
+  counted once (`LostTime`). Runs at a CPU limit of their own in half their periods are left out. The first measure, `some` weighted by cores, let two
+  browsers with far more threads than cores speak for a machine: 60% lost, where the other runs stood still for 3 to 15% (1 January, 7:40 PM).
+- **The target** (`CoreTarget`) starts at the machine's cores. Under 7% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
+  times the cores. Over 20%, which makes a run take 1.25 times as long, and by three runs or more, it falls at once to 85% of the expected use, never under
+  75% of the cores, and rests for two minutes. In 30 minutes on four machines the median run lost 1 to 4% at 50 to 85% busy and 5 to 15% at 85 to 95%.
+- **Under three runs there is no verdict,** and the median is one run's own trouble. Nothing grows then, and after a minute the target goes back to the
+  machine's cores step by step, from above and from below. On that day the two smallest machines never had three, so this changes nothing there; what
+  would is a run held against its own usual level, which is not built.
+- **Compared with the expected use,** never with the cores in use: those cannot pass the machine's, so a higher target would limit nothing.
+- **For starts by the measured room only.** What fits the bookings starts as ever, under a low target too, so a target that stays low shuts nobody
+  out for good: once the work that runs has ended, the next run starts by the bookings. Where the watcher's last word is old, nothing starts past the bookings at all.
+- **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
+  it does not go to and fro. What a start makes of the target is the model `core-target.kdl`, driven against the real program.
+- **Not built,** and in no model: less CPU weight for background runs under overload, a background run that stands still for five minutes at most, and short runs
+  that start one at a time meanwhile.
+
+With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before. What a target above the cores adds is there only for work that can be made to give way again: an agent's run of a repository in `take-back-repos`, no service and none that takes a counted slot. Every other run starts by the cores the machine has.
+
 ## Appendix A. Evidence index
 
 | Claim | Source |

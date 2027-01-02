@@ -43,6 +43,21 @@ public class LineViewTests
     }
 
     [Fact]
+    public void WhatACoreTargetAddsOpensTheRoomOnlyToWorkThatCanGiveWay()
+    {
+        var running = Run("a", 14, 4 * 1024, admitted: true);
+        Measured.Room Raised(double cores, double added) => new() { FreeCores = cores, LastingCores = cores, AddedCores = added, AddedLastingCores = added, FreeMemMb = 8 * 1024 };
+        // no config here lists a repository, so nobody can be made to give way
+        var w = Run("w", 4, 1024);
+        w.Labels = new() { ["by"] = "agent", ["repo"] = "mine" };
+        Assert.Equal(Door.Room, View(running, w, Raised(6, 2)).Decide(w, Admission.CostOf(w)).Door);
+        Assert.Equal(Door.None, View(running, w, Raised(6, 4)).Decide(w, Admission.CostOf(w)).Door);
+        // at fewer cores: 5 past the 2 the bookings leave, of the 6 free 1 is only added
+        var big = Run("b", 7, 1024);
+        Assert.Equal((Door.FewerCores, 5), View(running, big, Raised(6, 1)).Decide(big, Admission.CostOf(big), fewerCores: true) is var d ? (d.Door, d.Cost.Cores) : default);
+    }
+
+    [Fact]
     public void RoomTheMachineDoesNotHaveIsNoRoom()
     {
         var (running, w) = (Run("a", 8, 23 * 1024, admitted: true), Run("w", 4, 4 * 1024));

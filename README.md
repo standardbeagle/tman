@@ -1065,6 +1065,14 @@ The margin can be set by an automated tuner without touching the machine config:
 `{"measuredMargin": 0.12}`, wins over `measured-margin` when it is inside the bounds and is ignored otherwise. `"measured": "on"`
 there (or `"observe"`, `"off"`) is one machine's switch, over the shared machine config's: fleet-run's `trust <host> on`.
 `"switching": "observe"` there keeps the judgement that a machine switches between threads more than it works from holding runs back; it is only logged.
+Every run reads that itself, so it also holds while an older tman watches the machine; and after `tman swap` the older one leaves the watch to the new.
+
+`"coreTarget": "on"` there (Linux, with `real-use`) lets the cores up to which work starts follow how long the median run stands still for want of a CPU, read
+from the kernel's `cpu.pressure`. Under 7% of its time and with somebody waiting, the target grows by a sixteenth of the machine's cores every 15 seconds, to one and a half times
+the cores at most; over 20%, by three runs or more, it falls at once to 85% of the expected use, and does not grow for two minutes. With fewer than three runs to judge by for
+a minute it goes back to the machine's cores. A run at a CPU limit of its own does not count. What a target above
+the cores adds is only for an agent's run of a repository in `take-back-repos` that takes no counted slot; every other run starts by the machine's own cores. Memory is
+judged as before. `"observe"` only moves and logs it (`"gate":"cores"` in `pressure.jsonl`).
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
 admitted past a draining waiter records the end it was projected to reach (or that it passed beside, taken never to end), the waiter

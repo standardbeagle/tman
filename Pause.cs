@@ -96,7 +96,7 @@ static class Pause
         return true;
     }
 
-    const string CgroupRoot = "/sys/fs/cgroup";
+    internal const string CgroupRoot = "/sys/fs/cgroup";
     /// <summary>How long the kernel gets to hold every process. One in an uninterruptible wait can take longer: then the run goes on.</summary>
     static readonly TimeSpan HoldTimeout = TimeSpan.FromSeconds(1);
 
@@ -197,6 +197,18 @@ static class Pause
         return groups;
     }
 
+    /// <summary>The groups each of <paramref name="runs"/>'s processes sit in, by run id, from one look at the process table.</summary>
+    internal static Dictionary<string, HashSet<string>> GroupsOf(IReadOnlyCollection<RunRecord> runs)
+    {
+        var found = runs.ToDictionary(r => r.Id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        if (!OperatingSystem.IsLinux() || runs.Count == 0) return found;
+        var children = Children();
+        foreach (var r in runs)
+            foreach (var p in Tree(r.Pid, children))
+                if (GroupOf(p) is { } g) found[r.Id].Add(g);
+        return found;
+    }
+
     static string? GroupOf(int pid)
     {
         try { return File.ReadLines($"/proc/{pid}/cgroup").FirstOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal))?[3..].TrimEnd('/'); }
@@ -225,12 +237,19 @@ static class Pause
     }
 
     /// <summary><paramref name="pid"/> and all that descends from it.</summary>
-    static HashSet<int> Tree(int pid)
+    static HashSet<int> Tree(int pid) => Tree(pid, Children());
+
+    static Dictionary<int, List<int>> Children()
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var dir in Directory.EnumerateDirectories("/proc"))
             if (int.TryParse(Path.GetFileName(dir), NumberStyles.None, CultureInfo.InvariantCulture, out var p) && ProcUtil.ParentOf(p) is { } parent)
                 (children.TryGetValue(parent, out var list) ? list : children[parent] = []).Add(p);
+        return children;
+    }
+
+    static HashSet<int> Tree(int pid, Dictionary<int, List<int>> children)
+    {
         var tree = new HashSet<int>();
         var next = new Stack<int>([pid]);
         while (next.TryPop(out var p))

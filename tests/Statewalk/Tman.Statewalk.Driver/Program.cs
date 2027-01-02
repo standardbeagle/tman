@@ -96,6 +96,8 @@ sealed partial class TmanDriver : IAsyncDisposable
         // the admission model's: written at reset from the replayed host's numbers (Admission.cs)
         [AdmissionFixture] = "",
         [LaneFixture] = "",
+        // core-target's: written at reset from the machine's own cores (CoreTarget.cs)
+        [CoreTargetFixture] = "",
         // slot-turn-nested's: an older run needs q's room and pg's slot (SlotTurn.cs)
         [NestedSlotFixture] = "queue \"q\" { cores 4; mem \"4g\"; }\nqueue \"pg\" { slots 1; }\n",
     };
@@ -106,6 +108,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         ["q-slots-1-driver-passes"] = ["arbiter.request"],
         [AdmissionFixture] = ["arbiter.request"],
         [LaneFixture] = ["arbiter.request"],
+        [CoreTargetFixture] = ["arbiter.request"],
         [NestedSlotFixture] = ["arbiter.request"],
     };
 
@@ -143,6 +146,8 @@ sealed partial class TmanDriver : IAsyncDisposable
         await File.WriteAllTextAsync(Path.Combine(_home, "tman.kdl"), config);
         _replay = null;
         _nestedSlot = false;
+        _coreTarget = false;
+        if (fixture == CoreTargetFixture) return await ResetCoreTargetAsync();
         if (fixture == NestedSlotFixture) return await ResetNestedSlotAsync();
         if (fixture is AdmissionFixture or LaneFixture) return await ResetAdmissionAsync(lane: fixture == LaneFixture);
         return Reply.Ok();
@@ -203,6 +208,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         _listCache = null;
         var machine = r.Machine!; var action = r.Action!; var inst = r.Instance!;
         var expect = r.Expect ?? [];
+        if (await CoreTargetStepAsync(machine, action, inst) is { } aimed) return aimed;
         if (await AdmissionStepAsync(machine, action, inst, expect) is { } admission) return admission;
         if (await NestedSlotStepAsync(machine, action) is { } nested) return nested;
         if (await RaceStepAsync(machine, action, inst, expect) is { } raced) return raced;
@@ -740,6 +746,7 @@ sealed partial class TmanDriver : IAsyncDisposable
 
     public async Task<Reply> ObserveAsync(string machine, string inst)
     {
+        if (await ObserveCoreTargetAsync(machine, inst) is { } aimed) return aimed;
         if (await ObserveAdmissionAsync(machine, inst) is { } admission) return admission;
         if (await ObserveNestedSlotAsync(machine) is { } nested) return nested;
         if (machine == "Queue")

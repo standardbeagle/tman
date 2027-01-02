@@ -1,0 +1,281 @@
+// The core target (docs/design/scheduling.md §24): with "coreTarget": "on" a machine starts work past the bookings up to a number of expected
+// cores that its watcher moves, up in small steps while its runs are not slowed, down at once when they are. This model holds what a start makes
+// of the target, and it is driven against the real tman (tests/Statewalk/README.md, "The core target"). How the watcher comes to its word (what the
+// runs lose, when a program gives the watch up) is not in it: CoreTargetTests, LostTimeTests and WatchTurnTests.
+//
+// One waiter asks for more cores than the bookings leave beside the work that runs, so it starts by the measured room, or once that work has ended.
+// What has to hold: only a target somebody vouches for lets it in past the machine's cores, and only a target that is high enough; a low one keeps it
+// waiting, but never for good, for the bookings know no target; an older program's closure for switching holds nobody back where the setting is on,
+// and does where it is off; a closure for memory holds always.
+//
+// The world moves only while the work runs, so after that a wait that never ends is a deadlock. What may go on for good is not counted on then: a
+// low target need not rise, an older program need not let the watch go, and with the setting on its closure need not open.
+// A raised target is no state to end in: over the cores, without runs to judge by, nobody could say that it is too much.
+// core-target-unprotected.sh takes each protection out; every variant must fail.
+//
+// A waiter that a pass has left waiting ("Kept") is looked at again only after something has changed, and "Started" is the moment of the start,
+// so each change puts the one back to Waiting and the other on to Running. tman shows both pairs alike.
+model "tman-core-target"
+fixture "core-target"
+
+actor "pass" role="pass"
+actor "watcher" role="watcher"
+actor "world" role="world"
+
+machine "Setting" {
+    state "On" initial=#true terminal=#true observe="tuning.json: coreTarget on"
+    state "Off" terminal=#true observe="tuning.json: coreTarget off; the watcher's next word names no target"
+    instance "setting"
+    action "switchedOff" environment=#true {
+        requires "work is Runs and not (watch is Gone)" bound=#true
+        move from="On" to="Off"
+        effect instance="target" from="Step" to="AtCores"
+        effect instance="target" from="Raised" to="AtCores"
+        effect instance="target" from="Low" to="AtCores"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+machine "Watch" {
+    state "Watching" initial=#true terminal=#true observe="host.pressure is fresh, written by a program that knows the target"
+    state "Gone" terminal=#true observe="host.pressure null: the last word is minutes old, its target still in it"
+    state "Older" terminal=#true observe="host.pressure is fresh, written by a program that knows neither the target nor the setting"
+    instance "watch"
+    action "watcherDies" environment=#true {
+        requires "work is Runs" bound=#true
+        move from="Watching" to="Gone"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+    action "anotherTakesOver" environment=#true description="it believes nothing that is old: the target is at the cores again, the gate open" {
+        move from="Gone" to="Watching"
+        effect instance="target" from="Step" to="AtCores"
+        effect instance="target" from="Raised" to="AtCores"
+        effect instance="target" from="Low" to="AtCores"
+        effect instance="gate" from="Memory" to="Open"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+    action "anOlderTakesOver" environment=#true {
+        requires "work is Runs" bound=#true
+        move from="Gone" to="Older"
+        effect instance="target" from="Step" to="AtCores"
+        effect instance="target" from="Raised" to="AtCores"
+        effect instance="target" from="Low" to="AtCores"
+        effect instance="gate" from="Memory" to="Open"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+    action "olderLetsGo" environment=#true description="another program is in place now; one older than that rule never lets go, so nobody may count on it" {
+        requires "work is Runs" bound=#true
+        move from="Older" to="Watching"
+        effect instance="gate" from="Switching" to="Open"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+}
+
+machine "Target" {
+    state "AtCores" initial=#true terminal=#true observe="measured.freeCores: as many expected cores as the machine has"
+    state "Step" observe="one step over the cores, which leaves the waiter too little"
+    state "Raised" observe="a quarter over the cores, which fits it"
+    state "Low" terminal=#true observe="a quarter under the cores"
+    instance "target"
+    action "grows" environment=#true description="runs hardly stand still for want of a CPU, and somebody waits" {
+        requires "watch is Watching and setting is On and work is Runs and w in (Waiting, Kept)" bound=#true
+        move from="AtCores" to="Step"
+        move from="Step" to="Raised"
+        effect instance="w" from="Kept" to="Waiting"
+        roles "watcher"
+    }
+    action "cuts" environment=#true description="the runs stand still for over a fifth of their time" {
+        requires "watch is Watching and setting is On and work is Runs and load is Busy" bound=#true
+        move from="AtCores" to="Low"
+        move from="Step" to="Low"
+        move from="Raised" to="Low"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "risesAgain" environment=#true description="they stand still less, or there are too few to judge by; that may take for ever, so nobody may count on it" {
+        requires "watch is Watching and work is Runs" bound=#true
+        move from="Low" to="AtCores"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "goesBack" environment=#true description="over a minute with too few runs to judge by" {
+        requires "watch is Watching" bound=#true // whoever runs
+        move from="Step" to="AtCores"
+        move from="Raised" to="AtCores"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+}
+
+machine "Gate" {
+    state "Open" initial=#true terminal=#true observe="host.pressure.pressureGate open"
+    state "Switching" terminal=#true observe="an older watcher shut it for switching between threads: closed where the setting is off, open where it is on"
+    state "Memory" observe="closed: jobs here wait on memory"
+    instance "gate"
+    action "olderShuts" environment=#true {
+        requires "watch is Older and work is Runs" bound=#true
+        move from="Open" to="Switching"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "olderOpens" environment=#true description="with the setting on nobody may count on it: a machine filled up to its target may switch for good" {
+        requires "watch is Older and setting is Off" bound=#true
+        move from="Switching" to="Open"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "memoryGetsShort" environment=#true {
+        requires "watch in (Watching, Older) and work is Runs" bound=#true
+        move from="Open" to="Memory"
+        move from="Switching" to="Memory"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+    action "memoryEases" environment=#true {
+        requires "watch in (Watching, Older)" bound=#true
+        move from="Memory" to="Open"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "watcher"
+    }
+}
+
+machine "Load" {
+    state "Quiet" initial=#true terminal=#true observe="measured.busyCores: few, so the machine's cores have room for the waiter"
+    state "Busy" terminal=#true observe="measured.busyCores: over half, so only a raised target has"
+    instance "load"
+    action "fills" environment=#true {
+        requires "work is Runs" bound=#true
+        move from="Quiet" to="Busy"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+    action "eases" environment=#true {
+        requires "work is Runs" bound=#true
+        move from="Busy" to="Quiet"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+machine "Work" {
+    state "Runs" initial=#true observe="a run that books what the waiter would need of the cores"
+    state "Ended" terminal=#true
+    instance "work"
+    action "ends" environment=#true {
+        move from="Runs" to="Ended"
+        effect instance="load" from="Busy" to="Quiet"
+        effect instance="w" from="Kept" to="Waiting"
+        effect instance="w" from="Started" to="Running"
+        roles "world"
+    }
+}
+
+machine "Waiter" {
+    state "Absent" unborn=#true observe="no record carries its label"
+    state "Waiting" observe="state queued"
+    state "Kept" observe-as="Waiting" observe="a pass has looked and left it waiting, and nothing has changed since"
+    state "Started" observe-as="Running" observe="a pass has just let it in"
+    state "Running" observe="state running"
+    state "Done" terminal=#true observe="state exited, exit code 0"
+    instance "w" initial="Absent"
+    action "arrives" creates=#true environment=#true {
+        requires "work is Runs" bound=#true
+        move from="Absent" to="Waiting"
+        roles "world"
+    }
+    // one pass (`tman _arbitrate q`): in every world exactly one of these is open to a waiter it has not looked at yet
+    action "startsByTheCores" environment=#true {
+        requires "work is Runs and load is Quiet and gate is Open and watch in (Watching, Older) and not (target is Low)" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "startsPastAnOlderClosure" environment=#true {
+        requires "work is Runs and load is Quiet and setting is On and gate is Switching" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "startsUnderTheRaisedTarget" environment=#true {
+        requires "work is Runs and load is Busy and gate is Open and target is Raised and watch is Watching" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "startsUnderALowTarget" environment=#true description="by the bookings, now that nothing else runs; the room of the target has too little" {
+        requires "work is Ended and gate is Open and watch is Watching and target is Low" bound=#true // by the bookings
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "startsOnceTheWorkEnded" environment=#true {
+        requires "work is Ended and (watch is Gone or gate is Open or gate is Switching and setting is On) and not (watch is Watching and target is Low)" bound=#true
+        move from="Waiting" to="Started"
+        roles "pass"
+    }
+    action "waitsForCores" environment=#true {
+        requires "work is Runs and load is Busy and watch in (Watching, Older) and (gate is Open or gate is Switching and setting is On) and target in (AtCores, Low)" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsUnderASmallStep" environment=#true {
+        requires "work is Runs and load is Busy and gate is Open and watch is Watching and target is Step" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsUnderTheLowTarget" environment=#true {
+        requires "work is Runs and load is Quiet and gate is Open and watch is Watching and target is Low" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsOnAnOldWord" environment=#true description="the raised target is in it, and nobody vouches for it" {
+        requires "work is Runs and load is Busy and watch is Gone and target is Raised" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsUnwatched" environment=#true description="past the bookings nothing starts where nobody watches" {
+        requires "work is Runs and watch is Gone and not (load is Busy and target is Raised)" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForMemory" environment=#true {
+        requires "gate is Memory and watch is Watching" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsForMemoryOnAnOlderWord" environment=#true description="the setting opens what switching shut, and nothing else" {
+        requires "gate is Memory and watch is Older" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waitsShutForSwitching" environment=#true {
+        requires "gate is Switching and setting is Off" bound=#true
+        move from="Waiting" to="Kept"
+        roles "pass"
+    }
+    action "waiterEnds" environment=#true {
+        move from="Started" to="Done"
+        move from="Running" to="Done"
+        roles "world"
+    }
+}
+
+invariant "past-the-cores-only-by-a-target-that-counts" "(w is Started and work is Runs and load is Busy) => (target is Raised and watch is Watching and setting is On)"
+invariant "a-low-target-keeps-the-room" "(w is Started and work is Runs) => not (target is Low)"
+invariant "nothing-starts-while-memory-is-short" "w is Started => not (gate is Memory and watch in (Watching, Older))"
+invariant "switching-holds-where-the-setting-is-off" "w is Started => not (gate is Switching and setting is Off)"
