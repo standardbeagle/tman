@@ -11,6 +11,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A run no longer waits for the last fraction of a core.** By measure it starts when nine tenths of the cores it needs are free; memory must be free in full as before.
 - **Background work no longer keeps the cores from other runs.** A run of priority below 0 with the label `cpu-weight=follows` is told `TMAN_CPU_YIELDS=1`, to run at a small CPU weight, and what
   it uses counts as free for every run that does not yield. Linux, where `measured` is `on`. Its memory counts as before, and a run that hardly gets on for five minutes counts as any other again.
   A run that an older tman has waiting when this one is installed does not yield: nobody would tell its command.
@@ -117,6 +118,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A long line is no longer said to start all at once.** `expectedStartAt` took every waiter ahead as if it started now, so the last of 46 on 7 cores was told the start of the first, and what
+  compares machines by that time sent more runs to that line. Those ahead now start in turn, each once it fits.
 - **A waiting run's record says what it is short of, and how long it will wait.** `WaitReason` in its file under `runs/` is the sentence of its `still queued` line, saved with it each
   minute once it has waited 5 minutes; it stays on a run that gave up. `Caps.QueueTimeout` there is the queue's limit in force, where it named the 5 minutes a project's own
   bucket is waited for.

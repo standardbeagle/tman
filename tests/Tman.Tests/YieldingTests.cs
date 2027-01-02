@@ -281,7 +281,7 @@ public sealed class YieldingTests : IDisposable
     {
         var tour = Running(Tour("t", 31), 31, yields: true);
         var room = Room(Busy(31, yielding: 31), 31, tour);
-        foreach (var (w, at) in new[] { (Waiter("w", 8), (DateTime?)T0), (Waiter("big", 33), null) })
+        foreach (var (w, at) in new[] { (Waiter("w", 8), (DateTime?)T0), (Waiter("big", 40), null) })
         {
             Assert.Equal(at, Measured.StartEta(room, w, null, [tour], Box, T0));
             Assert.Equal(at, Measured.ExpectedStart(room, w, [], [tour], Box, T0));
