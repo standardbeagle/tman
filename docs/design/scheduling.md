@@ -3514,6 +3514,8 @@ costs the runs there more than it gives. That amount moves with the work, and th
 - **The target** (`CoreTarget`) starts at the machine's cores. Under 7% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
   times the cores. Over 20%, which makes a run take 1.25 times as long, and by three runs or more, it falls at once to 85% of the expected use, or of itself where more work than it allows runs already, never under
   75% of the cores, and rests for two minutes. In 30 minutes on four machines the median run lost 1 to 4% at 50 to 85% busy and 5 to 15% at 85 to 95%.
+- **Yielding work (§25) is not in the expected use it goes by.** Counted there, tours filled the target and raised it to 48 of 32 cores while other runs were
+  expected to use 26, and ten runs that came in two minutes found the difference free (2 January, 5:10 AM); the median run then stood still 30%.
 - **Under three runs there is no verdict,** and the median is one run's own trouble. Nothing grows then, and after a minute the target goes back to the
   machine's cores step by step, from above and from below. On that day the two smallest machines never had three, so this changes nothing there; what
   would is a run held against its own usual level, which is not built.

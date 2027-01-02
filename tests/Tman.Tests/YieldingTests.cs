@@ -50,6 +50,37 @@ public sealed class YieldingTests : IDisposable
         return r;
     }
 
+    /// <summary>
+    /// 2 January, 5:10 AM: tours filled a target of 48 of 32 CPUs while other runs were expected to use 26, and the next ten runs found 22 cores
+    /// at once. What yields neither raises the target nor is in the sum it is cut from; a starved one counts as any run.
+    /// </summary>
+    [Fact]
+    public void WhatYields_DoesNotRaiseTheCoreTarget()
+    {
+        double After(IReadOnlyCollection<RunRecord> live, double busy, double lost = 0.02, double from = 32)
+        {
+            var t = CoreTarget.At(from, T0);
+            for (var s = 5; s <= 120; s += 5) t.See(new LostTime.Loss(lost, 3), live, busy, 32, 1.5, T0.AddSeconds(s));
+            return t.Cores;
+        }
+        RunRecord Runs(string id, double cores) => Running(Waiter(id, cores), cores);
+        RunRecord Yields(string id, double cores) => Running(Tour(id, cores), cores, yields: true);
+        var waits = Waiter("w", 4);
+        Assert.Equal(32, After([Runs("a", 16), Yields("t", 16), waits], busy: 32));
+        Assert.Equal(48, After([Runs("a", 16), Runs("b", 16), Runs("c", 12), waits], busy: 32));   // work that is there proves the room
+        Assert.Equal(0.85 * 20, CoreTargetOf([Runs("a", 20), Yields("t", 30), waits]), 6);
+        var starved = Yields("t", 30);
+        starved.Starved = true;
+        Assert.Equal(0.85 * 32, CoreTargetOf([Runs("a", 20), starved, waits]), 6);
+
+        double CoreTargetOf(IReadOnlyCollection<RunRecord> live)
+        {
+            var t = CoreTarget.At(32, T0);
+            t.See(new LostTime.Loss(0.5, 3), live, 32, 20, 2, T0.AddSeconds(5));      // on 20 CPUs, so that no bound is in the way
+            return t.Cores;
+        }
+    }
+
     static PressureState Busy(double cores, double yielding = 0) => new()
     {
         AtUtc = T0, Busy = [new(T0.AddSeconds(-80), cores, null, yielding), new(T0, cores, null, yielding)],

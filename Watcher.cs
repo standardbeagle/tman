@@ -472,10 +472,8 @@ public sealed class Watcher : IDisposable
         }
         s.Lost = lost?.Share;
         var target = s.CoreTarget ?? s.CoreTargetSeen ?? CoreTarget.At(Host.MachineCpus, now);
-        var admitted = live.Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
         var before = target.Cores;
-        var more = target.See(lost, live.Any(r => r.AdmittedUtc is null && !r.IsFinished), CoreTarget.Expected(admitted, s.Reading?.BusyCpus ?? 0),
-            Host.MachineCpus, CoreTarget.DefaultMost, now);
+        var more = target.See(lost, live, s.Reading?.BusyCpus ?? 0, Host.MachineCpus, CoreTarget.DefaultMost, now);
         s.CoreTarget = mode == Config.Switch.On ? target : null;
         s.CoreTargetSeen = mode == Config.Switch.On ? null : target;
         if (target.Cores != before)
