@@ -85,7 +85,7 @@ public sealed class PressureState
     public bool Cpu { get; set; }
     /// <summary>It is switching instead of working, also where that keeps nothing out (<see cref="Measured.SwitchingHolds"/>) and <see cref="Cpu"/> says no.</summary>
     public bool Switching { get; set; }
-    /// <summary>The share of their time the runs here lost to other work in the last half minute (<see cref="LostTime"/>); null where nobody looks.</summary>
+    /// <summary>The share of its time the median run here stood still for want of a CPU in the last half minute (<see cref="LostTime"/>); null where nobody looks.</summary>
     public double? Lost { get; set; }
     /// <summary>Up to how many cores of expected use work starts here; null where the machine's cores are the limit.</summary>
     public CoreTarget? CoreTarget { get; set; }
@@ -436,16 +436,17 @@ public sealed class Watcher : IDisposable
             (s.Lost, s.CoreTarget, s.CoreTargetSeen) = (null, null, null);
             return was;
         }
-        s.Lost = lostTime.See(live, atSeconds, now);
+        var lost = lostTime.See(live, atSeconds, now);
+        s.Lost = lost?.Share;
         var target = s.CoreTarget ?? s.CoreTargetSeen ?? CoreTarget.At(Host.MachineCpus, now);
         var admitted = live.Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
         var before = target.Cores;
-        var more = target.See(s.Lost, live.Any(r => r.AdmittedUtc is null && !r.IsFinished), CoreTarget.Expected(admitted, s.Reading?.BusyCpus ?? 0),
+        var more = target.See(lost, live.Any(r => r.AdmittedUtc is null && !r.IsFinished), CoreTarget.Expected(admitted, s.Reading?.BusyCpus ?? 0),
             Host.MachineCpus, CoreTarget.DefaultMost, now);
         s.CoreTarget = mode == Config.Switch.On ? target : null;
         s.CoreTargetSeen = mode == Config.Switch.On ? null : target;
         if (target.Cores != before)
-            Log("cores", target.Cores > before ? "more" : "fewer", $"runs lose {(s.Lost ?? 0) * 100:0}% of their time to others", mode == Config.Switch.On, s, now,
+            Log("cores", target.Cores > before ? "more" : "fewer", $"the median of {lost?.Runs ?? 0} runs stands still for a CPU {(s.Lost ?? 0) * 100:0}% of its time", mode == Config.Switch.On, s, now,
                 more: line => (line["target"], line["was"]) = (Math.Round(target.Cores, 1), Math.Round(before, 1)));
         return more && mode == Config.Switch.On;
     }

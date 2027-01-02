@@ -11,8 +11,13 @@ namespace Tman;
 /// </remarks>
 public sealed class CoreTarget
 {
-    /// <summary>Under <see cref="CalmUnder"/> of their time lost the target may grow, over <see cref="SlowedOver"/> it falls.</summary>
-    internal const double CalmUnder = 0.15, SlowedOver = 0.35;
+    /// <summary>
+    /// Under <see cref="CalmUnder"/> of its time lost by the median run the target may grow, over <see cref="SlowedOver"/> it falls: a run that stands
+    /// still for a fifth of its time takes 1.25 times as long.
+    /// </summary>
+    internal const double CalmUnder = 0.07, SlowedOver = 0.20;
+    /// <summary>It falls only on the word of this many runs: of one or two, the median is a single run's own trouble.</summary>
+    internal const int Witnesses = 3;
     /// <summary>One step up, as a share of the machine's cores, and what is left of the use when it falls.</summary>
     internal const double StepShare = 1.0 / 16, CutTo = 0.85;
     /// <summary>The bounds, as shares of the machine's cores.</summary>
@@ -27,19 +32,19 @@ public sealed class CoreTarget
     internal static CoreTarget At(double cpus, DateTime now) => new() { Cores = cpus, StepUtc = now };
 
     /// <summary>
-    /// Moves the target after one look; true when it let more in than before. <paramref name="lost"/> is the share of their time the runs that are not
-    /// at a limit of their own waited for a CPU, on average over the last half minute; null, where nothing could be read, leaves it where it is.
+    /// Moves the target after one look; true when it let more in than before. <paramref name="lost"/> is what the median run stood still
+    /// for want of a CPU over the last half minute (<see cref="LostTime"/>); null, where nothing could be read, leaves it where it is.
     /// </summary>
-    internal bool See(double? lost, bool waiting, double expected, double cpus, double most, DateTime now)
+    internal bool See(LostTime.Loss? lost, bool waiting, double expected, double cpus, double most, DateTime now)
     {
         Cores = Math.Clamp(Cores, Least * cpus, most * cpus);
-        if (lost > SlowedOver && !(now - CutUtc < Rest))
+        if (lost is { Runs: >= Witnesses, Share: > SlowedOver } && !(now - CutUtc < Rest))
         {
             Cores = Math.Clamp(Math.Min(Cores, CutTo * expected), Least * cpus, most * cpus);
             (CutUtc, StepUtc) = (now, now);
             return false;
         }
-        if (!(lost < CalmUnder) || !waiting || now - StepUtc < StepEvery || now - CutUtc < Rest) return false;
+        if (!(lost?.Share < CalmUnder) || !waiting || now - StepUtc < StepEvery || now - CutUtc < Rest) return false;
         // room nobody has filled yet proves nothing: it grows from what is in use, not from an old target
         if (expected < Cores - 2 * StepShare * cpus) return false;
         var before = Cores;

@@ -11,8 +11,8 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
-- **Starts can follow what the runs lose to each other.** `"coreTarget": "on"` in `tuning.json` (Linux): while runs hardly wait for a CPU, more work starts than the
-  cores count; when they wait for over a third of their time, less. Off by default; `"observe"` only logs it.
+- **Starts can follow what the runs lose to each other.** `"coreTarget": "on"` in `tuning.json` (Linux): while the median run hardly stands still for want of a CPU, more
+  work starts than the cores count; when it does for over a fifth of its time, less. Off by default; `"observe"` only logs it.
 - **Much switching between threads can be left to observe.** `"switching": "observe"` in `tuning.json`: it is judged and logged to `pressure.jsonl`, and keeps nothing out. For a machine whose runs switch
   a lot inside their own CPU limits. Memory keeps closing the gate. Default: as before.
 - **A hold keeps its place in line too.** `tman hold --line-since TIME`, as `tman run` has it: a hold that waited in another machine's line first, or gave up its place there, counts its wait from then.

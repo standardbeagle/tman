@@ -6,9 +6,9 @@ public class CoreTargetTests
 {
     static readonly DateTime T0 = new(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc);
 
-    static double After(double seconds, double? lost, double expected, CoreTarget t, bool waiting = true, DateTime? from = null, double most = 1.5)
+    static double After(double seconds, double? lost, double expected, CoreTarget t, bool waiting = true, DateTime? from = null, double most = 1.5, int runs = 3)
     {
-        for (var s = 5.0; s <= seconds; s += 5) t.See(lost, waiting, expected, 32, most, (from ?? T0).AddSeconds(s));
+        for (var s = 5.0; s <= seconds; s += 5) t.See(lost is { } l ? new LostTime.Loss(l, runs) : null, waiting, expected, 32, most, (from ?? T0).AddSeconds(s));
         return t.Cores;
     }
 
@@ -19,7 +19,7 @@ public class CoreTargetTests
         Assert.Equal(36, After(30, 0.02, 34, CoreTarget.At(32, T0)));
         Assert.Equal(48, After(600, 0.02, 48, CoreTarget.At(32, T0)));
         Assert.Equal(32, After(600, 0.02, 32, CoreTarget.At(32, T0), waiting: false));
-        Assert.Equal(32, After(600, 0.25, 32, CoreTarget.At(32, T0)));
+        Assert.Equal(32, After(600, 0.15, 32, CoreTarget.At(32, T0)));
         Assert.Equal(32, After(600, null, 32, CoreTarget.At(32, T0)));
     }
 
@@ -35,6 +35,14 @@ public class CoreTargetTests
         Assert.Equal(0.85 * 36, After(5, 0.5, 36, t, from: T0.AddSeconds(125)));
         Assert.Equal(24, After(5, 0.5, 10, CoreTarget.At(44, T0)));
         Assert.Equal(30, After(5, 0.5, 60, CoreTarget.At(30, T0)));   // work over the target is no reason to raise it
+    }
+
+    [Fact]
+    public void OneOrTwoRunsThatStandStill_AreNoWordOnTheMachine()
+    {
+        Assert.Equal(44, After(60, 0.6, 40, CoreTarget.At(44, T0), runs: 2));
+        Assert.Equal(0.85 * 40, After(60, 0.6, 40, CoreTarget.At(44, T0), runs: 3));
+        Assert.Equal(34, After(15, 0.02, 32, CoreTarget.At(32, T0), runs: 1));
     }
 
     [Fact]

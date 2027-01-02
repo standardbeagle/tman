@@ -3,13 +3,18 @@ using System.Globalization;
 namespace Tman;
 
 /// <summary>
-/// What the runs here lose because other work has the CPUs (docs/design/scheduling.md §24): the share of its time in which a run had a thread
-/// ready and none of the CPUs free, from the kernel's <c>cpu.pressure</c> of the groups its processes sit in. A run held at a limit of its own
-/// (<c>cpu.stat</c>, nr_throttled) is left out: it waits for its limit, not for the others. The machine's own run queue cannot tell the two apart.
+/// What the runs here lose because other work has the CPUs (docs/design/scheduling.md §24): the share of its time in which a run had threads ready and
+/// none of them running, from the kernel's <c>cpu.pressure</c> ("full") of the groups its processes sit in. The median over the runs, each counted
+/// once: a run with far more threads than cores waits on any busy machine, and is no witness for the others (build3, 2027-01-01: two browsers
+/// of 2.4 cores each read as a machine that lost 60%, while the other runs lost 3 to 15%). A run held at a limit of its own (<c>cpu.stat</c>,
+/// nr_throttled) is left out.
 /// </summary>
 public sealed class LostTime
 {
-    /// <summary>One look at a group: time some thread of it waited, time it worked, and how many of its periods ended at its limit.</summary>
+    /// <summary>The median share lost, and of how many runs.</summary>
+    internal readonly record struct Loss(double Share, int Runs);
+
+    /// <summary>One look at a run: time it stood still for want of a CPU, time it worked, and how many of its periods ended at its limit.</summary>
     internal readonly record struct Count(long WaitedUsec, long UsedUsec, long Periods, long Throttled);
 
     /// <summary>From this share of its periods on, a run is at a limit of its own.</summary>
@@ -25,10 +30,10 @@ public sealed class LostTime
     DateTime _found;
 
     /// <summary>
-    /// Takes one look and says the share lost over the last half minute, each run weighted by the cores it used; 0 where no run is at work, null
-    /// until there are two looks to compare.
+    /// Takes one look and says what the median run lost over the last half minute; nothing lost by no runs where none is at work, null until there
+    /// are two looks to compare.
     /// </summary>
-    internal double? See(IEnumerable<RunRecord> live, double atSeconds, DateTime now)
+    internal Loss? See(IEnumerable<RunRecord> live, double atSeconds, DateTime now)
     {
         var runs = live.Where(r => r.AdmittedUtc is not null && !r.IsFinished && !r.Hold && r.ParentId is null && r.Pid > 0).ToList();
         if (now - _found >= FindEvery || runs.Any(r => !_groups.ContainsKey(r.Id)))
@@ -36,29 +41,38 @@ public sealed class LostTime
             _groups = Pause.GroupsOf(runs);
             _found = now;
         }
-        return Add(atSeconds, _groups.Values.SelectMany(g => g).Distinct(StringComparer.Ordinal)
-            .Select(g => (g, Read(g))).Where(x => x.Item2 is not null).ToDictionary(x => x.g, x => x.Item2!.Value, StringComparer.Ordinal));
+        var counts = new Dictionary<string, Count>(StringComparer.Ordinal);
+        foreach (var r in runs)
+            if (_groups.GetValueOrDefault(r.Id) is { } groups && Main(groups) is { } count) counts[r.Id] = count;
+        return Add(atSeconds, counts);
     }
 
-    internal double? Add(double atSeconds, Dictionary<string, Count> counts)
+    /// <summary>A run that sits in several groups is judged by the one that worked most.</summary>
+    static Count? Main(IEnumerable<string> groups) =>
+        groups.Select(Read).Where(c => c is not null).OrderByDescending(c => c!.Value.UsedUsec).FirstOrDefault();
+
+    internal Loss? Add(double atSeconds, Dictionary<string, Count> counts)
     {
         _looks.Enqueue((atSeconds, counts));
         while (_looks.Count > 2 && atSeconds - _looks.ElementAt(1).At >= Window.TotalSeconds) _looks.Dequeue();
         return _looks.Count < 2 ? null : Share(_looks.Peek(), _looks.Last());
     }
 
-    static double Share((double At, Dictionary<string, Count> Counts) from, (double At, Dictionary<string, Count> Counts) to)
+    static Loss Share((double At, Dictionary<string, Count> Counts) from, (double At, Dictionary<string, Count> Counts) to)
     {
-        double lost = 0, used = 0;
+        var lost = new List<double>();
         var usec = (to.At - from.At) * 1e6;
-        foreach (var (group, b) in to.Counts)
+        foreach (var (run, b) in to.Counts)
         {
-            if (usec <= 0 || !from.Counts.TryGetValue(group, out var a)) continue;
+            if (usec <= 0 || !from.Counts.TryGetValue(run, out var a)) continue;
             var (cores, periods) = ((b.UsedUsec - a.UsedUsec) / usec, b.Periods - a.Periods);
             if (cores < AtWork || periods > 0 && b.Throttled - a.Throttled >= AtItsLimit * periods) continue;
-            (lost, used) = (lost + cores * Math.Clamp((b.WaitedUsec - a.WaitedUsec) / usec, 0, 1), used + cores);
+            lost.Add(Math.Clamp((b.WaitedUsec - a.WaitedUsec) / usec, 0, 1));
         }
-        return used > 0 ? lost / used : 0;
+        if (lost.Count == 0) return new Loss(0, 0);
+        lost.Sort();
+        var mid = lost.Count / 2;
+        return new Loss(lost.Count % 2 == 1 ? lost[mid] : (lost[mid - 1] + lost[mid]) / 2, lost.Count);
     }
 
     static Count? Read(string group)
@@ -72,7 +86,7 @@ public sealed class LostTime
     {
         long Of(string name) => stat.Split('\n').Select(l => l.Split(' ')).FirstOrDefault(w => w.Length == 2 && w[0] == name) is { } w
             ? long.Parse(w[1], CultureInfo.InvariantCulture) : 0;
-        var some = pressure.Split('\n').FirstOrDefault(l => l.StartsWith("some ", StringComparison.Ordinal)) ?? throw new FormatException("no pressure");
-        return new Count(long.Parse(some[(some.LastIndexOf('=') + 1)..], CultureInfo.InvariantCulture), Of("usage_usec"), Of("nr_periods"), Of("nr_throttled"));
+        var full = pressure.Split('\n').FirstOrDefault(l => l.StartsWith("full ", StringComparison.Ordinal)) ?? throw new FormatException("no pressure");
+        return new Count(long.Parse(full[(full.LastIndexOf('=') + 1)..], CultureInfo.InvariantCulture), Of("usage_usec"), Of("nr_periods"), Of("nr_throttled"));
     }
 }

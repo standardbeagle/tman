@@ -146,11 +146,11 @@ static class FleetSim
     }
 
     /// <summary>
-    /// The share of its time a run loses where the work on a machine wants <paramref name="wanted"/> of its cores (1 = all of them). Fitted to
-    /// 2027-01-01, 24 minutes of four machines every 10 s: 2% lost at 50-70% busy, 7-10% at 70-85%, 20-26% at 85-95%. Over 1 the cores are
-    /// shared out. It is the time some thread of a run waited, so work of many threads loses less than this: the slowdown is the worst case.
+    /// The share of its time a run stands still where the work on a machine wants <paramref name="wanted"/> of its cores (1 = all of them). Fitted to
+    /// 2027-01-01, 30 minutes of four machines every 10 s, the median run's <c>cpu.pressure</c> "full": 1 to 4% at 50-85% busy, 5 to 15% at 85-95%.
+    /// Over 1 the cores are shared out.
     /// </summary>
-    internal static double Lost(double wanted) => wanted <= 1 ? 0.25 * Math.Pow(wanted, 5) : 1 - 0.75 / wanted;
+    internal static double Lost(double wanted) => wanted <= 1 ? 0.12 * Math.Pow(wanted, 5) : 1 - 0.88 / wanted;
 
     public sealed record Score(string Setting, string Work, int Small, double SmallP50, double SmallP90, double SmallMax, double SmallHours,
         int Big, double BigP50, double BigP90, double BigMax, double BigHours, int Promises, int Kept, double WorstLateMin,
@@ -792,7 +792,7 @@ static class FleetSim
             {
                 var expected = admitted.Sum(a => byId[a.Id].R.Hold ? Wants(byId[a.Id]) : Math.Max(Wants(byId[a.Id]), Tman.Measured.CandidateCost(a, Admission.CostOf(a)).Cores));
                 side.Target ??= CoreTarget.At(queue.Cores, now);
-                side.Target.See(side.LostNow, waiting: true, expected, queue.Cores, s.Target, now);
+                side.Target.See(new LostTime.Loss(side.LostNow, admitted.Count(a => !a.Hold)), waiting: true, expected, queue.Cores, s.Target, now);
                 freeCores = CoreTarget.Free(freeCores, side.Target.Cores - queue.Cores, queue.Cores, expected);
             }
             // a run that was promised nothing and waited past backfill-until is owed the first start there is: nothing starves

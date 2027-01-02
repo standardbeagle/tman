@@ -3508,12 +3508,12 @@ bringing a checkout to another machine takes 8 s, and the closings are those tha
 Too much memory in use ends work. Too much work for the cores only makes it slower, so there is no limit to keep, only an amount past which a start
 costs the runs there more than it gives. That amount moves with the work, and the machine can measure it.
 
-- **The measure** is the share of its time a run had a thread ready and no CPU free (`cpu.pressure` of its groups, `some`), weighted by cores used
-  (`LostTime`). Runs at a CPU limit of their own are left out. On 1 January a machine was shut for 54 minutes at 10 to 15 free cores, for switching between
-  threads that three runs at their own limits caused.
-- **The target** (`CoreTarget`) starts at the machine's cores. Under 15% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
-  times the cores. Over 35% it falls at once to 85% of the expected use, never under 75% of the cores, and rests for two minutes. In 24 minutes on four
-  machines runs lost 1 to 6% at 50 to 70% busy and 20 to 36% at 85 to 95%.
+- **The measure** is the share of its time a run had threads ready and none running (`cpu.pressure` of its groups, `full`): the median over the runs, each
+  counted once (`LostTime`). Runs at a CPU limit of their own in half their periods are left out. The first measure, `some` weighted by cores, let two
+  browsers with far more threads than cores speak for a machine: 60% lost, where the other runs stood still for 3 to 15% (1 January, 7:40 PM).
+- **The target** (`CoreTarget`) starts at the machine's cores. Under 7% lost and with somebody waiting it grows by a sixteenth every 15 seconds, up to 1.5
+  times the cores. Over 20%, which makes a run take 1.25 times as long, and by three runs or more, it falls at once to 85% of the expected use, never under
+  75% of the cores, and rests for two minutes. In 30 minutes on four machines the median run lost 1 to 4% at 50 to 85% busy and 5 to 15% at 85 to 95%.
 - **Compared with the expected use,** never with the cores in use: those cannot pass the machine's, so a higher target would limit nothing.
 - **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
   it does not go to and fro. The model `core-target.kdl` holds the rest, also for the two steps that are not built: less weight for background runs, and
