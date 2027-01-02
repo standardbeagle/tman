@@ -52,7 +52,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `take-back-ask.kdl` | the first step of that, built and off: a run asked for its room gets it again, also when nobody who knows of it watches any more; its wait is no stall; it is not asked again at once; its room is not offered to the line before it holds it again. check and TLC only: `TakeBackTests.cs`. Variants in `take-back-ask-unprotected.sh` |
 | `take-back-stop.kdl` | the steps inside one run's tman when it is stopped to give its room back and starts again later: a kill, the command's own end and the end of tman in between. Built and off (scheduling.md §20). check and TLC only: `StopOrderTests.cs`, and `race-stop-goes-on.kdl` below for what others see. Variants in `take-back-stop-unprotected.sh` |
 | `take-back-pause.kdl` | a run held still by the kernel's freezer, its mark, and everyone who may end the hold: the watcher, the run's own tman, a sweep. No run that is over stays held, none is held unmarked, none holds a lock others wait for. Built and off (scheduling.md §23). check and TLC only: `PauseTests.cs`. Variants in `take-back-pause-unprotected.sh` |
-| `core-target.kdl` | how much work starts where runs slow each other: the target falls and grows again, short runs still start under overload, a background run weighs less, stands still and goes on, a watcher dies, an older program watches, there are too few runs to judge by. Nobody waits for a run that stands still, and nobody waits for ever. Only the target is built, off by default (scheduling.md §24); weight and standing still are not. check and TLC; `core-target-unprotected.sh` takes each of seven protections away |
+| `core-target.kdl` | what a start makes of the core target the watcher wrote (`"coreTarget": "on"`, off by default, scheduling.md §24): over the cores, a step over, under them, or in a word nobody vouches for any more; an older program in the watch; memory short. Nobody waits for ever, also under a target that stays low. Driven: see "The core target" below. `core-target-unprotected.sh` takes each of eight protections away |
 | `fleet-line.kdl` | one line for all machines, each machine still deciding its own starts, and a hub that may go away: a run is given to one machine at a time and waits in one line only, and a large run past its time has one machine kept for it, never two. Design of scheduling.md §23.2; tman has `--line-since` of it, the line itself is not built. check and TLC only. Variants in `fleet-line-unprotected.sh` |
 | `capped-limits.kdl` | the time limits of a run started at fewer cores: as much longer as it is slower, also after it was stopped and started again; a run that says it takes no fewer cores is never capped. check and TLC only: `CappedLimitsTests.cs`. Its variants are in the file |
 | `pass-cutoff.kdl` | a waiter past `backfill-until` is passed by runs that end first only until its cutoff (projected start plus the slip budget); after it, once its way is clear it stays clear, however far earlier passers overran. tman records this rule and does not act on it (scheduling.md §17.1). check and TLC only: `PassLimitTests.cs` |
@@ -214,9 +214,22 @@ from `statewalk check`, and `statewalk contract`), never written by hand; the ad
 when a page is not what its model generates. After a model change: `sh tests/Statewalk/models/state-docs.sh`. Today it covers
 `cpu-cap.kdl`; add a model to its `models` list to give it a page.
 
+### The core target
+
+`core-target.kdl` is driven in the `races-outcome` tier, each transition once. Every kind of decision a pass makes is an action of its own, so that is every
+kind of pass. Two runs share q: one works and books nearly half of the machine's cores, the other asks for more than is left.
+
+- **Driven:** the start or the wait of a real run, by a real pass (`tman _arbitrate q`), and what `tman queue --json` says of the gate and the free cores. The
+  driver stands in for the watcher, the tuner and the host's use, as for the admission models: `pressure.json`, `tuning.json` and the seam `host.usage`. As an older
+  program it writes no target, and a gate that is shut for switching between threads.
+- **Not driven:** how the watcher comes to its word, since the CLI cannot make a machine slow. When the target moves is `CoreTargetTests`, what the runs lose
+  `LostTimeTests`, when a program gives the watch up `WatchTurnTests`. In the model these are steps of the world, which the driver writes.
+
+All figures are shares of the machine's own cores, so the scenarios are the same on any machine of four cores or more.
+
 #### `host.usage`
 
-The admission models' seam (`Seams.ReplayHostUsage`, compiled only under `TMAN_STATEWALK_SEAMS`, like the pause points):
+The seam of the admission models and the core target's (`Seams.ReplayHostUsage`, compiled only under `TMAN_STATEWALK_SEAMS`, like the pause points):
 `host.usage` in `TMAN_SEAMS_DIR` holds `<busy cores> <memory in use, MB>`, and `Admission.MeasureHost` answers with it.
 
 ## The driver

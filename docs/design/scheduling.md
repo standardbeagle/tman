@@ -3518,9 +3518,12 @@ costs the runs there more than it gives. That amount moves with the work, and th
   machine's cores step by step, from above and from below. On that day the two smallest machines never had three, so this changes nothing there; what
   would is a run held against its own usual level, which is not built.
 - **Compared with the expected use,** never with the cores in use: those cannot pass the machine's, so a higher target would limit nothing.
+- **For starts by the measured room only.** What fits the bookings starts as ever, under a low target too, so a target that stays low shuts nobody
+  out for good: once the work that runs has ended, the next run starts by the bookings. Where the watcher's last word is old, nothing starts past the bookings at all.
 - **What must hold:** it never makes a start wait that had room before, unless runs are slowed (`CoreTarget.Free`); a target nobody has filled does not grow;
-  it does not go to and fro. The model `core-target.kdl` holds the rest, also for the two steps that are not built: less weight for background runs, and
-  standing still for five minutes at most.
+  it does not go to and fro. What a start makes of the target is the model `core-target.kdl`, driven against the real program.
+- **Not built,** and in no model: less CPU weight for background runs under overload, a background run that stands still for five minutes at most, and short runs
+  that start one at a time meanwhile.
 
 With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before.
 

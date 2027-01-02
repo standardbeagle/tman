@@ -114,14 +114,16 @@ sealed partial class TmanDriver
 
     async Task<string> LogOf(Launched l) => File.Exists(l.Log) ? (await File.ReadAllTextAsync(l.Log)).Trim() : "";
 
+    /// <summary>The machine's CPUs, as tman counts them (Host.MachineCpus).</summary>
+    static int MachineCpus() => File.ReadLines("/proc/stat").Count(line => line.Length > 3 && line.StartsWith("cpu", StringComparison.Ordinal) && char.IsDigit(line[3]));
+
     /// <summary>
     /// The work's history as tman files it: History.KeyFor (repo|family|shape|&lt;cpus&gt;c) in History.FileOf's file. Peaks and
     /// cores are the replayed host's; the order is kept, since a prediction reads the latest run's peak too.
     /// </summary>
     async Task SeedHistoryAsync(string work, JsonArray entries)
     {
-        var cpus = File.ReadLines("/proc/stat").Count(line => line.Length > 3 && line.StartsWith("cpu", StringComparison.Ordinal) && char.IsDigit(line[3]));
-        var hostClass = $"{cpus}c";
+        var hostClass = $"{MachineCpus()}c";
         var key = $"sw|{work}|{work}|{hostClass}";
         static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..16].ToLowerInvariant();
         var dir = Path.Combine(_home, "history");
