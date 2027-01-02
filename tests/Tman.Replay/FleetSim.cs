@@ -241,7 +241,11 @@ static class FleetSim
             Admission.PassBeside = group.Key.Item1; Admission.UnknownTakesItsAge = group.Key.Item2 != "old"; Admission.JobHoldsEnd = !group.Key.Item2.Contains("runs");
             Admission.AgainAtLeast = TimeSpan.FromMinutes(group.Key.Item2.Contains("10") ? 10 : 2);
             Parallel.ForEach(group, new ParallelOptions { MaxDegreeOfParallelism = jobs }, i =>
-                scores[i] = Play(machines, plays[i].s, plays[i].w, from, to));
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                scores[i] = Play(machines, plays[i].s, plays[i].w, from, to);
+                Console.Error.WriteLine($"played {plays[i].w} {plays[i].s.Name} in {clock.Elapsed.TotalSeconds:0} s");
+            });
         }
         if (json) { foreach (var s in scores) Console.WriteLine(JsonSerializer.Serialize(s, new JsonSerializerOptions { IncludeFields = true })); return 0; }
         var shaken = works.Where(w => w.StartsWith("shake", StringComparison.Ordinal)).ToHashSet();
@@ -544,6 +548,7 @@ static class FleetSim
         var priority = s.CiHeadStart > TimeSpan.Zero ? new QueuePriority("ci", s.CiHeadStart) : null;
         using var pass = Admission.UsePassPriority(priority);
         DateTime now = default;
+        var changed = false;
         t_now = default;
         while (events.TryDequeue(out var e, out var key) && key.At <= horizon)
         {
@@ -564,9 +569,12 @@ static class FleetSim
                 }
             }
             t_now = now = key.At;
+            // a planned end that no longer counts changes nothing, so no machine looks at its line for it
+            var stale = e.Kind == Kind.End && s.Crowd && e.Side != e.Job!.Plan;
+            changed |= !stale;
             switch (e.Kind)
             {
-                case Kind.End when s.Crowd && e.Side != e.Job!.Plan: break;   // its speed changed since
+                case Kind.End when stale: break;
                 case Kind.End:
                     if (s.Crowd && e.Job!.Real && e.Job.Arrives >= from && !e.Job.Running)
                     {
@@ -586,7 +594,8 @@ static class FleetSim
                     Arrive(e.Job!);
                     break;
             }
-            if (events.TryPeek(out _, out var upcoming) && upcoming.At == now) continue;
+            if (events.TryPeek(out _, out var upcoming) && upcoming.At == now || !changed) continue;
+            changed = false;
             for (var i = 0; i < sides.Count; i++)
             {
                 var side = sides[i];
