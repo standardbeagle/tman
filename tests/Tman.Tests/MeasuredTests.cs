@@ -65,6 +65,51 @@ public sealed class MeasuredTests : IDisposable
         Assert.Equal(plain, Room(seen).FreeCores);
     }
 
+    static readonly HashSet<string> Mine = ["mine"];
+    static RunRecord Labelled(string id, double cores, params (string Key, string Value)[] labels)
+    {
+        var r = Waiter(id, cores, 100);
+        r.Labels = new(labels.ToDictionary(l => l.Key, l => l.Value));
+        return r;
+    }
+    static RunRecord AgentsRun(string id, double cores, string repo = "mine") => Labelled(id, cores, ("by", "agent"), ("repo", repo), ("kind", "e2e"));
+
+    [Fact]
+    public void WhatATargetAddsToTheCores_IsOnlyForWorkThatCanGiveWay()
+    {
+        var p = Calm();
+        p.CoreTarget = CoreTarget.At(Host.MachineCpus + 4, T0);
+        var (room, plain) = (Room(p), Room(Calm()));
+        Assert.Equal((plain.FreeCores + 4, plain.LastingCores + 4), (room.FreeCores, room.LastingCores));
+        Assert.Same(room, room.For(AgentsRun("a", 1), Mine));
+        var (service, slot) = (AgentsRun("s", 1), AgentsRun("k", 1));
+        (service.Service, slot.AdmittedSlots) = (true, 1);
+        foreach (var r in new[] { AgentsRun("o", 1, "other"), Labelled("u", 1, ("repo", "mine"), ("kind", "test")), Labelled("c", 1, ("by", "ci"), ("repo", "mine")), service, slot })
+        {
+            var own = room.For(r, Mine);
+            Assert.Equal((plain.FreeCores, plain.LastingCores, plain.FreeMemMb), (own.FreeCores, own.LastingCores, own.FreeMemMb));
+        }
+        // a machine that lists no repository has nobody it could make give way
+        Assert.Equal(plain.FreeCores, room.For(AgentsRun("a", 1), new HashSet<string>()).FreeCores);
+        // a target under the cores is for everybody, and so is none
+        p.CoreTarget = CoreTarget.At(Host.MachineCpus - 3, T0);
+        Assert.Equal(plain.FreeCores - 3, Room(p).For(AgentsRun("o", 1, "other"), Mine).FreeCores);
+    }
+
+    [Fact]
+    public void ARunThatCannotGiveWay_IsExpectedOnlyOnTheMachinesOwnCores()
+    {
+        File.WriteAllText(Path.Combine(_home.Path, "tman.kdl"), "scheduler { take-back-repos \"mine\" }\n");
+        var p = Calm();
+        p.CoreTarget = CoreTarget.At(Host.MachineCpus + 4, T0);
+        var room = Room(p);
+        var asks = Room(Calm()).FreeCores + 2;
+        DateTime? Eta(RunRecord r) => Measured.StartEta(room, r, null, [], Box with { Cores = 100 }, T0);
+        DateTime? Expected(RunRecord r) => Measured.ExpectedStart(room, r, [], [], Box with { Cores = 100 }, T0);
+        Assert.Equal((T0, T0), (Eta(AgentsRun("a", asks)), Expected(AgentsRun("a", asks))));
+        Assert.Equal((null, null), (Eta(AgentsRun("o", asks, "other")), Expected(AgentsRun("o", asks, "other"))));
+    }
+
     static Measured.Room Room(PressureState p, params RunRecord[] admitted) => Measured.RoomOf(Box, admitted, p, new Host.Usage(4, 6000), 0.05, T0);
 
     [Fact]

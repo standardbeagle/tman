@@ -661,7 +661,7 @@ public static class Arbiter
                 room ??= measuredMode == Config.Switch.Off ? null : r0;
                 // by the cores that last, as any start past the bookings (A9)
                 var past = !Admission.CoresFit(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective);
-                if (r0.Fits(real, past) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective)
+                if (r0.For(w).Fits(real, past) && Admission.SlotsFit(cost, admitted.Sum(a => a.AdmittedSlots ?? 0), effective)
                     && Admission.MachineMemFits(cost, Admission.Booked.Of(admitted.Select(Admission.ChargeOf)), effective))
                 {
                     forced = true;

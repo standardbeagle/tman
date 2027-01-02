@@ -22,6 +22,9 @@ sealed partial class TmanDriver
     /// <summary>What the working run is known to use, cores: too little to matter beside the rest.</summary>
     const double WorkUses = 0.1;
 
+    /// <summary>What a run has to be for a target above the cores to let it in: an agent's, of a repository the machine lists.</summary>
+    static readonly string[] GivesWay = ["--label", "by=agent", "--label", "repo=mine", "--label", "kind=test"];
+
     bool _coreTarget;
     string _setting = "On", _watch = "Watching", _aim = "AtCores", _gate = "Open", _load = "Quiet";
     DateTime _gateSinceUtc;
@@ -38,7 +41,7 @@ sealed partial class TmanDriver
         await File.WriteAllTextAsync(Path.Combine(_home, "tman.kdl"),
             $"queue \"q\" {{ cores {Units(4)}; mem \"4g\"; }}\n" +
             // at fewer cores than it asks for the waiter would start anywhere: cpu-cap.kdl's
-            "scheduler { measured \"on\"; pressure \"on\"; floor \"on\"; cpu-capped \"off\" }\n");
+            "scheduler { measured \"on\"; pressure \"on\"; floor \"on\"; cpu-capped \"off\"; take-back-repos \"mine\" }\n");
         WriteSetting();
         WriteWord();
         await SeedHistoryAsync("work", [.. Enumerable.Range(0, 3).Select(_ => (JsonNode)new JsonObject
@@ -141,7 +144,7 @@ sealed partial class TmanDriver
                 var (gate, watch) = (_gate, _watch);
                 (_gate, _watch, _gateSinceUtc) = ("Memory", "Watching", DateTime.UtcNow);
                 WriteWord();
-                var bad = await JoinAsync(inst, ["--cores", Units(WaiterAsks), "--mem", "64m", "--name", inst]);
+                var bad = await JoinAsync(inst, ["--cores", Units(WaiterAsks), "--mem", "64m", "--name", inst, .. GivesWay]);
                 (_gate, _watch) = (gate, watch);
                 WriteWord();
                 return bad ?? Reply.Done();

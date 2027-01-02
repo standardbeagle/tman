@@ -153,6 +153,12 @@ static class TakeBack
     internal static bool IsAgentsOf(RunRecord r, IEnumerable<string> repos) =>
         !r.Hold && Label(r, "by") == "agent" && Label(r, "repo") is { } repo && repos.Contains(repo);
 
+    /// <summary>
+    /// Whether a run may start into what a <see cref="CoreTarget"/> above the machine's cores adds: an agent's run of a listed repository. Never a
+    /// service, and never one that takes a counted slot: others wait for that, so it must not be slowed by a full machine.
+    /// </summary>
+    internal static bool StartsPastTheCores(RunRecord r, IReadOnlySet<string>? repos) => repos is not null && !r.Service && !KeepsASlot(r) && IsAgentsOf(r, repos);
+
     /// <summary>The kinds of that work that can be held still, asked or stopped.</summary>
     internal static bool GivesWay(RunRecord r, IEnumerable<string> repos) => Label(r, "kind") is "test" or "ci" or "build" or "lint" && IsAgentsOf(r, repos);
 

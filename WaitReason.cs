@@ -33,7 +33,7 @@ internal static class WaitReason
             if (room.Closed is { } closed) reasons.Add($"and nothing starts past the bookings now: {closed}");
             else
             {
-                reasons = Short(q, Measured.CandidateCost(r, cost), room, surface, now);
+                reasons = Short(q, Measured.CandidateCost(r, cost), room?.For(r), surface, now);
                 // and it has to fit the machine both surfaces share, whose memory this room does not show (LineView.FreeOnTheMachine, A10)
                 if (MachineMemory.BlockUnbooked(cost, q.Machine, 0) is { } machine) reasons.Add(machine);
             }

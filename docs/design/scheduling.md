@@ -3525,7 +3525,7 @@ costs the runs there more than it gives. That amount moves with the work, and th
 - **Not built,** and in no model: less CPU weight for background runs under overload, a background run that stands still for five minutes at most, and short runs
   that start one at a time meanwhile.
 
-With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before.
+With `"coreTarget": "on"` the judgement on thread switching keeps nothing out any more. Memory is judged as before. What a target above the cores adds is there only for work that can be made to give way again: an agent's run of a repository in `take-back-repos`, no service and none that takes a counted slot. Every other run starts by the cores the machine has.
 
 ## Appendix A. Evidence index
 

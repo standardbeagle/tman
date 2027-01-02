@@ -1070,7 +1070,8 @@ Every run reads that itself, so it also holds while an older tman watches the ma
 `"coreTarget": "on"` there (Linux, with `real-use`) lets the cores up to which work starts follow how long the median run stands still for want of a CPU, read
 from the kernel's `cpu.pressure`. Under 7% of its time and with somebody waiting, the target grows by a sixteenth of the machine's cores every 15 seconds, to one and a half times
 the cores at most; over 20%, by three runs or more, it falls at once to 85% of the expected use, and does not grow for two minutes. With fewer than three runs to judge by for
-a minute it goes back to the machine's cores. A run at a CPU limit of its own does not count. Memory is
+a minute it goes back to the machine's cores. A run at a CPU limit of its own does not count. What a target above
+the cores adds is only for an agent's run of a repository in `take-back-repos` that takes no counted slot; every other run starts by the machine's own cores. Memory is
 judged as before. `"observe"` only moves and logs it (`"gate":"cores"` in `pressure.jsonl`).
 `tman predict --errors [--since 7d] [--json]` says how far predictions were from what runs used: peak over predicted memory and
 duration over predicted duration (p50, p90, the share that outgrew the prediction), overall, by source, and the keys furthest off. With `--projection` it also judges the projections backfill relied on: a run
