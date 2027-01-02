@@ -64,7 +64,7 @@ public class WaitReasonTests
         var me = Waiter("me", 1, 4096);
         var service = Run("server", 0.5, 12 * 1024);
         service.Service = true;
-        Assert.Equal("short of memory: needs 4.0GB, none free of 24.0GB; server (server) holds the most, 12.0GB, with no predicted end",
+        Assert.Equal("short of memory: needs 4.0GB, none free of 24.0GB, 26.9GB taken; server (server) holds the most, 12.0GB, with no predicted end",
             Why(Snap(5, -3000, [Run("wide", 4, 512, 22), service], me), me, Beside(8, 0)));
     }
 

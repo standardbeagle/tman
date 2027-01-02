@@ -628,6 +628,12 @@ public sealed class RunRecord
     public Arbiter.WaitNote? Waiting { get; set; }
 
     /// <summary>
+    /// What the waiter last said it is short of, with the numbers of then (<see cref="Tman.WaitReason"/>): it writes it itself with each minute's "still queued"
+    /// line, once that line gives a reason. It stays on a run that gave up; null once admitted.
+    /// </summary>
+    public string? WaitReason { get; set; }
+
+    /// <summary>
     /// What a newer tman wrote on this record and this one has no name for, written back as it was read: a record is rewritten by whichever
     /// tman passes the line, sweeps or hands a hold over, and the older of two on one store would otherwise take the newer one's fields off it.
     /// </summary>

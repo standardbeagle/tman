@@ -117,6 +117,10 @@ below 1.0, behavior changes land in minor releases.
 
 ### Fixed
 
+- **A waiting run's record says what it is short of, and how long it will wait.** `WaitReason` in its file under `runs/` is the sentence of its `still queued` line, saved with it each
+  minute once it has waited 5 minutes; it stays on a run that gave up. `Caps.QueueTimeout` there is the queue's limit in force, where it named the 5 minutes a project's own
+  bucket is waited for.
+- **"Short of memory" says how much is taken when that is more than there is:** `none free of 24.6GB, 30.6GB taken`.
 - **A run at the head of the line no longer keeps others waiting for room that is not there for it.** With a core target above the cores, an agent's run behind a hold or a service saw the larger room, took the
   one ahead for about to start and waited, while that one waited too. Each run is now judged by its own room, also where a run starts at fewer cores.
 - **One run with many threads in a small CPU limit no longer keeps a machine closed.** Such a run switches between its threads all the time and slows only itself. `pressure` closed for it above 70%
