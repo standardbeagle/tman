@@ -66,27 +66,39 @@ sealed partial class TmanDriver
     void WriteWord()
     {
         var at = DateTime.UtcNow - (_watch == "Gone" ? TimeSpan.FromMinutes(5) : TimeSpan.Zero);
-        static JsonNode Time(DateTime t) => t.ToString("o", CultureInfo.InvariantCulture);
-        static JsonObject Open() => new() { ["state"] = "Open", ["enforced"] = true, ["mayTry"] = false, ["allow"] = 0 };
-        var word = new JsonObject
-        {
-            ["atUtc"] = Time(at), ["memory"] = _gate == "Memory", ["cpu"] = _gate == "Switching",
-            ["pressure"] = _gate == "Open" ? Open() : new JsonObject
-            {
-                ["state"] = "Closed", ["enforced"] = true, ["mayTry"] = _gate == "Switching", ["allow"] = 0,
-                ["why"] = _gate == "Memory" ? "jobs here are waiting on memory" : "this machine is switching between threads more than it works",
-                ["sinceUtc"] = Time(_gateSinceUtc), ["stepUtc"] = Time(_gateSinceUtc),
-            },
-            ["floor"] = Open(),
-            // as busy for long enough as it is now: a start past the booked cores goes by what was free on average of late
-            ["busy"] = new JsonArray([.. new[] { 90, 45, 0 }.Select(ago => (JsonNode)new JsonObject { ["atUtc"] = Time(at.AddSeconds(-ago)), ["cores"] = BusyCores })]),
-            ["holds"] = new JsonArray(),
-        };
+        var word = Word(at, _gate, _gateSinceUtc, BusyCores);
         if (_watch != "Older" && _setting == "On")
             word["coreTarget"] = new JsonObject
             {
                 ["cores"] = TargetCores, ["stepUtc"] = Time(at), ["judgedUtc"] = Time(at), ["cutUtc"] = _aim == "Low" ? Time(at) : null,
             };
+        SaveWord(word);
+    }
+
+    static JsonNode Time(DateTime t) => t.ToString("o", CultureInfo.InvariantCulture);
+
+    /// <summary>A watcher's word of <paramref name="at"/>: this gate, and this many cores busy, of them <paramref name="yielding"/> by runs that yield.</summary>
+    static JsonObject Word(DateTime at, string gate, DateTime gateSinceUtc, double busy, double? yielding = null)
+    {
+        static JsonObject Open() => new() { ["state"] = "Open", ["enforced"] = true, ["mayTry"] = false, ["allow"] = 0 };
+        return new JsonObject
+        {
+            ["atUtc"] = Time(at), ["memory"] = gate == "Memory", ["cpu"] = gate == "Switching",
+            ["pressure"] = gate == "Open" ? Open() : new JsonObject
+            {
+                ["state"] = "Closed", ["enforced"] = true, ["mayTry"] = gate == "Switching", ["allow"] = 0,
+                ["why"] = gate == "Memory" ? "jobs here are waiting on memory" : "this machine is switching between threads more than it works",
+                ["sinceUtc"] = Time(gateSinceUtc), ["stepUtc"] = Time(gateSinceUtc),
+            },
+            ["floor"] = Open(),
+            // as busy for long enough as it is now: a start past the booked cores goes by what was free on average of late
+            ["busy"] = new JsonArray([.. new[] { 90, 45, 0 }.Select(ago => (JsonNode)new JsonObject { ["atUtc"] = Time(at.AddSeconds(-ago)), ["cores"] = busy, ["yielding"] = yielding })]),
+            ["holds"] = new JsonArray(),
+        };
+    }
+
+    void SaveWord(JsonObject word)
+    {
         var path = Path.Combine(_home, "pressure.json");
         File.WriteAllText(path + ".tmp", word.ToJsonString());
         File.Move(path + ".tmp", path, overwrite: true);
