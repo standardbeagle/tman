@@ -6,7 +6,8 @@
 // or that holds a counted slot never stands still, nobody stands still for good, the target does not go up straight after it fell,
 // and a watcher that dies leaves the target at the machine's cores and nobody standing still.
 //
-// Load may stay "Over" for good: it can be work that is not tman's. core-target-unprotected.sh takes each protection out; every variant must fail.
+// Load may stay "Over" for good: it can be work that is not tman's. It moves only until the background run has ended, and the watcher is replaced
+// once, so a wait that never ends here is a deadlock. core-target-unprotected.sh takes each protection out; every variant must fail.
 // check and TLC only: the CLI cannot make a machine slow (CoreTargetTests).
 model "tman-core-target"
 fixture "none"
@@ -20,10 +21,10 @@ machine "Load" {
     state "Full" terminal=#true observe="they lose some: neither grow nor cut"
     state "Over" terminal=#true observe="they lose much, for half a minute or more"
     instance "load"
-    action "fills" environment=#true { move from="Calm" to="Full"; roles "work" }
-    action "overloads" environment=#true { move from="Full" to="Over"; roles "work" }
-    action "eases" environment=#true { move from="Over" to="Full"; roles "work" }
-    action "calms" environment=#true { move from="Full" to="Calm"; roles "work" }
+    action "fills" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Calm" to="Full"; roles "work" }
+    action "overloads" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Full" to="Over"; roles "work" }
+    action "eases" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Over" to="Full"; roles "work" }
+    action "calms" environment=#true { requires "background in (Runs, Light, Still, WasStill)"; move from="Full" to="Calm"; roles "work" }
 }
 
 machine "Target" {
@@ -33,13 +34,13 @@ machine "Target" {
     state "Low" terminal=#true observe="cut, and that is over 2 minutes ago"
     instance "target"
     action "grows" {
-        requires "watcher is Watching and load is Calm and waiter is Waits"
+        requires "watcher in (Watching, Again) and load is Calm and waiter is Waits"
         move from="AtCores" to="Raised"
         move from="Low" to="AtCores"
         roles "watcher"
     }
     action "cuts" {
-        requires "watcher is Watching and load is Over"
+        requires "watcher in (Watching, Again) and load is Over"
         move from="AtCores" to="JustCut"
         move from="Raised" to="JustCut"
         roles "watcher"
@@ -57,9 +58,10 @@ machine "Target" {
 machine "Watcher" {
     state "Watching" initial=#true terminal=#true
     state "Dead" terminal=#true observe="its judgement is old"
+    state "Again" terminal=#true observe="another process watches"
     instance "watcher"
     action "watcherDies" environment=#true { move from="Watching" to="Dead"; roles "work" }
-    action "anotherTakesOver" environment=#true { move from="Dead" to="Watching"; roles "work" }
+    action "anotherTakesOver" environment=#true { move from="Dead" to="Again"; roles "work" }
 }
 
 machine "Background" {
@@ -70,7 +72,7 @@ machine "Background" {
     state "Ended" terminal=#true
     instance "background"
     action "lightens" {
-        requires "watcher is Watching and load is Over and target in (JustCut, Low)"
+        requires "watcher in (Watching, Again) and load is Over and target in (JustCut, Low)"
         move from="Runs" to="Light"
         roles "watcher"
     }
@@ -80,7 +82,7 @@ machine "Background" {
         roles "watcher" "pass"
     }
     action "standsStill" {
-        requires "watcher is Watching and load is Over and waitedFor is Nobody"
+        requires "watcher in (Watching, Again) and load is Over and waitedFor is Nobody"
         move from="Light" to="Still"
         roles "watcher"
     }
@@ -137,7 +139,7 @@ machine "Short" {
         roles "pass"
     }
     action "shortStartsInTurn" description="one at a time, half a minute apart, while the machine is overloaded" {
-        requires "load is Over"
+        requires "load is Over" // never shut
         move from="Waits" to="JustStarted"
         roles "pass"
     }
