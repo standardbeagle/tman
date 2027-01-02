@@ -141,6 +141,8 @@ sealed partial class TmanDriver
             ["held"] = false,
             ["docs"] = false,
             ["exitCode"] = 0,
+            ["cpuThrottledPct"] = e["cpuThrottledPct"]?.DeepClone(),
+            ["cpuClean"] = e["cpuClean"]?.DeepClone(),
         }.ToJsonString());
         await File.WriteAllLinesAsync(Path.Combine(dir, $"{Hash("sw|" + hostClass)}-{Hash($"sw|{work}|{hostClass}")}-{Hash(key)}.jsonl"), lines);
     }

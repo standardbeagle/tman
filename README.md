@@ -1552,8 +1552,9 @@ A shape can still hold text from the command line (`login hunter2`, `mysql -pSEC
 history line keeps the program's name and a hash of the shape, keyed by `~/.tman/history.key` (made on first use, readable by its
 owner only). Deleting the key costs the matches with the lines filed under it.
 
-With fewer than 3 runs at every level but 2 of the command's own, its memory is their highest peak × 1.25 (`few`: no cores, reported
-as 0, so those stay the floor's or the default's). Two and not one: replayed over two runners' histories, a single past run books twice as many of the
+With fewer than 3 runs at every level but 2 of the command's own, its memory is their highest peak × 1.25 (`few`), and its cores are
+their highest mean × 1.25. Where one of the runs was slowed by its CPU cap for more than 20% of its time, or its cores were not measured, `few` reports
+0 cores, and those stay the floor's or the default's. Two and not one: replayed over two runners' histories, a single past run books twice as many of the
 next ones under what they need as the default did.
 
 With fewer still, admission falls back on the bucket's run records as before, then on the

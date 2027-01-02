@@ -391,6 +391,62 @@ public sealed class HistoryTests : IDisposable
         Assert.Equal(new Admission.AdmissionCost(3, 8192), Admission.ExpectedCost(run, queue, null, 8192)); // an alias's mem is a floor, as under any prediction
     }
 
+    // mean cores of each earlier run, how much of its time its CPU cap slowed it, and whether its CPU was judged at all
+    [Theory]
+    [InlineData(2.0, 1.61, 0.0, true, 2.5)]     // the higher mean x 1.25, whichever run it was
+    [InlineData(1.61, 2.0, 20.0, true, 2.5)]    // slowed by no more than a fifth still counts
+    [InlineData(1.0, 1.61, 0.0, true, 2.02)]    // 2.0125: never rounded under what it is, or a caller's whole cores would be one short
+    [InlineData(2.0, 1.61, 20.1, true, 0.0)]    // its cap, not its need
+    [InlineData(2.0, 1.61, 0.0, null, 0.0)]     // not measured
+    [InlineData(2.0, 1.61, 0.0, false, 2.5)]    // it waited for a CPU now and then: how much is the share above
+    [InlineData(2.0, 1.61, null, false, 2.5)]   // no cap to be slowed by, on a crowded machine
+    public async Task TwoRuns_AnswerTheirHigherMeanPlusAQuarter_UnlessOneWasSlowedOrNotMeasured(double first, double second, double? slowedPct, bool? clean, double cores)
+    {
+        void Record(double mean, double? pct, bool? verdict)
+        {
+            var r = Finished(Work(), 1000, mean * 100, 100);
+            (r.CpuThrottledPct, r.CpuClean) = (pct, verdict);
+            History.Record(r);
+        }
+        Record(first, 0, true);
+        Assert.Equal(JsonValueKind.Null, (await Predicted()).ValueKind);   // one alone says nothing
+        Record(second, slowedPct, clean);
+        var p = await Predicted();
+        Assert.Equal(("few", 1280, cores), (p.GetProperty("source").GetString(), p.GetProperty("memMb").GetInt64(), p.GetProperty("cores").GetDouble()));
+
+        async Task<JsonElement> Predicted()
+        {
+            var ran = await TmanProcess.Run(_home.Path, _cwd.Path, null, ["predict", "--json", .. Work().SelectMany(l => new[] { "--label", $"{l.Key}={l.Value}" })]);
+            return JsonDocument.Parse(ran.Out).RootElement.GetProperty("predicted");
+        }
+    }
+
+    [Fact]
+    public void ARunSlowedByACapOutsideItsOwnCgroup_DoesNotSayItsCores()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            var r = Finished(Work(), 1000, 100, 100 + i);
+            (r.CpuClean, r.ThrottledSeconds) = (false, i * 30);   // seconds are all that is read of such a cap
+            History.Record(r);
+        }
+        Assert.Equal(("few", 0.0), (History.Predict(Work(), "g")!.Source, History.Predict(Work(), "g")!.Cores));
+    }
+
+    [Fact]
+    public void TwoRunsThatHardlyUsedACpu_AnswerTheLeastThereIs_AndNotThatNothingIsKnown()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            var r = Finished(Work(), 1000, 0.1, 30 + i);   // a mean of 0.00
+            r.CpuClean = true;
+            History.Record(r);
+        }
+        var p = History.Predict(Work(), "g")!;
+        Assert.Equal(("few", 0.01), (p.Source, p.Cores));
+        Assert.Contains("0.01 cores (highest mean 0.0 × 1.25)", p.Why);
+    }
+
     [Fact]
     public void AFewRunsUnderOneNameJoinTheSameCommandUnderOtherNames_BeforeTheRepositoryPool()
     {

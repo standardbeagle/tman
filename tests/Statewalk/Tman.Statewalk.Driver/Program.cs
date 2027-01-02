@@ -100,6 +100,8 @@ sealed partial class TmanDriver : IAsyncDisposable
         [CoreTargetFixture] = "",
         // yielding's: the same (Yielding.cs)
         [YieldingFixture] = "",
+        // few-cores': earlier runs in the history, nothing queued (FewCores.cs)
+        [FewCoresFixture] = "",
         // slot-turn-nested's: an older run needs q's room and pg's slot (SlotTurn.cs)
         [NestedSlotFixture] = "queue \"q\" { cores 4; mem \"4g\"; }\nqueue \"pg\" { slots 1; }\n",
     };
@@ -150,7 +152,9 @@ sealed partial class TmanDriver : IAsyncDisposable
         _replay = null;
         _nestedSlot = false;
         _coreTarget = false;
+        _fewCores = false;
         _yielding = false;
+        if (fixture == FewCoresFixture) return ResetFewCores();
         if (fixture == CoreTargetFixture) return await ResetCoreTargetAsync();
         if (fixture == YieldingFixture) return await ResetYieldingAsync();
         if (fixture == NestedSlotFixture) return await ResetNestedSlotAsync();
@@ -213,6 +217,7 @@ sealed partial class TmanDriver : IAsyncDisposable
         _listCache = null;
         var machine = r.Machine!; var action = r.Action!; var inst = r.Instance!;
         var expect = r.Expect ?? [];
+        if (await FewCoresStepAsync(machine, action, inst) is { } few) return few;
         if (await CoreTargetStepAsync(machine, action, inst) is { } aimed) return aimed;
         if (await YieldingStepAsync(machine, action, inst) is { } yielded) return yielded;
         if (await AdmissionStepAsync(machine, action, inst, expect) is { } admission) return admission;
@@ -752,6 +757,7 @@ sealed partial class TmanDriver : IAsyncDisposable
 
     public async Task<Reply> ObserveAsync(string machine, string inst)
     {
+        if (await ObserveFewCoresAsync(machine, inst) is { } few) return few;
         if (await ObserveCoreTargetAsync(machine, inst) is { } aimed) return aimed;
         if (await ObserveYieldingAsync(machine, inst) is { } yielded) return yielded;
         if (await ObserveAdmissionAsync(machine, inst) is { } admission) return admission;

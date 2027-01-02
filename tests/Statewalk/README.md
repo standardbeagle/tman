@@ -54,6 +54,7 @@ to an absolute path from testwalk's `{repo}` placeholder; the driver refuses a r
 | `take-back-pause.kdl` | a run held still by the kernel's freezer, its mark, and everyone who may end the hold: the watcher, the run's own tman, a sweep. No run that is over stays held, none is held unmarked, none holds a lock others wait for. Built and off (scheduling.md §23). check and TLC only: `PauseTests.cs`. Variants in `take-back-pause-unprotected.sh` |
 | `core-target.kdl` | what a start makes of the core target the watcher wrote (`"coreTarget": "on"`, off by default, scheduling.md §24): over the cores, a step over, under them, or in a word nobody vouches for any more; an older program in the watch; memory short. Nobody waits for ever, also under a target that stays low. Driven: see "The core target" below. `core-target-unprotected.sh` takes each of eight protections away |
 | `yielding.kdl` | runs that yield their cores (label `cpu-weight=follows`, scheduling.md §25): the run the line is kept clear for never waits for cores that only such runs use, but for a starved one; memory counts as ever; a yielding one passes the head, leaves its memory and has a bound of its own; without the label or at ordinary priority nobody yields; and a yielding one never keeps the line clear for itself but among its own. Driven: see "Runs that yield" below. `yielding-unprotected.sh` takes each of eleven protections away |
+| `few-cores.kdl` | what two earlier runs of a command say of the next one (`tman predict`, source `few`): its memory, and its cores only where neither was slowed by its CPU cap nor left unmeasured. Driven: see "Two earlier runs" below. Variants in the file |
 | `fleet-line.kdl` | one line for all machines, each machine still deciding its own starts, and a hub that may go away: a run is given to one machine at a time and waits in one line only, and a large run past its time has one machine kept for it, never two. Design of scheduling.md §23.2; tman has `--line-since` of it, the line itself is not built. check and TLC only. Variants in `fleet-line-unprotected.sh` |
 | `capped-limits.kdl` | the time limits of a run started at fewer cores: as much longer as it is slower, also after it was stopped and started again; a run that says it takes no fewer cores is never capped. check and TLC only: `CappedLimitsTests.cs`. Its variants are in the file |
 | `pass-cutoff.kdl` | a waiter past `backfill-until` is passed by runs that end first only until its cutoff (projected start plus the slip budget); after it, once its way is clear it stays clear, however far earlier passers overran. tman records this rule and does not act on it (scheduling.md §17.1). check and TLC only: `PassLimitTests.cs` |
@@ -229,6 +230,11 @@ is `MeasuredTests`.
   `LostTimeTests`, when a program gives the watch up `WatchTurnTests`. In the model these are steps of the world, which the driver writes.
 
 All figures are shares of the machine's own cores, so the scenarios are the same on any machine of four cores or more.
+
+### Two earlier runs
+
+`few-cores.kdl` is driven in the `races-outcome` tier, its pairs as well: each kind of run is asked about. The driver files the earlier runs as history lines, and every answer is the real `tman predict --json`. The
+figures (rounding, the limits of the share) are `HistoryTests`, and what fleet-run books from the answer is tested there.
 
 ### Runs that yield
 
