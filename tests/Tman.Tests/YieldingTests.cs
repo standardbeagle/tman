@@ -208,6 +208,28 @@ public sealed class YieldingTests : IDisposable
     }
 
     [Fact]
+    public void AYieldingRunGoesByTheCoresFreeNow_EveryOtherByThoseThatLasted()
+    {
+        // a run of 20 cores has just ended
+        var p = new PressureState { AtUtc = T0, Busy = [new(T0.AddSeconds(-80), 30, null), new(T0, 10, null)] };
+        var build = Running(Waiter("b", 10), 10);
+        var room = Room(p, 10, build);
+        Assert.Equal((22, 2), (room.FreeCores, room.LastingCores));
+        Assert.Equal((22, 2), (room.For(Waiter("w", 8)).FreeCores, room.For(Waiter("w", 8)).LastingCores));
+        var free = Math.Min(22, Yielding.Left([build]));
+        Assert.Equal((free, free), (room.For(Tour("y", 8)).FreeCores, room.For(Tour("y", 8)).LastingCores));
+        // what the first takes is gone for the next
+        room.Take(new(8, 100), yields: true);
+        Assert.Equal(Math.Min(14, Yielding.Left([build]) - 8), room.For(Tour("y", 8)).LastingCores);
+        // nobody knows what is free on a machine that is slowed, or that was not watched: no start past the bookings for it either
+        (p.Pressure.State, p.Pressure.SinceUtc) = (Gate.Phase.Closed, T0);
+        var slowed = Room(p, 10, build);
+        Assert.Null(slowed.LastingCores);
+        Assert.Null(slowed.For(Tour("y", 8)).LastingCores);
+        Assert.Null(Room(new() { AtUtc = T0, Busy = [new(T0, 10, null)] }, 10, build).For(Tour("y", 8)).LastingCores);
+    }
+
+    [Fact]
     public void WhatAYieldingRunMayStillTakeIsFreeForOthersToo()
     {
         var tour = Running(Tour("t", 20), 2, minutes: 0, yields: true);
