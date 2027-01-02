@@ -278,7 +278,11 @@ public sealed class SwapTests : IDisposable
         foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "*tman*")) File.Copy(file, At(Path.GetFileName(file)));
         var psi = new ProcessStartInfo(At(exe)) { UseShellExecute = false, RedirectStandardInput = true, WorkingDirectory = _home.Path };
         var done = Path.Combine(_home.Path, "done");
-        string[] child = OperatingSystem.IsWindows() ? ["cmd", "/c", $"ping -n 16 127.0.0.1 >nul & echo x>{done}"] : ["sh", "-c", $"sleep 15; echo x > '{done}'"];
+        // it ends when it is told to, not after a time the swap can outlast on a slow machine; and by itself after some minutes, if the test fails
+        var mayEnd = Path.Combine(_home.Path, "may-end");
+        string[] child = OperatingSystem.IsWindows()
+            ? ["cmd", "/c", $"(for /l %i in (1,1,180) do @if not exist {mayEnd} ping -n 2 127.0.0.1 >nul) & echo x>{done}"]
+            : ["sh", "-c", $"i=0; while [ ! -e '{mayEnd}' ] && [ $i -lt 1800 ]; do sleep 0.1; i=$((i+1)); done; echo x > '{done}'"];
         foreach (var a in new[] { "run", "--no-queue", "--name", "across", "--" }.Concat(child)) psi.ArgumentList.Add(a);
         psi.Environment.Remove(Runner.ParentIdEnvVar);
         using var run = Process.Start(psi)!;
@@ -291,6 +295,7 @@ public sealed class SwapTests : IDisposable
         Assert.False(run.HasExited, "the run ended with the swap");
         Assert.False(File.Exists(done));
         Assert.True(File.Exists(At(OperatingSystem.IsWindows() ? "tman.previous.exe" : "tman.previous")));
+        File.WriteAllText(mayEnd, "");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await run.WaitForExitAsync(deadline.Token);
         Assert.Equal(0, run.ExitCode);
