@@ -102,7 +102,7 @@ cites this table.
 | Queue timeout | 8 h | queue `queue-timeout` |
 | Priority step / range | 5 min / −9..+9, so up to 90 min apart between two runs | `Admission.PriorityStep`, `MaxPriority` |
 | CI head start | 10 min where configured (`priority { kind "ci"; head-start "10m" }`, on the two busiest runners; at most 2 h) | `QueuePriority` |
-| Light lane | 4 seats per queue, each at most 256 MB / 0.25 cores | `LightLane` |
+| Light lane | 4 seats per queue, and 8 for services, each at most 256 MB / 0.25 cores | `LightLane` |
 | Unknown end | "its age again", at least 2 min | `Admission.PredictedEnd`, `Again` |
 | Cap floor (CPU-capped admission) | half the predicted cores, and at least 1 | `Admission.CapFloor` (capped branch) |
 | Kept room in `machine.gate` (§7 A7) | written again every 30 s, void after 2 min | `MachineGate.RenewKeepEvery`, `HostLoad.Fresh` |
@@ -129,7 +129,7 @@ Every policy below applies one of these.
   the CI head start, `prio`, the front-of-line shift of a 20 to 35% run, and the fair-share penalty
   proposed in §4. Two runs' line times can differ from their join times by at most the *spread* of
   these shifts (§3 INV-S4), so precedence alone cannot starve anyone. Three things bypass the line, each
-  bounded on its own terms: the light lane (4 tiny seats), the user's `start-now` (which still needs
+  bounded on its own terms: the light lane (4 tiny seats, and 8 for services), the user's `start-now` (which still needs
   measured room), and a hold of work that is already running. (CI's bypass after 300 s is a fourth
   today; §5 I2 removes it.)
 - **P2. Local admission is authoritative.** See §1.1.
@@ -3026,7 +3026,6 @@ the data or decision that closes it:
 | #87 | Fair-share penalty lag at the start of a flood (τ, the gate, F3's cap) | §4 F1–F3 |
 | #88 | Herd duration under repeated moves; shedding against earlyoom ordering | §11 N2, §7 A3, §13 E6 |
 | #89 | Attesting a moved run's waited time | §11 N4 |
-| #104 | A lane for tiny services with its own seat budget: a service never builds the history the light lane admits by, and would fill its seats for good | §1 (light lane), §3 |
 
 A change that closes one edits the section it names and this table, in the same pull request.
 

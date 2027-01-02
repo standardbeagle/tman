@@ -11,6 +11,7 @@ below 1.0, behavior changes land in minor releases.
 
 ### Added
 
+- **A small service starts also where the books are full.** One that books no more than 256 MB and 0.25 cores, and whose earlier runs needed no more memory, takes the light lane, in 8 seats of its own.
 - **A run no longer waits for the last fraction of a core.** By measure it starts when nine tenths of the cores it needs are free; memory must be free in full as before.
 - **Background work no longer keeps the cores from other runs.** A run of priority below 0 with the label `cpu-weight=follows` is told `TMAN_CPU_YIELDS=1`, to run at a small CPU weight, and what
   it uses counts as free for every run that does not yield. Linux, where `measured` is `on`. Its memory counts as before, and a run that hardly gets on for five minutes counts as any other again.

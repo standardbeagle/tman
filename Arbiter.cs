@@ -620,7 +620,7 @@ public static class Arbiter
             // the light lane (LightLane): tiny control work starts past the line and the bookings, a few runs at a time, booked at no
             // more than the lane's size; the guard (shut), another queue's slot and an exclusive run still hold it
             var light = false;
-            if (shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.Admitted(admitted) < LightLane.MaxConcurrent)
+            if (shut is null && alsoBlock is null && classBlock is null && memBlock is null && !behindExclusive && LightLane.Why(w, lightPrograms) is { } lightWhy && LightLane.HasSeat(w, admitted))
             {
                 light = true;
                 cost = LightLane.Cost(cost);

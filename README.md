@@ -1005,7 +1005,8 @@ queued or running per CPU on it is held to 1.5 times the hold's cores, 2 at leas
 
 **The light lane.** Tiny control work does not wait for a booking: a waiter whose program the machine config names, or whose
 own history (at least 3 runs of the same key) peaked at 256 MB or less, averaged 0.25 cores or less and took 30 s or less at the
-p90, starts at the next pass past the line and the bookings, booked at no more than that size, at most 4 at once per queue:
+p90, starts at the next pass past the line and the bookings, booked at no more than that size, at most 4 at once per queue. A service
+(`--service`) takes it when it books no more than 256 MB and 0.25 cores and no earlier run is known to have needed more memory, in 8 seats of its own:
 
 ```kdl
 scheduler { light "beaglectl" "notify-send" }   // program file names; history qualifies other work by itself
@@ -1014,7 +1015,7 @@ scheduler { light "beaglectl" "notify-send" }   // program file names; history q
 BeagleTerm runs every operation's command under `tman run`, so a notice posted from a timer waited in the hub's two-core queue
 behind builds (2026-12-19). Holds, exclusive and reserving runs, runs that take slots or wait in a second queue never take the
 lane, nor does a pooled prediction (other work). A program the config names waits for no `max-parallel` slot either. The pressure watcher, the memory floor and an admitted exclusive run still hold it. Each light start is
-logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config` or `history`) and the record carries `onLightLane`.
+logged to `~/.tman/measured.jsonl` (`light`, with `why`: `config`, `history` or `service`) and the record carries `onLightLane`.
 
 **CPU-capped admission.** A run whose memory fits, but which waits only on cores, starts at the cores that are free — the fewer of
 what it asked for and what the bookings leave (with `measured "on"`, or what the measured room leaves, if more) — and is held to them
