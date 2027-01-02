@@ -56,8 +56,14 @@ public static class Measured
     /// later, while one that waits for the last 0.02 of 4 cores at the head of the line keeps everybody behind it waiting too (2027-01-02).
     /// </summary>
     internal const double EnoughCores = 0.9;
+    /// <summary>
+    /// The same for a run that yields: what it lacks slows only it and others like it, and on a small machine the cores that lie idle beside one
+    /// of them were mostly just short of the next (2027-01-02: 77 to 89 % of them, on 6 cores).
+    /// </summary>
+    internal const double EnoughCoresYielding = 0.75;
+    internal static double EnoughFor(RunRecord r) => Yielding.Is(r) ? EnoughCoresYielding : EnoughCores;
     /// <param name="free">Null, not known, is not enough.</param>
-    internal static bool CoresSuffice(double need, double? free) => need * EnoughCores <= free + 1e-9;
+    internal static bool CoresSuffice(double need, double? free, double enough = EnoughCores) => need * enough <= free + 1e-9;
 
     /// <summary>A run past this many times its median duration is past its predicted peak: it is charged its growth alone.</summary>
     public const double PastPeakAfter = 1.5;
@@ -385,9 +391,9 @@ public static class Measured
             .OrderBy(e => e.Idle).ThenBy(e => e.End ?? DateTime.MaxValue).ToList();
         if (beside is not null) remaining.Add(beside);
         // the machine both surfaces share must hold it too, by the bookings: the room says nothing of memory outside this kernel
-        bool Fits() => room.MemOf(need) <= mem && CoresSuffice(need.Cores, cores)
+        bool Fits() => room.MemOf(need) <= mem && CoresSuffice(need.Cores, cores, room.Enough)
                        && Admission.MachineMemFits(need, Admission.Booked.Of(remaining.Select(Admission.ChargeOf)), queue);
-        bool Lasts() => !PastTheCores(head, remaining, queue) || CoresSuffice(need.Cores, lasting);
+        bool Lasts() => !PastTheCores(head, remaining, queue) || CoresSuffice(need.Cores, lasting, room.Enough);
         var forgotten = now + PressureState.Recent;
         DateTime? once = null; // when it starts at the latest, once it fits all but the peak
         foreach (var (run, end, idle) in finite)
@@ -470,9 +476,9 @@ public static class Measured
         DateTime? once = null;
         Admission.AdmissionCost Takes(RunRecord w) => CandidateCost(w, Admission.CostOf(w)) is var c && Yielding.To(run, w) ? c with { Cores = 0 } : c;
         var held = onTheMachine?.Invoke(Admission.CostOf(run), aheadMb) != false;
-        bool Fits() => room.MemOf(need) <= mem && CoresSuffice(need.Cores, cores) && (held || ByBookings());
+        bool Fits() => room.MemOf(need) <= mem && CoresSuffice(need.Cores, cores, room.Enough) && (held || ByBookings());
         bool ByBookings() => Admission.Fits(Admission.CostOf(run), standing.Select(r => Admission.ChargeFor(run, r)), queue);
-        bool Lasts() => !PastTheCores(run, standing, queue) || CoresSuffice(need.Cores, lasting);
+        bool Lasts() => !PastTheCores(run, standing, queue) || CoresSuffice(need.Cores, lasting, room.Enough);
         var onlyNow = clock == now ? room.OnlyNowMb : 0;
         mem += onlyNow;
         if (Fits() && (Lasts() || clock >= forgotten)) return clock;
@@ -504,7 +510,7 @@ public static class Measured
         DateTime InItsTurn(RunRecord w, Admission.AdmissionCost c)
         {
             var before = (cores, lasting, mem, aheadMb, clock, standing.ToList(), ends.ToList());
-            while (!(room.MemOf(c) <= mem && CoresSuffice(c.Cores, cores) && (!room.Slowed || !PastTheCores(w, standing, queue))
+            while (!(room.MemOf(c) <= mem && CoresSuffice(c.Cores, cores, EnoughFor(w)) && (!room.Slowed || !PastTheCores(w, standing, queue))
                 && (onTheMachine?.Invoke(Admission.CostOf(w), aheadMb) != false || Admission.Fits(Admission.CostOf(w), standing.Select(r => Admission.ChargeFor(w, r)), queue))))
             {
                 if (ends.Count == 0)
@@ -661,6 +667,8 @@ public static class Measured
         internal CoresFree? BesideYielding { get; set; }
         /// <summary>What the yielding runs may still be expected to take, all together (<see cref="Yielding.Left"/>).</summary>
         internal double YieldingMayTake { get; set; } = double.MaxValue;
+        /// <summary>The share of its cores that has to be free for the run this room is for (<see cref="For"/>).</summary>
+        internal double Enough { get; private set; } = EnoughCores;
 
         /// <summary>
         /// This room as it is for one run. What a target above the machine's cores adds is there only for work that yields or can be made to give way
@@ -676,8 +684,10 @@ public static class Measured
             if ((c.Added > 0 || c.AddedLasting > 0) && !TakeBack.StartsPastTheCores(r, givingWay ?? RoomFile.ReposHere()))
                 c = new(Math.Round(c.Free - c.Added, 2), 0, c.Lasting is { } l ? Math.Round(l - c.AddedLasting, 2) : null, 0);
             if (yields) c = c with { Free = Math.Min(c.Free, YieldingMayTake), Lasting = c.Lasting is { } l ? Math.Min(l, YieldingMayTake) : null };
-            if (c == new CoresFree(FreeCores, AddedCores, LastingCores, AddedLastingCores)) return this;
+            var enough = EnoughFor(r);
+            if (enough == Enough && c == new CoresFree(FreeCores, AddedCores, LastingCores, AddedLastingCores)) return this;
             var own = (Room)MemberwiseClone();
+            own.Enough = enough;
             (own.FreeCores, own.AddedCores, own.LastingCores, own.AddedLastingCores) = c;
             own.BesideYielding = null;
             return own;
@@ -685,7 +695,7 @@ public static class Measured
 
         /// <param name="past">The start takes the booked cores past the limit, so only cores that last count (<see cref="LastingCores"/>).</param>
         public bool Fits(Admission.AdmissionCost c, bool past) =>
-            Closed is null && MemOf(c) <= FreeMemMb + LentMb && CoresSuffice(c.Cores, past ? LastingCores : FreeCores);
+            Closed is null && MemOf(c) <= FreeMemMb + LentMb && CoresSuffice(c.Cores, past ? LastingCores : FreeCores, Enough);
 
         /// <param name="yields">The run yields (<see cref="Yielding"/>), so for one that does not its cores stay free.</param>
         public void Take(Admission.AdmissionCost c, bool yields = false)

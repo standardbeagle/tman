@@ -229,6 +229,21 @@ public sealed class YieldingTests : IDisposable
         Assert.Null(Room(new() { AtUtc = T0, Busy = [new(T0, 10, null)] }, 10, build).For(Tour("y", 8)).LastingCores);
     }
 
+    [Theory]
+    [InlineData(24.8, true, true)]     // 7.2 of its 8 cores free: nine tenths
+    [InlineData(25, true, false)]
+    [InlineData(26, true, false)]      // 6: three quarters
+    [InlineData(26.1, false, false)]
+    public void ThreeQuartersOfItsCoresAreEnoughForAYieldingRun_NineTenthsForTheOthers(double busy, bool yielding, bool other)
+    {
+        var room = Room(Busy(busy), busy);
+        foreach (var (w, starts) in new[] { (Tour("y", 8), yielding), (Waiter("w", 8), other) })
+        {
+            Assert.Equal((starts, starts), (room.For(w).Fits(new(8, 1024), past: false), room.For(w).Fits(new(8, 1024), past: true)));
+            Assert.Equal(starts, Measured.StartEta(room, w, null, [], Box, T0) == T0);
+        }
+    }
+
     [Fact]
     public void WhatAYieldingRunMayStillTakeIsFreeForOthersToo()
     {

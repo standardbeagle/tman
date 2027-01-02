@@ -928,7 +928,7 @@ free memory = budget − memory in use − Σ what admitted work may still add �
 free cores  = budget − busy cores − Σ cores of runs too new to show
 ```
 
-A run starts when its memory is free in full and at least nine tenths of its cores are: lacking the rest it ends a little later, while waiting for it would keep the whole line waiting.
+A run starts when its memory is free in full and at least nine tenths of its cores are: lacking the rest it ends a little later, while waiting for it would keep the whole line waiting. For a run that yields, three quarters of its cores are enough.
 
 Memory in use and busy cores are the host's, less the user's own load inside their `user-reserve`: the budget leaves the reserve out
 already, so load within it is not the queue's (`reserveMb`, `reserveCores`). Load past the reserve is charged, as the bookings charge it.

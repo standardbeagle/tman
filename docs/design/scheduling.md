@@ -3545,7 +3545,8 @@ they want them, and there is nothing to wait for.
   (`Measured.Room.For`). The cores free of late rest on the watcher's busy readings; it writes the yielding runs' share with each, and a reading without one gives nothing back.
 - **For a yielding run** they count as any run. Together they may be expected to use 1.5 times the machine's cores (`CoreTarget.DefaultMost`). The bound limits their starts
   only; what a core target adds is there for them too. They start on the cores free now: that these stayed free for 75 seconds (A9) protects the others, who lose
-  nothing to a yielding run. Waiting for it left a machine of 6 cores half idle for a minute after each run that ended.
+  nothing to a yielding run. Waiting for it left a machine of 6 cores half idle for a minute after each run that ended. Three quarters of the cores it needs are
+  enough (`Measured.EnoughCoresYielding`; nine tenths for the others): what it lacks slows only it and others like it.
 - **In the line** a yielding run is not held back to keep cores for a run ahead that takes them from it anyway. Memory is kept as ever.
 - **It never keeps the line clear for itself,** neither cores nor memory, against a run that does not yield: not past `backfill-until`, not with a reservation, not in a
   class of runs, not before another queue (`Yielding.LetsPass`). Among runs that yield the line is as any line. A reservation goes to a run that does not yield first.
