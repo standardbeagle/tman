@@ -85,6 +85,12 @@ public sealed class PressureState
     public bool Cpu { get; set; }
     /// <summary>It is switching instead of working, also where that keeps nothing out (<see cref="Measured.SwitchingHolds"/>) and <see cref="Cpu"/> says no.</summary>
     public bool Switching { get; set; }
+    /// <summary>The share of their time the runs here lost to other work in the last half minute (<see cref="LostTime"/>); null where nobody looks.</summary>
+    public double? Lost { get; set; }
+    /// <summary>Up to how many cores of expected use work starts here; null where the machine's cores are the limit.</summary>
+    public CoreTarget? CoreTarget { get; set; }
+    /// <summary>The target where it is only recorded (<see cref="Measured.CoreTargeted"/> "observe"), for it has to be told from one that counts.</summary>
+    public CoreTarget? CoreTargetSeen { get; set; }
     /// <summary>Closed for pressure, here or where it is shared with the other side of this computer.</summary>
     public Gate Pressure { get; set; } = new();
     /// <summary>Closed because memory in use would soon not fit (<see cref="Watcher.Expected"/>).</summary>
@@ -349,6 +355,7 @@ public sealed class Watcher : IDisposable
         var state = new PressureState();
         PressureJudge? judge = null;
         var lasting = new Lasting(Gate.Step);
+        var lostTime = new LostTime();
         long readConfig = 0, savedUsual = 0;
         var said = false;
         try
@@ -390,6 +397,7 @@ public sealed class Watcher : IDisposable
                             // on Windows no room is measured (Host.MeasureUsage), so nothing asks for the moments of WSL's load
                             !OperatingSystem.IsWindows() && judge.Last is { } last ? Capacity.OutsideCores(last.BusyCpus) : null, Measured.SwitchingHolds());
                         state.OverStopLineMb = TakeBack.OverStopLine(used, Host.MemMb);
+                        opened |= Aim(state, lostTime, live, sample.AtSeconds, now);
                         TakeBack.See(state, live, switches, now);
                         PressureState.Write(state);
                         HostLoad.PublishPressure(state);
@@ -416,6 +424,30 @@ public sealed class Watcher : IDisposable
             if (held is not null) usual.Save();
             held?.Dispose();
         }
+    }
+
+    /// <summary>Moves the core target after one look (<see cref="CoreTarget.See"/>); true when it lets more in than before.</summary>
+    static bool Aim(PressureState s, LostTime lostTime, List<RunRecord> live, double atSeconds, DateTime now)
+    {
+        var mode = Measured.CoreTargeted();
+        if (mode == Config.Switch.Off || !OperatingSystem.IsLinux())
+        {
+            var was = s.CoreTarget is { } t && t.Cores < Host.MachineCpus;
+            (s.Lost, s.CoreTarget, s.CoreTargetSeen) = (null, null, null);
+            return was;
+        }
+        s.Lost = lostTime.See(live, atSeconds, now);
+        var target = s.CoreTarget ?? s.CoreTargetSeen ?? CoreTarget.At(Host.MachineCpus, now);
+        var admitted = live.Where(r => r.AdmittedUtc is not null && !r.IsFinished).ToList();
+        var before = target.Cores;
+        var more = target.See(s.Lost, live.Any(r => r.AdmittedUtc is null && !r.IsFinished), CoreTarget.Expected(admitted, s.Reading?.BusyCpus ?? 0),
+            Host.MachineCpus, CoreTarget.DefaultMost, now);
+        s.CoreTarget = mode == Config.Switch.On ? target : null;
+        s.CoreTargetSeen = mode == Config.Switch.On ? null : target;
+        if (target.Cores != before)
+            Log("cores", target.Cores > before ? "more" : "fewer", $"runs lose {(s.Lost ?? 0) * 100:0}% of their time to others", mode == Config.Switch.On, s, now,
+                more: line => (line["target"], line["was"]) = (Math.Round(target.Cores, 1), Math.Round(before, 1)));
+        return more && mode == Config.Switch.On;
     }
 
     /// <summary>

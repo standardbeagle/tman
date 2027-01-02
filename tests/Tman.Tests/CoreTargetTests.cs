@@ -60,4 +60,13 @@ public class CoreTargetTests
         Assert.Equal(0.5, CoreTarget.Expected([Run(8, 0.5, hold: true)], 0.5), 3);
         Assert.Equal(1.8 + 6, CoreTarget.Expected([Run(4, 1, 1.8)], 7), 3);
     }
+
+    [Fact]
+    public void TheTargetAddsRoomOverTheMachinesCores_TakesItAwayUnderThem_AndNeverMakesAStartWaitThatHadRoom()
+    {
+        Assert.Equal(6, CoreTarget.Free(free: 0, over: 8, budget: 32, expected: 34));
+        Assert.Equal(10, CoreTarget.Free(free: 10, over: 8, budget: 32, expected: 34));
+        Assert.Equal(10, CoreTarget.Free(free: 10, over: 0, budget: 32, expected: 30));
+        Assert.Equal(2, CoreTarget.Free(free: 10, over: -8, budget: 32, expected: 30));
+    }
 }

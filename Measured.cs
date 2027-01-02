@@ -285,14 +285,17 @@ public static class Measured
             room.FreeMemMb = room.BudgetMemMb - room.InUseMb - room.ToComeMb - room.MarginMb;
             room.SharesGrowth = pressure?.GrowthReserve is not null;
             if (pressure?.GrowthReserve is { } share) room.ShareGrowth(SharedGrowthMb(mine, (long)(share * room.BudgetMemMb), now) + ofPeers, Math.Max(margin, SharedGrowthMargin));
-            room.FreeCores = Math.Round(budget.Cores - room.BusyCores - room.ToComeCores, 2);
+            var beyond = pressure?.CoreTarget is { } target ? target.Cores - Host.MachineCpus : 0;
+            var expected = CoreTarget.Expected(mine, room.BusyCores) + peers.Sum(r => r.AdmittedCores ?? 0);
+            double Free(double byUse) => Math.Round(pressure?.CoreTarget is null ? byUse : CoreTarget.Free(byUse, beyond, budget.Cores, expected), 2);
+            room.FreeCores = Free(budget.Cores - room.BusyCores - room.ToComeCores);
             if (pressure is null) room.NotLasting = "nobody watches this machine";
             else if (pressure.Slowed) (room.Slowed, room.NotLasting) = (true, "the pressure gate calls this machine slowed");
             else if (pressure.BusyLately(now, budget) is not { } lately) room.NotLasting = $"not watched for {PressureState.Recent.TotalSeconds:0} seconds yet";
             else
             {
                 room.BusyLatelyCores = Math.Round(Math.Max(0, Math.Max(h.Cores, lately) - room.ReserveCores), 2);
-                room.LastingCores = Math.Round(budget.Cores - room.BusyLatelyCores.Value - shown - Unseen(room.BusyLatelyCores.Value), 2);
+                room.LastingCores = Free(budget.Cores - room.BusyLatelyCores.Value - shown - Unseen(room.BusyLatelyCores.Value));
             }
         }
         room.Closed = host is null ? "this host's use is not measured here"
@@ -729,7 +732,13 @@ public static class Measured
     /// logs when it would have. For a machine whose runs switch a lot inside their own CPU limits: on one of 32 CPUs it held 18 runs back at 73%
     /// busy while the runs that were not at their own limit lost 2% of their time waiting for a CPU (2027-01-02).
     /// </summary>
-    internal static bool SwitchingHolds() => TunedSwitch("switching") is null or Config.Switch.On;
+    internal static bool SwitchingHolds() => CoreTargeted() != Config.Switch.On && TunedSwitch("switching") is (null or Config.Switch.On);
+
+    /// <summary>
+    /// <c>{"coreTarget": "on"}</c> in <see cref="TuningName"/>: this machine starts work up to a <see cref="CoreTarget"/> that follows what its runs lose,
+    /// and the switching between threads, which that replaces, keeps nothing out. "observe" moves and records the target, and no start reads it.
+    /// </summary>
+    internal static Config.Switch CoreTargeted() => TunedSwitch("coreTarget") ?? Config.Switch.Off;
 
     static Config.Switch? TunedSwitch(string name)
     {

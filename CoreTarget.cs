@@ -57,11 +57,18 @@ public sealed class CoreTarget
         var mine = admitted.Where(r => !Capacity.RunsOnPeer(r)).ToList();
         var outside = Math.Max(0, busyCores - mine.Sum(r => r.CurrentCores ?? 0));
         return outside + mine.Sum(Of);
+    }
 
-        static double Of(RunRecord r)
-        {
-            var now = r.CurrentCores ?? 0;
-            return r.Hold ? now : Math.Max(now, Measured.CandidateCost(r, new Admission.AdmissionCost(r.AdmittedCores ?? 0, 0)).Cores);
-        }
+    /// <summary>
+    /// The cores free for a start. A target above the machine's cores adds room: what is left of it beside all expected use, never less than what
+    /// is free by the cores in use (<paramref name="free"/>). One below takes as much away.
+    /// </summary>
+    internal static double Free(double free, double over, double budget, double expected) => over < 0 ? free + over : Math.Max(free, budget + over - expected);
+
+    /// <summary>What one admitted run is expected to use, and gives back when it ends.</summary>
+    internal static double Of(RunRecord r)
+    {
+        var now = r.CurrentCores ?? 0;
+        return r.Hold ? now : Math.Max(now, Measured.CandidateCost(r, new Admission.AdmissionCost(r.AdmittedCores ?? 0, 0)).Cores);
     }
 }
